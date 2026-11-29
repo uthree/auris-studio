@@ -2860,6 +2860,29 @@ fn every_brass_instrument_speaks_in_tune_across_its_range_at_every_dynamic() {
 }
 
 #[test]
+fn a_soft_brass_note_keeps_sounding_as_long_as_it_is_held() {
+    // A second of a note that is dying still sounds: the buzz lives off the push it was
+    // started with. Between them, the notes the threshold is highest on: the horn's D3 and
+    // the notes over it, and the trombone's and the trumpet's, where the bell stops closing.
+    for (instrument, low, high) in BRASS {
+        for pitch in (low..=high).step_by(3) {
+            for velocity in [0.01_f32, 0.2] {
+                let mut horn = brass(instrument);
+                let audio = horn.render(288_000, &[on(pitch, velocity)]);
+                let (early, late) = (
+                    level_db(&audio[48_000..96_000]),
+                    level_db(&audio[240_000..]),
+                );
+                assert!(
+                    late > -70.0 && (late - early).abs() < 1.0,
+                    "instrument {instrument} MIDI {pitch} at {velocity}: {early} dB, then {late}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn louder_brass_is_brighter_and_within_a_players_range_of_level() {
     // A *fortissimo* reaches the bell steeper than a *pianissimo* leaves the lips: its upper
     // harmonics are stronger, not only its level. And a player's dynamics span ten to twenty
