@@ -3079,3 +3079,193 @@ fn a_held_timpani_roll_keeps_striking_and_stops_when_let_go() {
     let after = level_db(&audio[134_400..144_000]);
     assert!(held - after > 3.0, "{held} dB held, {after} dB after");
 }
+
+/// Where `audio` is more than `depth` decibels under its own middle level, read a
+/// hundredth of a second at a time: the middle of each stretch and how long it is, in seconds.
+fn dips(audio: &[f32], depth: f64) -> Vec<(f64, f64)> {
+    let levels: Vec<f64> = audio.chunks(480).map(level_db).collect();
+    let mut sorted = levels.clone();
+    sorted.sort_by(f64::total_cmp);
+    let floor = sorted[sorted.len() / 2] - depth;
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for (at, level) in levels.iter().enumerate() {
+        if *level < floor {
+            match found.last_mut() {
+                Some((_, end)) if at - *end <= 10 => *end = at + 1,
+                _ => found.push((at, at + 1)),
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(start, end)| ((start + end) as f64 / 200.0, (end - start) as f64 / 100.0))
+        .collect()
+}
+
+#[test]
+fn a_bow_is_turned_round_at_its_end_and_the_turn_is_not_a_rest() {
+    let turns = |changes: f32| {
+        let mut violin = rig(Model::Violin, 48_000.0);
+        violin.set_param("instrument", 1.0);
+        violin.set_param("bow_changes", changes);
+        let audio = violin.render(48_000 * 12, &[on(69, 1.0)]);
+        dips(&audio[24_000..], 1.5)
+    };
+    assert_eq!(turns(0.0), [], "an endless bow has nothing to turn");
+    let turned = turns(1.0);
+    assert!((3..=5).contains(&turned.len()), "{turned:?}");
+    for (at, long) in &turned {
+        assert!(*long < 0.15, "a turn at {at} s lasts {long} s");
+    }
+}
+
+#[test]
+fn the_string_is_back_on_its_note_after_every_turn_of_the_bow() {
+    for (pitch, velocity) in [(40, 0.9), (55, 0.3), (69, 0.7), (93, 0.9)] {
+        for rate in [44_100.0, 96_000.0] {
+            let mut strings = rig(Model::Violin, rate);
+            let audio = strings.render((rate * 12.0) as usize, &[on(pitch, velocity)]);
+            let second = |n: usize| &audio[(rate * n as f64) as usize..][..rate as usize];
+            let steady = level_db(second(1));
+            for n in 2..12 {
+                let level = level_db(second(n));
+                assert!(
+                    (level - steady).abs() < 2.5,
+                    "MIDI {pitch} at {rate}: {} dB off in second {n}",
+                    level - steady
+                );
+            }
+            let cents = peak_cents(second(11), rate, hz(pitch), -300..=300);
+            assert!(cents.abs() < 8.0, "MIDI {pitch} at {rate}: {cents} cents");
+        }
+    }
+}
+
+/// A brass instrument whose players have to breathe, holding one note for `seconds`.
+fn held_breath(instrument: f32, pitch: u8, velocity: f32, lungs: f32, seconds: usize) -> Vec<f32> {
+    let mut horn = brass(instrument);
+    horn.set_param("breathing", 1.0);
+    horn.set_param("lung_capacity", lungs);
+    horn.render(48_000 * seconds, &[on(pitch, velocity)])
+}
+
+#[test]
+fn brass_runs_out_of_breath_sooner_the_louder_and_the_wider_it_is_and_starts_again() {
+    let first = |instrument: f32, pitch: u8, velocity: f32, lungs: f32| {
+        let audio = held_breath(instrument, pitch, velocity, lungs, 30);
+        // After the tongue has started the note.
+        let mut breaths = dips(&audio, 20.0);
+        breaths.retain(|(at, _)| *at > 0.5);
+        for (at, long) in &breaths {
+            assert!(
+                (0.2..0.8).contains(long),
+                "instrument {instrument}: a breath at {at} s lasts {long} s"
+            );
+        }
+        breaths.first().map(|(at, _)| *at)
+    };
+    let trumpet = first(0.0, 70, 1.0, 4.0).expect("a fortissimo trumpet breathes");
+    let tuba = first(3.0, 41, 1.0, 4.0).expect("a fortissimo tuba breathes");
+    assert!((7.0..13.0).contains(&trumpet), "trumpet: {trumpet} s");
+    assert!((3.0..6.0).contains(&tuba), "tuba: {tuba} s");
+    let quiet = first(0.0, 70, 0.5, 4.0);
+    assert!(
+        quiet.is_none_or(|at| at > 2.0 * trumpet),
+        "softer: {quiet:?}"
+    );
+    let small = first(0.0, 70, 1.0, 2.0).expect("a small chest breathes");
+    assert!(
+        (small - 0.5 * trumpet).abs() < 1.0,
+        "half the air lasts {small} s of {trumpet}"
+    );
+}
+
+#[test]
+fn nobody_has_to_breathe_unless_they_are_told_to_and_a_note_after_a_breath_is_in_tune() {
+    let mut trumpet = brass(0.0);
+    let endless = trumpet.render(48_000 * 20, &[on(70, 1.0)]);
+    assert_eq!(dips(&endless[9_600..], 6.0), []);
+    let audio = held_breath(0.0, 70, 1.0, 4.0, 20);
+    let (at, long) = dips(&audio, 20.0)
+        .into_iter()
+        .find(|(at, _)| *at > 0.5)
+        .expect("a breath");
+    let again = (48_000.0 * (at + 0.5 * long + 0.4)) as usize;
+    let after = &audio[again..again + 48_000];
+    assert!((level_db(after) - level_db(&endless[48_000..96_000])).abs() < 1.0);
+    let cents = peak_cents(after, 48_000.0, hz(70), -300..=300);
+    assert!(cents.abs() < 5.0, "{cents} cents");
+}
+
+#[test]
+fn a_rest_is_a_breath_and_a_tongued_gap_is_not() {
+    // Two notes that together are longer than a chest lasts, with a gap between them.
+    let last = |gap: u32| {
+        let mut trumpet = brass(0.0);
+        trumpet.set_param("breathing", 1.0);
+        let off_at = 48_000 * 7;
+        let events = [
+            on(70, 1.0),
+            off(off_at, 70),
+            NoteEvent::note_on(off_at + gap, 72, 1.0),
+        ];
+        let audio = trumpet.render(48_000 * 16, &events);
+        let from = (off_at + gap) as usize;
+        dips(&audio[from + 9_600..], 20.0)
+            .first()
+            .map_or(9.0, |(at, _)| *at)
+    };
+    let (tongued, rested) = (last(2_400), last(48_000));
+    assert!(tongued < 4.0, "after a tongued gap: {tongued} s");
+    assert!(rested > 7.0, "after a second's rest: {rested} s");
+}
+
+#[test]
+fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
+    for (model, params) in [
+        (Model::Violin, [("players", 3.0), ("bow_speed", 1.0)]),
+        (Model::Brass, [("breathing", 1.0), ("lung_capacity", 1.0)]),
+    ] {
+        let build = || {
+            let mut instrument = Physical::new(model);
+            for (key, value) in params {
+                instrument.set_param_by_key(key, value);
+            }
+            instrument
+        };
+        let events = [
+            NoteEvent::note_on(73, 60, 1.0),
+            NoteEvent::note_on(90, 64, 1.0),
+            off(150_000, 64),
+            NoteEvent::note_on(160_007, 62, 0.8),
+            off(170_000, 60),
+        ];
+        let mut renders = Vec::new();
+        for block in [64, 250, 1_024] {
+            let mut rig = Rig::new(Box::new(build()), 48_000.0, block, 2);
+            renders.push(rig.render_stereo(48_000 * 5, &events));
+        }
+        assert!(peak(&renders[0].0) > 0.0, "{model:?}");
+        assert!(
+            renders[0] == renders[1] && renders[0] == renders[2],
+            "{model:?}: blocks differ"
+        );
+
+        let mut instrument = build();
+        instrument.prepare(&PrepareContext::new(48_000.0, 256, 2));
+        let mut buffer = AudioBuffer::stereo(256, 48_000.0);
+        let ctx = ProcessContext::realtime(48_000.0, 256, 0, 120.0, true);
+        let allocations = count_allocations(|| {
+            for block in 0..900_u32 {
+                let pitch = 50 + (block / 300) as u8 * 4;
+                match block % 300 {
+                    0 => instrument.process(&[on(pitch, 1.0)], &mut buffer, &ctx),
+                    290 => instrument.process(&[off(10, pitch)], &mut buffer, &ctx),
+                    _ => instrument.process(&[], &mut buffer, &ctx),
+                }
+            }
+            instrument.reset();
+        });
+        assert_eq!(allocations, 0, "{model:?}");
+    }
+}

@@ -30,14 +30,14 @@ that wave sample by sample.
 | Guitar | Plucked strings moving in two directions at once, on a box with an air resonance and a top plate; the open strings nobody is playing answer through the bridge | Pick hardness, pluck position, damping, body, pickup blend (box to saddle), technique |
 | Electric Guitar | Steel strings under a magnet, before the amplifier | Pick and pickup position, tone, pickup Q, decay per octave, technique |
 | Bass | Plucked bass strings under a pickup, or on an upright's body; slapped, a thumb thrown at the string and the frets the string comes down on | Hardness, position, body (zero is electric, one is upright), tone, technique |
-| Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique |
+| Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes |
 | Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique |
 | Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
 | Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique |
 | Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique |
-| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique |
+| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
 
 Every model also has **Level**, **Stereo Width**, **Live Quality** and **Render Quality**.
 
@@ -107,6 +107,19 @@ Some of what these do is worth knowing before you hear it.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
+- **A bow is only so long.** With **Bow Changes** on, as it starts, each player's hair is drawn
+  past the string as fast as the bow moves, and where it ends the bow is turned round: a dip of
+  about six decibels, a twenty-fifth of a second on a violin and a tenth or more on the low strings,
+  in which the string lets go and is caught
+  the other way. A solo violin bowed at the default speed changes about every six seconds
+  *pianissimo* and every two and a half *fortissimo*; a faster **Bow speed**, a higher velocity
+  or more expression gets there sooner. A slur is one bow for as long as it lasts, and a new
+  note is a stroke the other way from wherever the last one ended, or the same way again if too
+  little bow is left. After half a second's rest the bow is back at the frog. The players of a
+  section start at different places on the bow, so they change one after another and the sound
+  goes on. A tremolo's strokes are too short to come to an end. Off, the bow has no end. It is
+  set for each instrument's own bow: 60 cm of usable hair on a violin and a viola, 57 on a
+  cello, 50 on a bass.
 - **A clarinet is quiet until it speaks.** Breath is measured from the pressure at which the
   note begins to sound at all, so the softest breath still plays every note, nearly as a
   sine; half-way to shutting the reed it is nearly a square wave. A tongued note starts from
@@ -126,6 +139,19 @@ Some of what these do is worth knowing before you hear it.
   and how its lips stand were fitted to the Iowa recordings of that instrument at three
   dynamics — the trumpet's bright band near 1.2 kHz, the trombone's lower one, the horn's hand
   in its bell. There is no mute yet: General MIDI's muted trumpet plays the open one.
+- **Brass players can be made to breathe.** With **Breathing** on, the air that goes through the
+  lips comes out of a chest of **Lung Capacity** litres. As the last eighth goes the pressure
+  gives way and the note thins; when it is gone the player breathes in for a little under half a
+  second and, if the key is still down, starts the note again. At the default four litres a
+  *fortissimo* lasts about nine seconds on a trumpet or a horn, seven on a trombone and four on
+  a tuba, and a note at middling strength two to four times as long; nobody goes more than
+  forty-five seconds, however little a note takes. A rest is a breath, as much of one as there is
+  time for, and the gap the tongue leaves between two notes is not. Each note of a chord is a
+  player with a chest of their own, a little larger or smaller than the next one's, and a line
+  goes on being played by whoever was playing it. Playback that starts in the middle of a song
+  starts with everybody rested. It is off until it is turned on, because a part written without
+  breaths in it comes out with gaps. What a unit of the model's flow is in litres is set by what
+  playing takes — a tenth of a litre a second to one, the tuba the most — and not measured.
 - **An oboe, a cor anglais and a bassoon are cones, and a cone sounds every harmonic.** A
   clarinet's cylinder, closed at the reed, sounds mostly the odd ones. What makes a cone a cone
   at the reed is its missing tip, cut off where the reed goes, and the model drives a short

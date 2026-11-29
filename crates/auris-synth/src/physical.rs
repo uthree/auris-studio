@@ -56,6 +56,7 @@ mod flutes;
 mod hammer;
 mod kettle;
 mod legato;
+mod players;
 mod plucked;
 mod reeds;
 pub(crate) mod rotors;
