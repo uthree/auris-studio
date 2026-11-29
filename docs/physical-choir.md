@@ -19,6 +19,7 @@ wordless ensemble vowels locally, with four singers per note and sixteen-note po
 | Stereo Width | Spreads singers across the stereo field; zero centers the ensemble |
 | Attack / Release | Shapes the onset and fade of each played note |
 | Level | Sets the instrument's output gain |
+| Breathing / Lung Capacity | Whether the singers have to breathe, and how many litres they have to sing on; see below |
 
 All controls use the usual parameter editor, plugin-state saving and automation lanes.
 Vowel and voice-size changes move sounding tract resonances over approximately 20 ms.
@@ -31,6 +32,14 @@ The default patch has a 244 ms attack and a 700 ms release. The attack is the si
 useful starting point for an accompaniment pad. Try a lower vowel value and a longer attack
 for a rounded background texture, or a higher Tone value and shorter attack for an exposed
 ensemble part. A reverb insert can supply the surrounding room.
+
+With **Breathing** on, as it starts, the air each singer's folds let through comes out of a chest
+of **Lung Capacity** litres. The four singers of a note stop for a breath one after another,
+each with a different share left, as a choir does under a note longer than anybody's breath: the
+note goes on, a little thinner while one of them is out. At the default four litres the first
+breath is about seven seconds into an E2, nine into a C3, thirteen into a C4 and twenty-five into
+a C5. Up to there the sound is the same with it on or off. A rest gives the singers their breath
+back, and off, they never need one.
 
 ## Model and verification
 

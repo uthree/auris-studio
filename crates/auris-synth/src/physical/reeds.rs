@@ -40,6 +40,7 @@ use super::dials;
 use super::waveguide::{Decimator, Ear, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz};
 use crate::ParamBank;
+use crate::lungs::{self, Lungs};
 
 const P_PRESSURE: u32 = 0;
 const P_REED: u32 = 1;
@@ -50,6 +51,8 @@ const P_VIBRATO: u32 = 5;
 const P_LEGATO: u32 = 6;
 const P_TECHNIQUE: u32 = 7;
 const P_INSTRUMENT: u32 = 8;
+const P_BREATHING: u32 = 9;
+const P_LUNGS: u32 = 10;
 
 /// The instruments, in parameter-value order.
 const INSTRUMENTS: &[std::borrow::Cow<'static, str>] = &[
@@ -90,6 +93,11 @@ struct Cane {
     /// note that register is measured from.
     level: f32,
     register_hz: f32,
+    /// Litres a second that a unit of flow through the reed is. Set, not fitted, so that a
+    /// *fortissimo* takes what one does: a tenth of a litre a second or so through a double
+    /// reed, whose player has more air than there is a use for, and two or three on the wider
+    /// ones.
+    litres: f32,
 }
 
 impl Cane {
@@ -111,6 +119,7 @@ impl Cane {
                 seed: 0.21,
                 level: 0.380,
                 register_hz: 600.0,
+                litres: 1.6,
             },
             // No recording of a cor anglais was fitted: it stands between the oboe and the
             // bassoon, each of its numbers the geometric mean of theirs.
@@ -128,6 +137,7 @@ impl Cane {
                 seed: 0.25,
                 level: 0.363,
                 register_hz: 450.0,
+                litres: 1.8,
             },
             3 => Self {
                 conical: true,
@@ -143,6 +153,7 @@ impl Cane {
                 seed: 0.3,
                 level: 0.486,
                 register_hz: 180.0,
+                litres: 2.6,
             },
             _ => Self {
                 conical: false,
@@ -158,6 +169,7 @@ impl Cane {
                 air_hz: 7_000.0,
                 level: 1.0,
                 register_hz: REGISTER_HZ,
+                litres: 3.3,
             },
         }
     }
@@ -247,6 +259,10 @@ const ROUGH: f32 = 0.28;
 const KICK: f32 = 0.08;
 const KICK_HZ: f32 = 300.0;
 const KICK_SECONDS: f32 = 0.1;
+/// How much of the air the hardest breath takes the softest does. Flow here is in units of the
+/// pressure that shuts the reed, which is the same at every dynamic; a player's is not, and the
+/// air a reed takes was measured (Fuks, KTH) to rise with it.
+const EASIEST: f32 = 0.3;
 
 pub(super) fn descriptors() -> Vec<ParamDescriptor> {
     vec![
@@ -263,6 +279,8 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
             .with_choices(super::TONGUINGS),
         ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 3.0, 0.0)
             .with_choices(INSTRUMENTS),
+        lungs::breathing(P_BREATHING, false),
+        lungs::capacity(P_LUNGS),
     ]
 }
 
@@ -277,6 +295,8 @@ struct Settings {
     /// Whether the tongue is rolled against the breath: a flutter-tongue.
     flutter: bool,
     cane: Cane,
+    /// Litres a chest holds that a player can use, when they have to breathe.
+    lungs: Option<f32>,
 }
 
 /// How much a rolled tongue takes away at each roll: of the pressure the breath has over what
@@ -313,6 +333,10 @@ struct Wind {
     conical: bool,
     /// Output gain for this note's register.
     gain: f32,
+    /// The mouth pressure the note first sounds at.
+    threshold: f32,
+    /// How hard the player blows, against the hardest.
+    effort: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -363,6 +387,12 @@ struct Voice {
     drift: f32,
     noise: Noise,
     age: usize,
+    /// Control ticks since the note was last started, by its key or after a breath.
+    spoke: usize,
+    /// Flow through the reed summed over the internal samples since the last control tick.
+    blown: f32,
+    /// The share of the breath asked for that the player's chest keeps up.
+    support: f32,
     level: f32,
 }
 
@@ -404,6 +434,9 @@ impl Default for Voice {
             drift: 0.0,
             noise: Noise::default(),
             age: 0,
+            spoke: 0,
+            blown: 0.0,
+            support: 1.0,
             level: 0.0,
         }
     }
@@ -465,6 +498,20 @@ impl Voice {
         self.drift = 0.0;
     }
 
+    /// Lets the breath at the reed go: what has gathered behind the tongue, and on a cone the
+    /// wave it rings the bore with.
+    fn tongue(&mut self, seed: f32) {
+        self.mouth = TONGUED * self.wind.threshold;
+        if self.wind.conical {
+            let seed = seed * self.wind.mouth;
+            let period = self.delay + self.tip_delay;
+            let samples = (period.ceil() as usize + 4).min(self.bore.reach() as usize);
+            for n in 0..samples {
+                self.bore.write(seed * (TAU * n as f32 / period).sin());
+            }
+        }
+    }
+
     /// One internal sample. Returns what leaves the instrument.
     #[inline]
     fn step(&mut self) -> f32 {
@@ -490,6 +537,7 @@ impl Voice {
             let unloaded = self.mouth - returning - tip;
             let (half, across) = reed_flow(0.5 * wind.embouchure * hiss, unloaded, self.across);
             self.across = across;
+            self.blown += 2.0 * half;
             self.bore.write(tip + half);
             self.tip.write(returning + half);
             self.ear.hear(returning + tip + half);
@@ -497,6 +545,7 @@ impl Voice {
             let unloaded = self.mouth - 2.0 * returning;
             let (flow, across) = reed_flow(wind.embouchure * hiss, unloaded, self.across);
             self.across = across;
+            self.blown += flow;
             self.bore.write(returning + flow);
         }
         // What the tone holes do not send back they let out, there and then: a note is heard
@@ -519,6 +568,8 @@ pub(super) struct Reeds {
     voices: Vec<Voice>,
     pan_step: f32,
     expression: f32,
+    /// What air the players have.
+    lungs: Lungs,
 }
 
 impl Reeds {
@@ -530,7 +581,25 @@ impl Reeds {
             voices: Vec::new(),
             pan_step: 1.0,
             expression: 1.0,
+            lungs: Lungs::default(),
         }
+    }
+
+    /// Takes what voice `index` has blown for a control tick of `seconds` out of its player's
+    /// chest. Returns `true` when the player has breathed in and is to start the note again.
+    fn blow(&mut self, index: usize, seconds: f32) -> bool {
+        let settings = self.settings;
+        let Some(voice) = self.voices.get_mut(index) else {
+            return false;
+        };
+        let flow = std::mem::take(&mut voice.blown) / (TICK * voice.oversampling) as f32;
+        let litres = flow * voice.wind.effort * settings.cane.litres * seconds;
+        let asked = self.performance.speaking() > 0.0;
+        let air = self
+            .lungs
+            .blow(index, litres, settings.lungs, asked, seconds);
+        voice.support = air.support;
+        air.again
     }
 
     fn oversampling(&self, quality: Quality) -> usize {
@@ -561,7 +630,7 @@ impl Reeds {
             voice.pitch +=
                 (target - voice.pitch) * (1.0 - (-1.0 / (0.02 * ticks_per_second)).exp());
         }
-        let seconds = voice.age as f32 / ticks_per_second;
+        let seconds = voice.spoke as f32 / ticks_per_second;
         let settled = ((seconds - 0.25) / 0.35).clamp(0.0, 1.0);
         let depth = (settings.vibrato * 20.0 + performance.modulation * 35.0) * settled;
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
@@ -576,7 +645,8 @@ impl Reeds {
         let breath = settings.pressure
             * (0.15 + 0.85 * voice.velocity)
             * (0.4 + 0.6 * expression)
-            * performance.breath.clamp(0.0, 1.0);
+            * performance.breath.clamp(0.0, 1.0)
+            * voice.support;
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
@@ -587,7 +657,8 @@ impl Reeds {
         } else {
             (1.0, settings.attack)
         };
-        let time = if voice.held {
+        let blowing = voice.held && voice.support > 0.0;
+        let time = if blowing {
             attack
         } else {
             (settings.release * 0.3).max(0.004)
@@ -663,7 +734,7 @@ impl Reeds {
         voice.wind = Wind {
             // The breath controller blows over the threshold, as the pedal does, until at the
             // bottom of its travel there is no breath left to reach it.
-            mouth: if voice.held {
+            mouth: if blowing {
                 (threshold - under + over * roll) * performance.speaking()
             } else {
                 0.0
@@ -681,6 +752,8 @@ impl Reeds {
             gain: cane.level
                 * opening
                 * (cane.register_hz / fundamental).powf(0.35).clamp(0.5, 2.5),
+            threshold,
+            effort: EASIEST + (1.0 - EASIEST) * (2.0 * breath).min(1.0),
         };
         // A reed blown hard is shut for part of every period and gives the wave back early: the
         // note goes sharp, and the player lets the jaw down by as much as they hear.
@@ -736,6 +809,7 @@ impl Engine for Reeds {
                 voice
             })
             .collect();
+        self.lungs.prepare(voices);
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -749,6 +823,7 @@ impl Engine for Reeds {
             voice.level = 0.0;
             voice.noise = Noise::default();
         }
+        self.lungs.reset();
         self.expression = self.performance.expression;
     }
 
@@ -762,6 +837,7 @@ impl Engine for Reeds {
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
             cane: Cane::dialled(params.at(P_INSTRUMENT).round().clamp(0.0, 3.0) as usize),
+            lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
         };
     }
 
@@ -769,6 +845,7 @@ impl Engine for Reeds {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
+        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -785,6 +862,9 @@ impl Engine for Reeds {
         voice.pan_now = note.pan * width;
         voice.mute.open();
         voice.age = 0;
+        voice.spoke = 0;
+        voice.blown = 0.0;
+        voice.support = support;
         voice.level = 1.0;
         voice.decimator.reset();
         voice.blocker = DcBlocker::new(12.0, rate);
@@ -795,14 +875,8 @@ impl Engine for Reeds {
         self.conduct(index, true);
         if let Some(voice) = self.voices.get_mut(index).filter(|_| !stolen) {
             voice.gain = voice.wind.gain;
-            if voice.wind.conical {
-                let seed = self.settings.cane.seed * voice.wind.mouth;
-                let period = voice.delay + voice.tip_delay;
-                let samples = (period.ceil() as usize + 4).min(voice.bore.reach() as usize);
-                for n in 0..samples {
-                    voice.bore.write(seed * (TAU * n as f32 / period).sin());
-                }
-            }
+            // A start on a voice still sounding was not tongued; this one was.
+            voice.tongue(self.settings.cane.seed);
         }
     }
 
@@ -816,6 +890,7 @@ impl Engine for Reeds {
         voice.key = note.pitch;
         voice.velocity = note.velocity;
         voice.held = true;
+        self.lungs.slur(index, note.pitch);
         true
     }
 
@@ -823,6 +898,7 @@ impl Engine for Reeds {
         if let Some(voice) = self.voices.get_mut(index) {
             voice.held = false;
         }
+        self.lungs.release(index);
     }
 
     fn silence(&mut self, index: usize) {
@@ -831,6 +907,7 @@ impl Engine for Reeds {
             voice.held = false;
             voice.mute.close(rate);
         }
+        self.lungs.release(index);
     }
 
     fn perform(&mut self, performance: &Performance) {
@@ -844,18 +921,29 @@ impl Engine for Reeds {
             // Breath follows the expression pedal over a couple of hundredths of a second.
             let follow = 1.0 - (-1.0 / (0.02 * self.rate / TICK as f32)).exp();
             self.expression += (self.performance.expression - self.expression) * follow;
+            let seconds = TICK as f32 / self.rate;
+            self.lungs.tick();
             for index in 0..self.voices.len() {
                 if !self.voices[index].sounding {
                     continue;
                 }
                 let voice = &mut self.voices[index];
                 voice.age += 1;
+                voice.spoke += 1;
                 if voice.mute.is_closed() || (!voice.held && voice.level < 2.0e-5) {
                     voice.sounding = false;
                     continue;
                 }
                 voice.level *= 0.9;
+                let again = self.blow(index, seconds);
+                if again {
+                    self.voices[index].spoke = 0;
+                }
                 self.conduct(index, false);
+                if again {
+                    let seed = self.settings.cane.seed;
+                    self.voices[index].tongue(seed);
+                }
             }
         }
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {

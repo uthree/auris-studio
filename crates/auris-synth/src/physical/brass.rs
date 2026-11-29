@@ -40,13 +40,12 @@ use auris_core::motion::{MOTION_SCOPE, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
 use auris_dsp::DcBlocker;
 
-use super::body::seeded;
 use super::calibration::dial;
 use super::dials;
-use super::players::Players;
 use super::waveguide::{Decimator, Ear, Line, Noise, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz};
 use crate::ParamBank;
+use crate::lungs::{self, Lungs};
 
 const P_INSTRUMENT: u32 = 0;
 const P_PRESSURE: u32 = 1;
@@ -100,24 +99,6 @@ const STEEPEST: f32 = 1.5;
 const AIR_STAGES: usize = 3;
 /// The room the trip to the bell is given, as a power of two.
 const CARRY: usize = 2_048;
-
-/// What is left in the chest, as a share of what it holds, when the pressure begins to give
-/// way; and how much of the pressure is left at the very end.
-const FAILING: f32 = 0.12;
-const SPENT: f32 = 0.5;
-/// How much of what a chest holds a player breathes in a second: a quick breath through the
-/// corners of the mouth.
-const INHALE: f32 = 1.6;
-/// How full a breath snatched in the middle of a note makes the chest.
-const SNATCHED: f32 = 0.7;
-/// Seconds of nothing to play before a player thinks of breathing in. A gap the tongue leaves
-/// between two notes is not a breath.
-const TONGUED: f32 = 0.08;
-/// How unlike one another players' chests are, either way.
-const UNLIKE: f32 = 0.12;
-/// The longest a player goes without breathing, in seconds, however little air a note takes:
-/// the body wants the breath changed before a *pianissimo* has used it.
-const HELD_BREATH: f32 = 45.0;
 
 /// What makes one brass instrument sound unlike another.
 ///
@@ -242,8 +223,8 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::toggle(P_LEGATO, "legato", "Legato", true),
         ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 1.0, 0.0)
             .with_choices(super::TONGUINGS),
-        ParamDescriptor::toggle(P_BREATHING, "breathing", "Breathing", false),
-        ParamDescriptor::new(P_LUNGS, "lung_capacity", "Lung Capacity (L)", 1.0, 8.0, 4.0),
+        lungs::breathing(P_BREATHING, false),
+        lungs::capacity(P_LUNGS),
     ]
 }
 
@@ -257,74 +238,13 @@ struct Settings {
     release: f32,
     vibrato: f32,
     flutter: bool,
-    breathing: bool,
-    /// Litres a chest holds that a player can use.
-    lungs: f32,
+    /// Litres a chest holds that a player can use, when they have to breathe.
+    lungs: Option<f32>,
 }
 
 impl Settings {
     fn bore(&self) -> Bore {
         Bore::of(self.instrument)
-    }
-}
-
-/// The air one player has.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Chest {
-    /// How full it is, from empty to all it holds.
-    full: f32,
-    /// Whether the player is breathing in with the note still to be played.
-    snatching: bool,
-}
-
-impl Default for Chest {
-    fn default() -> Self {
-        Self {
-            full: 1.0,
-            snatching: false,
-        }
-    }
-}
-
-impl Chest {
-    /// Breathes in for `seconds`.
-    fn fill(&mut self, seconds: f32) {
-        self.full = (self.full + INHALE * seconds).min(1.0);
-    }
-
-    /// A tick of `seconds` with a note to play, through which `spent` of the chest was blown.
-    /// Returns `true` at the moment a breath is done and the note is to be started again.
-    fn blow(&mut self, spent: f32, seconds: f32) -> bool {
-        if self.snatching {
-            self.fill(seconds);
-            if self.full >= SNATCHED {
-                self.snatching = false;
-                return true;
-            }
-        } else {
-            self.full = (self.full - spent.max(seconds / HELD_BREATH)).max(0.0);
-            self.snatching = self.full <= 0.0;
-        }
-        false
-    }
-
-    /// The share of the pressure asked for that the chest can still keep up.
-    fn pressure(&self) -> f32 {
-        if self.snatching {
-            return 0.0;
-        }
-        let left = (self.full / FAILING).clamp(0.0, 1.0);
-        SPENT + (1.0 - SPENT) * left * (2.0 - left)
-    }
-}
-
-/// How much player `index`'s chest holds against the one the control describes, which is the
-/// first player's.
-fn build(index: usize) -> f32 {
-    if index == 0 {
-        1.0
-    } else {
-        1.0 + UNLIKE * (2.0 * seeded(0x6C75_6E67, index as u32) - 1.0)
     }
 }
 
@@ -663,9 +583,8 @@ pub(super) struct Brass {
     voices: Vec<Voice>,
     pan_step: f32,
     expression: f32,
-    /// Who is playing, and what air each of them has.
-    section: Players,
-    chests: Vec<Chest>,
+    /// What air the players have.
+    lungs: Lungs,
 }
 
 /// Samples by which the bell's two low-pass stages and the blocking high-pass, together,
@@ -690,21 +609,7 @@ impl Brass {
             voices: Vec::new(),
             pan_step: 1.0,
             expression: 1.0,
-            section: Players::default(),
-            chests: Vec::new(),
-        }
-    }
-
-    /// Lets everybody with nothing to blow breathe in, for a control tick of `seconds`.
-    fn rest(&mut self, seconds: f32) {
-        self.section.rest(seconds);
-        for (index, chest) in self.chests.iter_mut().enumerate() {
-            if let Some(rested) = self.section.resting(index)
-                && (chest.snatching || rested > TONGUED)
-            {
-                chest.fill(seconds);
-                chest.snatching &= chest.full < SNATCHED;
-            }
+            lungs: Lungs::default(),
         }
     }
 
@@ -715,31 +620,14 @@ impl Brass {
         let Some(voice) = self.voices.get_mut(index) else {
             return false;
         };
-        let samples = TICK as f32 * voice.oversampling as f32;
-        let flow = std::mem::take(&mut voice.blown) / samples;
-        let player = self.section.on(index);
-        let chest = player.and_then(|player| self.chests.get_mut(player));
-        let (Some(player), Some(chest)) = (player, chest) else {
-            // Nobody is blowing this: it has been let go, or nobody needs to breathe.
-            voice.support = 1.0;
-            return false;
-        };
-        if !settings.breathing {
-            *chest = Chest::default();
-            voice.support = 1.0;
-            return false;
-        }
-        let again = if self.performance.speaking() <= 0.0 {
-            // The wind controller has been let go of: nothing is being asked of the player.
-            chest.snatching = false;
-            chest.fill(seconds);
-            false
-        } else {
-            let holds = settings.lungs * build(player);
-            chest.blow(flow * settings.bore().litres * seconds / holds, seconds)
-        };
-        voice.support = chest.pressure();
-        again
+        let flow = std::mem::take(&mut voice.blown) / (TICK * voice.oversampling) as f32;
+        let litres = flow * settings.bore().litres * seconds;
+        let asked = self.performance.speaking() > 0.0;
+        let air = self
+            .lungs
+            .blow(index, litres, settings.lungs, asked, seconds);
+        voice.support = air.support;
+        air.again
     }
 
     fn oversampling(&self, quality: Quality) -> usize {
@@ -879,8 +767,7 @@ impl Engine for Brass {
                 voice
             })
             .collect();
-        self.section.prepare(voices);
-        self.chests = vec![Chest::default(); voices];
+        self.lungs.prepare(voices);
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -894,8 +781,7 @@ impl Engine for Brass {
             voice.level = 0.0;
             voice.noise = Noise::default();
         }
-        self.section.reset();
-        self.chests.fill(Chest::default());
+        self.lungs.reset();
         self.expression = self.performance.expression;
     }
 
@@ -909,8 +795,7 @@ impl Engine for Brass {
             release: params.at(P_RELEASE),
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
-            breathing: params.at(P_BREATHING) >= 0.5,
-            lungs: params.at(P_LUNGS).max(0.1),
+            lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
         };
     }
 
@@ -918,12 +803,7 @@ impl Engine for Brass {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
-        let player = self.section.take(index, note.pitch);
-        // Whoever is in the middle of a breath starts the note when it is done.
-        let support = player
-            .and_then(|(player, _)| self.chests.get(player))
-            .filter(|_| self.settings.breathing)
-            .map_or(1.0, Chest::pressure);
+        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -967,7 +847,7 @@ impl Engine for Brass {
         voice.key = note.pitch;
         voice.velocity = note.velocity;
         voice.held = true;
-        self.section.slur(index, note.pitch);
+        self.lungs.slur(index, note.pitch);
         true
     }
 
@@ -975,7 +855,7 @@ impl Engine for Brass {
         if let Some(voice) = self.voices.get_mut(index) {
             voice.held = false;
         }
-        self.section.release(index);
+        self.lungs.release(index);
     }
 
     fn silence(&mut self, index: usize) {
@@ -984,7 +864,7 @@ impl Engine for Brass {
             voice.held = false;
             voice.mute.close(rate);
         }
-        self.section.release(index);
+        self.lungs.release(index);
     }
 
     fn perform(&mut self, performance: &Performance) {
@@ -998,7 +878,7 @@ impl Engine for Brass {
             let follow = 1.0 - (-1.0 / (0.02 * self.rate / TICK as f32)).exp();
             self.expression += (self.performance.expression - self.expression) * follow;
             let seconds = TICK as f32 / self.rate;
-            self.rest(seconds);
+            self.lungs.tick();
             for index in 0..self.voices.len() {
                 if !self.voices[index].sounding {
                     continue;
@@ -1093,42 +973,6 @@ impl Engine for Brass {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_chest_holds_its_pressure_until_it_is_nearly_empty_and_is_filled_before_it_blows_again() {
-        let mut chest = Chest::default();
-        let tick = 0.01;
-        let mut ticks = 0;
-        while !chest.snatching {
-            if chest.full > FAILING {
-                assert_eq!(chest.pressure(), 1.0);
-            } else {
-                assert!(chest.pressure() >= SPENT);
-            }
-            assert!(!chest.blow(0.005, tick));
-            ticks += 1;
-        }
-        assert!(
-            (200..=201).contains(&ticks),
-            "a two-hundredth at a time: {ticks}"
-        );
-        let mut breath = 0.0;
-        while chest.snatching {
-            assert_eq!(chest.pressure(), 0.0);
-            let again = chest.blow(0.005, tick);
-            assert_eq!(again, !chest.snatching);
-            breath += tick;
-        }
-        assert!((breath - SNATCHED / INHALE).abs() < 0.02, "{breath} s");
-        // However little a note takes, the breath is changed in the end.
-        let mut held = 0.0;
-        chest = Chest::default();
-        while !chest.snatching {
-            chest.blow(0.0, tick);
-            held += tick;
-        }
-        assert!((held - HELD_BREATH).abs() < 0.1, "{held} s");
-    }
 
     #[test]
     fn the_air_through_the_lips_obeys_its_law_at_the_pressure_it_leaves() {

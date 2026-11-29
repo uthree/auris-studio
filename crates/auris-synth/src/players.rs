@@ -14,36 +14,38 @@ struct Chair {
     voice: Option<usize>,
     /// Where their last note was, once there has been one.
     pitch: Option<f32>,
-    /// Seconds since they let it go.
-    rested: f32,
+    /// Moments since they let it go, as [`Players::rest`] counts them.
+    rested: u64,
 }
 
 /// The players of an instrument, as many as it has voices.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Players {
+pub(crate) struct Players {
     chairs: Vec<Chair>,
 }
 
 impl Players {
     /// Sizes the group. The only method that allocates.
-    pub(super) fn prepare(&mut self, count: usize) {
+    pub(crate) fn prepare(&mut self, count: usize) {
         self.chairs = vec![Chair::default(); count];
     }
 
     /// Nobody has played anything yet.
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.chairs.fill(Chair::default());
     }
 
-    /// Gives a note at `pitch` on `voice` to a player, and says who and how long they have
-    /// rested — `None` for a first note.
+    /// Gives a note at `pitch` on `voice` to a player, and says who and how many moments they
+    /// have rested — `None` for a first note.
     ///
     /// A line goes on being played by whoever is playing it: of those with nothing to hold, the
-    /// one whose last note was nearest, as long as it was within an octave. A note further off
-    /// is somebody else's, if there is anybody who has not played.
-    pub(super) fn take(&mut self, voice: usize, pitch: f32) -> Option<(usize, Option<f32>)> {
+    /// one whose last note was nearest, as long as it was within an octave or has only this
+    /// moment been let go. A note further off is somebody else's, if there is anybody who has
+    /// not played.
+    pub(crate) fn take(&mut self, voice: usize, pitch: f32) -> Option<(usize, Option<u64>)> {
         self.release(voice);
         let mut nearest: Option<(usize, f32)> = None;
+        let mut letting_go: Option<(usize, f32)> = None;
         let mut fresh = None;
         for (index, chair) in self.chairs.iter().enumerate() {
             if chair.voice.is_some() {
@@ -55,6 +57,9 @@ impl Players {
                     if nearest.is_none_or(|(_, least)| apart < least) {
                         nearest = Some((index, apart));
                     }
+                    if chair.rested == 0 && letting_go.is_none_or(|(_, least)| apart < least) {
+                        letting_go = Some((index, apart));
+                    }
                 }
                 None if fresh.is_none() => fresh = Some(index),
                 None => {}
@@ -65,7 +70,7 @@ impl Players {
                 if apart <= REACH {
                     index
                 } else {
-                    fresh
+                    letting_go.map_or(fresh, |(index, _)| index)
                 }
             }
             (Some((index, _)), None) => index,
@@ -76,20 +81,20 @@ impl Players {
         *chair = Chair {
             voice: Some(voice),
             pitch: Some(pitch),
-            rested: 0.0,
+            rested: 0,
         };
         Some((index, rested))
     }
 
     /// The player holding a note on `voice`.
-    pub(super) fn on(&self, voice: usize) -> Option<usize> {
+    pub(crate) fn on(&self, voice: usize) -> Option<usize> {
         self.chairs
             .iter()
             .position(|chair| chair.voice == Some(voice))
     }
 
     /// The note on `voice` has moved to `pitch` under a slur.
-    pub(super) fn slur(&mut self, voice: usize, pitch: f32) {
+    pub(crate) fn slur(&mut self, voice: usize, pitch: f32) {
         if let Some(index) = self.on(voice)
             && let Some(chair) = self.chairs.get_mut(index)
         {
@@ -98,28 +103,21 @@ impl Players {
     }
 
     /// Whoever was playing `voice` has let the note go.
-    pub(super) fn release(&mut self, voice: usize) {
+    pub(crate) fn release(&mut self, voice: usize) {
         if let Some(index) = self.on(voice)
             && let Some(chair) = self.chairs.get_mut(index)
         {
             chair.voice = None;
-            chair.rested = 0.0;
+            chair.rested = 0;
         }
     }
 
-    /// Everybody with nothing to hold rests for another `seconds`.
-    pub(super) fn rest(&mut self, seconds: f32) {
+    /// Everybody with nothing to hold rests for another `moments`: ticks or samples, whichever
+    /// the instrument counts in.
+    pub(crate) fn rest(&mut self, moments: u64) {
         for chair in self.chairs.iter_mut().filter(|chair| chair.voice.is_none()) {
-            chair.rested += seconds;
+            chair.rested = chair.rested.saturating_add(moments);
         }
-    }
-
-    /// How long player `index` has had nothing to hold; `None` while they have a note.
-    pub(super) fn resting(&self, index: usize) -> Option<f32> {
-        self.chairs
-            .get(index)
-            .filter(|chair| chair.voice.is_none())
-            .map(|chair| chair.rested)
     }
 }
 
@@ -138,8 +136,8 @@ mod tests {
         let mut players = group(4);
         assert_eq!(players.take(2, 60.0), Some((0, None)));
         players.release(2);
-        players.rest(0.25);
-        assert_eq!(players.take(3, 64.0), Some((0, Some(0.25))));
+        players.rest(25);
+        assert_eq!(players.take(3, 64.0), Some((0, Some(25))));
     }
 
     #[test]
@@ -161,17 +159,26 @@ mod tests {
         let mut players = group(2);
         players.take(0, 40.0);
         players.release(0);
+        players.rest(1);
         assert_eq!(players.take(0, 80.0).map(|(index, _)| index), Some(1));
         players.release(0);
+        players.rest(1);
         assert_eq!(players.take(0, 59.0).map(|(index, _)| index), Some(0));
+    }
+
+    #[test]
+    fn a_leap_from_a_note_only_now_let_go_is_still_the_same_players() {
+        let mut players = group(2);
+        players.take(0, 40.0);
+        players.release(0);
+        assert_eq!(players.take(1, 80.0), Some((0, Some(0))));
     }
 
     #[test]
     fn a_stolen_voice_lets_its_player_go_before_anybody_is_chosen() {
         let mut players = group(1);
         players.take(0, 60.0);
-        assert_eq!(players.take(0, 62.0), Some((0, Some(0.0))));
+        assert_eq!(players.take(0, 62.0), Some((0, Some(0))));
         assert_eq!(players.on(0), Some(0));
-        assert_eq!(players.resting(0), None);
     }
 }

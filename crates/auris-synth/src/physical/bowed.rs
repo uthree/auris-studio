@@ -53,10 +53,10 @@ use auris_dsp::DcBlocker;
 use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 use super::dials;
-use super::players::Players;
 use super::waveguide::{Decimator, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz, touch_position};
 use crate::ParamBank;
+use crate::players::Players;
 
 const P_POSITION: u32 = 0;
 const P_DAMPING: u32 = 1;
@@ -1075,7 +1075,9 @@ impl Engine for Bowed {
         });
         self.leave(index);
         let desk = if settings.changes && technique == Technique::Arco {
-            self.desks.take(index, key)
+            let tick = TICK as f32 / rate;
+            let desk = self.desks.take(index, key);
+            desk.map(|(desk, rested)| (desk, rested.map(|ticks| ticks as f32 * tick)))
         } else {
             None
         };
@@ -1209,7 +1211,7 @@ impl Engine for Bowed {
             let follow =
                 1.0 - (-1.0 / (self.settings.response.max(0.004) * self.rate / TICK as f32)).exp();
             self.expression += (self.performance.expression - self.expression) * follow;
-            self.desks.rest(TICK as f32 / self.rate);
+            self.desks.rest(1);
             for body in &mut self.bodies {
                 body.tick();
             }

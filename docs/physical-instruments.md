@@ -35,8 +35,8 @@ that wave sample by sample.
 | Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
-| Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique |
-| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique |
+| Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
+| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
 | Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
 
 Every model also has **Level**, **Stereo Width**, **Live Quality** and **Render Quality**.
@@ -139,19 +139,21 @@ Some of what these do is worth knowing before you hear it.
   and how its lips stand were fitted to the Iowa recordings of that instrument at three
   dynamics — the trumpet's bright band near 1.2 kHz, the trombone's lower one, the horn's hand
   in its bell. There is no mute yet: General MIDI's muted trumpet plays the open one.
-- **Brass players can be made to breathe.** With **Breathing** on, the air that goes through the
-  lips comes out of a chest of **Lung Capacity** litres. As the last eighth goes the pressure
-  gives way and the note thins; when it is gone the player breathes in for a little under half a
-  second and, if the key is still down, starts the note again. At the default four litres a
-  *fortissimo* lasts about nine seconds on a trumpet or a horn, seven on a trombone and four on
-  a tuba, and a note at middling strength two to four times as long; nobody goes more than
-  forty-five seconds, however little a note takes. A rest is a breath, as much of one as there is
-  time for, and the gap the tongue leaves between two notes is not. Each note of a chord is a
-  player with a chest of their own, a little larger or smaller than the next one's, and a line
-  goes on being played by whoever was playing it. Playback that starts in the middle of a song
-  starts with everybody rested. It is off until it is turned on, because a part written without
-  breaths in it comes out with gaps. What a unit of the model's flow is in litres is set by what
-  playing takes — a tenth of a litre a second to one, the tuba the most — and not measured.
+- **Wind players can be made to breathe.** With **Breathing** on, the air that sounds a brass
+  instrument, a reed or a whistle comes out of a chest of **Lung Capacity** litres. As the last
+  eighth goes the pressure gives way and the note thins; when it is gone the player breathes in
+  for about half a second and, if the key is still down, starts the note again. At the default
+  four litres a *fortissimo* in the middle of the range lasts about four seconds on a tuba, seven
+  on a trombone, eight on a flute, nine on a trumpet or a horn, twelve on a piccolo, fourteen on
+  a whistle, seventeen on a clarinet, twenty on a bassoon and thirty on an oboe, and a softer
+  note mostly longer — a clarinet's least of all, whose reed lets more through as it beats less.
+  Nobody goes more than forty-five seconds, however little a note takes. A rest is a breath, as
+  much of one as there is time for, and the gap the tongue leaves between two notes is not. Each
+  note of a chord is a player with a chest of their own, a little larger or smaller than the next
+  one's, and a line goes on being played by whoever was playing it. Playback that starts in the
+  middle of a song starts with everybody rested. It is off until it is turned on, because a part
+  written without breaths in it comes out with gaps. What a unit of each model's flow is in litres
+  is set by what playing takes — a tenth of a litre a second to one — and not measured.
 - **An oboe, a cor anglais and a bassoon are cones, and a cone sounds every harmonic.** A
   clarinet's cylinder, closed at the reed, sounds mostly the odd ones. What makes a cone a cone
   at the reed is its missing tip, cut off where the reed goes, and the model drives a short
@@ -236,6 +238,12 @@ none.
 **Legato** is on by default for the strings, reeds, whistles and brass, which then play one line:
 overlapping notes reuse the sounding string or pipe without a new attack, and letting the newest
 key go returns to the one still held. Turn it off to play two keys as two notes.
+
+A slur reaches only so far. On the strings a note more than a fifth from the one it is slurred
+from is on another string or out of the hand's reach, and is played afresh with a new stroke,
+while the string it left rings out; on the whistles and brass that is more than an octave, and on
+the reeds more than a twelfth. Portamento has no such limit: with CC65 on, a slur slides however
+far it is asked to.
 
 **Live Quality** is what plays as you work and **Render Quality** what an export, a freeze or
 a bounce uses. Draft keeps about a third of the partials and runs the bowed and blown

@@ -3225,6 +3225,14 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
     for (model, params) in [
         (Model::Violin, [("players", 3.0), ("bow_speed", 1.0)]),
         (Model::Brass, [("breathing", 1.0), ("lung_capacity", 1.0)]),
+        (
+            Model::Clarinet,
+            [("breathing", 1.0), ("lung_capacity", 1.0)],
+        ),
+        (
+            Model::TinWhistle,
+            [("breathing", 1.0), ("lung_capacity", 1.0)],
+        ),
     ] {
         let build = || {
             let mut instrument = Physical::new(model);
@@ -3268,4 +3276,114 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
         });
         assert_eq!(allocations, 0, "{model:?}");
     }
+}
+
+#[test]
+fn a_leap_out_of_a_slurs_reach_is_played_afresh_and_one_within_it_is_not() {
+    for (model, reach) in [
+        (Model::Violin, 7_u8),
+        (Model::Clarinet, 19),
+        (Model::TinWhistle, 12),
+        (Model::Brass, 12),
+    ] {
+        let low = home(model) - 5;
+        // Just after the second key goes down, a note played afresh has the one before it still
+        // dying away beside it.
+        let voices = |leap: i16, portamento: f32| {
+            let mut line = rig(model, 48_000.0);
+            line.render(24_000, &[controller(0, 65, portamento), on(low, 0.8)]);
+            line.render(480, &[on((i16::from(low) + leap) as u8, 0.8)]);
+            line.instrument.active_voices()
+        };
+        let reach = i16::from(reach);
+        assert_eq!(
+            voices(reach, 0.0),
+            1,
+            "{model:?} slurs as far as it reaches"
+        );
+        assert_eq!(voices(reach + 1, 0.0), 2, "{model:?} leaps up");
+        assert_eq!(voices(-reach - 1, 0.0), 2, "{model:?} leaps down");
+        assert_eq!(
+            voices(reach + 1, 1.0),
+            1,
+            "{model:?} slides as far as it is asked to"
+        );
+    }
+}
+
+#[test]
+fn nothing_between_two_notes_of_a_leap_is_heard_and_the_key_under_it_is_returned_to() {
+    let mut violin = rig(Model::Violin, 48_000.0);
+    let leap = {
+        violin.render(24_000, &[on(62, 0.8)]);
+        violin.render(24_000, &[on(81, 0.8)])
+    };
+    let late = &leap[12_000..];
+    let cents = peak_cents(late, 48_000.0, hz(81), -300..=300);
+    assert!(cents.abs() < 10.0, "{cents} cents");
+    // The line is the new note's: letting it go plays the held one again, and letting that go
+    // ends it.
+    let back = violin.render(36_000, &[off(0, 81)]);
+    let back = &back[24_000..];
+    assert!(goertzel(back, 48_000.0, hz(62)) > goertzel(back, 48_000.0, hz(81)) * 3.0);
+    violin.render(48_000, &[off(0, 62)]);
+    assert_eq!(violin.instrument.active_voices(), 0);
+    // The other way round, the low key coming up leaves the high one alone.
+    violin.render(24_000, &[on(62, 0.8)]);
+    violin.render(24_000, &[on(81, 0.8)]);
+    let kept = violin.render(24_000, &[off(0, 62)]);
+    assert!(rms(&kept[12_000..]) > 1.0e-3);
+    violin.render(48_000, &[off(0, 81)]);
+    assert_eq!(violin.instrument.active_voices(), 0);
+}
+
+#[test]
+fn woodwind_players_run_out_of_breath_and_start_again_in_tune() {
+    for (model, instrument, pitch, lasts) in [
+        (Model::Clarinet, 0.0, 62, 10.0..25.0),
+        (Model::Clarinet, 3.0, 46, 12.0..28.0),
+        (Model::TinWhistle, 1.0, 72, 5.0..12.0),
+        (Model::TinWhistle, 2.0, 86, 8.0..18.0),
+    ] {
+        let mut wind = woodwind(model, instrument);
+        let endless = wind.render(48_000 * 32, &[on(pitch, 1.0)]);
+        assert_eq!(dips(&endless[48_000..], 10.0), [], "{model:?} {instrument}");
+        let mut wind = woodwind(model, instrument);
+        wind.set_param("breathing", 1.0);
+        let audio = wind.render(48_000 * 32, &[on(pitch, 1.0)]);
+        let (at, long) = dips(&audio, 18.0)
+            .into_iter()
+            .find(|(at, _)| *at > 1.0)
+            .expect("a breath");
+        assert!(lasts.contains(&at), "{model:?} {instrument}: {at} s");
+        assert!(
+            (0.2..0.8).contains(&long),
+            "{model:?} {instrument}: {long} s"
+        );
+        let from = (48_000.0 * (at + 0.5 * long + 0.6)) as usize;
+        let after = &audio[from..from + 48_000];
+        let cents = peak_cents(after, 48_000.0, hz(pitch), -300..=300);
+        assert!(cents.abs() < 6.0, "{model:?} {instrument}: {cents} cents");
+        let change = level_db(after) - level_db(&endless[96_000..144_000]);
+        assert!(change.abs() < 2.0, "{model:?} {instrument}: {change} dB");
+    }
+}
+
+#[test]
+fn an_oboe_outlasts_a_flute() {
+    let first = |model: Model, instrument: f32, pitch: u8| {
+        let mut wind = woodwind(model, instrument);
+        wind.set_param("breathing", 1.0);
+        let audio = wind.render(48_000 * 40, &[on(pitch, 1.0)]);
+        dips(&audio, 18.0)
+            .into_iter()
+            .map(|(at, _)| at)
+            .find(|at| *at > 1.0)
+            .expect("a breath")
+    };
+    let (oboe, flute) = (
+        first(Model::Clarinet, 1.0, 72),
+        first(Model::TinWhistle, 1.0, 72),
+    );
+    assert!(oboe > 3.0 * flute, "oboe {oboe} s, flute {flute} s");
 }

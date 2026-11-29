@@ -72,7 +72,9 @@ pub mod resonators;
 pub mod vocal;
 pub mod voice;
 
+mod lungs;
 mod observe;
+mod players;
 mod presence;
 
 #[cfg(test)]
