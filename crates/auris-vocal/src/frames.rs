@@ -428,15 +428,8 @@ fn score_lyric(lyric: &str, phonemes: &[String]) -> String {
     // Keep ordinary kana score labels, including their script, unchanged.
     let phrase_on_one_mora = crate::split_kana_lyric(lyric).is_some_and(|moras| moras.len() > 1)
         && crate::phoneme_moras(phonemes).len() == 1;
-    // The particles は and へ are stored with their spoken phonemes, *wa* and *e*, and a
-    // backend that reads the label rather than the phonemes must be told わ and え.
-    let read_otherwise = matches!(
-        (lyric, phonemes),
-        ("は" | "ハ", [w, a]) if w == "w" && a == "a"
-    ) || matches!((lyric, phonemes), ("へ" | "ヘ", [e]) if e == "e");
     if lyric.is_empty()
         || phrase_on_one_mora
-        || read_otherwise
         || (lyric != "ー" && crate::kana_phonemes(lyric).is_none())
     {
         crate::kana::phonemes_to_kana(phonemes).unwrap_or_else(|| match lyric {
@@ -444,8 +437,39 @@ fn score_lyric(lyric: &str, phonemes: &[String]) -> String {
             _ => lyric.to_string(),
         })
     } else {
-        lyric.to_string()
+        spoken_label(lyric, phonemes).unwrap_or_else(|| lyric.to_string())
     }
+}
+
+/// The kana a label is said as, where its phonemes say it other than it is written.
+///
+/// The particle は is stored with *wa*, the う of いこう with the o it holds and the い of いう
+/// with *yu*. A backend that reads the label rather than the phonemes must be told わ, お and
+/// ゆ. `None` where the two agree, or differ by more than how Japanese is pronounced
+/// ([`sings_as`](crate::sings_as)).
+fn spoken_label(lyric: &str, phonemes: &[String]) -> Option<String> {
+    let written = crate::split_kana_lyric(lyric)?;
+    let sung = crate::phoneme_moras(phonemes);
+    if written.len() != sung.len() || written.iter().zip(&sung).all(|((_, plain), m)| plain == m) {
+        return None;
+    }
+    let mut label = String::new();
+    for (at, ((text, plain), mora)) in written.iter().zip(&sung).enumerate() {
+        // The vowel a note's first mora holds is the note's before it, which is not at hand;
+        // what is sung there vouches for itself.
+        let previous = match at {
+            0 => mora,
+            _ => &sung[at - 1],
+        };
+        if !crate::sings_as(text, plain, mora, Some(previous)) {
+            return None;
+        }
+        match plain == mora {
+            true => label.push_str(text),
+            false => label.push_str(&crate::kana::phonemes_to_kana(mora)?),
+        }
+    }
+    Some(label)
 }
 
 /// Every note of every unmuted clip, repeats included, flattened, sorted and made monophonic.
@@ -860,6 +884,28 @@ mod tests {
             score_lyric("さくら", &crate::kana_phonemes("さくら").unwrap()),
             "さくら"
         );
+    }
+
+    #[test]
+    fn a_label_that_spells_another_sound_gives_way_to_the_phonemes() {
+        let score = |lyric: &str, phonemes: &[&str]| {
+            let phonemes: Vec<String> = phonemes.iter().map(|p| p.to_string()).collect();
+            score_lyric(lyric, &phonemes)
+        };
+        assert_eq!(score("は", &["w", "a"]), "わ");
+        assert_eq!(score("へ", &["e"]), "え");
+        // 行こう and 先生 hold their vowels; 言う is said ゆう.
+        assert_eq!(score("う", &["o"]), "お");
+        assert_eq!(score("い", &["e"]), "え");
+        assert_eq!(score("い", &["j", "ɯ"]), "ゆ");
+        assert_eq!(score("こう", &["k", "o", "o"]), "こお");
+        // Agreeing labels keep their script, and one with nothing saved is sung as labelled.
+        assert_eq!(score("ウ", &["ɯ"]), "ウ");
+        assert_eq!(score("ス", &["s", "ɯ̥"]), "ス");
+        assert_eq!(score("コー", &["k", "o", "o"]), "コー");
+        assert_eq!(score("ラ", &["a"]), "ラ");
+        assert_eq!(score("ー", &["o"]), "ー");
+        assert_eq!(score("う", &[]), "う");
     }
 
     #[test]

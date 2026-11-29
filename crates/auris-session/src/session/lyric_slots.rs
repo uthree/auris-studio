@@ -7,7 +7,7 @@
 //! on its own note" and "every long vowel held as well". Nothing here guesses: a phrase that
 //! fits neither way is reported, and a grouping is only ever written when it is asked for.
 
-use auris_vocal::{JapaneseDictionary, split_kana_moras, spoken_kana_lyric};
+use auris_vocal::{JapaneseDictionary, split_kana_lyric, split_kana_moras, spoken_kana_lyric};
 
 use super::lyrics::read_lyrics;
 use serde::Serialize;
@@ -155,14 +155,17 @@ pub(crate) fn grouped_reading(texts: &[&str], sizes: &[usize], word_starts: &[us
     out
 }
 
-/// A kana reading's moras, with each long vowel sung as the dictionary hears the written text.
+/// A kana reading's moras, pronounced the way the dictionary hears the written text.
 ///
-/// Kana spells a long o as おう and a long e as えい — りょうて, せんせい — and the kana table
-/// sings what is spelt, りょ・う・て. The dictionary knows 両手 is リョーテ. Where it reads the
-/// written text to as many moras as the reading, differing only where the reading spells う
-/// or い and the dictionary hears the o or e before it held, the held vowel is sung and the
-/// reading's spelling is kept. Any other difference means the reading is a deliberate
-/// alternative, and it is sung exactly as spelt; so is every reading without a dictionary.
+/// Kana spells a long o as おう and a long e as えい — りょうて, せんせい — and 言う as いう,
+/// though they are said *ryoote*, *sensee* and *yuu*. Kana alone cannot always tell: the う of
+/// 行こう is held, that of 憩う is not, and both are いこう. The written text can, so the reading
+/// is aligned with the dictionary's, mora by mora, and wherever the two run together the
+/// dictionary's pronunciation is sung, as long as the kana can be read that way
+/// ([`sings_as`](auris_vocal::sings_as)). Where they part — a deliberate reading, or a word the
+/// dictionary misreads — the reading is sung as [`spoken_kana_lyric`] reads it, and only there:
+/// one such word says nothing about the rest of the line. The text of each mora stays as
+/// spelt.
 pub(crate) fn spoken_reading(
     text: &str,
     reading: &str,
@@ -172,32 +175,67 @@ pub(crate) fn spoken_reading(
     let Some(heard) = dictionary.and_then(|d| read_lyrics(text, Some(d)).ok()) else {
         return Some(moras);
     };
-    let heard: Vec<_> = heard.into_iter().flat_map(|phrase| phrase.moras).collect();
-    if heard.len() != moras.len() {
-        return Some(moras);
-    }
-    let mut held = Vec::new();
-    for (at, ((_, spelt), sung)) in moras.iter().zip(&heard).enumerate() {
-        if *spelt == sung.phonemes {
-            continue;
+    let heard: Vec<Vec<String>> = heard
+        .into_iter()
+        .flat_map(|phrase| phrase.moras)
+        .map(|mora| mora.phonemes)
+        .collect();
+    let plain = split_kana_lyric(reading)?;
+    let pairs = align_moras(&plain, &heard);
+    for (at, &pair) in pairs.iter().enumerate() {
+        let Some(with) = pair else { continue };
+        // A mora that happens to match inside words that differ proves nothing; a neighbour
+        // matched alongside it says both are in the same word.
+        let beside = (at > 0 && with > 0 && pairs[at - 1] == Some(with - 1))
+            || pairs.get(at + 1) == Some(&Some(with + 1));
+        // Where the words of a written は or へ end, the reading's own spaces say better.
+        if beside && matches!(plain[at].0.as_str(), "う" | "い") {
+            moras[at].1.clone_from(&heard[with]);
         }
-        let long = matches!(
-            (spelt.as_slice(), sung.phonemes.as_slice()),
-            ([u], [o]) if u == "ɯ" && o == "o"
-        ) || matches!(
-            (spelt.as_slice(), sung.phonemes.as_slice()),
-            ([i], [e]) if i == "i" && e == "e"
-        );
-        let after_same_vowel = at > 0 && moras[at - 1].1.last() == sung.phonemes.last();
-        if !(long && after_same_vowel) {
-            return Some(moras);
-        }
-        held.push(at);
-    }
-    for at in held {
-        moras[at].1 = heard[at].phonemes.clone();
     }
     Some(moras)
+}
+
+/// The heard mora each spelt one is, where a spelling and a hearing agree: the longest common
+/// subsequence of the two. All `None` where the two are too long to compare.
+fn align_moras(plain: &[(String, Vec<String>)], heard: &[Vec<String>]) -> Vec<Option<usize>> {
+    /// Cells of the comparison table: lyrics a person would sing are far below it.
+    const MOST_CELLS: usize = 16_000_000;
+    let mut pairs = vec![None; plain.len()];
+    let width = heard.len() + 1;
+    if (plain.len() + 1).saturating_mul(width) > MOST_CELLS {
+        return pairs;
+    }
+    let agrees = |at: usize, with: usize| {
+        let (written, spelt) = &plain[at];
+        let previous = with.checked_sub(1).map(|before| heard[before].as_slice());
+        auris_vocal::sings_as(written, spelt, &heard[with], previous)
+    };
+    // lengths[at * width + with]: the most pairs left from those two positions on.
+    let mut lengths = vec![0u32; (plain.len() + 1) * width];
+    for at in (0..plain.len()).rev() {
+        for with in (0..heard.len()).rev() {
+            let skip = lengths[(at + 1) * width + with].max(lengths[at * width + with + 1]);
+            lengths[at * width + with] = match agrees(at, with) {
+                true => skip.max(lengths[(at + 1) * width + with + 1] + 1),
+                false => skip,
+            };
+        }
+    }
+    let (mut at, mut with) = (0, 0);
+    while at < plain.len() && with < heard.len() {
+        let here = lengths[at * width + with];
+        if agrees(at, with) && here == lengths[(at + 1) * width + with + 1] + 1 {
+            pairs[at] = Some(with);
+            at += 1;
+            with += 1;
+        } else if here == lengths[(at + 1) * width + with] {
+            at += 1;
+        } else {
+            with += 1;
+        }
+    }
+    pairs
 }
 
 /// One note of a grouped reading.
@@ -449,8 +487,26 @@ mod tests {
         assert_eq!(sung("先生", "せんせい")[3], ["e"]);
         // 思う really ends in u.
         assert_eq!(sung("思う", "おもう")[2], ["ɯ"]);
-        // A reading that differs elsewhere is a deliberate one, sung as spelt.
-        assert_eq!(sung("両手で", "りょうてに")[1], ["ɯ"]);
+        // A reading that differs elsewhere is deliberate there and nowhere else.
+        assert_eq!(sung("両手で", "りょうてに")[1], ["o"]);
+        assert_eq!(sung("両手で", "りょうてに")[3], ["n", "i"]);
+        // The dictionary misreads 灯り as ともり; もう and 行こう are still heard.
+        let line = sung(
+            "街の灯りもう見えて\n行こう",
+            "まちのあかりもうみえて\nいこう",
+        );
+        assert_eq!(line[3..6].concat().concat(), "akaɾi");
+        assert_eq!(line[7], ["o"]);
+        assert_eq!(line[13], ["o"]);
+        // The written text outranks what bare kana sounds like, in both directions.
+        assert_eq!(sung("憩う", "いこう")[2], ["ɯ"]);
+        assert_eq!(sung("寄り添う", "よりそう")[3], ["ɯ"]);
+        assert_eq!(sung("会おう", "あおう")[2], ["o"]);
+        assert_eq!(sung("目を見て言うよ", "めをみていうよ")[4], ["j", "ɯ"]);
+        // The space in the reading still says はしる is a verb, whatever the dictionary hears.
+        assert_eq!(sung("私は はしる", "わたしは はしる")[4], ["h", "a"]);
+        // Another reading of a word is sung as given.
+        assert_eq!(sung("永遠", "とわ"), [["t", "o"], ["w", "a"]]);
         // Without a dictionary there is nothing to ask.
         assert_eq!(
             spoken_reading("両手", "りょうて", None).unwrap()[1].1,

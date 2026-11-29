@@ -171,7 +171,11 @@ pub(crate) fn walk_spaced(text: &str) -> Option<Vec<WalkedMora>> {
 /// reading a written は takes depends on the words around it, and a table that reads one mora
 /// at a time sang every topic marker as *ha*. This is the phrase-level reading that fixes it.
 ///
-/// `particles` is a per-mora verdict from something that knows the words — the dictionary,
+/// Two more spellings are read by the word they sit in, and only a dictionary knows the word:
+/// the う of いこう is the o before it held while the う of まよう is a *u*, and the verb いう is
+/// said *yuu*. Without a dictionary both are read as written.
+///
+/// `marks` is a per-mora verdict from something that knows the words — the dictionary,
 /// through [`spoken_kana_lyric`](crate::spoken_kana_lyric) — and is consulted where it has the
 /// same length as the phrase. Without it the rule is the one whitespace allows: a は or へ that
 /// ends a word of two or more moras is the particle, which is how lyrics are ordinarily spaced
@@ -183,10 +187,25 @@ pub(crate) fn walk_spaced(text: &str) -> Option<Vec<WalkedMora>> {
 /// phonemes change.
 pub(crate) fn spoken_moras(
     text: &str,
-    particles: Option<&[bool]>,
+    marks: Option<&[SpokenMark]>,
 ) -> Option<Vec<(String, Vec<String>)>> {
     let mut moras = walk_spaced(text)?;
-    let particles = particles.filter(|marks| marks.len() == moras.len());
+    let marks = marks.filter(|marks| marks.len() == moras.len());
+    for at in 0..moras.len() {
+        match marks.map(|marks| marks[at]) {
+            Some(SpokenMark::Held) if at > 0 && !moras[at].spaced => {
+                let previous = &moras[at - 1].phonemes;
+                let held: Vec<String> = previous.last().cloned().into_iter().collect();
+                if sings_as(&moras[at].text, &moras[at].phonemes, &held, Some(previous)) {
+                    moras[at].phonemes = held;
+                }
+            }
+            Some(SpokenMark::Yu) if moras[at].text == "い" => {
+                moras[at].phonemes = tokens(&["j", "ɯ"]);
+            }
+            _ => {}
+        }
+    }
     for at in 1..moras.len() {
         let spoken: &[&str] = match moras[at].text.as_str() {
             "は" => &["w", "a"],
@@ -205,7 +224,8 @@ pub(crate) fn spoken_moras(
             && moras[at - 1].text != "と";
         // The dictionary is trusted inside a word, never at the start of one: a particle
         // follows something, and はしる after a space is a verb.
-        let marked = particles.is_some_and(|marks| marks[at]) && (!moras[at].spaced || word_final);
+        let marked = marks.is_some_and(|marks| marks[at] == SpokenMark::Particle)
+            && (!moras[at].spaced || word_final);
         let repeated = !moras[at].spaced && moras[at - 1].text == moras[at].text;
         if (marked || word_final || doubled) && !repeated {
             moras[at].phonemes = tokens(spoken);
@@ -217,6 +237,47 @@ pub(crate) fn spoken_moras(
             .map(|mora| (mora.text, mora.phonemes))
             .collect(),
     )
+}
+
+/// What the words around a written mora make of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpokenMark {
+    /// Read as written.
+    Written,
+    /// The particle は (*wa*) or へ (*e*).
+    Particle,
+    /// The vowel before it held, as the う of いこう.
+    Held,
+    /// The い of the verb いう, said *yuu*.
+    Yu,
+}
+
+/// Whether a mora written `written`, whose kana alone reads `plain`, may be sung `heard`.
+///
+/// The ways Japanese is pronounced other than it is spelt, and no others: the particles は and
+/// へ, う holding an o, い holding an e, and the い of 言う. `previous` is the mora before as
+/// sung, which a held vowel has to repeat.
+pub fn sings_as(
+    written: &str,
+    plain: &[String],
+    heard: &[String],
+    previous: Option<&[String]>,
+) -> bool {
+    if plain == heard {
+        return true;
+    }
+    let [heard] = heard else {
+        return match written {
+            "は" => heard == ["w", "a"],
+            "い" => heard == ["j", "ɯ"],
+            _ => false,
+        };
+    };
+    match (written, heard.as_str()) {
+        ("へ", "e") => true,
+        ("う", "o") | ("い", "e") => previous.and_then(|p| p.last()) == Some(heard),
+        _ => false,
+    }
 }
 
 /// Katakana folded onto hiragana, and the spellings people actually type folded onto the
@@ -585,23 +646,39 @@ mod tests {
 
     #[test]
     fn a_verdict_from_the_words_marks_particles_inside_unspaced_text() {
-        let marks = [false, false, true, false, false, false];
+        let marks = [
+            SpokenMark::Written,
+            SpokenMark::Written,
+            SpokenMark::Particle,
+            SpokenMark::Written,
+            SpokenMark::Written,
+            SpokenMark::Written,
+        ];
         let moras = spoken_moras("きみはわらう", Some(&marks)).unwrap();
         assert_eq!(moras[2].1, ["w", "a"]);
         // The guards outrank the verdict: はは is never *wawa*.
-        let moras = spoken_moras("はは", Some(&[true, true])).unwrap();
+        let moras =
+            spoken_moras("はは", Some(&[SpokenMark::Particle, SpokenMark::Particle])).unwrap();
         assert_eq!(moras[0].1, ["h", "a"]);
         assert_eq!(moras[1].1, ["h", "a"]);
         // Nor does it start a word: はしる after a space is a verb.
         let moras = spoken_moras(
             "わたしは はしる",
-            Some(&[false, false, false, true, true, false, false]),
+            Some(&[
+                SpokenMark::Written,
+                SpokenMark::Written,
+                SpokenMark::Written,
+                SpokenMark::Particle,
+                SpokenMark::Particle,
+                SpokenMark::Written,
+                SpokenMark::Written,
+            ]),
         )
         .unwrap();
         assert_eq!(moras[3].1, ["w", "a"]);
         assert_eq!(moras[4].1, ["h", "a"]);
         // A verdict of the wrong length is no verdict.
-        let moras = spoken_moras("きみはわらう", Some(&[true])).unwrap();
+        let moras = spoken_moras("きみはわらう", Some(&[SpokenMark::Particle])).unwrap();
         assert_eq!(moras[2].1, ["h", "a"]);
     }
 

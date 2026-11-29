@@ -2011,9 +2011,13 @@ pub mod composition {
     //! One note sings one mora, and its lyric is that mora in kana; the written spelling —
     //! kanji, punctuation and all — is kept on the song's lyric lines, which workshop cards
     //! read rather than the notes.
-    //! Kana spells a long o as おう, which the table sings as spelt; where a dictionary reads
-    //! the written text to the same moras and hears that vowel held, the held vowel is sung —
-    //! 両手 read りょうて sings *ryo-o-te* — and any other difference keeps the reading as it is.
+    //! Kana spells a long o as おう, a long e as えい and 言う as いう, which the table sings as
+    //! spelt. A dictionary knows better: the reading is aligned with what it hears in the
+    //! written text, and where they run together the spoken form is sung — 行こう read いこう
+    //! sings *i-ko-o*, 言う sings *yu-u*, 迷う keeps its *u* — while a word read another way is
+    //! sung as the reading has it, without costing the rest of the line. Bare kana is read by
+    //! the dictionary's words too. The note keeps the kana as written and the phonemes carry the
+    //! sound; a backend that sings labels is given the label's spoken kana in the score.
     //!
     //! A mora is a unit of the language, not of the melody, and two kinds need no note of
     //! their own: a held long vowel (ー, or the second あ of さあ) may end the note before it,
