@@ -135,7 +135,9 @@ Some of what these do is worth knowing before you hear it.
   fortissimo is only louder, and at the top it brays earlier. The lips are a mass on a spring
   that the breath pushes open; they pull a note toward their own resonance, and the model,
   like a player, times each period it plays and moves the tube until the note is where it is
-  written, within a few periods of the start. Each instrument's bell, how sharply it radiates
+  written, within a few periods of the start. The softest breath is never less than what
+  keeps the note going, which rises as the bell stops sending the note back: a soft note holds
+  its level as long as it is held. Each instrument's bell, how sharply it radiates
   and how its lips stand were fitted to the Iowa recordings of that instrument at three
   dynamics — the trumpet's bright band near 1.2 kHz, the trombone's lower one, the horn's hand
   in its bell. There is no mute yet: General MIDI's muted trumpet plays the open one.

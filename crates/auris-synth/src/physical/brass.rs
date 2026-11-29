@@ -87,6 +87,12 @@ const SEED: f32 = 0.5;
 /// that eases over.
 const KICK: f32 = 1.0;
 const KICK_SECONDS: f32 = 0.03;
+/// How far over the pressure at which the buzz just keeps itself going the softest breath
+/// stays. Any nearer and a note takes seconds to settle to its own level.
+const SPEAKING_MARGIN: f32 = 1.12;
+/// The breath below which the softest one is raised to what the note needs to keep going:
+/// just under the *pianissimo* the instruments are fitted at, a velocity of 0.3.
+const SOFT_BREATH: f32 = 0.4;
 /// The most a sample's pressure can shorten its trip to the bell, in units of pressure: no
 /// louder wave than this is told apart.
 const STEEPEST: f32 = 1.5;
@@ -587,6 +593,57 @@ pub(super) struct Brass {
     lungs: Lungs,
 }
 
+/// The share of a sinusoid turning `turn` radians a sample that the bell's two low-pass stages
+/// and the blocking high-pass, together, let through.
+fn loop_gain(pole: f32, blocking: f32, turn: f32) -> f32 {
+    let cosine = turn.cos();
+    let away = |pole: f32| 1.0 - 2.0 * pole * cosine + pole * pole;
+    let low = (1.0 - pole).powi(2) / away(pole).max(1.0e-12);
+    low * 0.5 * (1.0 + blocking) * (away(1.0) / away(blocking).max(1.0e-12)).sqrt()
+}
+
+/// The mouth pressure at which a buzz that the tube returns `gain` of neither grows nor dies.
+///
+/// With the lips standing steadily apart at the pressure `a` across them, a small swing of the
+/// pressure reflects from them as `(1 - gK) / (1 + gK)`, where `g = area * sqrt(a)` is how
+/// readily the air answers and `K` is one half, for the air's own law, and the lips' answer at
+/// the note, which they are tuned a fixed share under. Lips pushed past their resonance give
+/// `K` a negative real part, so they send back more than they get; the threshold is where that
+/// makes up for `gain`, a quadratic in `g`. The phase is not part of it, because the tube's
+/// length is moved until the note closes on itself.
+///
+/// Zero when no pressure would do: the instrument is then left as it is.
+fn threshold(gain: f32, tuning: f32, q: f32, area: f32) -> f32 {
+    let ratio = tuning.max(1.0e-3).recip();
+    let (stiff, damped) = (1.0 - ratio * ratio, ratio / q.max(1.0e-3));
+    let size = (stiff * stiff + damped * damped).max(1.0e-9);
+    let (real, imaginary) = (0.5 + stiff / size, -damped / size);
+    let square = real * real + imaginary * imaginary;
+    let power = gain.clamp(1.0e-3, 0.999_9).powi(2);
+    let half = -real * (1.0 + power) / (1.0 - power);
+    let root = half * half - square;
+    if half <= 0.0 || root < 0.0 {
+        return 0.0;
+    }
+    // The smaller root, written so that it does not subtract two numbers nearly equal.
+    let answer = 1.0 / (half + root.sqrt());
+    (answer / area.max(1.0e-3)).powi(2) * (1.0 + answer)
+}
+
+/// Mouth pressure for a `breath` from nothing to one, and to a little over.
+///
+/// Breath is heard in decibels: each step of it is a like step of loudness. Under
+/// [`SOFT_BREATH`] it heads for no less than `floor`, which the note needs to keep going.
+fn mouth_pressure(softest: f32, hardest: f32, floor: f32, breath: f32) -> f32 {
+    let voiced = |breath: f32| softest * (hardest / softest).powf(breath);
+    let soft = voiced(SOFT_BREATH);
+    if breath >= SOFT_BREATH || floor <= softest {
+        // A note whose threshold is over the soft breath itself never gets less than it.
+        return voiced(breath).max(floor);
+    }
+    floor * (soft.max(floor) / floor).powf(breath / SOFT_BREATH)
+}
+
 /// Samples by which the bell's two low-pass stages and the blocking high-pass, together,
 /// delay a sinusoid turning `turn` radians a sample.
 fn loop_delay(pole: f32, blocking: f32, turn: f32) -> f32 {
@@ -702,19 +759,21 @@ impl Brass {
         let blocking = lowpass_pole((fundamental * 0.125).min(20.0), internal);
         // The walls take more of a long narrow tube's round trip than of a short wide one's.
         let reflection = 1.0 - bore.loss * (110.0 / fundamental).sqrt().clamp(0.5, 2.0);
-        // Breath is heard in decibels: each step of it is a like step of loudness.
+        let tuning = dial(dials::BRASS_LIP_TUNING, bore.lip_tuning);
+        let lip_q = dial(dials::BRASS_LIP_Q, bore.lip_q);
+        let area = dial(dials::BRASS_LIP_AREA, bore.lip_area);
+        let returned = reflection * loop_gain(pole, blocking, TAU * fundamental / internal);
         let (softest, hardest) = (
             dial(dials::BRASS_SOFTEST, bore.softest),
             dial(dials::BRASS_HARDEST, bore.hardest),
         );
-        let mouth = softest * (hardest / softest).powf(breath.clamp(0.0, 1.25));
+        let floor = SPEAKING_MARGIN * threshold(returned, tuning, lip_q, area);
+        let mouth = mouth_pressure(softest, hardest, floor, breath.clamp(0.0, 1.25));
         // A player starts a note with more breath than it is held with, and lets it settle:
         // lips barely over the pressure that sets them going take a long time to get there.
         let kick = 1.0
             + dial(dials::BRASS_KICK, KICK)
                 * (-seconds / dial(dials::BRASS_KICK_SECONDS, KICK_SECONDS)).exp();
-        let tuning = dial(dials::BRASS_LIP_TUNING, bore.lip_tuning);
-        let lip_q = dial(dials::BRASS_LIP_Q, bore.lip_q);
         let speaking = performance.speaking();
         voice.wind = Wind {
             mouth: if voice.held {
@@ -729,7 +788,7 @@ impl Brass {
             reflection,
             lip_turn: TAU * tuning * fundamental / internal,
             lip_damping: TAU * tuning * fundamental / internal / lip_q,
-            area: dial(dials::BRASS_LIP_AREA, bore.lip_area),
+            area,
             settle: 1.0 - lowpass_pole(fundamental * 0.25, internal),
             bell: Biquad::highpass(bell_hz, dial(dials::BRASS_BELL_Q, bore.bell_q), internal),
             steepening: dial(dials::BRASS_STEEPENING, bore.steepening)
@@ -1011,6 +1070,55 @@ mod tests {
         // A crest can catch what is ahead of it but never pass it: a wave that would have
         // folded over arrives as one jump.
         assert!(rise(30.0) <= 1, "{}", rise(30.0));
+    }
+
+    #[test]
+    fn the_threshold_is_where_a_held_note_starts_to_keep_itself_going() {
+        // Against the least steady breath each of these notes was found to live on, by
+        // bisection: notes under, at and over a third of the bell's corner.
+        for (instrument, pitch, found) in [
+            (0, 60, 0.029),
+            (0, 70, 0.119),
+            (1, 45, 0.100),
+            (1, 50, 0.203),
+            (1, 55, 0.206),
+            (1, 72, 0.161),
+            (2, 60, 0.152),
+            (3, 40, 0.032),
+            (3, 55, 0.101),
+        ] {
+            let bore = Bore::of(instrument);
+            let internal = 96_000.0;
+            let hz = hertz(pitch as f32);
+            let pole = lowpass_pole(bore.bell_hz.max(3.0 * hz), internal);
+            let blocking = lowpass_pole((hz * 0.125).min(20.0), internal);
+            let walls = 1.0 - bore.loss * (110.0 / hz).sqrt().clamp(0.5, 2.0);
+            let gain = walls * loop_gain(pole, blocking, TAU * hz / internal);
+            let told = threshold(gain, bore.lip_tuning, bore.lip_q, bore.lip_area);
+            assert!(
+                (0.85..1.05).contains(&(told / found)),
+                "instrument {instrument} MIDI {pitch}: told {told}, found {found}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_floor_raises_only_the_breaths_under_the_softest_the_instruments_are_fitted_at() {
+        let voiced = |breath: f32| 0.075 * (1.58_f32 / 0.075).powf(breath);
+        for breath in [SOFT_BREATH, 0.405, 0.7, 1.0, 1.25] {
+            assert_eq!(mouth_pressure(0.075, 1.58, 0.23, breath), voiced(breath));
+        }
+        // Under a floor it never needs, the softest breath is the instrument's own.
+        assert_eq!(mouth_pressure(0.075, 1.58, 0.05, 0.0), 0.075);
+        // A softer breath is still a softer one, and none is under the floor.
+        let mut last = 0.0;
+        for step in 0..=40 {
+            let mouth = mouth_pressure(0.075, 1.58, 0.23, step as f32 * 0.02);
+            assert!(mouth >= 0.23 * 0.999 && mouth > last, "{step}: {mouth}");
+            last = mouth;
+        }
+        // A floor over the soft breath is kept to all the way.
+        assert!(mouth_pressure(0.075, 1.58, 0.5, 0.41) >= 0.5);
     }
 
     #[test]
