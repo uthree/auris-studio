@@ -3410,3 +3410,21 @@ fn an_oboe_outlasts_a_flute() {
     );
     assert!(oboe > 3.0 * flute, "oboe {oboe} s, flute {flute} s");
 }
+
+#[test]
+fn a_soft_brass_note_sounds_until_the_breath_it_stops_for() {
+    // A breath on its way out that fell under what the buzz needs would leave seconds of
+    // nothing before the player breathed in.
+    for (instrument, pitch) in [(0.0, 70), (1.0, 55), (2.0, 53)] {
+        let audio = held_breath(instrument, pitch, 0.2, 1.0, 30);
+        let mut breaths = dips(&audio, 18.0);
+        breaths.retain(|(at, _)| *at > 1.0);
+        assert!(
+            !breaths.is_empty(),
+            "instrument {instrument} never breathes"
+        );
+        for (at, long) in breaths {
+            assert!(long < 0.8, "instrument {instrument}: {long} s at {at} s");
+        }
+    }
+}

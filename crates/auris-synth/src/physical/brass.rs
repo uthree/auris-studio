@@ -775,9 +775,17 @@ impl Brass {
             + dial(dials::BRASS_KICK, KICK)
                 * (-seconds / dial(dials::BRASS_KICK_SECONDS, KICK_SECONDS)).exp();
         let speaking = performance.speaking();
+        // A player running out of air still keeps the note over what it needs to go on: what
+        // gives way is how far over, and the buzz stops when there is no breath at all.
+        let supported = if voice.support > 0.0 {
+            let least = floor.min(mouth);
+            least + (mouth - least) * voice.support
+        } else {
+            0.0
+        };
         voice.wind = Wind {
             mouth: if voice.held {
-                mouth * kick * roll * speaking * voice.support
+                supported * kick * roll * speaking
             } else {
                 0.0
             },
