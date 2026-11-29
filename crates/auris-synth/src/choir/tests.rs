@@ -452,3 +452,67 @@ fn the_folds_find_every_note_of_a_choir_in_every_vowel() {
         }
     }
 }
+
+#[test]
+fn singers_breathe_one_after_another_and_the_note_goes_on() {
+    let held = |breathing: f32| {
+        let mut choir = prepared();
+        choir.set_param_by_key("ensemble", 1.0);
+        choir.set_param_by_key("breathing", breathing);
+        choir.set_param_by_key("lung_capacity", 1.5);
+        render(&mut choir, 48_000 * 20, 512, 2, &[note(0, 48, 0.8)])
+    };
+    let (endless, breathing) = (held(0.0), held(1.0));
+    let level = |audio: &[Vec<f32>], at: usize| {
+        let part = &audio[0][at * 9_600..(at + 1) * 9_600];
+        20.0 * f64::from(rms(part)).max(1.0e-9).log10()
+    };
+    // The same until somebody breathes, and different after.
+    assert_eq!(breathing[0][..48_000], endless[0][..48_000]);
+    assert!(breathing[0][192_000..] != endless[0][192_000..]);
+    // Beats aside, nobody stopping for breath is a hole in the note.
+    let quietest = |audio: &[Vec<f32>]| {
+        (5..100)
+            .map(|at| level(audio, at))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let hole = quietest(&endless) - quietest(&breathing);
+    assert!(
+        hole < 6.0,
+        "{hole} dB under the quietest of the endless note"
+    );
+}
+
+#[test]
+fn breathing_singers_do_not_depend_on_the_block_size_and_allocate_nothing() {
+    let events = [
+        note(13, 48, 0.8),
+        note(119, 55, 0.7),
+        NoteEvent::NoteOff {
+            frame: 90_000,
+            key: 48,
+        },
+        note(90_500, 50, 0.8),
+    ];
+    let sung = |block: usize| {
+        let mut choir = prepared();
+        choir.set_param_by_key("lung_capacity", 1.0);
+        render(&mut choir, 48_000 * 5, block, 2, &events)
+    };
+    let whole = sung(512);
+    assert_eq!(whole, sung(127));
+    let mut choir = prepared();
+    choir.set_param_by_key("lung_capacity", 1.0);
+    let mut buffer = AudioBuffer::stereo(256, 48_000.0);
+    let ctx = ProcessContext::realtime(48_000.0, 256, 0, 120.0, true);
+    let allocations = count_allocations(|| {
+        for block in 0..700_u32 {
+            match block {
+                0 => choir.process(&[note(0, 48, 0.8)], &mut buffer, &ctx),
+                400 => choir.process(&[note(0, 50, 0.8)], &mut buffer, &ctx),
+                _ => choir.process(&[], &mut buffer, &ctx),
+            }
+        }
+    });
+    assert_eq!(allocations, 0);
+}

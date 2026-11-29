@@ -635,7 +635,7 @@ fn physical_editor_supports_preview_freeze_parameter_undo_and_escape(
     app.read_with(&utility, |app, _| assert!(app.physical_view.playing));
     harness::click("physical-octave-up", &mut utility);
     app.read_with(&utility, |app, _| assert_eq!(app.physical_view.pitch, 72));
-    harness::resize(&app, &mut utility, size(px(520.), px(480.)));
+    harness::resize(&app, &mut utility, size(px(520.), px(560.)));
     // No audio device exists in this harness: supply a captured-frame fixture for the
     // presentation-only resume gesture. DSP-to-monitor integration has numerical tests.
     app.update(&mut utility, |app, cx| {

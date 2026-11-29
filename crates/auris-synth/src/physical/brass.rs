@@ -28,6 +28,11 @@
 //! Lips pull a note toward their own resonance, and a player hears it and lips the note back
 //! in. The model does the same: it times each period of the buzz and moves the tube by what it
 //! hears, so the note sounds where it is written at every dynamic.
+//!
+//! A player has only so much air. With **Breathing** on, what goes through the lips — the same
+//! flow that drives the tube — comes out of a chest; as it runs low the pressure can no longer be
+//! kept up, and when it is gone the player breathes in and, if the key is still down, starts the
+//! note again. A rest between notes is a chance to breathe in as much as there is time for.
 
 use std::f32::consts::{PI, TAU};
 
@@ -40,6 +45,7 @@ use super::dials;
 use super::waveguide::{Decimator, Ear, Line, Noise, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz};
 use crate::ParamBank;
+use crate::lungs::{self, Lungs};
 
 const P_INSTRUMENT: u32 = 0;
 const P_PRESSURE: u32 = 1;
@@ -50,6 +56,8 @@ const P_RELEASE: u32 = 5;
 const P_VIBRATO: u32 = 6;
 const P_LEGATO: u32 = 7;
 const P_TECHNIQUE: u32 = 8;
+const P_BREATHING: u32 = 9;
+const P_LUNGS: u32 = 10;
 
 /// The instruments, in parameter-value order.
 const INSTRUMENTS: &[std::borrow::Cow<'static, str>] = &[
@@ -134,6 +142,10 @@ struct Bore {
     lip_area: f32,
     /// Gain that brings the instrument to the trumpet's loudness in its own register.
     level: f32,
+    /// Litres a second that a unit of flow through the lips is. Set, not fitted, so that a
+    /// *fortissimo* in the middle of the range takes what one does: between a third and a half
+    /// of a litre a second on the small bores and nearly a whole one on a tuba.
+    litres: f32,
 }
 
 impl Bore {
@@ -154,6 +166,7 @@ impl Bore {
                 lip_q: 4.26,
                 lip_area: 0.669,
                 level: 0.587,
+                litres: 1.25,
             },
             2 => Self {
                 bell_hz: 628.0,
@@ -167,6 +180,7 @@ impl Bore {
                 lip_q: 7.69,
                 lip_area: 0.668,
                 level: 1.567,
+                litres: 2.5,
             },
             3 => Self {
                 bell_hz: 471.0,
@@ -180,6 +194,7 @@ impl Bore {
                 lip_q: 6.04,
                 lip_area: 1.01,
                 level: 1.370,
+                litres: 6.0,
             },
             _ => Self {
                 bell_hz: 1_370.0,
@@ -193,6 +208,7 @@ impl Bore {
                 lip_q: 5.4,
                 lip_area: 0.738,
                 level: 1.0,
+                litres: 1.5,
             },
         }
     }
@@ -213,6 +229,8 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::toggle(P_LEGATO, "legato", "Legato", true),
         ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 1.0, 0.0)
             .with_choices(super::TONGUINGS),
+        lungs::breathing(P_BREATHING, false),
+        lungs::capacity(P_LUNGS),
     ]
 }
 
@@ -226,6 +244,8 @@ struct Settings {
     release: f32,
     vibrato: f32,
     flutter: bool,
+    /// Litres a chest holds that a player can use, when they have to breathe.
+    lungs: Option<f32>,
 }
 
 impl Settings {
@@ -410,6 +430,12 @@ struct Voice {
     drift: f32,
     noise: Noise,
     age: usize,
+    /// Control ticks since the note was last started, by its key or after a breath.
+    spoke: usize,
+    /// Flow through the lips summed over the internal samples since the last control tick.
+    blown: f32,
+    /// The share of the pressure asked for that the player's chest keeps up.
+    support: f32,
     level: f32,
 }
 
@@ -454,6 +480,9 @@ impl Default for Voice {
             drift: 0.0,
             noise: Noise::default(),
             age: 0,
+            spoke: 0,
+            blown: 0.0,
+            support: 1.0,
             level: 0.0,
         }
     }
@@ -492,6 +521,19 @@ impl Voice {
         self.drift = 0.0;
     }
 
+    /// Lets the breath at the lips all at once.
+    ///
+    /// The tube rings with that puff at its own note before the lips have learnt it: the buzz
+    /// grows from that rather than from nothing, as a tongued note does.
+    fn tongue(&mut self) {
+        let seed = dial(dials::BRASS_SEED, SEED) * self.wind.mouth;
+        let period = self.delay.max(4.0);
+        let samples = (period.ceil() as usize + 4).min(self.bore.reach() as usize);
+        for n in 0..samples {
+            self.bore.write(seed * (TAU * n as f32 / period).sin());
+        }
+    }
+
     /// One internal sample. Returns what leaves the bell.
     #[inline]
     fn step(&mut self) -> f32 {
@@ -511,6 +553,7 @@ impl Voice {
         self.hiss += 0.3 * (self.noise.next() - self.hiss);
         let unloaded = self.mouth * (1.0 + wind.noise * self.hiss) - 2.0 * returning;
         let flow = lip_flow(wind.area * self.lips.max(0.0), unloaded);
+        self.blown += flow;
         let across = unloaded - flow;
         // The lips: a mass on a spring, pushed apart by the pressure across them.
         let (turn, damping) = (wind.lip_turn, wind.lip_damping);
@@ -546,6 +589,8 @@ pub(super) struct Brass {
     voices: Vec<Voice>,
     pan_step: f32,
     expression: f32,
+    /// What air the players have.
+    lungs: Lungs,
 }
 
 /// The share of a sinusoid turning `turn` radians a sample that the bell's two low-pass stages
@@ -621,7 +666,25 @@ impl Brass {
             voices: Vec::new(),
             pan_step: 1.0,
             expression: 1.0,
+            lungs: Lungs::default(),
         }
+    }
+
+    /// Takes what voice `index` has blown for a control tick of `seconds` out of its player's
+    /// chest. Returns `true` when the player has breathed in and is to start the note again.
+    fn blow(&mut self, index: usize, seconds: f32) -> bool {
+        let settings = self.settings;
+        let Some(voice) = self.voices.get_mut(index) else {
+            return false;
+        };
+        let flow = std::mem::take(&mut voice.blown) / (TICK * voice.oversampling) as f32;
+        let litres = flow * settings.bore().litres * seconds;
+        let asked = self.performance.speaking() > 0.0;
+        let air = self
+            .lungs
+            .blow(index, litres, settings.lungs, asked, seconds);
+        voice.support = air.support;
+        air.again
     }
 
     fn oversampling(&self, quality: Quality) -> usize {
@@ -653,7 +716,7 @@ impl Brass {
             voice.pitch +=
                 (target - voice.pitch) * (1.0 - (-1.0 / (0.02 * ticks_per_second)).exp());
         }
-        let seconds = voice.age as f32 / ticks_per_second;
+        let seconds = voice.spoke as f32 / ticks_per_second;
         let settled = ((seconds - 0.3) / 0.4).clamp(0.0, 1.0);
         let depth = (settings.vibrato * 20.0 + performance.modulation * 30.0) * settled;
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
@@ -685,7 +748,7 @@ impl Brass {
         } else {
             (1.0, settings.attack)
         };
-        let time = if voice.held {
+        let time = if voice.held && voice.support > 0.0 {
             attack
         } else {
             (settings.release * 0.3).max(0.004)
@@ -712,9 +775,17 @@ impl Brass {
             + dial(dials::BRASS_KICK, KICK)
                 * (-seconds / dial(dials::BRASS_KICK_SECONDS, KICK_SECONDS)).exp();
         let speaking = performance.speaking();
+        // A player running out of air still keeps the note over what it needs to go on: what
+        // gives way is how far over, and the buzz stops when there is no breath at all.
+        let supported = if voice.support > 0.0 {
+            let least = floor.min(mouth);
+            least + (mouth - least) * voice.support
+        } else {
+            0.0
+        };
         voice.wind = Wind {
             mouth: if voice.held {
-                mouth * kick * roll * speaking
+                supported * kick * roll * speaking
             } else {
                 0.0
             },
@@ -763,6 +834,7 @@ impl Engine for Brass {
                 voice
             })
             .collect();
+        self.lungs.prepare(voices);
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -776,6 +848,7 @@ impl Engine for Brass {
             voice.level = 0.0;
             voice.noise = Noise::default();
         }
+        self.lungs.reset();
         self.expression = self.performance.expression;
     }
 
@@ -789,6 +862,7 @@ impl Engine for Brass {
             release: params.at(P_RELEASE),
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
+            lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
         };
     }
 
@@ -796,6 +870,7 @@ impl Engine for Brass {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
+        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -812,6 +887,9 @@ impl Engine for Brass {
         voice.pan_now = note.pan * width;
         voice.mute.open();
         voice.age = 0;
+        voice.spoke = 0;
+        voice.blown = 0.0;
+        voice.support = support;
         voice.level = 1.0;
         voice.decimator.reset();
         voice.blocker = DcBlocker::new(12.0, rate);
@@ -822,15 +900,7 @@ impl Engine for Brass {
         self.conduct(index, true);
         if let Some(voice) = self.voices.get_mut(index).filter(|_| !stolen) {
             voice.gain = voice.wind.gain;
-            // The tongue lets the breath at the lips all at once, and the tube rings with that
-            // puff at its own note before the lips have learnt it: the buzz grows from that
-            // rather than from nothing, as a tongued note does.
-            let seed = dial(dials::BRASS_SEED, SEED) * voice.wind.mouth;
-            let period = voice.delay.max(4.0);
-            let samples = (period.ceil() as usize + 4).min(voice.bore.reach() as usize);
-            for n in 0..samples {
-                voice.bore.write(seed * (TAU * n as f32 / period).sin());
-            }
+            voice.tongue();
         }
     }
 
@@ -844,6 +914,7 @@ impl Engine for Brass {
         voice.key = note.pitch;
         voice.velocity = note.velocity;
         voice.held = true;
+        self.lungs.slur(index, note.pitch);
         true
     }
 
@@ -851,6 +922,7 @@ impl Engine for Brass {
         if let Some(voice) = self.voices.get_mut(index) {
             voice.held = false;
         }
+        self.lungs.release(index);
     }
 
     fn silence(&mut self, index: usize) {
@@ -859,6 +931,7 @@ impl Engine for Brass {
             voice.held = false;
             voice.mute.close(rate);
         }
+        self.lungs.release(index);
     }
 
     fn perform(&mut self, performance: &Performance) {
@@ -871,18 +944,28 @@ impl Engine for Brass {
         if tick {
             let follow = 1.0 - (-1.0 / (0.02 * self.rate / TICK as f32)).exp();
             self.expression += (self.performance.expression - self.expression) * follow;
+            let seconds = TICK as f32 / self.rate;
+            self.lungs.tick();
             for index in 0..self.voices.len() {
                 if !self.voices[index].sounding {
                     continue;
                 }
                 let voice = &mut self.voices[index];
                 voice.age += 1;
+                voice.spoke += 1;
                 if voice.mute.is_closed() || (!voice.held && voice.level < 2.0e-5) {
                     voice.sounding = false;
                     continue;
                 }
                 voice.level *= 0.9;
+                let again = self.blow(index, seconds);
+                if again {
+                    self.voices[index].spoke = 0;
+                }
                 self.conduct(index, false);
+                if again {
+                    self.voices[index].tongue();
+                }
             }
         }
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {

@@ -24,6 +24,12 @@
 //! once a period leans into it until it stops, and one whose note the bow has pulled flat —
 //! which a firm bow does, more the higher the note — moves the finger until it is in tune.
 //!
+//! A bow is only so long. Each player's hair is drawn past the string as fast as the bow moves,
+//! and where it ends the bow is turned round: the weight comes off as it slows, and the string
+//! is caught again the other way. A slur is one bow for as long as it lasts and a new note is a
+//! new stroke, taken from wherever the last one ended; the desks of a section start at different
+//! places, so they turn at different times.
+//!
 //! The same string can be played without drawing a bow along it. **Pizzicato** is a finger
 //! that holds the string aside over the fingerboard and lets go: held, the string is two
 //! straight pieces, which is a constant wave in each of the two lines, and the finger's force
@@ -50,6 +56,7 @@ use super::dials;
 use super::waveguide::{Decimator, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz, touch_position};
 use crate::ParamBank;
+use crate::players::Players;
 
 const P_POSITION: u32 = 0;
 const P_DAMPING: u32 = 1;
@@ -63,6 +70,7 @@ const P_VIBRATO: u32 = 8;
 const P_PLAYERS: u32 = 9;
 const P_INSTRUMENT: u32 = 10;
 const P_TECHNIQUE: u32 = 11;
+const P_CHANGES: u32 = 12;
 
 /// Most players on one note.
 const PLAYERS: usize = 4;
@@ -133,6 +141,39 @@ const TREMOLO_HZ: f32 = 11.0;
 const TREMOLO_SPREAD: f32 = 0.12;
 /// The longest a bow takes to turn round in a tremolo, in seconds.
 const TREMOLO_TURN: f32 = 0.006;
+/// Hair a player has to draw, in metres: a violin's, a viola's, a cello's and a bass's bow,
+/// less what the hand keeps off the string at either end.
+const HAIR: [f32; 4] = [0.60, 0.60, 0.57, 0.50];
+/// Metres a second the hair moves when the string's own unit of speed is one. At the default
+/// speed control a *fortissimo* draws about 0.23 m/s and a *pianissimo* about 0.1: a whole bow
+/// in two and a half seconds, or in six.
+const METRES: f32 = 0.6;
+/// The time constant of a bow turning round at its end: the quickest, in seconds, and the
+/// fewest periods of the note. Turned within a period or two a low string is jerked to the
+/// other side of its rest, and that is heard as a thump. And how many of those the arm is at
+/// it before it is drawing in its ordinary way again.
+const TURN: f32 = 0.012;
+const TURN_PERIODS: f32 = 3.0;
+const TURN_LONG: f32 = 6.0;
+/// Seconds from the start of a turn in which the string is being taken up again, and what is
+/// left of the extra weight that took, each time the string is heard to be moving as it should.
+const TAKING_UP: f32 = 0.6;
+const LET_OFF: f32 = 0.9;
+/// How much harder a player leans as the bow comes round, at and above [`TAKEN_UP_HZ`] over
+/// [`FREE_HZ`], and less in proportion below: a light string is lost for a tenth of a second
+/// without it, and the lowest of a bass crunches under it.
+const TAKE_UP: f32 = 0.6;
+const FREE_HZ: f32 = 10.0;
+const TAKEN_UP_HZ: f32 = 200.0;
+/// How much of the bow a stroke wants ahead of it. A note that would start with less goes on
+/// the way the last one went.
+const LEAST_LEFT: f32 = 0.25;
+/// Seconds of rest after which a player has lifted the bow and starts from its frog again.
+const RETAKE: f32 = 0.5;
+/// How much of the bow the desks of a section are spread over as they start, so that they do
+/// not all come to its end together: from the first to the last, and by chance.
+const STAGGER: f32 = 0.45;
+const STAGGER_CHANCE: f32 = 0.1;
 /// How far from the period it is meant to have the time between two lettings-go may be and
 /// still be taken for a period of the note.
 const EVEN: f32 = 0.06;
@@ -242,6 +283,7 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
             .with_choices(INSTRUMENTS),
         ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 2.0, 0.0)
             .with_choices(TECHNIQUES),
+        ParamDescriptor::toggle(P_CHANGES, "bow_changes", "Bow Changes", true),
     ]
 }
 
@@ -259,6 +301,7 @@ struct Settings {
     /// Zero for a section seated by register; otherwise one more than the body's index.
     instrument: usize,
     technique: Technique,
+    changes: bool,
 }
 
 /// The force rosin puts on a string, in the string's own units of velocity.
@@ -362,6 +405,14 @@ struct Player {
     stroke: f32,
     tremolo: f32,
     tremolo_rate: f32,
+    /// How far along the hair the string is, in metres from the frog.
+    along: f32,
+    /// Seconds left of turning the bow round, and of the moment after it in which leaning into
+    /// the string is only to take it up again.
+    turning: f32,
+    taking_up: f32,
+    /// How hard the player leans when nothing has just been turned: what `press` comes back to.
+    settled: f32,
 }
 
 impl Player {
@@ -385,6 +436,34 @@ impl Player {
         self.hold = 0.0;
         self.let_go = 0.0;
         self.stroke = 1.0;
+        self.along = 0.0;
+        self.turning = 0.0;
+        self.taking_up = 0.0;
+        self.settled = 1.0;
+    }
+
+    /// Draws the bow for a control tick of `seconds`, and turns it round where `hair` ends.
+    ///
+    /// `turn` is how long that takes, and `lean` how much harder the player then leans.
+    fn draw(&mut self, seconds: f32, hair: f32, turn: f32, lean: f32) {
+        self.turning = (self.turning - seconds).max(0.0);
+        self.taking_up = (self.taking_up - seconds).max(0.0);
+        self.along = (self.along + self.speed * METRES * seconds).clamp(0.0, hair);
+        let left = if self.stroke > 0.0 {
+            hair - self.along
+        } else {
+            self.along
+        };
+        if left <= 0.0 {
+            self.stroke = -self.stroke;
+            self.turning = turn;
+            self.taking_up = TAKING_UP;
+            // What was heard up to here is no guide to how the next stroke goes; what is heard
+            // from here on is, and a string that has been lost is leaned into at once.
+            self.press *= lean;
+            self.forget();
+            self.patience = 0;
+        }
     }
 
     /// Starts listening afresh.
@@ -411,10 +490,19 @@ impl Player {
             self.hold = (self.hold - self.let_go).max(0.0);
             (bow.speed * self.drive * self.stroke, bow.force)
         };
-        self.speed += (target - self.speed) * bow.ramp;
+        let (ramp, force) = if self.turning > 0.0 {
+            // The weight comes off the bow as it slows, and goes back on as it gathers speed:
+            // a bow stopped on the string with its weight on it would stop the string.
+            let moving = (self.speed.abs() / target.abs().max(1.0e-4)).min(1.0);
+            (bow.turn, force * moving)
+        } else {
+            (bow.ramp, force)
+        };
+        self.speed += (target - self.speed) * ramp;
         let wanted = self.speed - (from_bridge + from_nut);
         let rough = bow.rough * self.noise.next();
-        let push = friction(wanted, force * self.press, &mut self.stuck, rough) + self.hold;
+        let weight = force * self.press;
+        let push = friction(wanted, weight, &mut self.stuck, rough) + self.hold;
         // A slip is the string sliding for a fair part of the time a kink takes to reach the
         // bridge and return. The hair catching for a sample or two in the middle of one does
         // not make it two, and neither does a slide that comes in pieces, as it does under
@@ -463,6 +551,8 @@ struct Bow {
     speed: f32,
     force: f32,
     ramp: f32,
+    /// The ramp a bow being turned round follows instead.
+    turn: f32,
     rough: f32,
     pole: f32,
     bridge: f32,
@@ -544,6 +634,32 @@ fn register(pitch: f32) -> usize {
     }
 }
 
+/// Where a player's bow was when they last let a note go, and which way it was going.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Arm {
+    along: f32,
+    stroke: f32,
+}
+
+impl Arm {
+    /// Where the next note starts: the other way, from where the last one ended, unless that
+    /// leaves too little of `hair` to draw.
+    fn next(self, hair: f32) -> Self {
+        let along = self.along.clamp(0.0, hair);
+        let back = if self.stroke > 0.0 {
+            along
+        } else {
+            hair - along
+        };
+        let stroke = if back < LEAST_LEFT * hair {
+            self.stroke
+        } else {
+            -self.stroke
+        };
+        Self { along, stroke }
+    }
+}
+
 /// The bowed strings.
 pub(super) struct Bowed {
     rate: f32,
@@ -554,6 +670,9 @@ pub(super) struct Bowed {
     pan_step: f32,
     /// Expression as the bows follow it.
     expression: f32,
+    /// Who is playing, and where each desk's bows are.
+    desks: Players,
+    arms: Vec<[Arm; PLAYERS]>,
 }
 
 impl Bowed {
@@ -566,7 +685,24 @@ impl Bowed {
             bodies: Default::default(),
             pan_step: 1.0,
             expression: 1.0,
+            desks: Players::default(),
+            arms: Vec::new(),
         }
+    }
+
+    /// The desk that was playing voice `index` lets its note go, with its bows where they are.
+    fn leave(&mut self, index: usize) {
+        if let Some(desk) = self.desks.on(index)
+            && let (Some(arms), Some(voice)) = (self.arms.get_mut(desk), self.voices.get(index))
+        {
+            for (arm, player) in arms.iter_mut().zip(&voice.players) {
+                *arm = Arm {
+                    along: player.along,
+                    stroke: player.stroke,
+                };
+            }
+        }
+        self.desks.release(index);
     }
 
     /// Where the bow is drawn: the control's place, moved by controller 74 toward the bridge
@@ -696,6 +832,8 @@ impl Bowed {
         // A string nobody is bowing turns freely, and each of its partials feels the whole of
         // the filter's delay at its own frequency.
         let filter_share = if plucked { 1.0 } else { FILTER_SHARE };
+        let lean = 1.0 + TAKE_UP * ((fundamental - FREE_HZ) / TAKEN_UP_HZ).clamp(0.0, 1.0);
+        let turn = (TURN_PERIODS / fundamental).max(TURN);
         voice.bow = Bow {
             speed,
             force: if voice.held && !plucked {
@@ -704,6 +842,7 @@ impl Bowed {
                 0.0
             },
             ramp: 1.0 - (-1.0 / (response.max(0.001) * internal)).exp(),
+            turn: 1.0 - (-1.0 / (turn * internal)).exp(),
             rough: 0.12,
             pole,
             // A bow puts back what the bridge's filter takes from the fundamental. Nothing does
@@ -717,11 +856,15 @@ impl Bowed {
             },
             nut: 0.997,
         };
+        let (changes, hair) = (settings.changes, HAIR[voice.body.min(3)]);
         let (held, steps) = (voice.held, (TICK * voice.oversampling) as f32);
         for player in voice.players.iter_mut().take(voice.count) {
             if tremolo {
                 player.tremolo = (player.tremolo + player.tremolo_rate / ticks_per_second).fract();
                 player.stroke = if player.tremolo < 0.5 { 1.0 } else { -1.0 };
+            } else if changes && held && !plucked && !start {
+                let tick = 1.0 / ticks_per_second;
+                player.draw(tick, hair, TURN_LONG * turn, lean);
             }
             player.vibrato = (player.vibrato + player.rate / ticks_per_second).fract();
             // No hand holds a pitch still: a cent or two of slow wander.
@@ -765,8 +908,14 @@ impl Bowed {
                     // kept once it is found, and given a moment to take.
                     player.press = (player.press * 1.25).min((HEAVIEST / share).max(1.0));
                     player.patience = 1;
+                    if player.taking_up <= 0.0 {
+                        player.settled = player.press;
+                    }
                 } else if slips > 0.7 && player.slips >= 4 {
-                    // Moving as it should. The time from one letting-go to the next is the
+                    // Moving as it should: whatever it took to take the string up after a
+                    // turn is let off again.
+                    player.press = (player.press * LET_OFF).max(player.settled);
+                    // The time from one letting-go to the next is the
                     // period being played, and the finger takes out part of how far that is
                     // from the period meant.
                     let heard = (player.last - player.first) as f32 / (player.slips - 1) as f32;
@@ -838,6 +987,8 @@ impl Engine for Bowed {
                 voice
             })
             .collect();
+        self.desks.prepare(voices);
+        self.arms = vec![[Arm::default(); PLAYERS]; voices];
         for (body, scale) in self.bodies.iter_mut().zip(SCALES) {
             body.prepare(&body::VIOLIN, scale, rate);
         }
@@ -855,6 +1006,7 @@ impl Engine for Bowed {
             voice.mute.open();
             voice.level = 0.0;
         }
+        self.desks.reset();
         for body in &mut self.bodies {
             body.reset();
         }
@@ -874,6 +1026,7 @@ impl Engine for Bowed {
             players: (params.at(P_PLAYERS).round() as usize).clamp(1, PLAYERS),
             instrument: params.at(P_INSTRUMENT).round().clamp(0.0, 4.0) as usize,
             technique: Technique::from_value(params.at(P_TECHNIQUE)),
+            changes: params.at(P_CHANGES) >= 0.5,
         };
         let at = self.bowed_at();
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
@@ -920,6 +1073,14 @@ impl Engine for Bowed {
         let evened = self.bodies.get(body).map_or(1.0, |body| {
             body.favour(sounding).powf(-EVENING).clamp(0.6, 1.5)
         });
+        self.leave(index);
+        let desk = if settings.changes && technique == Technique::Arco {
+            let tick = TICK as f32 / rate;
+            let desk = self.desks.take(index, key);
+            desk.map(|(desk, rested)| (desk, rested.map(|ticks| ticks as f32 * tick)))
+        } else {
+            None
+        };
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -967,6 +1128,23 @@ impl Engine for Bowed {
             };
             player.tremolo = seeded(note.seed, seat + 6);
             player.tremolo_rate = 0.5 * TREMOLO_HZ * (1.0 + TREMOLO_SPREAD * near(7));
+            if let Some((desk, rested)) = desk {
+                let hair = HAIR[body.min(3)];
+                let from_frog = STAGGER * number as f32 / count as f32
+                    + STAGGER_CHANCE * seeded(note.seed, seat + 4);
+                let last = self.arms.get(desk).and_then(|arms| arms.get(number));
+                let arm = match (rested, last) {
+                    (Some(rested), Some(arm)) if rested < RETAKE && arm.stroke != 0.0 => {
+                        arm.next(hair)
+                    }
+                    _ => Arm {
+                        along: spread * from_frog * hair,
+                        stroke: 1.0,
+                    },
+                };
+                player.along = arm.along;
+                player.stroke = arm.stroke;
+            }
         }
         self.conduct(index, true);
         if plucked {
@@ -985,6 +1163,7 @@ impl Engine for Bowed {
         voice.key = note.pitch;
         voice.velocity = note.velocity;
         voice.held = true;
+        self.desks.slur(index, note.pitch);
         let (body, sounding) = (voice.body, hertz(voice.key).max(LOWEST_HZ));
         let evened = self.bodies.get(body).map_or(1.0, |body| {
             body.favour(sounding).powf(-EVENING).clamp(0.6, 1.5)
@@ -999,6 +1178,7 @@ impl Engine for Bowed {
         if let Some(voice) = self.voices.get_mut(index) {
             voice.held = false;
         }
+        self.leave(index);
     }
 
     fn silence(&mut self, index: usize) {
@@ -1007,6 +1187,7 @@ impl Engine for Bowed {
             voice.held = false;
             voice.mute.close(rate);
         }
+        self.leave(index);
     }
 
     fn perform(&mut self, performance: &Performance) {
@@ -1030,6 +1211,7 @@ impl Engine for Bowed {
             let follow =
                 1.0 - (-1.0 / (self.settings.response.max(0.004) * self.rate / TICK as f32)).exp();
             self.expression += (self.performance.expression - self.expression) * follow;
+            self.desks.rest(1);
             for body in &mut self.bodies {
                 body.tick();
             }
@@ -1215,6 +1397,81 @@ impl Engine for Bowed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_note(velocity: f32) -> Note {
+        Note {
+            key: 69,
+            pitch: 69.0,
+            velocity,
+            pan: 0.0,
+            touch: None,
+            stolen: false,
+            seed: 7,
+        }
+    }
+
+    #[test]
+    fn a_new_note_is_a_stroke_the_other_way_unless_too_little_bow_is_left_for_one() {
+        let next = |along: f32, stroke: f32| Arm { along, stroke }.next(0.6);
+        let arm = |along: f32, stroke: f32| Arm { along, stroke };
+        assert_eq!(next(0.4, 1.0), arm(0.4, -1.0));
+        assert_eq!(next(0.2, -1.0), arm(0.2, 1.0));
+        assert_eq!(
+            next(0.1, 1.0),
+            arm(0.1, 1.0),
+            "a short stroke from the frog goes on"
+        );
+        assert_eq!(next(0.55, -1.0), arm(0.55, -1.0), "and one from the tip");
+    }
+
+    #[test]
+    fn a_bow_drawn_faster_comes_to_its_end_sooner() {
+        let turns = |velocity: f32| {
+            let mut bowed = Bowed::new();
+            bowed.prepare(48_000.0, 1);
+            bowed.settings.players = 1;
+            bowed.settings.changes = true;
+            bowed.settings.speed = 0.6;
+            bowed.settings.response = 0.08;
+            bowed.start(0, &a_note(velocity), Quality::Standard);
+            let (mut mid, mut side) = ([0.0; TICK], [0.0; TICK]);
+            let (mut turns, mut stroke) = (0, 1.0);
+            for _ in 0..48_000 * 12 / TICK {
+                bowed.render(&mut mid, &mut side, true);
+                let now = bowed.voices[0].players[0].stroke;
+                turns += usize::from(now != stroke);
+                stroke = now;
+            }
+            turns
+        };
+        let (soft, loud) = (turns(0.2), turns(1.0));
+        assert!((1..=2).contains(&soft), "softly: {soft}");
+        assert!((3..=5).contains(&loud), "loudly: {loud}");
+    }
+
+    #[test]
+    fn the_desks_of_a_section_start_at_different_places_on_the_bow() {
+        let mut bowed = Bowed::new();
+        bowed.prepare(48_000.0, 2);
+        bowed.settings.players = PLAYERS;
+        bowed.settings.changes = true;
+        bowed.settings.speed = 0.6;
+        let note = a_note(0.7);
+        bowed.start(0, &note, Quality::Standard);
+        let mut at: Vec<f32> = bowed.voices[0].players.iter().map(|p| p.along).collect();
+        assert!(at.iter().all(|along| (0.0..0.4).contains(along)), "{at:?}");
+        at.sort_by(f32::total_cmp);
+        // Never so near one another that their turns would be one.
+        let apart = at
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(1.0, f32::min);
+        assert!(apart > 0.02, "{at:?}");
+        // Alone, a player starts at the frog.
+        bowed.settings.players = 1;
+        bowed.start(1, &note, Quality::Standard);
+        assert_eq!(bowed.voices[1].players[0].along, 0.0);
+    }
 
     #[test]
     fn rosin_lets_go_gently_under_a_light_bow_and_all_at_once_under_a_heavy_one() {

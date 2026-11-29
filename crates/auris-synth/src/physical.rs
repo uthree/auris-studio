@@ -291,6 +291,21 @@ impl Model {
         }
     }
 
+    /// The widest slur, in semitones: a note further than this from the one it is slurred from
+    /// is played afresh.
+    ///
+    /// A hand on a fingerboard spans about a fifth. Further than that the next note is on another
+    /// string, or up it by more than a hand can move and be heard to have slurred; there is no
+    /// string that sounds everything in between. A tube's player has an octave, and a reed's a
+    /// twelfth, which is how far a clarinet's register key goes with the fingers where they are.
+    const fn slur_reach(self) -> f32 {
+        match self {
+            Self::Violin => 7.0,
+            Self::Clarinet => 19.0,
+            _ => 12.0,
+        }
+    }
+
     /// Whether a note lasts as long as its key is held: bowed and blown, not struck or plucked.
     pub const fn is_sustained(self) -> bool {
         matches!(
@@ -1018,9 +1033,19 @@ impl Physical {
     }
 
     /// Moves the legato voice to `key`, sounding at `pitch`, keeping its string or its air
-    /// column sounding.
+    /// column sounding. `false` when it cannot, and the note is to be played afresh: there is
+    /// nothing sounding to move, or the note is out of a slur's reach. With portamento on every
+    /// note is in reach, since sliding there is what was asked for.
     fn glide(&mut self, index: usize, key: u8, pitch: f32, velocity: f32) -> bool {
         if self.engine.level(index) <= 0.0 || !self.engine.is_held(index) {
+            return false;
+        }
+        let apart = self
+            .sounding
+            .get(index)
+            .map_or(0.0, |sounding| (pitch - sounding).abs());
+        // A hair over, for a tuning whose fifth is not quite seven semitones.
+        if !self.performance.portamento && apart > self.model.slur_reach() + 0.5 {
             return false;
         }
         if !self.allocator.retarget(index, key, velocity) {
@@ -1031,6 +1056,35 @@ impl Physical {
         }
         let note = self.note(key, pitch, velocity, false);
         self.engine.glide(index, &note)
+    }
+
+    /// Starts a note on a voice of its own, as the line where there is one.
+    fn strike(&mut self, key: u8, pitch: f32, velocity: f32) {
+        let Some(assignment) = self.allocator.note_on(key, velocity) else {
+            return;
+        };
+        if let Some(sounding) = self.sounding.get_mut(assignment.index) {
+            *sounding = pitch;
+        }
+        let note = self.note(key, pitch, velocity, assignment.stolen);
+        let quality = self.quality();
+        self.engine.start(assignment.index, &note, quality);
+        if self.is_legato() {
+            self.legato.voice = Some(assignment.index);
+        }
+    }
+
+    /// Takes the line on from voice `index` to a key: slurred where it can be, and where it
+    /// cannot, let go and played again.
+    fn carry_on(&mut self, index: usize, key: u8, pitch: f32, velocity: f32) {
+        if self.glide(index, key, pitch, velocity) {
+            return;
+        }
+        self.legato.voice = None;
+        if self.allocator.release(index) {
+            self.engine.stop(index);
+        }
+        self.strike(key, pitch, velocity);
     }
 
     fn note_on(&mut self, key: u8, pitch: f32, velocity: f32) {
@@ -1044,23 +1098,9 @@ impl Physical {
         // Which keys are down is kept whether or not the line is slurred, so the footswitch
         // can go down over a key already held and slur from it.
         self.legato.note_on(key, pitch, velocity);
-        if self.is_legato()
-            && let Some(index) = self.legato.voice
-            && self.glide(index, key, pitch, velocity)
-        {
-            return;
-        }
-        let Some(assignment) = self.allocator.note_on(key, velocity) else {
-            return;
-        };
-        if let Some(sounding) = self.sounding.get_mut(assignment.index) {
-            *sounding = pitch;
-        }
-        let note = self.note(key, pitch, velocity, assignment.stolen);
-        let quality = self.quality();
-        self.engine.start(assignment.index, &note, quality);
-        if self.is_legato() {
-            self.legato.voice = Some(assignment.index);
+        match self.legato.voice.filter(|_| self.is_legato()) {
+            Some(index) => self.carry_on(index, key, pitch, velocity),
+            None => self.strike(key, pitch, velocity),
         }
     }
 
@@ -1079,7 +1119,7 @@ impl Physical {
             if let Some(index) = line {
                 if let Some(down) = self.legato.last() {
                     // The key underneath is still down: the line falls back to it.
-                    self.glide(index, down.key, down.pitch, down.velocity);
+                    self.carry_on(index, down.key, down.pitch, down.velocity);
                     return;
                 }
                 self.legato.voice = None;

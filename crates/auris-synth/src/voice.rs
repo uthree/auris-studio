@@ -239,6 +239,17 @@ impl VoiceAllocator {
         mask
     }
 
+    /// Releases one held voice, whatever it is playing. Returns `false` when it was not held.
+    pub fn release(&mut self, index: usize) -> bool {
+        match self.slots.get_mut(index) {
+            Some(slot) if slot.state == VoiceState::Held => {
+                slot.state = VoiceState::Released;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Retargets a sounding voice for legato, preserving its level and DSP ownership.
     ///
     /// The voice becomes held at the new pitch and velocity with a fresh note age. Returns

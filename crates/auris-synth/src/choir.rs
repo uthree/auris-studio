@@ -7,7 +7,9 @@
 //! rounded "oo", open "ah" and front "ee" vowels. No waveform is written anywhere: the pitch
 //! is the folds' own, held to the note by measuring every period and correcting the tension,
 //! and breath is turbulence riding on the glottal jet. Ensemble variation separates tuning,
-//! vibrato phase/rate and tract length. All storage is prepared off the audio thread, and
+//! vibrato phase/rate and tract length. The air the folds let through comes out of each
+//! singer's own chest, and the four of a note breathe one after another, so a note held longer
+//! than a breath goes on sounding. All storage is prepared off the audio thread, and
 //! identical input gives identical stereo output.
 
 use std::f32::consts::TAU;
@@ -21,8 +23,10 @@ use auris_core::{
 };
 use auris_dsp::Adsr;
 
+use crate::lungs::{self, Chest};
 use crate::observe::{Observer, recent_voices};
 use crate::params::{ParamBank, finite_or};
+use crate::players::Players;
 use crate::render::{SegmentRenderer, render_segments};
 use crate::voice::{VoiceAllocator, VoiceState};
 use auris_core::motion::{MotionFrame, MotionGeometry};
@@ -48,10 +52,21 @@ const P_WIDTH: u32 = 6;
 const P_ATTACK: u32 = 7;
 const P_RELEASE: u32 = 8;
 const P_LEVEL: u32 = 9;
+const P_BREATHING: u32 = 10;
+const P_LUNGS: u32 = 11;
 
 const DETUNE: [f32; SINGERS] = [-0.18, 0.16, -0.06, 0.08];
 const LENGTH_VARIATION: [f32; SINGERS] = [-0.035, 0.025, -0.015, 0.035];
 const PAN: [f32; SINGERS] = [-0.9, -0.3, 0.3, 0.9];
+
+/// What each singer of a note has left when they breathe in, as a share of what they hold, and
+/// how full they breathe: a choir breathes a few at a time, and nobody is let run out.
+const BREATHES_AT: [f32; SINGERS] = [0.02, 0.24, 0.13, 0.35];
+const BREATHES_TO: f32 = 0.95;
+/// Samples between one look at a singer's chest and the next.
+const BREATH_TICK: u32 = 32;
+/// Seconds a singer takes to stop for a breath and to come back in after it.
+const EASES: f32 = 0.06;
 
 struct Singer {
     tract: Tract,
@@ -62,6 +77,12 @@ struct Singer {
     noise_memory: f32,
     source_memory: f32,
     width: f32,
+    /// The share of the pressure asked for that the singer gives now, and is heading for.
+    support: f32,
+    supported: f32,
+    /// Air let through the folds since the chest was last looked at, in cubic metres a second
+    /// summed over samples.
+    blown: f64,
 }
 
 impl Singer {
@@ -75,6 +96,9 @@ impl Singer {
             noise_memory: 0.0,
             source_memory: 0.0,
             width: 0.0,
+            support: 1.0,
+            supported: 1.0,
+            blown: 0.0,
         }
     }
 
@@ -100,6 +124,10 @@ impl Singer {
         self.drift_phase =
             (self.drift_phase + (0.19 + index as f32 * 0.047) / sound.sample_rate).fract();
 
+        if self.support != self.supported {
+            self.support += (self.supported - self.support) * sound.ease;
+        }
+        let lung = lung * f64::from(self.support);
         let incoming = f64::from(self.tract.incoming());
         let z0 = self.tract.glottal_impedance();
         let mut flow = 0.0;
@@ -116,6 +144,7 @@ impl Singer {
         }
         flow /= OVERSAMPLE as f64;
         breath /= OVERSAMPLE as f64;
+        self.blown += flow;
 
         self.noise ^= self.noise << 13;
         self.noise ^= self.noise >> 17;
@@ -160,6 +189,8 @@ struct ChoirVoice {
     pitch: f32,
     velocity: f32,
     lung: f64,
+    /// Samples until the singers' chests are next looked at.
+    look: u32,
 }
 
 impl ChoirVoice {
@@ -172,6 +203,7 @@ impl ChoirVoice {
             pitch: 69.0,
             velocity: 0.0,
             lung: 0.0,
+            look: BREATH_TICK,
         }
     }
 }
@@ -191,6 +223,10 @@ struct Sound {
     width: f32,
     source_smoothing: f32,
     smoothing: f32,
+    /// How far a singer stopping for a breath gets each sample.
+    ease: f32,
+    /// Litres a singer's chest holds, while they have to breathe.
+    lungs: Option<f32>,
 }
 
 /// A polyphonic, stereo physical vocal-tract ensemble played as an ordinary instrument.
@@ -198,6 +234,9 @@ pub struct Choir {
     params: ParamBank,
     voices: Vec<ChoirVoice>,
     allocator: VoiceAllocator,
+    /// Which four singers have which voice, and what air each of them has.
+    desks: Players,
+    chests: Vec<[Chest; SINGERS]>,
     sound: Sound,
     bend: f32,
     modulation: f32,
@@ -226,6 +265,8 @@ impl Choir {
             params: ParamBank::new(descriptors()),
             voices: Vec::new(),
             allocator: VoiceAllocator::new(),
+            desks: Players::default(),
+            chests: Vec::new(),
             sound: Sound {
                 sample_rate: 48_000.0,
                 ensemble: 0.0,
@@ -237,6 +278,8 @@ impl Choir {
                 width: 0.0,
                 source_smoothing: 1.0,
                 smoothing: 1.0,
+                ease: 1.0,
+                lungs: None,
             },
             bend: 0.0,
             modulation: 0.0,
@@ -308,6 +351,8 @@ impl Choir {
         self.sound.vibrato = self.params.at(P_VIBRATO) + self.modulation * 0.3;
         self.sound.width = self.params.at(P_WIDTH);
         self.sound.smoothing = 1.0 - (-1.0 / (sample_rate * 0.02)).exp();
+        self.sound.ease = 1.0 - (-1.0 / (sample_rate * EASES)).exp();
+        self.sound.lungs = (self.params.at(P_BREATHING) >= 0.5).then(|| self.params.at(P_LUNGS));
         let cutoff = (800.0 + 7_200.0 * self.params.at(P_TONE)).min(sample_rate * 0.4);
         self.sound.source_smoothing = 1.0 - (-TAU * cutoff / sample_rate).exp();
         self.target_gain =
@@ -361,8 +406,10 @@ impl Choir {
         voice.pitch = crate::params::sounding_pitch(key, pitch);
         voice.velocity = velocity;
         voice.lung = lung_pressure(voice.pitch) * self.sound.lung;
-        let hertz = pitch_to_hz(voice.pitch);
+        voice.look = BREATH_TICK;
+        let (pitch, hertz) = (voice.pitch, pitch_to_hz(voice.pitch));
         self.shape(assignment.index);
+        let supports = self.take(assignment.index, pitch);
         let voice = &mut self.voices[assignment.index];
         if assignment.stolen {
             // A stolen voice keeps its sounding tract and takes the new note's larynx.
@@ -374,7 +421,63 @@ impl Choir {
                 singer.reset(index, self.sound.ensemble, self.sound.width, hertz);
             }
         }
+        for (singer, support) in voice.singers.iter_mut().zip(supports) {
+            singer.supported = support;
+            if !assignment.stolen {
+                singer.support = support;
+            }
+            singer.blown = 0.0;
+        }
         voice.envelope.trigger();
+    }
+
+    /// Gives the note at `pitch` on voice `index` to four singers, and returns the share of the
+    /// pressure each can start it with.
+    fn take(&mut self, index: usize, pitch: f32) -> [f32; SINGERS] {
+        let Some((desk, rested)) = self.desks.take(index, pitch) else {
+            return [1.0; SINGERS];
+        };
+        let Some(chests) = self.chests.get_mut(desk) else {
+            return [1.0; SINGERS];
+        };
+        chests.each_mut().map(|chest| {
+            if let Some(samples) = rested {
+                chest.rest(samples as f32 / self.sound.sample_rate);
+            }
+            chest.pressure()
+        })
+    }
+
+    /// The singers of voice `index` let their note go.
+    fn leave(&mut self, index: usize) {
+        self.desks.release(index);
+    }
+
+    /// Takes what the singers of voice `index` have let through their folds out of their chests.
+    fn breathe(&mut self, index: usize) {
+        let Some(voice) = self.voices.get_mut(index) else {
+            return;
+        };
+        let chests = self
+            .desks
+            .on(index)
+            .and_then(|desk| self.chests.get_mut(desk));
+        let Some(chests) = chests else {
+            return;
+        };
+        let seconds = BREATH_TICK as f32 / self.sound.sample_rate;
+        let each = voice.singers.iter_mut().zip(chests);
+        for ((singer, chest), least) in each.zip(BREATHES_AT) {
+            let flow = std::mem::take(&mut singer.blown) / f64::from(BREATH_TICK);
+            let Some(lungs) = self.sound.lungs else {
+                *chest = Chest::default();
+                singer.supported = 1.0;
+                continue;
+            };
+            let spent = 1_000.0 * flow as f32 * seconds / lungs.max(0.1);
+            chest.blow(spent, seconds, least, BREATHES_TO);
+            singer.supported = chest.pressure();
+        }
     }
 
     /// The newest notes' first singers: pressure along the tract and the shape of it.
@@ -433,6 +536,8 @@ fn descriptors() -> Vec<ParamDescriptor> {
             .with_unit(ParamUnit::Seconds)
             .with_curve(ParamValueCurve::Power(3.0)),
         ParamDescriptor::decibels(P_LEVEL, "level", "Level", -60.0, 6.0, -8.5),
+        lungs::breathing(P_BREATHING, true),
+        lungs::capacity(P_LUNGS),
     ]
 }
 
@@ -466,6 +571,7 @@ impl SegmentRenderer for Choir {
                     if let Some(voice) = self.voices.get_mut(index) {
                         voice.envelope.release();
                     }
+                    self.leave(index);
                 }
             }
             NoteEvent::AllNotesOff { .. } | NoteEvent::AllSoundOff { .. } => {
@@ -477,6 +583,7 @@ impl SegmentRenderer for Choir {
                             voice.envelope.release();
                         }
                     }
+                    self.leave(index);
                 }
             }
             NoteEvent::PitchBend { semitones, .. } => {
@@ -502,12 +609,13 @@ impl SegmentRenderer for Choir {
             return;
         };
         let mut right = rest.first_mut();
-        for (slot, voice) in self.voices.iter_mut().enumerate() {
-            if !voice.envelope.is_active() {
+        for slot in 0..self.voices.len() {
+            if !self.voices[slot].envelope.is_active() {
                 continue;
             }
-            let frequency = pitch_to_hz(voice.pitch + self.bend);
+            let frequency = pitch_to_hz(self.voices[slot].pitch + self.bend);
             for frame in start..end {
+                let voice = &mut self.voices[slot];
                 // The envelope is the singer's breath: the folds start when the pressure is
                 // enough to set them going and stop when it is not. A fast gate still has the
                 // last word, so a killed note is silent when the de-click says it is.
@@ -524,13 +632,20 @@ impl SegmentRenderer for Choir {
                         first[frame] += sample;
                     }
                 }
+                voice.look -= 1;
+                if voice.look == 0 {
+                    voice.look = BREATH_TICK;
+                    self.breathe(slot);
+                }
             }
+            let voice = &self.voices[slot];
             self.allocator
                 .set_level(slot, voice.envelope.level() * voice.velocity);
             if voice.envelope.is_finished() {
                 self.allocator.retire(slot);
             }
         }
+        self.desks.rest((end - start) as u64);
         for frame in start..end {
             self.output_gain += (self.target_gain - self.output_gain) * self.sound.smoothing;
             first[frame] *= self.output_gain;
@@ -565,6 +680,8 @@ impl Instrument for Choir {
             .map(|_| ChoirVoice::new(self.sound.sample_rate))
             .collect();
         self.allocator.prepare(VOICE_COUNT);
+        self.desks.prepare(VOICE_COUNT);
+        self.chests = vec![[Chest::default(); SINGERS]; VOICE_COUNT];
         self.reset();
     }
 
@@ -582,6 +699,8 @@ impl Instrument for Choir {
             }
         }
         self.allocator.clear();
+        self.desks.reset();
+        self.chests.fill([Chest::default(); SINGERS]);
         self.observer.reset(MotionGeometry::Tract);
     }
 

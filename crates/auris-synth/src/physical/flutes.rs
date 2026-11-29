@@ -25,6 +25,7 @@ use super::dials;
 use super::waveguide::{Decimator, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz};
 use crate::ParamBank;
+use crate::lungs::{self, Lungs};
 
 const P_PRESSURE: u32 = 0;
 const P_JET: u32 = 1;
@@ -35,6 +36,8 @@ const P_VIBRATO: u32 = 5;
 const P_LEGATO: u32 = 6;
 const P_TECHNIQUE: u32 = 7;
 const P_INSTRUMENT: u32 = 8;
+const P_BREATHING: u32 = 9;
+const P_LUNGS: u32 = 10;
 
 /// The instruments, in parameter-value order.
 const INSTRUMENTS: &[std::borrow::Cow<'static, str>] = &[
@@ -77,6 +80,10 @@ struct Pipe {
     /// note that register is measured from.
     level: f32,
     register_hz: f32,
+    /// Litres a second in the jet at a full breath. Set, not fitted, at what playing takes:
+    /// half of what a flute's jet carries is lost outside the window, and it takes more air
+    /// than any reed.
+    litres: f32,
 }
 
 impl Pipe {
@@ -98,6 +105,7 @@ impl Pipe {
                 breathy: if instrument == 1 { 1.6 } else { 1.2 },
                 level: if instrument == 1 { 0.792 } else { 0.377 },
                 register_hz: if instrument == 1 { 523.0 } else { 1_046.0 },
+                litres: if instrument == 1 { 1.0 } else { 0.7 },
             },
             _ => Self {
                 offset: 0.0,
@@ -109,6 +117,7 @@ impl Pipe {
                 breathy: 1.0,
                 level: 1.0,
                 register_hz: 880.0,
+                litres: 0.6,
             },
         }
     }
@@ -143,6 +152,8 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
             .with_choices(super::TONGUINGS),
         ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 2.0, 0.0)
             .with_choices(INSTRUMENTS),
+        lungs::breathing(P_BREATHING, false),
+        lungs::capacity(P_LUNGS),
     ]
 }
 
@@ -157,6 +168,8 @@ struct Settings {
     /// Whether the tongue is rolled against the breath: a flutter-tongue.
     flutter: bool,
     pipe: Pipe,
+    /// Litres a chest holds that a player can use, when they have to breathe.
+    lungs: Option<f32>,
 }
 
 impl Default for Pipe {
@@ -235,6 +248,12 @@ struct Voice {
     drift: f32,
     noise: Noise,
     age: usize,
+    /// Control ticks since the note was last started, by its key or after a breath.
+    spoke: usize,
+    /// What the jet carried, summed over the internal samples since the last control tick.
+    blown: f32,
+    /// The share of the breath asked for that the player's chest keeps up.
+    support: f32,
     level: f32,
 }
 
@@ -272,6 +291,9 @@ impl Default for Voice {
             drift: 0.0,
             noise: Noise::default(),
             age: 0,
+            spoke: 0,
+            blown: 0.0,
+            support: 1.0,
             level: 0.0,
         }
     }
@@ -303,6 +325,7 @@ impl Voice {
         // Two open ends, each turning the wave over: it comes back the right way up.
         let returning = wind.reflection * self.low;
         self.breath += (wind.breath - self.breath) * wind.ramp;
+        self.blown += self.breath;
         // The jet as it reaches the edge: what left the slit half a period ago.
         let arriving = self.jet.read(self.jet_delay);
         if self.breath < 1.0e-6 {
@@ -350,6 +373,8 @@ pub(super) struct Flutes {
     voices: Vec<Voice>,
     pan_step: f32,
     expression: f32,
+    /// What air the players have.
+    lungs: Lungs,
 }
 
 impl Flutes {
@@ -361,7 +386,25 @@ impl Flutes {
             voices: Vec::new(),
             pan_step: 1.0,
             expression: 1.0,
+            lungs: Lungs::default(),
         }
+    }
+
+    /// Takes what voice `index` has blown for a control tick of `seconds` out of its player's
+    /// chest. Returns `true` when the player has breathed in and is to start the note again.
+    fn blow(&mut self, index: usize, seconds: f32) -> bool {
+        let settings = self.settings;
+        let Some(voice) = self.voices.get_mut(index) else {
+            return false;
+        };
+        let flow = std::mem::take(&mut voice.blown) / (TICK * voice.oversampling) as f32;
+        let litres = flow * settings.pipe.litres * seconds;
+        let asked = self.performance.speaking() > 0.0;
+        let air = self
+            .lungs
+            .blow(index, litres, settings.lungs, asked, seconds);
+        voice.support = air.support;
+        air.again
     }
 
     fn oversampling(&self, quality: Quality) -> usize {
@@ -392,7 +435,7 @@ impl Flutes {
             voice.pitch +=
                 (target - voice.pitch) * (1.0 - (-1.0 / (0.015 * ticks_per_second)).exp());
         }
-        let seconds = voice.age as f32 / ticks_per_second;
+        let seconds = voice.spoke as f32 / ticks_per_second;
         let settled = ((seconds - 0.2) / 0.3).clamp(0.0, 1.0);
         let depth = (settings.vibrato * 18.0 + performance.modulation * 35.0) * settled;
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
@@ -406,7 +449,8 @@ impl Flutes {
         let breath = settings.pressure
             * (0.1 + 0.9 * voice.velocity)
             * (0.25 + 0.75 * expression)
-            * performance.breath.clamp(0.0, 1.0);
+            * performance.breath.clamp(0.0, 1.0)
+            * voice.support;
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
@@ -418,7 +462,8 @@ impl Flutes {
             (1.0, settings.attack)
         };
         let breath = breath * roll;
-        let time = if voice.held {
+        let blowing = voice.held && voice.support > 0.0;
+        let time = if blowing {
             attack
         } else {
             (settings.release * 0.3).max(0.004)
@@ -438,7 +483,7 @@ impl Flutes {
         // A tongued start: the first moments of a note are blown harder, which is the chiff.
         let chiff = 1.0 + 1.2 * (-seconds / 0.03).exp();
         voice.wind = Wind {
-            breath: if voice.held { breath } else { 0.0 },
+            breath: if blowing { breath } else { 0.0 },
             ramp: 1.0 - (-1.0 / (time.max(0.001) * internal)).exp(),
             offset,
             gain: threshold
@@ -490,6 +535,7 @@ impl Engine for Flutes {
                 voice
             })
             .collect();
+        self.lungs.prepare(voices);
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -503,6 +549,7 @@ impl Engine for Flutes {
             voice.level = 0.0;
             voice.noise = Noise::default();
         }
+        self.lungs.reset();
         self.expression = self.performance.expression;
     }
 
@@ -516,6 +563,7 @@ impl Engine for Flutes {
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
             pipe: Pipe::dialled(params.at(P_INSTRUMENT).round().clamp(0.0, 2.0) as usize),
+            lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
         };
     }
 
@@ -523,6 +571,7 @@ impl Engine for Flutes {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
+        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -538,6 +587,9 @@ impl Engine for Flutes {
         voice.pan_now = note.pan * width;
         voice.mute.open();
         voice.age = 0;
+        voice.spoke = 0;
+        voice.blown = 0.0;
+        voice.support = support;
         voice.level = 1.0;
         voice.decimator.reset();
         voice.blocker = DcBlocker::new(12.0, rate);
@@ -564,6 +616,7 @@ impl Engine for Flutes {
         voice.key = note.pitch;
         voice.velocity = note.velocity;
         voice.held = true;
+        self.lungs.slur(index, note.pitch);
         true
     }
 
@@ -571,6 +624,7 @@ impl Engine for Flutes {
         if let Some(voice) = self.voices.get_mut(index) {
             voice.held = false;
         }
+        self.lungs.release(index);
     }
 
     fn silence(&mut self, index: usize) {
@@ -579,6 +633,7 @@ impl Engine for Flutes {
             voice.held = false;
             voice.mute.close(rate);
         }
+        self.lungs.release(index);
     }
 
     fn perform(&mut self, performance: &Performance) {
@@ -591,18 +646,29 @@ impl Engine for Flutes {
         if tick {
             let follow = 1.0 - (-1.0 / (0.02 * self.rate / TICK as f32)).exp();
             self.expression += (self.performance.expression - self.expression) * follow;
+            let seconds = TICK as f32 / self.rate;
+            self.lungs.tick();
             for index in 0..self.voices.len() {
                 if !self.voices[index].sounding {
                     continue;
                 }
                 let voice = &mut self.voices[index];
                 voice.age += 1;
+                voice.spoke += 1;
                 if voice.mute.is_closed() || (!voice.held && voice.level < 2.0e-5) {
                     voice.sounding = false;
                     continue;
                 }
                 voice.level *= 0.9;
+                let again = self.blow(index, seconds);
+                if again {
+                    self.voices[index].spoke = 0;
+                }
                 self.conduct(index, false);
+                if again {
+                    let voice = &mut self.voices[index];
+                    voice.kick = PUFF * voice.wind.breath;
+                }
             }
         }
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
