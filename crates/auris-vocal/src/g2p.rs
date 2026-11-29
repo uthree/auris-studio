@@ -17,9 +17,31 @@ use std::path::{Path, PathBuf};
 use jpreprocess::{DefaultTokenizer, JPreprocess, SystemDictionaryConfig};
 
 use crate::accent::{AccentPhrase, SungMora};
-use crate::kana::{kana_phonemes, split_kana_lyric, spoken_moras, walk_spaced};
+use crate::kana::{SpokenMark, kana_phonemes, split_kana_lyric, spoken_moras, walk_spaced};
 use crate::openjtalk::openjtalk_phoneme;
-use crate::phoneme::VOWELS;
+use crate::phoneme::{VOWELS, phoneme_moras};
+
+/// The spellings of the verb 言う, which is written *iu* and said *yuu*.
+const IU: [&str; 3] = ["言う", "云う", "いう"];
+
+/// Whether a dictionary word is the verb 言う.
+///
+/// In bare kana the dictionary also cuts いう out of longer runs it cannot place, so there it
+/// has to begin a word or follow something the verb ordinarily follows.
+fn is_iu(surface: &str, starts_word: bool, previous: Option<&str>) -> bool {
+    match surface {
+        "いう" => {
+            starts_word
+                || previous.is_some_and(|p| {
+                    matches!(
+                        p,
+                        "と" | "て" | "を" | "は" | "も" | "が" | "に" | "の" | "う" | "か"
+                    )
+                })
+        }
+        _ => IU.contains(&surface),
+    }
+}
 
 /// What went wrong turning text into phonemes.
 #[derive(Debug, thiserror::Error)]
@@ -110,7 +132,24 @@ impl JapaneseDictionary {
             })?;
             phonemes.extend(mapped.iter().map(|s| s.to_string()));
         }
-        Ok(phonemes)
+        // The labels spell 言う as it is written; the accent phrases know it is said *yuu*.
+        if !IU.iter().any(|iu| text.contains(iu)) {
+            return Ok(phonemes);
+        }
+        let mut moras = phoneme_moras(&phonemes);
+        let spoken: Vec<SungMora> = self
+            .accent_phrases(text)?
+            .into_iter()
+            .flat_map(|phrase| phrase.moras)
+            .collect();
+        if spoken.len() == moras.len() {
+            for (mora, spoken) in moras.iter_mut().zip(spoken) {
+                if spoken.text == "い" && spoken.phonemes != ["i"] {
+                    *mora = spoken.phonemes;
+                }
+            }
+        }
+        Ok(moras.concat())
     }
 
     /// The accent phrases of a Japanese text — moras with phonemes, and each phrase's nucleus.
@@ -157,7 +196,17 @@ impl JapaneseDictionary {
             // The dictionary reads は and へ as particles wherever it cannot place them in a
             // word, and a phrase of bare kana is exactly where it cannot: はは comes back
             // *wawa*. Hold its verdicts to the same two guards the table keeps.
-            let written = written_moras(node.get_string());
+            let surface = node.get_string();
+            let written = written_moras(surface);
+            if is_iu(
+                surface,
+                first || previous_vowel.is_none(),
+                previous_written.as_deref(),
+            ) && moras.len() == 2
+                && moras[0].phonemes == ["i"]
+            {
+                moras[0].phonemes = vec!["j".into(), "ɯ".into()];
+            }
             if let Some(written) = written.as_ref().filter(|w| w.len() == moras.len()) {
                 for (at, (mora, (spelling, as_written))) in
                     moras.iter_mut().zip(written).enumerate()
@@ -270,15 +319,17 @@ fn dictionary_moras(kana: &str, previous_vowel: Option<&str>) -> Option<Vec<Sung
 }
 
 impl JapaneseDictionary {
-    /// Which moras of a kana phrase the dictionary reads as the particles は (*wa*) and
-    /// へ (*e*), or `None` where its words do not line up with the phrase's moras.
-    fn particle_marks(&self, text: &str) -> Option<Vec<bool>> {
+    /// How the dictionary's words read each mora of a kana phrase — particles, held vowels and
+    /// the verb いう — or `None` where its words do not line up with the phrase's moras.
+    fn spoken_marks(&self, text: &str) -> Option<Vec<SpokenMark>> {
         let mut njd = self.inner.text_to_njd(&held_vowels(text)).ok()?;
         njd.preprocess();
         let mut marks = Vec::new();
+        let mut previous: Option<String> = None;
         for node in &njd.nodes {
             let surface = node.get_string();
             if surface.chars().all(char::is_whitespace) {
+                previous = None;
                 continue;
             }
             let written = written_moras(surface).or_else(|| {
@@ -293,13 +344,18 @@ impl JapaneseDictionary {
                 .map(|mora| mora.to_string().replace('’', ""))
                 .collect();
             let aligned = spoken.len() == written.len();
+            let iu = is_iu(surface, previous.is_none(), previous.as_deref());
             for (at, (spelling, _)) in written.iter().enumerate() {
                 let said = aligned.then(|| spoken[at].as_str());
-                marks.push(matches!(
-                    (spelling.as_str(), said),
-                    ("は", Some("ワ")) | ("へ", Some("エ"))
-                ));
+                marks.push(match (spelling.as_str(), said) {
+                    ("は", Some("ワ")) | ("へ", Some("エ")) => SpokenMark::Particle,
+                    ("う" | "い", Some("ー")) => SpokenMark::Held,
+                    ("い", Some("ユ")) => SpokenMark::Yu,
+                    ("い", Some("イ")) if iu && at == 0 => SpokenMark::Yu,
+                    _ => SpokenMark::Written,
+                });
             }
+            previous = written.last().map(|(spelling, _)| spelling.clone());
         }
         Some(marks)
     }
@@ -310,14 +366,15 @@ impl JapaneseDictionary {
 /// A lyric laid across several notes is a phrase, and a phrase is where は and へ have a
 /// reading: the particles sing *wa* and *e*, the same kana inside a word sing *ha* and *he*.
 /// With a dictionary its word boundaries decide — きみはわらう needs no spaces — and a word
-/// that ends at a space counts as well; without one, only the space does. The text of each
-/// mora stays as written. A single mora on its own is read as written, because nothing says
+/// that ends at a space counts as well; without one, only the space does. A dictionary also
+/// hears which う is a held o — いこう sings *ikoo*, まよう sings *mayou* — and says いう *yuu*.
+/// The text of each mora stays as written. A single mora on its own is read as written, because nothing says
 /// which word it belongs to.
 pub fn spoken_kana_lyric(
     text: &str,
     dictionary: Option<&JapaneseDictionary>,
 ) -> Option<Vec<(String, Vec<String>)>> {
-    let marks = dictionary.and_then(|dictionary| dictionary.particle_marks(text));
+    let marks = dictionary.and_then(|dictionary| dictionary.spoken_marks(text));
     spoken_moras(text, marks.as_deref())
 }
 
@@ -486,6 +543,35 @@ mod tests {
                 "w", "a", "t", "a", "ɕ", "i", "w", "a", "h", "a", "ɕ", "i", "ɾ", "ɯ"
             ]
         );
+    }
+
+    #[test]
+    fn the_dictionary_hears_held_vowels_and_the_verb_iu_in_kana() {
+        let Some(folder) = std::env::var_os("AURIS_JAPANESE_DICTIONARY") else {
+            return;
+        };
+        let dictionary = JapaneseDictionary::load(Path::new(&folder)).expect("a loadable folder");
+        let read =
+            |text: &str| sounds(&spoken_kana_lyric(text, Some(&dictionary)).unwrap()).concat();
+        assert_eq!(read("いこう"), "ikoo");
+        assert_eq!(read("きのうのぼく"), "kinoonobokɯ");
+        assert_eq!(read("まようあしおと"), "majoɯaɕioto");
+        assert_eq!(read("おもう"), "omoɯ");
+        assert_eq!(read("めをみていうよ"), "meomitejɯɯjo");
+        assert_eq!(read("という"), "tojɯɯ");
+        assert_eq!(read("あいうえお"), "aiɯeo");
+        // A space ends the word, so nothing is held across it.
+        assert_eq!(read("いこ うみ"), "ikoɯmi");
+        assert_eq!(
+            spoken_kana_lyric("いこう", Some(&dictionary)).unwrap()[2].0,
+            "う",
+            "the note keeps the kana as written"
+        );
+        // Kanji says the same thing through either door.
+        assert_eq!(dictionary.phonemes("言うよ").unwrap().concat(), "jɯɯjo");
+        let phrases = dictionary.accent_phrases("目を見て言うよ").unwrap();
+        let moras: Vec<_> = phrases.iter().flat_map(|p| &p.moras).collect();
+        assert_eq!(moras[4].phonemes, ["j", "ɯ"]);
     }
 
     #[test]
