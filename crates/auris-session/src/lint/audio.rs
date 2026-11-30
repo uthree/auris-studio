@@ -7,7 +7,7 @@ use auris_core::time::{Seconds, Ticks};
 use auris_core::{AudioBuffer, param::gain_to_db};
 use auris_engine::{OfflineOptions, RenderProgress};
 
-use super::{Diagnostic, Fix, Rule, Severity, sort};
+use super::{Diagnostic, Fix, Rule, Severity, SilenceCause, sort};
 use crate::{RenderJob, Session, SessionError};
 
 #[cfg(test)]
@@ -101,6 +101,8 @@ pub struct AudioLintJob {
     pitched: Vec<Vec<PitchNote>>,
     /// The loudness range the document's style asks for, lowest and highest in LUFS.
     loudness: Option<(f32, f32)>,
+    /// The tracks whose sound is not loaded, which is why they will measure as silent.
+    unloaded: std::collections::HashMap<TrackId, SilenceCause>,
 }
 
 /// The audio pass's findings, tagged with the revision they describe.
@@ -133,6 +135,11 @@ impl Session {
                 }
             })
             .collect();
+        let unloaded = self
+            .silent_tracks()
+            .into_iter()
+            .map(|silent| (silent.track, silent.cause))
+            .collect();
         AudioLintJob {
             revision: self.revision(),
             job: self.render_job_at(Some(AUDIO_LINT_RATE)),
@@ -141,6 +148,7 @@ impl Session {
             has_notes,
             pitched,
             loudness,
+            unloaded,
         }
     }
 
@@ -509,6 +517,7 @@ impl AudioLintJob {
                 diagnostic.track = Some(*track);
                 diagnostic.limit = Some(SILENCE_DB);
                 diagnostic.fix = fix;
+                diagnostic.cause = self.unloaded.get(track).copied();
                 diagnostics.push(diagnostic);
                 continue;
             }
@@ -846,6 +855,31 @@ mod tests {
                 .diagnostics
                 .iter()
                 .any(|d| d.rule == Rule::SilentTrack)
+        );
+    }
+
+    #[test]
+    fn a_track_whose_font_is_not_loaded_is_silent_and_says_why() {
+        let (mut session, track) = session_with_a_phrase();
+        // The sampler with no font behind it: what a track is left with when its file has gone.
+        session
+            .set_track_instrument(track, auris_sampler::SAMPLER_ID)
+            .unwrap();
+        let result = run(&mut session);
+        let silent: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == Rule::SilentTrack)
+            .collect();
+        assert_eq!(silent.len(), 1, "{:?}", result.diagnostics);
+        assert_eq!(silent[0].severity, Severity::Error);
+        assert_eq!(silent[0].track, Some(track));
+        assert_eq!(silent[0].cause, Some(SilenceCause::MissingSoundfont));
+        assert_eq!(silent[0].fix, None, "no fader will bring a font back");
+        assert!(
+            silent[0].describe().contains("SoundFont is not loaded"),
+            "{}",
+            silent[0].describe()
         );
     }
 

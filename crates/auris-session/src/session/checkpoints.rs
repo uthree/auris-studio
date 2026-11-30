@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use auris_core::Project;
 use auris_io::{IoError, StagedProject, load_project, save_project, stage_project};
 
-use super::Session;
+use super::{MissingAsset, Session};
 use crate::SessionError;
 
 /// Explicit document-history operation, shared by saved and live agents.
@@ -230,6 +230,7 @@ impl Session {
                     self.vst3.clear();
                     self.adopt_project(*project);
                     let missing = self.install_prepared_assets(assets);
+                    let missing = self.missing_assets(missing);
                     self.invalidate_graph();
                     self.publish_loop();
                     serde_json::json!({"restored":name,"changed":true,"missing_assets":missing})
@@ -286,7 +287,7 @@ impl Session {
     }
 
     /// Restores a checkpoint into the current document as an undoable edit; does not save.
-    pub fn restore_checkpoint(&mut self, name: &str) -> Result<Vec<PathBuf>, SessionError> {
+    pub fn restore_checkpoint(&mut self, name: &str) -> Result<Vec<MissingAsset>, SessionError> {
         if self.transaction.is_some() {
             return Err(SessionError::EditInProgress);
         }

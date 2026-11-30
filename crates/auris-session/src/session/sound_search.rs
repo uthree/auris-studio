@@ -2626,8 +2626,12 @@ mod tests {
                 .unwrap()
         };
         let font = with_library().import_soundfont(&path).unwrap();
-        // The file the library names goes away between launches, as a download folder's does.
-        std::fs::remove_file(&path).unwrap();
+        // The file the library names goes away between launches. That is its own copy on the
+        // shelf now, not the file in a download folder it was picked from.
+        let placed = crate::library::soundfonts::read(&library).unwrap()[0]
+            .path
+            .clone();
+        std::fs::remove_file(&placed).unwrap();
         let session = with_library();
         assert!(!session.soundfont_is_loaded(font));
         let error = session.soundfont_load_error(font).unwrap();

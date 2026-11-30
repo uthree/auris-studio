@@ -975,7 +975,15 @@ impl Session {
                     })?;
                 }
                 self.trace_published_files(&files);
-                Ok(serde_json::json!({"files":files,"manifest_path":manifest.as_ref().map(|m|&m.path),"provenance":manifest.map(|m|m.value),"document_unchanged":true}).to_string())
+                // The render succeeded and so the files exist, but a part whose sound is not
+                // loaded is in them as silence. Said here because nothing else in this answer
+                // would show it: a missing part lowers no peak the model was told to expect.
+                let silent: Vec<String> = self
+                    .silent_tracks()
+                    .iter()
+                    .map(|track| track.describe())
+                    .collect();
+                Ok(serde_json::json!({"files":files,"manifest_path":manifest.as_ref().map(|m|&m.path),"provenance":manifest.map(|m|m.value),"document_unchanged":true,"silent_tracks":silent}).to_string())
             }
         }
     }

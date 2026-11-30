@@ -464,10 +464,21 @@ pub mod analyze {
             .map_err(|error| error.to_string())?;
 
         let mut text = String::new();
-        for path in &missing {
+        // A missing SoundFont is said once per track it silences, below, with every other
+        // reason a part has no sound; here it would only be said twice.
+        for asset in missing
+            .iter()
+            .filter(|asset| asset.kind == auris_session::MissingAssetKind::Audio)
+        {
             text.push_str(&format!(
                 "Note: the audio file {} is missing; its track rendered silent.\n",
-                path.display()
+                asset.path.display()
+            ));
+        }
+        for track in session.silent_tracks() {
+            text.push_str(&format!(
+                "Note: {}; it has notes but rendered silent.\n",
+                track.describe()
             ));
         }
         text.push_str(&analysis_text(&report));

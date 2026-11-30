@@ -42,7 +42,33 @@ pub fn byte_size(path: &Path) -> u64 {
 /// claimed without replacement, so concurrent callers cannot both overwrite and report the same
 /// destination.
 pub fn copy_into(file: &Path, directory: &Path) -> Result<OsString> {
-    copy_into_numbered(file, directory, numbered)
+    copy_into_numbered(file, directory, numbered, Placing::Copy)
+}
+
+/// [`copy_into`], sharing the file's bytes with `directory` instead of duplicating them where the
+/// filesystem allows it.
+///
+/// A hard link is a second name for the same bytes: it costs no space, appears at once however
+/// large the file is, and goes on existing after the first name is deleted — which is the point,
+/// for a file somebody will later tidy away from where it was downloaded. Linking needs both names
+/// on one volume and a filesystem that has links at all; anywhere else this is exactly
+/// [`copy_into`]. The naming rules are the same either way: nothing already in `directory` is
+/// replaced, and a file there holding the same bytes is recognised rather than duplicated.
+///
+/// What a link does not give is independence from *edits*: a program that rewrites the original
+/// in place rewrites this name's contents too. Deleting, moving and replacing the original — what
+/// tidying a folder does — leave the link alone.
+pub fn link_or_copy_into(file: &Path, directory: &Path) -> Result<OsString> {
+    copy_into_numbered(file, directory, numbered, Placing::Link)
+}
+
+/// How a file is brought into a directory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placing {
+    /// Always duplicate the bytes.
+    Copy,
+    /// Share the bytes through a hard link, duplicating only where that is refused.
+    Link,
 }
 
 /// Copies an asset without replacement, keeping a compound filename suffix intact.
@@ -64,19 +90,25 @@ pub fn copy_into_with_suffix(file: &Path, directory: &Path, suffix: &str) -> Res
                 ),
             )
         })?;
-    copy_into_numbered(file, directory, |name, attempt| {
-        if attempt == 1 {
-            name.to_os_string()
-        } else {
-            format!("{stem}-{attempt}{suffix}").into()
-        }
-    })
+    copy_into_numbered(
+        file,
+        directory,
+        |name, attempt| {
+            if attempt == 1 {
+                name.to_os_string()
+            } else {
+                format!("{stem}-{attempt}{suffix}").into()
+            }
+        },
+        Placing::Copy,
+    )
 }
 
 fn copy_into_numbered(
     file: &Path,
     directory: &Path,
     numbered: impl Fn(&OsStr, u32) -> OsString,
+    mut placing: Placing,
 ) -> Result<OsString> {
     std::fs::create_dir_all(directory).map_err(|error| IoError::from_fs(directory, error))?;
 
@@ -89,6 +121,18 @@ fn copy_into_numbered(
     for attempt in 1..=MAX_ATTEMPTS {
         let candidate = numbered(&name, attempt);
         let target = directory.join(&candidate);
+        if !target.exists() && placing == Placing::Link {
+            match std::fs::hard_link(file, &target) {
+                Ok(()) => return Ok(candidate),
+                // Somebody claimed the name between the check and the link; it is compared below
+                // like any other name already taken.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                // Another volume, a filesystem without links, a missing privilege: the reasons
+                // differ by platform and none of them is worth telling apart, because the answer
+                // to every one is the copy this would otherwise have been.
+                Err(_) => placing = Placing::Copy,
+            }
+        }
         if !target.exists() {
             let copy = match staged.take() {
                 Some(copy) => copy,
@@ -552,5 +596,53 @@ mod tests {
     #[test]
     fn the_size_of_a_missing_file_is_zero() {
         assert_eq!(byte_size(Path::new("/no/such/file.sf2")), 0);
+    }
+
+    #[test]
+    fn a_placed_file_outlives_the_one_it_was_placed_from() {
+        // The whole reason for placing rather than pointing: the original is in a folder somebody
+        // will tidy, and what was placed has to still be there afterwards.
+        let downloads = TempDir::new("link-downloads");
+        let library = TempDir::new("link-library");
+        let file = downloads.write("GM.sf2", b"the font");
+
+        assert_eq!(link_or_copy_into(&file, library.path()).unwrap(), "GM.sf2");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            std::fs::read(library.path().join("GM.sf2")).unwrap(),
+            b"the font"
+        );
+    }
+
+    #[test]
+    fn placing_the_same_file_twice_finds_it_already_there() {
+        let downloads = TempDir::new("relink-downloads");
+        let library = TempDir::new("relink-library");
+        let file = downloads.write("GM.sf2", b"the font");
+
+        assert_eq!(link_or_copy_into(&file, library.path()).unwrap(), "GM.sf2");
+        assert_eq!(link_or_copy_into(&file, library.path()).unwrap(), "GM.sf2");
+        assert_eq!(std::fs::read_dir(library.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn placing_never_replaces_a_different_file_of_the_same_name() {
+        let downloads = TempDir::new("link-clash-downloads");
+        let library = TempDir::new("link-clash-library");
+        library.write("GM.sf2", b"first");
+        let other = downloads.write("GM.sf2", b"second");
+
+        assert_eq!(
+            link_or_copy_into(&other, library.path()).unwrap(),
+            "GM-2.sf2"
+        );
+        assert_eq!(
+            std::fs::read(library.path().join("GM.sf2")).unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            std::fs::read(library.path().join("GM-2.sf2")).unwrap(),
+            b"second"
+        );
     }
 }

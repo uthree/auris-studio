@@ -28,7 +28,7 @@ use auris_core::{AssetPath, Project};
 use serde::{Deserialize, Serialize};
 
 use super::Session;
-use super::assets::{PreparedAssets, prepare_project_assets};
+use super::assets::{MissingAsset, PreparedAssets, prepare_project_assets};
 use crate::error::SessionError;
 
 const AUTOSAVE_FILE: &str = "Autosave.auris";
@@ -1275,7 +1275,7 @@ impl Session {
     pub fn recover_autosave(
         &mut self,
         snapshot: &RecoverySnapshot,
-    ) -> Result<Vec<PathBuf>, SessionError> {
+    ) -> Result<Vec<MissingAsset>, SessionError> {
         let result = self
             .begin_recover_autosave(snapshot)?
             .run(&AtomicBool::new(false))?
@@ -1313,7 +1313,7 @@ impl Session {
     pub fn continue_recover_autosave(
         &mut self,
         result: RecoveryResult,
-    ) -> Option<(Vec<PathBuf>, RecoveryCleanupJob)> {
+    ) -> Option<(Vec<MissingAsset>, RecoveryCleanupJob)> {
         if !Arc::ptr_eq(&self.registry, &result.owner)
             || self.revision != result.revision
             || self.path != result.original_path
@@ -1356,6 +1356,7 @@ impl Session {
         self.adopt_project(project);
         let missing = self.install_prepared_assets(assets);
         self.install_library_fonts();
+        let missing = self.missing_assets(missing);
         self.rebuild_graph();
         if self.realign_automation() {
             self.rebuild_graph();

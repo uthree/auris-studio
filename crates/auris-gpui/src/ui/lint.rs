@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use auris_i18n::Key;
 use auris_session::lint::{
     AudioLintResult, Diagnostic, Fix, LintReport, LintScope, LintSuppression, Rule, Severity,
+    SilenceCause,
 };
 use gpui::{AnyElement, Context, IntoElement, Pixels, Point, div, prelude::*, px};
 
@@ -257,7 +258,12 @@ impl AurisApp {
                 Key::LintOffTargetQuiet
             }
             Rule::OffTargetLoudness => Key::LintOffTargetLoud,
-            Rule::SilentTrack => Key::LintSilentTrack,
+            Rule::SilentTrack => match diagnostic.cause {
+                Some(SilenceCause::MissingSoundfont) => Key::LintSilentTrackNoSoundFont,
+                Some(SilenceCause::MissingSample) => Key::LintSilentTrackNoSample,
+                Some(SilenceCause::MissingInstrument) => Key::LintSilentTrackNoInstrument,
+                None => Key::LintSilentTrack,
+            },
         };
         let pitches = diagnostic
             .pitches

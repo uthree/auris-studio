@@ -1032,16 +1032,30 @@ line says which file is being read, and everything else — playback included �
 is. Files dropped together are read one at a time, so a folder of takes does not arrive in memory
 all at once.
 
+**The font is kept in the application's own folder.** Importing places the file in `SoundFonts/`
+inside the configuration folder, and that is the file the library and every song then name — not
+the one you picked. So the downloads folder it came from can be tidied afterwards and the songs
+that play it go on playing. Where both are on one drive the placing is a hard link, which costs
+no disk space and no time; across drives it is one copy. Taking a font off the shelf again leaves
+that file where it is, because an older song may still play it.
+
 A project stores the font's *path* and names each sound by bank and patch, never by position in
 the list. That is what makes a piece saved last week open playing the same instrument: a position
 moves the moment anyone edits the file. The samples themselves stay out of the document, so a
 project referring to a two-hundred-megabyte orchestral set is still a few kilobytes of JSON, and
-a font whose file has moved costs one track its sound rather than costing you the session.
+a font whose file has gone costs one track its sound rather than costing you the session.
 
 A font is *not* copied into the project folder, unlike imported audio — see
 [The project folder](#the-project-folder). One font is shared by every project that uses it, and
 paying two hundred megabytes per project to shorten a path would be a poor trade. What the
 document keeps instead is enough to recognise the file again if it moves: its name and its size.
+A file of that name and size put back in `SoundFonts/` is found the next time the song opens.
+
+**A font that cannot be found is said, with the tracks it silences.** Opening the project shows
+which SoundFont is missing and which tracks play it, those tracks read *No sound* in their
+headers, and the song check reports each as a silent track whose SoundFont is not loaded. A font
+no track plays is not mentioned: every project names each font that was in the library when it
+was saved, and the absence of one the song does not use costs it nothing.
 
 Playback is `rustysynth`, which both parses the format and renders it. Building the synthesiser
 happens off the audio thread; what runs on it allocates nothing.
@@ -1314,7 +1328,7 @@ instead, naming the project that would go. It also asks before New Project, Open
 the window or quitting throw away unsaved changes, since each of those clears the undo history
 along with the document.
 
-SoundFonts stay where they are, for the reason given above. **File → Collect Assets into Project**
+SoundFonts stay out of the project folder, for the reason given above. **File → Collect Assets into Project**
 (or `auris collect`) copies those in too, for archiving a project or handing it to someone else —
 explicit, because the bill is measured in hundreds of megabytes.
 
@@ -1538,6 +1552,12 @@ auris info song.auris                          # tracks, clips, duration
 auris render song.auris -o song.wav --bit-depth 24   # --force to replace an existing song.wav
 auris collect song.auris                       # gather every file it uses into its folder
 ```
+
+`auris render` and `auris video` refuse to write a file when a track has notes and nothing to play
+them with — its SoundFont or sample was not found, or its instrument could not be loaded. They
+name each such track and exit with a failure, because the alternative is a file that reports
+success and is missing a part, or is silence from end to end. `--allow-silent` writes the file
+without those tracks and says which they were once it has.
 
 See [Agent composition and revision](agent-workflows.md) for sound/voice availability,
 motif-preserving regeneration, effect chains, sidechains, parameter automation and Ollama settings.
