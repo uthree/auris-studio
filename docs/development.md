@@ -267,6 +267,10 @@ pointer across the lanes, then asks the document what happened. The helpers are 
 `with_a_clip`, `paint`, `click`, `choose`, `drag`, `lane_point` and `roll_point`; each carries a
 doc comment saying what it is for and what it costs.
 
+Each test's windows read and write configuration and recovery directories of their own, so what
+one test saves cannot reach another running beside it. Threads the application starts itself see
+the run's shared directory instead.
+
 Two things it cannot check, both worth knowing before writing a test against it:
 
 * **Nothing may assert on a pixel.** Text is laid out through `NoopTextSystem`, which gives every

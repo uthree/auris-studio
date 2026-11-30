@@ -19,36 +19,8 @@
 //! written where the command runs; anything that only becomes true once a block has been
 //! rendered belongs in `auris-engine`'s own tests, where there is an offline renderer to run it.
 
-use std::sync::Once;
-
-use crate::appearance::Appearance;
-
-/// Serialises tests that save the process-wide appearance preferences and restores them.
-pub(crate) struct AppearanceTestGuard {
-    _writer: std::sync::MutexGuard<'static, ()>,
-    original: Appearance,
-}
-
-static APPEARANCE_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-impl AppearanceTestGuard {
-    /// Locks the preference file and remembers its current contents.
-    pub(crate) fn new() -> Self {
-        let writer = APPEARANCE_WRITER.lock().unwrap();
-        Self {
-            _writer: writer,
-            original: Appearance::load(),
-        }
-    }
-}
-
-impl Drop for AppearanceTestGuard {
-    fn drop(&mut self) {
-        self.original
-            .save()
-            .expect("restore isolated appearance after the test");
-    }
-}
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use auris_session::prelude::*;
 use gpui::{
@@ -68,48 +40,100 @@ pub(crate) const WINDOW: gpui::Size<Pixels> = gpui::Size {
     height: px(1080.),
 };
 
-/// Points every persistent read in the frontend at directories of this run's own.
+/// The directories one test's windows keep their files in, held for as long as its application.
+struct TestDirectories(PathBuf);
+
+impl gpui::Global for TestDirectories {}
+
+impl Drop for TestDirectories {
+    fn drop(&mut self) {
+        // What a failing test wrote is kept for inspection. What a passing one wrote is removed
+        // on a best-effort basis: a session that is still closing may hold a lease in there.
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Points every persistent read in the frontend at directories of this test's own.
 ///
 /// The settings, the keymap, the colour scheme, the panel layout and the progression book are all
 /// read from `config_dir()`. Left alone, a test would take the developer's own preferences as its
 /// starting state — passing or failing depending on whose machine it ran on — and could write
 /// back over them. Crash recovery is isolated separately because its entries carry user work and
 /// the test UI includes a button that permanently discards one.
-fn isolate_config() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
+///
+/// One directory for the whole run is not enough. Tests run on parallel threads of one process,
+/// so what one saves — a language, a permission rule — is what the next window opens with, and a
+/// test listing the recovery registry holds the lease on another test's snapshot while it looks.
+/// Each test therefore gets its own, and a second window in the same test shares it. Threads the
+/// application starts itself still read the run's directory.
+fn isolate_config(cx: &mut TestAppContext) {
+    let root = run_directory();
+    if cx.update(|cx| cx.has_global::<TestDirectories>()) {
+        return;
+    }
+    let own = tempfile::Builder::new()
+        .prefix("test-")
+        .tempdir_in(root)
+        .expect("a test configuration directory can be made")
+        .keep();
+    let directories = auris_session::testkit::UserDirectories {
+        config: own.join("config"),
+        recovery: own.join("recovery"),
+    };
+    create_directories(&directories.config, &directories.recovery);
+    auris_session::testkit::set_thread_directories(Some(directories));
+    cx.update(|cx| cx.set_global(TestDirectories(own)));
+    speak_english();
+}
+
+/// The directory this run keeps everything under, made the first time it is asked for.
+fn run_directory() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
         let root = configuration_root_in(&std::env::temp_dir());
         let config = root.join("config");
         let recovery = root.join("recovery");
-        std::fs::create_dir_all(&config).expect("a temp configuration directory can be made");
-        std::fs::create_dir_all(&recovery).expect("a temp recovery directory can be made");
-        // SAFETY: the first thing every test in this crate does, under a `Once`, and before
+        create_directories(&config, &recovery);
+        // SAFETY: the first thing every test in this crate does, under a `OnceLock`, and before
         // anything in the frontend has read the environment.
         unsafe {
             std::env::set_var(auris_session::CONFIG_DIR_VAR, &config);
             std::env::set_var(auris_session::RECOVERY_DIR_VAR, &recovery);
         }
-        // The language was the one preference an isolated directory did not isolate. Every other
-        // one has a value in the file; this one defaults to `None`, which means "follow the
-        // system", so an empty directory still left the window speaking whatever the machine
-        // spoke. The suite then passed on an English machine and failed on a Japanese one — which
-        // is exactly the "depending on whose machine it ran on" this function exists to prevent,
-        // and it went unnoticed because CI's runners are English. Write the preference out, so
-        // the window opens in a language the tests chose rather than one they inherited.
-        //
-        // English because that is what the strings are written in, and because a test that wants
-        // another language sets `language` itself — `title_bar` does, to measure the longer
-        // captions. A test that merely *shows* text should compare against
-        // `Key::…get(this.language())` rather than against a literal in either language.
-        let mut settings = auris_session::Settings::load();
-        settings.language = Some(auris_i18n::Language::English);
-        settings
-            .save()
-            .expect("a test language preference can be written");
-    });
+        speak_english();
+        root
+    })
 }
 
-fn configuration_root_in(parent: &std::path::Path) -> std::path::PathBuf {
+fn create_directories(config: &Path, recovery: &Path) {
+    std::fs::create_dir_all(config).expect("a temp configuration directory can be made");
+    std::fs::create_dir_all(recovery).expect("a temp recovery directory can be made");
+}
+
+/// Writes English into the settings this thread reads.
+///
+/// The language is the one preference an isolated directory does not isolate. Every other one has
+/// a value in the file; this one defaults to `None`, which means "follow the system", so an empty
+/// directory leaves the window speaking whatever the machine speaks. The suite then passes on an
+/// English machine and fails on a Japanese one, and CI's runners are English. Write the
+/// preference out, so the window opens in a language the tests chose rather than one they
+/// inherited.
+///
+/// English because that is what the strings are written in, and because a test that wants another
+/// language sets `language` itself — `title_bar` does, to measure the longer captions. A test that
+/// merely *shows* text should compare against `Key::…get(this.language())` rather than against a
+/// literal in either language.
+fn speak_english() {
+    let mut settings = auris_session::Settings::load();
+    settings.language = Some(auris_i18n::Language::English);
+    settings
+        .save()
+        .expect("a test language preference can be written");
+}
+
+fn configuration_root_in(parent: &Path) -> PathBuf {
     // PIDs can be reused while an earlier run's preferences remain. Keep a unique directory
     // for post-failure inspection without letting its state leak into another run.
     tempfile::Builder::new()
@@ -126,7 +150,7 @@ pub(crate) fn open_tabs(
     Entity<crate::project_tabs::ProjectTabs>,
     &mut VisualTestContext,
 ) {
-    isolate_config();
+    isolate_config(cx);
     cx.update(gpui_component::init);
     cx.update(crate::project_windows::install);
     let (tabs, cx) = cx.add_window_view(crate::project_tabs::ProjectTabs::new);
@@ -136,17 +160,11 @@ pub(crate) fn open_tabs(
 
 /// Opens the application in a test window, as `main` opens it in a real one.
 pub(crate) fn open(cx: &mut TestAppContext) -> (Entity<AurisApp>, &mut VisualTestContext) {
-    isolate_config();
+    isolate_config(cx);
     // `main` installs the Markdown renderer before it opens the real window. Mirror that here so
     // a test which opens the agent panel exercises the same initialized component tree.
     cx.update(gpui_component::init);
-    let (app, cx) = cx.add_window_view(|_, cx| {
-        let mut app = AurisApp::new(cx);
-        // Gesture fixtures start docked even while a concurrent settings test saves a layout.
-        app.panels = crate::dock::PanelLayout::default();
-        app.settings.toolbar = auris_session::ToolbarPreferences::default();
-        app
-    });
+    let (app, cx) = cx.add_window_view(|_, cx| AurisApp::new(cx));
     // `main` focuses the arrangement before anything else, and a keystroke goes to whatever holds
     // the keyboard: without this, every binding scoped to a pane would be off the dispatch path
     // and the test would be checking a window nobody had clicked into yet.
@@ -568,6 +586,37 @@ mod tests {
 
     /// The window opens at all: a session, a keymap, a theme and a full view tree, with no
     /// display and no audio device anywhere.
+    #[gpui::test]
+    fn a_saved_preference_reaches_the_next_window_of_its_own_test_only(cx: &mut TestAppContext) {
+        use auris_i18n::Language;
+
+        let (app, window) = open(cx);
+        let shared = std::thread::spawn(|| {
+            let config = auris_session::config_dir();
+            (config, auris_session::recovery_dir())
+        });
+        let (config, recovery) = shared.join().unwrap();
+        assert_ne!(auris_session::config_dir(), config);
+        assert_ne!(auris_session::recovery_dir(), recovery);
+
+        app.update(window, |this, _| {
+            this.settings.language = Some(Language::Japanese);
+            this.save_settings().unwrap();
+        });
+        let (next, window) = open(cx);
+        next.read_with(window, |this, _| {
+            assert_eq!(this.language(), Language::Japanese)
+        });
+
+        // Another test is another thread with an application of its own.
+        let other = std::thread::spawn(|| {
+            let mut cx = TestAppContext::single();
+            isolate_config(&mut cx);
+            auris_session::Settings::load().language
+        });
+        assert_eq!(other.join().unwrap(), Some(Language::English));
+    }
+
     #[gpui::test]
     fn the_application_opens_in_a_window_with_nothing_behind_it(cx: &mut TestAppContext) {
         let (app, cx) = open(cx);

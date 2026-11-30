@@ -1154,6 +1154,10 @@ fn merge_settings_changes(
 /// [`CONFIG_DIR_VAR`] overrides the answer outright, and `XDG_CONFIG_HOME` moves the parent —
 /// so a dotfiles setup that already relocates one can relocate this too.
 pub fn config_dir() -> PathBuf {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(directories) = crate::testkit::thread_directories() {
+        return directories.config;
+    }
     resolve_config_dir(
         std::env::var_os(CONFIG_DIR_VAR).map(PathBuf::from),
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),

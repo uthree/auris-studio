@@ -590,8 +590,8 @@ mod tests {
         crate::harness::click("settings-search", cx);
         cx.simulate_input("panel positions");
         cx.run_until_parked();
-        // The harness's isolated config directory is shared by parallel tests. Assert the two
-        // live views here; PanelLayout's tests cover its serialization round trip separately.
+        // Assert the two live views here; PanelLayout's tests cover its serialization round trip
+        // separately.
         for panel in Panel::ALL {
             for dock in Dock::ALL {
                 crate::harness::click(panel.command(), cx);
