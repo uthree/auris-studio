@@ -48,6 +48,8 @@ An optional `range` is `{"start_bar":1,"bars":4}`; omit it for the whole arrange
 `include_tail` defaults to false. `preview` requires a range of at most 120 seconds
 and creates a protected 24 kHz WAV under the document's preview folder.
 `export_midi` takes an absolute `output` path for the current instrumental score.
+`export_timeline` writes when sections, bars and lyrics fall, in seconds and frames; see
+[the song timeline](song-timeline.md).
 
 Encoding, rendering and encoded-file measurement run off the UI thread. Private
 stages are published only after document ownership, revision, cancellation and

@@ -105,6 +105,9 @@ pub enum SessionError {
     /// Finished audio cannot be prepared or auditioned at the current output rate.
     #[error("output preview: {0}")]
     OutputPreview(String),
+    /// The song's timeline cannot be written as asked.
+    #[error("song timeline: {0}")]
+    Timeline(String),
     /// A file could not be read, written, decoded or encoded.
     #[error(transparent)]
     Io(#[from] auris_io::IoError),

@@ -822,6 +822,8 @@ fn preflight_export(
 
     let conductor_capacity = (project.tempo_map.stepped(TEMPO_STEP).len() as u128)
         .saturating_add(project.signatures.points().len() as u128)
+        .saturating_add(project.sections.points().len() as u128)
+        .saturating_add(cues(project).count() as u128)
         .saturating_add(2);
     let mut conductor_events = 0;
     add_export_count(
@@ -1284,8 +1286,37 @@ fn conductor_track(
             )),
         ));
     }
+    // Leaked like the track names: a few labels, once an export.
+    let text = |text: &str| -> &'static [u8] { Box::leak(text.as_bytes().into()) };
+    for point in project.sections.points() {
+        if let Some(label) = &point.label
+            && point.tick <= end_tick
+        {
+            events.push((
+                point.tick,
+                TrackEventKind::Meta(MetaMessage::Marker(text(label))),
+            ));
+        }
+    }
+    for (at, said) in cues(project).filter(|(at, _)| *at <= end_tick) {
+        events.push((at, TrackEventKind::Meta(MetaMessage::CuePoint(text(said)))));
+    }
     events.sort_by_key(|(at, _)| *at);
     delta_encode(project.name.clone(), events, end_tick)
+}
+
+/// The directions for the song's video, which a file holds as cue points.
+fn cues(project: &Project) -> impl Iterator<Item = (Ticks, &str)> {
+    project.tracks.iter().flat_map(|track| {
+        let clips = track.kind.note_clips().into_iter().flatten();
+        let inside = clips.flat_map(|clip| {
+            let comments = clip.comments.iter();
+            comments.map(move |comment| (clip.start + comment.at, comment))
+        });
+        let lane = track.comments.iter().map(|comment| (comment.at, comment));
+        lane.chain(inside)
+            .filter_map(|(at, comment)| Some((at, comment.direction()?)))
+    })
 }
 
 /// Turns absolute positions into the deltas a file stores, with a name and an end marker.
@@ -2126,6 +2157,47 @@ mod tests {
             240.0
         );
         assert_eq!(imported.tempo_map.points().len(), 2);
+    }
+
+    #[test]
+    fn sections_leave_as_markers_and_directions_as_cue_points() {
+        use auris_core::Comments;
+        let mut project = Project::new("song", 48_000.0);
+        let track = project.add_instrument_track("Lead", "auris.synth.pulse");
+        let bar = Ticks(TICKS_PER_QUARTER * 4);
+        let clip = project.add_midi_clip(track, "Tune", bar, bar * 3).unwrap();
+        let clip = project.midi_clip_mut(clip).unwrap();
+        clip.notes.push(auris_core::Note::new(60, Ticks::ZERO, bar));
+        clip.add_comment(bar, None, "MV: 暗転");
+        clip.add_comment(bar, None, "louder here");
+        project.sections.set_point(bar, Some("サビ".into()));
+        project.sections.set_point(bar * 2, None);
+        let bytes = write_midi_bytes(&project, &[]).unwrap();
+        let file = Smf::parse(&bytes).unwrap();
+        let mut at = 0;
+        let mut found = Vec::new();
+        for event in &file.tracks[0] {
+            at += u64::from(event.delta.as_int());
+            match event.kind {
+                TrackEventKind::Meta(MetaMessage::Marker(text)) => {
+                    found.push((at, "marker", String::from_utf8_lossy(text).into_owned()))
+                }
+                TrackEventKind::Meta(MetaMessage::CuePoint(text)) => {
+                    found.push((at, "cue", String::from_utf8_lossy(text).into_owned()))
+                }
+                _ => {}
+            }
+        }
+        let bar = bar.raw() as u64;
+        assert_eq!(
+            found,
+            [
+                (bar, "marker", "サビ".to_owned()),
+                (bar * 2, "cue", "暗転".to_owned())
+            ]
+        );
+        // A file with them still reads back as the music it holds.
+        assert_eq!(read_midi_bytes(&bytes).unwrap().note_count(), 1);
     }
 
     #[test]

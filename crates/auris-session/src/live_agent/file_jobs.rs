@@ -89,6 +89,12 @@ enum Work {
         guard: crate::render::ExportGuard,
         path: PathBuf,
     },
+    Timeline {
+        timeline: Box<crate::SongTimeline>,
+        audio: Option<PathBuf>,
+        guard: crate::render::ExportGuard,
+        path: PathBuf,
+    },
     Lint {
         job: Box<crate::lint::AudioLintJob>,
         request: super::lint::LintRequest,
@@ -135,6 +141,7 @@ enum Outcome {
     /// The staged files, the analysis manifest, and whether the file is the whole mix.
     Audio(Vec<StagedAudio>, Option<Box<analysis::Manifest>>, bool),
     Midi(crate::MidiExportResult),
+    Timeline(Box<crate::SongTimeline>, crate::session::StagedTimeline),
     Verified(String),
     Linted(Box<crate::lint::AudioLintResult>, super::lint::LintRequest),
 }
@@ -410,6 +417,20 @@ impl FileJob {
                         .map_err(|e| e.to_string())?
                         .ok_or("MIDI export cancelled")?,
                 )
+            }
+            Work::Timeline {
+                mut timeline,
+                audio,
+                guard,
+                path,
+            } => {
+                guard.check_file(&path).map_err(|e| e.to_string())?;
+                if let Some(audio) = audio {
+                    timeline.attach_audio(&audio).map_err(|e| e.to_string())?;
+                }
+                check()?;
+                let staged = timeline.stage(&path).map_err(|e| e.to_string())?;
+                Outcome::Timeline(timeline, staged)
             }
             Work::Verify {
                 path,
@@ -696,6 +717,19 @@ impl Session {
                     path,
                 }
             }
+            Command::ExportTimeline { output, fps, audio } => {
+                let path = self.agent_path(&output)?;
+                crate::TimelineFormat::from_path(&path).map_err(|e| e.to_string())?;
+                if path.exists() {
+                    return Err(format!("Output already exists: {}", path.display()));
+                }
+                Work::Timeline {
+                    timeline: Box::new(self.song_timeline(fps).map_err(|e| e.to_string())?),
+                    audio: audio.map(|audio| self.agent_path(&audio)).transpose()?,
+                    guard: self.export_guard(),
+                    path,
+                }
+            }
             Command::VerifyRender {
                 path,
                 target_lufs,
@@ -738,7 +772,12 @@ impl Session {
                 request: super::lint::LintRequest::new(start_bar, bars, offset, limit)?,
                 job: Box::new(self.audio_lint_job()),
             },
-            _ => return Err("Expected render, preview, export_midi or verify_render".into()),
+            _ => {
+                return Err(
+                    "Expected render, preview, export_midi, export_timeline or verify_render"
+                        .into(),
+                );
+            }
         };
         Ok(FileJob {
             revision: self.revision(),
@@ -830,6 +869,41 @@ impl Session {
                     "duration_ticks": report.duration_ticks,
                     "ticks_per_quarter": report.ticks_per_quarter,
                     "duration_seconds": report.duration_seconds,
+                    "document_unchanged": true
+                })
+                .to_string())
+            }
+            Outcome::Timeline(timeline, staged) => {
+                let path = staged.path().to_path_buf();
+                self.export_guard()
+                    .check_file(&path)
+                    .map_err(|e| e.to_string())?;
+                staged.publish(false).map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({
+                    "workspace_path": self.workspace_path_of(&path),
+                    "path": path,
+                    "document_revision": timeline.document_revision,
+                    "sections": timeline.sections,
+                    "cuts": timeline.cuts.len(),
+                    "strongest_cuts": timeline
+                        .cuts
+                        .iter()
+                        .filter(|cut| cut.strength >= crate::session::MARKED_CUT)
+                        .collect::<Vec<_>>(),
+                    "ends": timeline.ends,
+                    "audio": timeline.audio,
+                    "bars": timeline.bars.len(),
+                    "line_source": timeline.lyrics.line_source,
+                    "lyric_lines": timeline.lyrics.lines.len(),
+                    "syllables": timeline.lyrics.syllables.len(),
+                    "mouths": timeline.lyrics.mouths.len(),
+                    "drum_hits": timeline.hits.len(),
+                    "directions": timeline
+                        .notes
+                        .iter()
+                        .filter(|note| note.direction)
+                        .collect::<Vec<_>>(),
+                    "warnings": timeline.warnings,
                     "document_unchanged": true
                 })
                 .to_string())
@@ -1448,6 +1522,49 @@ mod tests {
                 assert!(!path.exists());
             }
         }
+    }
+
+    #[test]
+    fn a_timeline_is_published_only_for_the_document_it_was_read_from() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = fixture();
+        let cancelled = AtomicBool::new(false);
+        let path = directory.path().join("timeline.json");
+        let export = |session: &mut Session, output: &std::path::Path| {
+            session.begin_agent_file_job(Command::ExportTimeline {
+                output: output.to_string_lossy().into(),
+                fps: Some(60.0),
+                audio: None,
+            })
+        };
+        let result = export(&mut session, &path)
+            .unwrap()
+            .run(&cancelled)
+            .unwrap();
+        assert!(!path.exists());
+        let report: serde_json::Value =
+            serde_json::from_str(&session.continue_agent_file_job(result, &cancelled).unwrap())
+                .unwrap();
+        assert_eq!(report["ends"]["score"]["seconds"], 2.0);
+        assert_eq!(report["ends"]["score"]["frame"], 120);
+        assert_eq!(
+            report["document_revision"],
+            session.agent_document_revision().unwrap()
+        );
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["ends"], report["ends"]);
+        assert!(export(&mut session, &path).is_err(), "an existing file");
+        assert!(export(&mut session, &directory.path().join("a.txt")).is_err());
+
+        let stale = directory.path().join("stale.json");
+        let result = export(&mut session, &stale)
+            .unwrap()
+            .run(&cancelled)
+            .unwrap();
+        session.set_bpm(90.0);
+        assert!(session.continue_agent_file_job(result, &cancelled).is_err());
+        assert!(!stale.exists());
     }
 
     #[test]

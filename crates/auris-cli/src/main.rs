@@ -12,7 +12,9 @@ use std::process::ExitCode;
 
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::*;
-use auris_session::{Ffmpeg, NoteColoring, Session, SessionOptions, VideoError, VideoSize};
+use auris_session::{
+    Ffmpeg, NoteColoring, Session, SessionOptions, TimelineFormat, VideoError, VideoSize,
+};
 
 /// The language every message is printed in.
 ///
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
         "info" => with_path(&args, info),
         "render" => render(&args),
         "video" => video(&args),
+        "timeline" => timeline(&args),
         "convert-track-to-audio" => convert_track_to_audio(&args),
         "analyze-drums" => analyze_drums(&args),
         "analyze-chords" => music_analysis::run(&args),
@@ -1186,6 +1189,89 @@ fn render(args: &[String]) -> Result<(), String> {
         )
     ))?;
     Ok(())
+}
+
+/// Writes where the song's sections, bars, tempo and words fall in seconds.
+///
+/// What is written is named by the output's extension: `.json` is everything, `.srt` and `.lrc`
+/// the lyric lines alone.
+fn timeline(args: &[String]) -> Result<(), String> {
+    let source = args
+        .get(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .ok_or_else(|| Key::CliExpectedProjectPath.get(LANGUAGE).to_string())?;
+    let source = PathBuf::from(source);
+    let mut output = source.with_extension("timeline.json");
+    let mut fps: Option<f64> = None;
+    let mut audio: Option<PathBuf> = None;
+    let mut force = false;
+
+    let mut index = 2;
+    let value = |index: &mut usize, option: &str, what: Key| {
+        *index += 1;
+        args.get(*index)
+            .cloned()
+            .ok_or_else(|| messages::option_needs_value(LANGUAGE, option, what.get(LANGUAGE)))
+    };
+    while index < args.len() {
+        let option = args[index].as_str();
+        match option {
+            "-o" | "--output" => {
+                output = PathBuf::from(value(&mut index, option, Key::CliNeedsPath)?)
+            }
+            "--fps" => {
+                let text = value(&mut index, option, Key::CliNeedsValue)?;
+                fps =
+                    Some(text.parse().map_err(|_| {
+                        messages::unknown_option(LANGUAGE, format!("{option} {text}"))
+                    })?);
+            }
+            "--audio" => audio = Some(PathBuf::from(value(&mut index, option, Key::CliNeedsPath)?)),
+            "--force" => force = true,
+            other => return Err(messages::unknown_option(LANGUAGE, other)),
+        }
+        index += 1;
+    }
+    TimelineFormat::from_path(&output).map_err(|error| error.to_string())?;
+    if !force && output.exists() {
+        return Err(messages::output_exists(
+            LANGUAGE,
+            output.display().to_string(),
+        ));
+    }
+
+    let mut session = headless()?;
+    for path in session.open(&source).map_err(|error| error.to_string())? {
+        warned(messages::warning_missing_audio(
+            LANGUAGE,
+            path.display().to_string(),
+        ));
+    }
+    warn_foreign_build(&session);
+    let mut timeline = session
+        .song_timeline(fps)
+        .map_err(|error| error.to_string())?;
+    if let Some(audio) = audio {
+        timeline
+            .attach_audio(&audio)
+            .map_err(|error| error.to_string())?;
+    }
+    session
+        .export_timeline(&timeline, &output, force)
+        .map_err(|error| error.to_string())?;
+    for warning in &timeline.warnings {
+        warned(warning);
+    }
+    printed(writeln!(
+        std::io::stdout(),
+        "{}",
+        messages::wrote_timeline(
+            LANGUAGE,
+            output.display().to_string(),
+            timeline.sections.len(),
+            timeline.lyrics.lines.len(),
+        )
+    ))
 }
 
 /// Renders a note-roll video through an installed ffmpeg.
