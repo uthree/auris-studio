@@ -2189,6 +2189,14 @@ impl AurisApp {
                 self.time_view_mut(surface)
                     .set_zoom_fraction(start_fraction + delta);
             }
+            Drag::TrackGridZoom {
+                start_fraction,
+                start_x,
+            } => {
+                let travel = f32::from(crate::ui::widgets::ZOOM_SLIDER_WIDTH).max(1.0);
+                let delta = f32::from(event.position.x - start_x) / travel;
+                self.track_grid.set_zoom_fraction(start_fraction + delta);
+            }
             Drag::Tempo {
                 at,
                 start_bpm,
@@ -3640,6 +3648,12 @@ impl AurisApp {
     }
 
     fn on_zoom_in(&mut self, _: &actions::ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
+        if self.track_grid_under(window.mouse_position()) {
+            self.track_grid
+                .zoom_by(crate::ui::track_grid::TILE_ZOOM_STEP);
+            cx.notify();
+            return;
+        }
         let surface = self.time_surface_at(window.mouse_position());
         self.time_view_mut(surface).zoom_by(1.3, px(0.0));
         cx.notify();
@@ -3656,6 +3670,12 @@ impl AurisApp {
     }
 
     fn on_zoom_out(&mut self, _: &actions::ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.track_grid_under(window.mouse_position()) {
+            self.track_grid
+                .zoom_by(1.0 / crate::ui::track_grid::TILE_ZOOM_STEP);
+            cx.notify();
+            return;
+        }
         let surface = self.time_surface_at(window.mouse_position());
         self.time_view_mut(surface).zoom_by(1.0 / 1.3, px(0.0));
         cx.notify();

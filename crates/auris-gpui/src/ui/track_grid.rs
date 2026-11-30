@@ -19,13 +19,76 @@ use crate::{
     theme::Metrics,
 };
 
-#[derive(Default)]
 pub(crate) struct TrackGrid {
     pub(crate) open: bool,
     frozen: bool,
     pub(crate) scroll: ScrollHandle,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     frames: HashMap<TrackId, TileFrame>,
+    /// How large the tiles are drawn, as a multiple of their default size.
+    scale: f32,
+}
+
+impl Default for TrackGrid {
+    fn default() -> Self {
+        Self {
+            open: false,
+            frozen: false,
+            scroll: ScrollHandle::default(),
+            bounds: Rc::default(),
+            frames: HashMap::new(),
+            scale: 1.0,
+        }
+    }
+}
+
+/// The smallest tiles the grid draws, as a multiple of the default: about a dozen tracks across a
+/// laptop screen, which is where the track names stop being readable.
+pub(crate) const MIN_TILE_SCALE: f32 = 0.5;
+/// The largest: one tile filling most of a laptop screen.
+pub(crate) const MAX_TILE_SCALE: f32 = 2.5;
+/// How much one step of the keyboard zoom changes the tile size.
+pub(crate) const TILE_ZOOM_STEP: f32 = 1.15;
+/// The default tile width in rems, before scaling, and the height of its picture.
+const TILE_WIDTH_REMS: f32 = 19.0;
+const TILE_PICTURE_REMS: f32 = 11.0;
+
+impl TrackGrid {
+    /// How large the tiles are drawn, as a multiple of their default size.
+    pub(crate) fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Sets the tile size, held inside the range the grid can still lay out.
+    pub(crate) fn set_scale(&mut self, scale: f32) {
+        if scale.is_finite() {
+            self.scale = scale.clamp(MIN_TILE_SCALE, MAX_TILE_SCALE);
+        }
+    }
+
+    /// Grows (factor above one) or shrinks the tiles.
+    pub(crate) fn zoom_by(&mut self, factor: f32) {
+        self.set_scale(self.scale * factor);
+    }
+
+    /// The slider position for the current size. Logarithmic, so that halving and doubling are
+    /// the same distance either side of the default.
+    pub(crate) fn zoom_fraction(&self) -> f32 {
+        scale_to_fraction(self.scale)
+    }
+
+    /// Sets the size from a slider position.
+    pub(crate) fn set_zoom_fraction(&mut self, fraction: f32) {
+        self.set_scale(fraction_to_scale(fraction));
+    }
+}
+
+fn scale_to_fraction(scale: f32) -> f32 {
+    ((scale / MIN_TILE_SCALE).ln() / (MAX_TILE_SCALE / MIN_TILE_SCALE).ln()).clamp(0.0, 1.0)
+}
+
+fn fraction_to_scale(fraction: f32) -> f32 {
+    MIN_TILE_SCALE * (MAX_TILE_SCALE / MIN_TILE_SCALE).powf(fraction.clamp(0.0, 1.0))
 }
 
 struct TileFrame {
@@ -38,12 +101,25 @@ enum TrackFrame {
     Audio(Option<VisualizerFrame>),
 }
 
-/// Tiles keep a readable minimum width and share all remaining space equally.
-fn columns(width_in_rems: f32) -> u16 {
-    ((width_in_rems - 1.5) / 19.0).floor().clamp(1., 12.) as u16
+/// Tiles keep a minimum width, set by the zoom, and share all remaining space equally.
+fn columns(width_in_rems: f32, scale: f32) -> u16 {
+    ((width_in_rems - 1.5) / (TILE_WIDTH_REMS * scale))
+        .floor()
+        .clamp(1., 24.) as u16
 }
 
 impl AurisApp {
+    /// Whether the open grid is under the pointer, which is where the zoom keys size its tiles
+    /// rather than the timeline hidden behind it.
+    pub(crate) fn track_grid_under(&self, pointer: gpui::Point<Pixels>) -> bool {
+        self.track_grid.open
+            && self
+                .track_grid
+                .bounds
+                .get()
+                .is_some_and(|bounds| bounds.contains(&pointer))
+    }
+
     pub(crate) fn set_track_grid(&mut self, open: bool) {
         self.track_grid.open = open;
         if open {
@@ -138,7 +214,42 @@ impl AurisApp {
                     this.poll_track_grid();
                     cx.notify();
                 }),
-            ));
+            ))
+            .child(
+                div()
+                    .id("track-grid-zoom-group")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .ml_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(self.t(Key::TrackGridTileSize)),
+                    )
+                    .child(crate::ui::widgets::zoom_slider(
+                        "track-grid-zoom",
+                        self.track_grid.zoom_fraction(),
+                        &theme,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                            this.begin_drag(crate::app::Drag::TrackGridZoom {
+                                start_fraction: this.track_grid.zoom_fraction(),
+                                start_x: event.position.x,
+                            });
+                        }),
+                        cx.listener(
+                            |this, event: &crate::ui::widgets::SliderKeyboardEvent, _, cx| {
+                                this.track_grid.set_zoom_fraction(event.fraction);
+                                cx.notify();
+                            },
+                        ),
+                    ))
+                    .tooltip(super::tooltip::tip_with_keys(
+                        self.t(Key::TrackGridTileSize),
+                        "Ctrl+Wheel",
+                    )),
+            );
         let content = if self.track_grid.open {
             self.render_track_grid(window, cx)
         } else {
@@ -162,7 +273,10 @@ impl AurisApp {
             .bounds
             .get()
             .map_or(window.rem_size() * 19., |bounds| bounds.size.width);
-        let count = columns(f32::from(width) / f32::from(window.rem_size()));
+        let count = columns(
+            f32::from(width) / f32::from(window.rem_size()),
+            self.track_grid.scale(),
+        );
         let tracks: Vec<_> = self.project().tracks.iter().map(|track| track.id).collect();
         let tiles: Vec<_> = tracks
             .into_iter()
@@ -172,37 +286,61 @@ impl AurisApp {
         let empty = tiles.is_empty();
         let body = div()
             .id("track-grid-body")
+            .debug_selector(|| "track-grid-body".into())
             .w_full()
             .overflow_y_scroll()
-            .when(!empty, |body| {
-                body.child(div().grid().grid_cols(count).gap_3().p_3().children(tiles))
-            })
-            .when(empty, |body| {
-                body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap_3()
-                        .p_4()
-                        .text_sm()
-                        .text_color(self.theme.text_muted)
-                        .child(self.t(Key::TrackGridEmpty))
-                        .child(button(
-                            "track-grid-add",
-                            self.t(Key::CmdAddInstrumentTrack),
-                            ButtonStyle::Normal,
-                            false,
-                            self.theme.accent,
-                            &self.theme,
-                            cx.listener(|this, _, _, cx| {
-                                this.add_instrument_track();
-                                this.poll_track_grid();
+            // On the content rather than on `body`: gpui scrolls a container from a listener it
+            // registers after the container's own, so one on `body` would hear the wheel only
+            // once the grid had already moved under it. A child's listener runs first.
+            .child(
+                div()
+                    .debug_selector(|| "track-grid-content".into())
+                    .min_h_full()
+                    .on_scroll_wheel(cx.listener(
+                        |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                            if crate::gestures::wheel_action(event.modifiers)
+                                != crate::gestures::Wheel::Zoom
+                            {
+                                return;
+                            }
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            if let Some(factor) = crate::gestures::wheel_zoom_factor(delta.y) {
+                                this.track_grid.zoom_by(factor);
                                 cx.notify();
-                            }),
-                        )),
-                )
-            })
+                            }
+                            cx.stop_propagation();
+                        },
+                    ))
+                    .when(!empty, |content| {
+                        content.child(div().grid().grid_cols(count).gap_3().p_3().children(tiles))
+                    })
+                    .when(empty, |content| {
+                        content.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .gap_3()
+                                .p_4()
+                                .text_sm()
+                                .text_color(self.theme.text_muted)
+                                .child(self.t(Key::TrackGridEmpty))
+                                .child(button(
+                                    "track-grid-add",
+                                    self.t(Key::CmdAddInstrumentTrack),
+                                    ButtonStyle::Normal,
+                                    false,
+                                    self.theme.accent,
+                                    &self.theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.add_instrument_track();
+                                        this.poll_track_grid();
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                    }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 Self::opens_menu(cx, |this, at| this.arrangement_menu(at)),
@@ -220,7 +358,20 @@ impl AurisApp {
                     .absolute()
                     .size_full(),
             )
-            .child(self.scrolling(ScrollPanel::TrackGrid, body, cx))
+            // Laid out absolutely, so the column of tiles has no say in how tall the grid is. The
+            // pane around the workspace sizes itself to its content (it has to, to keep the
+            // arrangement's minimum against the bottom dock), and a grid in normal flow reported
+            // every row there: it grew past the window instead of scrolling, with the bottom row
+            // cut off and no bar to reach it.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .child(self.scrolling(ScrollPanel::TrackGrid, body, cx)),
+            )
             .into_any_element()
     }
 
@@ -358,7 +509,7 @@ impl AurisApp {
                             id.0
                         )
                     })
-                    .h(rems(11.))
+                    .h(rems(TILE_PICTURE_REMS * self.track_grid.scale()))
                     .w_full()
                     .overflow_hidden()
                     .bg(theme.surface_sunken)
@@ -393,7 +544,8 @@ fn instrument_id(kind: &TrackKind) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::harness::{self, click, paint};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+    use crate::ui::scrollbars::ScrollPanel;
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 
     fn click_track(prefix: &str, track: TrackId, cx: &mut VisualTestContext) {
         let bounds = cx
@@ -472,10 +624,162 @@ mod tests {
 
     #[test]
     fn columns_keep_tiles_readable_at_narrow_and_zoomed_widths() {
-        assert_eq!(columns(12.), 1);
-        assert_eq!(columns(39.5), 2);
-        assert_eq!(columns(58.5), 3);
-        assert_eq!(columns(10000.), 12);
+        assert_eq!(columns(12., 1.0), 1);
+        assert_eq!(columns(39.5, 1.0), 2);
+        assert_eq!(columns(58.5, 1.0), 3);
+        assert_eq!(columns(10000., 1.0), 24);
+        // Half-size tiles fit twice as many across; double-size ones half as many.
+        assert_eq!(columns(77.5, 0.5), 8);
+        assert_eq!(columns(77.5, 1.0), 4);
+        assert_eq!(columns(77.5, 2.0), 2);
+        assert_eq!(columns(12., 2.5), 1);
+    }
+
+    #[test]
+    fn the_tile_size_slider_is_logarithmic_and_bounded() {
+        let mut grid = TrackGrid::default();
+        assert_eq!(grid.scale(), 1.0);
+        grid.set_zoom_fraction(0.0);
+        assert!((grid.scale() - MIN_TILE_SCALE).abs() < 1e-5);
+        grid.set_zoom_fraction(1.0);
+        assert!((grid.scale() - MAX_TILE_SCALE).abs() < 1e-4);
+        for fraction in [0.1, 0.37, 0.5, 0.92] {
+            grid.set_zoom_fraction(fraction);
+            assert!((grid.zoom_fraction() - fraction).abs() < 1e-5);
+        }
+        grid.set_scale(1.0);
+        for _ in 0..50 {
+            grid.zoom_by(2.0);
+        }
+        assert_eq!(grid.scale(), MAX_TILE_SCALE);
+        grid.set_scale(f32::NAN);
+        assert_eq!(grid.scale(), MAX_TILE_SCALE);
+        grid.set_scale(0.0);
+        assert_eq!(grid.scale(), MIN_TILE_SCALE);
+    }
+
+    fn grid_of(
+        count: usize,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AurisApp>, &mut VisualTestContext, Vec<TrackId>) {
+        let (app, cx) = harness::open(cx);
+        let tracks = app.update(cx, |app, _| {
+            (0..count)
+                .map(|index| {
+                    app.session
+                        .add_default_instrument_track(format!("Track {index}"))
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        });
+        paint(&app, cx);
+        toggle_grid_from_palette(cx);
+        paint(&app, cx);
+        paint(&app, cx);
+        (app, cx, tracks)
+    }
+
+    fn wheel(cx: &mut VisualTestContext, at: gpui::Point<Pixels>, dy: f32, modifiers: Modifiers) {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(dy))),
+            modifiers,
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn a_grid_taller_than_the_window_scrolls_to_its_last_row(cx: &mut TestAppContext) {
+        let (app, cx, tracks) = grid_of(30, cx);
+        let region = cx.debug_bounds("track-grid").unwrap();
+        assert!(
+            region.bottom() <= px(1080.),
+            "the grid grew past the window instead of scrolling: {region:?}"
+        );
+        let last = format!("track-grid-tile-{}", tracks.last().unwrap().0);
+        let before = cx.debug_bounds(last.clone().leak());
+        assert!(
+            before.is_none_or(|tile| tile.top() > region.bottom()),
+            "thirty tiles fit without scrolling: {before:?}"
+        );
+        let view = app.read_with(cx, |app, _| app.scroll_view(ScrollPanel::TrackGrid));
+        assert!(view.max_offset > 0.0, "nothing to scroll: {view:?}");
+        for _ in 0..40 {
+            wheel(cx, region.center(), -200.0, Modifiers::none());
+            paint(&app, cx);
+        }
+        let region = cx.debug_bounds("track-grid").unwrap();
+        let tile = cx
+            .debug_bounds(last.leak())
+            .expect("the last tile is drawn");
+        assert!(
+            tile.bottom() <= region.bottom() && tile.top() >= region.top(),
+            "the last tile {tile:?} is still outside {region:?}"
+        );
+        app.read_with(cx, |app, _| assert_eq!(app.track_grid.scale(), 1.0));
+    }
+
+    #[gpui::test]
+    fn ctrl_wheel_and_the_zoom_keys_size_the_tiles_without_scrolling(cx: &mut TestAppContext) {
+        let (app, cx, tracks) = grid_of(30, cx);
+        let region = cx.debug_bounds("track-grid").unwrap();
+        let first = format!("track-grid-tile-{}", tracks[0].0);
+        let small = cx.debug_bounds(first.clone().leak()).unwrap();
+        let zoom = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
+        wheel(cx, region.center(), 120.0, zoom);
+        paint(&app, cx);
+        paint(&app, cx);
+        let scale = app.read_with(cx, |app, _| {
+            assert_eq!(app.scroll_view(ScrollPanel::TrackGrid).offset, 0.0);
+            app.track_grid.scale()
+        });
+        assert!(scale > 1.0, "Ctrl+wheel did not zoom in: {scale}");
+        let large = cx.debug_bounds(first.clone().leak()).unwrap();
+        assert!(large.size.width > small.size.width);
+        assert!(large.size.height > small.size.height);
+
+        wheel(cx, region.center(), -120.0, zoom);
+        wheel(cx, region.center(), -120.0, zoom);
+        paint(&app, cx);
+        app.read_with(cx, |app, _| assert!(app.track_grid.scale() < 1.0));
+
+        // The zoom keys follow the pointer: over the grid they size the tiles, and the hidden
+        // timeline keeps its zoom.
+        let timeline = app.read_with(cx, |app, _| app.timeline.zoom_fraction());
+        cx.simulate_mouse_move(region.center(), None, Modifiers::none());
+        let before = app.read_with(cx, |app, _| app.track_grid.scale());
+        cx.simulate_keystrokes("secondary-=");
+        app.read_with(cx, |app, _| {
+            assert!(app.track_grid.scale() > before);
+            assert_eq!(app.timeline.zoom_fraction(), timeline);
+        });
+    }
+
+    #[gpui::test]
+    fn the_tile_size_slider_drags_and_keeps_the_zoom_out_of_the_document(cx: &mut TestAppContext) {
+        let (app, cx, _) = grid_of(4, cx);
+        let before = app.read_with(cx, |app, _| app.project().clone());
+        let slider = cx
+            .debug_bounds("track-grid-zoom")
+            .expect("a tile-size slider");
+        let from = slider.center();
+        harness::press(cx, from);
+        harness::drag_to(cx, gpui::point(slider.right() + px(40.), from.y));
+        harness::release(cx, gpui::point(slider.right() + px(40.), from.y));
+        paint(&app, cx);
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.track_grid.scale(), MAX_TILE_SCALE);
+            assert_eq!(app.project(), &before);
+        });
+        harness::press(cx, slider.center());
+        harness::drag_to(cx, gpui::point(slider.left() - px(200.), from.y));
+        harness::release(cx, gpui::point(slider.left() - px(200.), from.y));
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.track_grid.scale(), MIN_TILE_SCALE)
+        });
     }
 
     #[gpui::test]
