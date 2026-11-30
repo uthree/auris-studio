@@ -344,7 +344,7 @@ fn bar_slots(project: &Project, slot: usize) -> f64 {
     bar.raw() as f64 / SLOT.raw() as f64
 }
 
-fn slot_of(tick: Ticks) -> i64 {
+pub(super) fn slot_of(tick: Ticks) -> i64 {
     (tick.raw() + SLOT.raw() / 2).div_euclid(SLOT.raw())
 }
 
@@ -392,18 +392,14 @@ fn read_parts(project: &Project, slots: usize) -> (Vec<Part>, BTreeSet<(usize, u
         if !sounding.contains(&true) {
             continue;
         }
-        let levels: Vec<f32> = (0..slots)
-            .map(|slot| level(project, track, tick_of(slot), 0))
-            .collect();
-        let loudest = levels.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let open = |slot: usize| levels[slot].is_finite() && levels[slot] > loudest + SILENT_DB;
-        for (slot, on) in sounding.iter_mut().enumerate() {
-            *on &= open(slot);
+        let open = open_slots(project, track, slots);
+        for (on, open) in sounding.iter_mut().zip(&open) {
+            *on &= open;
         }
         if sounding.contains(&true) {
             drums.extend(
                 hits.into_iter()
-                    .filter(|(slot, _)| *slot < slots && open(*slot)),
+                    .filter(|(slot, _)| open.get(*slot).copied().unwrap_or(false)),
             );
             parts.push(Part {
                 name: track.name.clone(),
@@ -413,6 +409,18 @@ fn read_parts(project: &Project, slots: usize) -> (Vec<Part>, BTreeSet<(usize, u
         }
     }
     (parts, drums)
+}
+
+/// Whether a track's volume lets it be heard, slot by slot.
+pub(super) fn open_slots(project: &Project, track: &Track, slots: usize) -> Vec<bool> {
+    let levels: Vec<f32> = (0..slots)
+        .map(|slot| level(project, track, tick_of(slot), 0))
+        .collect();
+    let loudest = levels.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    levels
+        .into_iter()
+        .map(|level| level.is_finite() && level > loudest + SILENT_DB)
+        .collect()
 }
 
 /// The level a track reaches the master at by its loudest post-fader route, in dB.

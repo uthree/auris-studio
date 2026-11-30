@@ -888,7 +888,7 @@ impl Session {
                     "strongest_cuts": timeline
                         .cuts
                         .iter()
-                        .filter(|cut| cut.strength >= 0.4)
+                        .filter(|cut| cut.strength >= crate::session::MARKED_CUT)
                         .collect::<Vec<_>>(),
                     "ends": timeline.ends,
                     "audio": timeline.audio,
@@ -896,6 +896,13 @@ impl Session {
                     "line_source": timeline.lyrics.line_source,
                     "lyric_lines": timeline.lyrics.lines.len(),
                     "syllables": timeline.lyrics.syllables.len(),
+                    "mouths": timeline.lyrics.mouths.len(),
+                    "drum_hits": timeline.hits.len(),
+                    "directions": timeline
+                        .notes
+                        .iter()
+                        .filter(|note| note.direction)
+                        .collect::<Vec<_>>(),
                     "warnings": timeline.warnings,
                     "document_unchanged": true
                 })
@@ -1548,7 +1555,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["ends"], report["ends"]);
         assert!(export(&mut session, &path).is_err(), "an existing file");
-        assert!(export(&mut session, &directory.path().join("a.csv")).is_err());
+        assert!(export(&mut session, &directory.path().join("a.txt")).is_err());
 
         let stale = directory.path().join("stale.json");
         let result = export(&mut session, &stale)

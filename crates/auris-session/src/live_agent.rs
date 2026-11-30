@@ -364,9 +364,9 @@ pub enum Command {
         /// New workspace-relative (midi/song.mid) or absolute local MIDI file path.
         output: String,
     },
-    /// Write where sections, bars, beats, tempo, meter and sung lyrics fall in seconds, for cutting a music video. A .json output holds everything with the document revision, and cuts: moments a picture could change at (sections, parts entering or leaving, breaks, fills, key and tempo changes), ranked by strength; .srt and .lrc hold the lyric lines. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, SHA-256, level curves, its shift from the score, and where sections and cuts are heard. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, the strongest cuts, ends and warnings.
+    /// Write where sections, bars, beats, tempo, meter and sung lyrics fall in seconds, for cutting a music video. A .json output holds everything with the document revision, and cuts: moments a picture could change at (sections, parts entering or leaving, breaks, fills, key and tempo changes), ranked by strength, drum hits, mouth shapes for lip sync and the comments; .srt and .lrc hold the lyric lines; .csv, .edl (DaVinci Resolve) and .xml (Premiere Pro) hold markers for the sections, strong cuts and directions, the last two formats needing fps. A track or clip comment that begins with MV: is a direction for the video. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, SHA-256, level curves, its shift from the score, and where sections and cuts are heard. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, the strongest cuts, directions, ends and warnings.
     ExportTimeline {
-        /// New workspace-relative (video/timeline.json) or absolute .json, .srt or .lrc path.
+        /// New workspace-relative (video/timeline.json) or absolute .json, .srt, .lrc, .csv, .edl or .xml path.
         output: String,
         /// Frame rate 1..240, such as 60 or 29.97, to number frames in.
         fps: Option<f64>,

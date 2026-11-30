@@ -186,12 +186,13 @@ pub use singer::{
     SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, take_fingerprint,
 };
 pub use song_sources::PartSource;
-pub(crate) use song_timeline::StagedTimeline;
 pub use song_timeline::{
-    CutReason, LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineChange,
-    TimelineCut, TimelineEnds, TimelineFormat, TimelineLevels, TimelineLine, TimelineLyrics,
-    TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable, TimelineTempo,
+    CutReason, LineSource, Moment, Mouth, SongTimeline, TimelineAudio, TimelineBar, TimelineChange,
+    TimelineCut, TimelineEnds, TimelineFormat, TimelineHit, TimelineLevels, TimelineLine,
+    TimelineLyrics, TimelineMeter, TimelineMouth, TimelineNote, TimelineSection, TimelineSpan,
+    TimelineSyllable, TimelineTempo,
 };
+pub(crate) use song_timeline::{MARKED_CUT, StagedTimeline};
 pub use spectrogram::{RenderedSpectrogramJob, SpectrogramJob};
 
 pub use note_take::{NoteRecordMode, RecordQuantize, record_quantized};

@@ -25,9 +25,13 @@ use super::Session;
 use super::lyric_lines::continues_word;
 
 mod cuts;
+mod markers;
+mod performance;
 mod sound;
 
 pub use cuts::CutReason;
+pub(crate) use markers::MARKED_CUT;
+pub use performance::{Mouth, TimelineHit, TimelineMouth};
 
 /// The level below which the end of a file counts as silence, in dBFS.
 const AUDIBLE_FLOOR_DB: f32 = -60.0;
@@ -62,6 +66,12 @@ pub enum TimelineFormat {
     Srt,
     /// The lyric lines as an LRC lyric sheet.
     Lrc,
+    /// The markers as a spreadsheet.
+    Csv,
+    /// The markers as an edit list for DaVinci Resolve.
+    Edl,
+    /// The markers as a Final Cut Pro 7 XML sequence, which Premiere Pro imports.
+    Xml,
 }
 
 impl TimelineFormat {
@@ -74,8 +84,11 @@ impl TimelineFormat {
             Some("json") => Ok(Self::Json),
             Some("srt") => Ok(Self::Srt),
             Some("lrc") => Ok(Self::Lrc),
+            Some("csv") => Ok(Self::Csv),
+            Some("edl") => Ok(Self::Edl),
+            Some("xml") => Ok(Self::Xml),
             _ => Err(SessionError::Timeline(
-                "name a .json, .srt or .lrc file".into(),
+                "name a .json, .srt, .lrc, .csv, .edl or .xml file".into(),
             )),
         }
     }
@@ -256,6 +269,22 @@ pub struct TimelineLyrics {
     pub lines: Vec<TimelineLine>,
     /// Every sung note, in order.
     pub syllables: Vec<TimelineSyllable>,
+    /// The shapes of the singers' mouths, in the order of the notes.
+    pub mouths: Vec<TimelineMouth>,
+}
+
+/// A comment pinned to a moment of the song.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TimelineNote {
+    /// When.
+    #[serde(flatten)]
+    pub at: Moment,
+    /// Whether it was written for the video: a comment that begins with `MV:`.
+    pub direction: bool,
+    /// What it says, without that beginning.
+    pub text: String,
+    /// The track it is pinned to.
+    pub track: String,
 }
 
 /// The ends a song has: they are rarely the same moment.
@@ -314,6 +343,8 @@ pub struct SongTimeline {
     pub sections: Vec<TimelineSection>,
     /// The moments a picture could change at, in order.
     pub cuts: Vec<TimelineCut>,
+    /// The comments with a moment, in order.
+    pub notes: Vec<TimelineNote>,
     /// The tempo changes, the first at the start. A glide is listed a beat at a time.
     pub tempos: Vec<TimelineTempo>,
     /// The meter changes, the first at the start.
@@ -322,6 +353,8 @@ pub struct SongTimeline {
     pub bars: Vec<TimelineBar>,
     /// The words.
     pub lyrics: TimelineLyrics,
+    /// Every drum heard, in order.
+    pub hits: Vec<TimelineHit>,
     /// How strong the rendered file is over time, when one was named.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub levels: Option<TimelineLevels>,
@@ -458,7 +491,7 @@ impl Session {
         };
         Ok(SongTimeline {
             format: "auris-timeline",
-            version: 2,
+            version: 3,
             project: project.name.clone(),
             document_revision: self
                 .agent_document_revision()
@@ -477,6 +510,7 @@ impl Session {
             warnings,
             sections,
             cuts,
+            notes: self.timeline_notes(clock),
             tempos: score
                 .tempos
                 .iter()
@@ -496,6 +530,7 @@ impl Session {
                 .collect(),
             bars,
             lyrics,
+            hits: self.timeline_hits(clock),
             levels: None,
             onsets: score.notes.iter().map(|note| note.start).collect(),
         })
@@ -519,7 +554,7 @@ impl Session {
                         continue;
                     }
                     let start = clip.start + note.start;
-                    sung.push((start, start + note.length, note, &track.name));
+                    sung.push((start, start + note.length, note, track));
                 }
             }
         }
@@ -554,6 +589,17 @@ impl Session {
                 sung: None,
             })
             .collect();
+        let notes: Vec<performance::SungNote> = sung
+            .iter()
+            .map(|(start, end, note, track)| performance::SungNote {
+                start: seconds(*start).max(0.0),
+                end: seconds(*end),
+                phonemes: note.phonemes.clone(),
+                pinned: note.phoneme_seconds.clone(),
+                track,
+            })
+            .collect();
+        let mouths = performance::mouths(&notes, clock);
         let syllables = sung
             .into_iter()
             .map(|(start, end, note, track)| {
@@ -580,7 +626,7 @@ impl Session {
                     },
                     continues,
                     phonemes: note.phonemes,
-                    track: track.clone(),
+                    track: track.name.clone(),
                     line,
                 }
             })
@@ -589,7 +635,30 @@ impl Session {
             line_source,
             lines,
             syllables,
+            mouths,
         }
+    }
+
+    fn timeline_notes(&self, clock: Clock) -> Vec<TimelineNote> {
+        let project = &self.project;
+        let mut placed = Vec::new();
+        for track in &project.tracks {
+            placed.extend(track.comments.iter().map(|note| (note.at, note, track)));
+            for clip in track.kind.note_clips().into_iter().flatten() {
+                let inside = clip.comments.iter();
+                placed.extend(inside.map(|note| (clip.start + note.at, note, track)));
+            }
+        }
+        placed.sort_by_key(|(at, ..)| *at);
+        placed
+            .into_iter()
+            .map(|(at, note, track)| TimelineNote {
+                at: clock.at(project.tempo_map.ticks_to_seconds(at).0),
+                direction: note.direction().is_some(),
+                text: note.direction().unwrap_or(&note.text).to_owned(),
+                track: track.name.clone(),
+            })
+            .collect()
     }
 
     /// Writes a timeline of the open document, replacing `path` only when `replace` says so.
@@ -787,7 +856,7 @@ impl SongTimeline {
     /// empty.
     pub fn to_text(&self, format: TimelineFormat) -> Result<String, SessionError> {
         let lines = &self.lyrics.lines;
-        if format != TimelineFormat::Json && lines.is_empty() {
+        if matches!(format, TimelineFormat::Srt | TimelineFormat::Lrc) && lines.is_empty() {
             return Err(SessionError::Timeline(
                 "the song has no lyric lines to write".into(),
             ));
@@ -795,10 +864,18 @@ impl SongTimeline {
         let mut text = String::new();
         match format {
             TimelineFormat::Json => {
-                text = serde_json::to_string_pretty(self)
+                let mut bytes = Vec::new();
+                let mut writer =
+                    serde_json::Serializer::with_formatter(&mut bytes, Rows::default());
+                self.serialize(&mut writer)
+                    .map_err(|error| SessionError::Timeline(error.to_string()))?;
+                text = String::from_utf8(bytes)
                     .map_err(|error| SessionError::Timeline(error.to_string()))?;
                 text.push('\n');
             }
+            TimelineFormat::Csv => text = markers::csv(self),
+            TimelineFormat::Edl => text = markers::edl(self)?,
+            TimelineFormat::Xml => text = markers::xml(self)?,
             TimelineFormat::Srt => {
                 for (index, line) in lines.iter().enumerate() {
                     let _ = write!(
@@ -866,6 +943,85 @@ impl StagedTimeline {
         result.map(drop).map_err(|error| {
             SessionError::Timeline(format!("cannot write {}: {}", path.display(), error.error))
         })
+    }
+}
+
+/// Writes JSON with one bar, one note, one drum hit to a line: a song has thousands, and a
+/// person or a program reading part of the file wants them whole. Lists of numbers and text stay
+/// on the line they begin on.
+#[derive(Default)]
+struct Rows {
+    /// The open lists and objects: whether each is a list, and whether it has broken its line.
+    open: Vec<(bool, bool)>,
+}
+
+impl Rows {
+    fn in_list(&self) -> bool {
+        self.open.iter().any(|(list, _)| *list)
+    }
+
+    fn new_line<W: ?Sized + std::io::Write>(&self, out: &mut W) -> std::io::Result<()> {
+        write!(out, "\n{:1$}", "", self.open.len() * 2)
+    }
+
+    fn close<W: ?Sized + std::io::Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        match self.open.pop() {
+            Some((_, true)) => self.new_line(out),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl serde_json::ser::Formatter for Rows {
+    fn begin_array<W: ?Sized + std::io::Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        self.open.push((true, false));
+        out.write_all(b"[")
+    }
+
+    fn end_array<W: ?Sized + std::io::Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        self.close(out)?;
+        out.write_all(b"]")
+    }
+
+    fn begin_object<W: ?Sized + std::io::Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        // A row, unless it is inside one.
+        if self.open.iter().filter(|(list, _)| *list).count() == 1
+            && let Some((true, broken)) = self.open.last_mut()
+        {
+            *broken = true;
+            self.new_line(out)?;
+        }
+        self.open.push((false, false));
+        out.write_all(b"{")
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        out: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        if !first {
+            out.write_all(b",")?;
+        }
+        if self.in_list() {
+            return if first { Ok(()) } else { out.write_all(b" ") };
+        }
+        if let Some((_, broken)) = self.open.last_mut() {
+            *broken = true;
+        }
+        self.new_line(out)
+    }
+
+    fn begin_object_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        out: &mut W,
+    ) -> std::io::Result<()> {
+        out.write_all(b": ")
+    }
+
+    fn end_object<W: ?Sized + std::io::Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        self.close(out)?;
+        out.write_all(b"}")
     }
 }
 
@@ -1322,5 +1478,19 @@ mod tests {
         let levels = timeline.levels.as_ref().unwrap();
         assert_eq!(levels.loudness_lufs.len(), 200);
         assert_eq!(levels.low.len(), 200);
+    }
+
+    #[test]
+    fn the_json_has_a_line_a_row_and_reads_back() {
+        let mut session = song();
+        sing(&mut session, &["ひ", "か", "る"]);
+        let timeline = session.song_timeline(Some(60.0)).unwrap();
+        let text = timeline.to_text(TimelineFormat::Json).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value, serde_json::to_value(&timeline).unwrap());
+        assert!(text.contains("\n  \"hits\": []\n}"), "{text}");
+        let syllable = text.lines().find(|line| line.contains("\"か\"")).unwrap();
+        assert!(syllable.trim_start().starts_with('{'), "{syllable}");
+        assert!(syllable.trim_end_matches(',').ends_with('}'), "{syllable}");
     }
 }

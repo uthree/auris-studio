@@ -9,6 +9,7 @@
 auris timeline Song.auris --fps 60 --audio Song.wav      # Song.timeline.json
 auris timeline Song.auris -o Song.srt                    # 字幕
 auris timeline Song.auris -o Song.lrc                    # 歌詞
+auris timeline Song.auris --fps 24 -o Song.edl           # マーカー（.xml と .csv も可）
 ```
 
 エージェントは同じ機能を `export_timeline` で使えます。引数は `output`、`fps`、`audio` です。結果にセクション、主なカット候補、終わりの時刻、警告が含まれるため、簡単な作業ならファイルを開く必要はありません。
@@ -32,6 +33,9 @@ auris timeline Song.auris -o Song.lrc                    # 歌詞
 | `tempos`、`meters` | テンポと拍子の変化。連続的なテンポ変化は1拍ごとに並ぶ |
 | `lyrics.lines` | `text`、`start`、`end` と、最初に歌う音符から最後までの `sung` |
 | `lyrics.syllables` | 歌う音符ごとの `text`、`phonemes`、`track` と、属する行の番号 `line` |
+| `lyrics.mouths` | 口パク用の口の形：`start`、`end`、`shape` と、音符の番号 `syllable` |
+| `notes` | トラックやクリップに付けたコメント：`seconds`、`text`、`track` と、映像への指示かどうかの `direction` |
+| `hits` | 鳴っているドラムの打点：`seconds`、`key`、`velocity`、`track`。ドラムマップにあれば `role` と `sound` |
 | `levels` | 音声を指定したとき：`loudness_lufs` と、0から1の `low`、`mid`、`high`。ファイルの `interval_seconds` ごとに1点 |
 | `warnings` | 使う前に知っておくべきこと |
 
@@ -61,3 +65,28 @@ auris timeline Song.auris -o Song.lrc                    # 歌詞
 `heard` は、ある時刻の前の2小節と後の2小節の音を比べた結果です。`offset_seconds` は変化が譜面より何秒遅いか、`change_db` は周波数帯全体での音の違い、`louder_db` は音量の差です。カット候補では0.2秒以内の変化が入ります。セクションでは、境界での変化より明らかに大きい変化があれば、1小節と4分の1まで離れたものも入ります。1小節遅れて入る伴奏や、サビ直前のブレイクなどです。3 dB以上の変化が見つからなければ何も入りませんが、聴いて変化がないという意味ではありません。
 
 `audio.shift_seconds` は、ファイルの中の曲が何秒遅れているかです。タイトル画面のあとに曲が始まる動画などのずれを、前後5秒まで調べます。0.1秒以下は0とし、音符と照合できなければnullです。そのファイルに合わせるときは、ここの時刻にこの値を足してください。`levels`、`audio.end`、`audio.audible_end` は、もともとファイルの時刻です。
+
+<a id="drums-and-mouths"></a>
+## ドラムと口の形
+
+ドラムの打点には、ミュートした音と、カット候補と同じ基準で音量オートメーションにより鳴っていない音を入れません。時刻は譜面上の値です。
+
+`shape` は `a`、`i`、`u`、`e`、`o`、`n`（ほぼ閉じる）、`closed`（唇を閉じる、または息を止める）のどれかです。形と形のあいだは、口を休めている時間です。唇を使わない子音は、続く母音の形になります。音符の最初の子音は、VOICEVOXの声では音符の前に、ほかの声では音符の先頭に置きます。子音の長さを自分で決める声では、数十ミリ秒ずれることがあります。
+
+<a id="directions"></a>
+## 演出の指示
+
+トラックかクリップに付けた `MV:` で始まるコメントは、映像への指示になります（例：`MV: 暗転`）。`direction` がtrueになり、`text` には `MV:` のあとの文が入ります。マーカーでは、1行目が名前、2行目以降がコメントになります。
+
+<a id="markers"></a>
+## マーカー
+
+| 拡張子 | 用途 |
+|---|---|
+| `.edl` | DaVinci Resolve。EDLからタイムラインマーカーとして読み込む。タイムコードは01:00:00:00から始まるノンドロップ |
+| `.xml` | Premiere Pro。マーカーだけでクリップのないFinal Cut Pro 7 XMLのシーケンス |
+| `.csv` | そのほか。`seconds`、`frame`、`kind`、`name`、`comment` |
+
+セクション、演出の指示、`strength` が0.4以上のカット候補が入ります。`.edl` と `.xml` では `--fps` が必要です。整数か、23.976、29.97、59.94などの値を、編集ソフトのタイムラインに合わせて指定してください。マーカーは譜面の時刻なので、`shift_seconds` のあるファイルではその分ずらしてください。
+
+MIDIの書き出しでは、セクションがマーカー、演出の指示がキューポイントになります。

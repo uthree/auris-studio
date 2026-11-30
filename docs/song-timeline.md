@@ -8,6 +8,7 @@ Writes when things happen in a song, in seconds, so that a music video can be cu
 auris timeline Song.auris --fps 60 --audio Song.wav      # Song.timeline.json
 auris timeline Song.auris -o Song.srt                    # subtitles
 auris timeline Song.auris -o Song.lrc                    # lyric sheet
+auris timeline Song.auris --fps 24 -o Song.edl           # markers, also .xml and .csv
 ```
 
 Agents have the same thing as `export_timeline`, with `output`, `fps` and `audio`. Its result
@@ -35,6 +36,9 @@ is there only with a frame rate. Ends are exclusive, so one section's end is the
 | `tempos`, `meters` | The changes; a tempo glide is listed beat by beat |
 | `lyrics.lines` | `text`, `start`, `end`, and `sung`: first sung note to last |
 | `lyrics.syllables` | Every sung note: `text`, `phonemes`, `track` and the index of its `line` |
+| `lyrics.mouths` | Mouth shapes for lip sync: `start`, `end`, `shape` and the index of the `syllable` |
+| `notes` | Comments pinned to a track or a clip: `seconds`, `text`, `track`, and whether it is a `direction` |
+| `hits` | Every drum heard: `seconds`, `key`, `velocity`, `track`, and its `role` and `sound` where the drum map names them |
 | `levels` | With audio: `loudness_lufs`, and `low`, `mid` and `high` from 0 to 1, a point every `interval_seconds` of the file |
 | `warnings` | What to know before relying on the file |
 
@@ -78,3 +82,34 @@ band that comes in a bar late, or the stop before a chorus. Nothing is listed wh
 it does behind a title card. Anything under a tenth of a second counts as 0, and it is null when
 the notes could not be matched. Add it to the times here to cut to that file; `levels`,
 `audio.end` and `audio.audible_end` are on the file's own clock already.
+
+## Drums and mouths
+
+Drum hits leave out what is muted, and what volume automation holds silent as it does for cuts.
+Their times are the score's.
+
+`shape` is `a`, `i`, `u`, `e`, `o`, `n` (nearly closed) or `closed` (lips together, or the breath
+stopped). Between two shapes the mouth is at rest. Consonants other than those of the lips take the
+shape of their vowel. The consonant a note begins with is said before the note by a VOICEVOX voice,
+and at the start of the note by the others; a voice that times its own consonants can be a few
+hundredths of a second off.
+
+## Directions
+
+A comment on a track or in a clip that begins with `MV:` is a direction for the video, such as
+`MV: fade to black`. Its `direction` is true, and `text` is what follows. The first line becomes a
+marker's name and the rest its comment.
+
+## Markers
+
+| Extension | For |
+|---|---|
+| `.edl` | DaVinci Resolve: import as timeline markers from an EDL. Timecode starts at 01:00:00:00, non-drop |
+| `.xml` | Premiere Pro: a Final Cut Pro 7 XML sequence with markers and no clips |
+| `.csv` | Anything else: `seconds`, `frame`, `kind`, `name`, `comment` |
+
+They hold the sections, the directions and the cuts of strength 0.4 and over. `.edl` and `.xml`
+need `--fps`: a whole rate, or 23.976, 29.97, 59.94 and the like. Give the rate of the editor's
+timeline. The markers are on the score's clock, so a file with a `shift_seconds` needs them moved.
+
+A MIDI export carries the sections as markers and the directions as cue points.
