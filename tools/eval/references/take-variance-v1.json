@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "name": "take-variance-v1",
+  "frozen": "2026-12-01",
+  "purpose": "How much one direction's song differs from take to take when nothing is changed, so a later comparison knows how many takes it needs before a difference means anything. Written before any take was composed.",
+  "takes": {
+    "runner": "cargo run --release -p auris-agent --example workshop_trial, the logged direction composed again",
+    "directions": "two candidates of one sung workshop thread, each a direction for a whole song, neither continuing a parent",
+    "per_direction": 4,
+    "order": "alternating, one at a time, so a drift in the service falls on both",
+    "composer": "the Claude Code backend with AURIS_TRIAL_MODEL=sonnet and AURIS_TRIAL_FAST=0; every other preference as the settings have it",
+    "failures": "a take that does not finish stays in the count of attempts and is not scored; a direction is attempted at most six times"
+  },
+  "preparation": "as evaluator-qualification-v1: auris render at 48 kHz, gain only to -14 LUFS, the take's own sung vocal",
+  "measures": {
+    "melody": [
+      "second_half_entry_share",
+      "downbeat_entry_share",
+      "pickup_entry_share",
+      "commonest_entry_share",
+      "distinct_line_rhythm_share",
+      "distinct_bar_rhythm_share",
+      "same_rhythm_four_bars_back_share",
+      "commonest_spacing_share",
+      "syncopated_share",
+      "corpus_model_z"
+    ],
+    "checks": [
+      "lint_warnings",
+      "lint_out_of_key",
+      "melody_shape_warnings",
+      "arrangement_shape_warnings",
+      "accent_opposed_percent"
+    ],
+    "songeval": ["Coherence", "Musicality", "Memorability", "Clarity", "Naturalness"],
+    "audiobox": ["CE", "CU", "PQ"],
+    "sae": ["Overall", "Singing", "Melody", "Arrange", "AudioQ"]
+  },
+  "statistics": {
+    "spread": "the standard deviation within a direction, pooled over the two",
+    "detectable": "the difference between two conditions of n takes each that a two-sided test at 0.05 finds four times in five: 2.80 * spread * sqrt(2 / n), for n of 2, 4, 8 and 16",
+    "takes_needed": "for the differences the damaged copies showed: the takes a condition needs before that difference is detectable",
+    "reading": "eight takes estimate a spread loosely; the 95% interval of a standard deviation on six degrees of freedom runs from 0.64 to 2.2 times the estimate, and the table says so"
+  }
+}
