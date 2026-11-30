@@ -80,6 +80,32 @@ pub struct Candidate {
     /// Explicit human feedback for this exact finished candidate.
     #[serde(default)]
     pub feedback: Option<Feedback>,
+    /// What producing it has cost so far, across every attempt.
+    #[serde(default)]
+    pub production: Production,
+}
+
+/// The time and tokens a candidate's production has spent, summed over its attempts.
+///
+/// Time is the composer's wall-clock time from launch to finish, rendering included; an attempt
+/// still running adds its own share on top (see the workshop snapshot). Tokens are what the
+/// backend reported, input and output, cached input counted as input.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Production {
+    /// Seconds spent in finished attempts.
+    pub seconds: f64,
+    /// Input tokens the model read, cached reads included.
+    pub input_tokens: u64,
+    /// Tokens the model wrote, reasoning included where the backend counts it there.
+    pub output_tokens: u64,
+}
+
+impl Production {
+    /// Every token the production has cost.
+    pub fn tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
 }
 
 /// A user's rating and optional listening impressions, scoped to one conversation.
@@ -1092,6 +1118,7 @@ mod tests {
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
+                    production: Default::default(),
                 })
                 .collect(),
         }

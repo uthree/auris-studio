@@ -445,35 +445,6 @@ impl AurisApp {
                     .size_full(),
                 )
         });
-        let legend = (!timeline.tracks.is_empty()).then(|| {
-            div()
-                .id(SharedString::from(format!("{prefix}-tracks")))
-                .debug_selector({
-                    let label = format!("{prefix}-tracks");
-                    move || label.clone()
-                })
-                .flex()
-                .min_w_0()
-                .w_full()
-                .gap_2()
-                .overflow_x_scroll()
-                .children(
-                    timeline
-                        .tracks
-                        .iter()
-                        .zip(audition_track_colors(timeline, theme))
-                        .map(|(track, color)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .child(div().size_2().rounded_sm().bg(color))
-                                .child(track.name.clone())
-                        }),
-                )
-        });
         div()
             .w_full()
             .min_w_0()
@@ -482,7 +453,6 @@ impl AurisApp {
             .gap_1()
             .when(!timeline.sections.is_empty(), |view| view.child(sections))
             .children(notes)
-            .children(legend)
             .into_any_element()
     }
 }
@@ -490,7 +460,7 @@ impl AurisApp {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn shared_instrument_colors_remain_distinguishable_in_the_overlay_and_legend() {
+    fn shared_instrument_colors_remain_distinguishable_in_the_overlay() {
         let theme = crate::theme::Theme::default();
         let color = auris_session::prelude::Color::INSTRUMENT.0;
         let timeline = auris_session::AuditionTimeline {
