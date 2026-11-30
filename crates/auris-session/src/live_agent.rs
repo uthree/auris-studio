@@ -364,7 +364,7 @@ pub enum Command {
         /// New workspace-relative (midi/song.mid) or absolute local MIDI file path.
         output: String,
     },
-    /// Write where sections, bars, beats, tempo, meter and sung lyrics fall in seconds, for cutting a music video. A .json output holds everything with the document revision; .srt and .lrc hold the lyric lines. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, audible end and SHA-256. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, ends and warnings.
+    /// Write where sections, bars, beats, tempo, meter and sung lyrics fall in seconds, for cutting a music video. A .json output holds everything with the document revision, and cuts: moments a picture could change at (sections, parts entering or leaving, breaks, fills, key and tempo changes), ranked by strength; .srt and .lrc hold the lyric lines. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, SHA-256, level curves, its shift from the score, and where sections and cuts are heard. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, the strongest cuts, ends and warnings.
     ExportTimeline {
         /// New workspace-relative (video/timeline.json) or absolute .json, .srt or .lrc path.
         output: String,

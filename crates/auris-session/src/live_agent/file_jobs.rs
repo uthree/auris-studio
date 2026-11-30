@@ -884,6 +884,12 @@ impl Session {
                     "path": path,
                     "document_revision": timeline.document_revision,
                     "sections": timeline.sections,
+                    "cuts": timeline.cuts.len(),
+                    "strongest_cuts": timeline
+                        .cuts
+                        .iter()
+                        .filter(|cut| cut.strength >= 0.4)
+                        .collect::<Vec<_>>(),
                     "ends": timeline.ends,
                     "audio": timeline.audio,
                     "bars": timeline.bars.len(),

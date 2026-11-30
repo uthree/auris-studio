@@ -175,17 +175,17 @@ pub use session::{AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipH
 pub use session::{CheckpointJob, CheckpointOperation, CheckpointResult};
 pub use session::{ClipEvent, ClipEventKind, EventEdit, EventRef, clip_events};
 pub use session::{
+    CutReason, LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineChange,
+    TimelineCut, TimelineEnds, TimelineFormat, TimelineLevels, TimelineLine, TimelineLyrics,
+    TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable, TimelineTempo,
+};
+pub use session::{
     DEFAULT_SAMPLE_ROOT, DetectedPitch, SampleZoneView, detect_pitch, parse_root_note,
 };
 pub use session::{
     DrumPad, DrumPadEdit, HI_HAT_CHOKE, PAD_MAX_GAIN_DB, PAD_MIN_GAIN_DB, PAD_TUNE_RANGE,
 };
 pub use session::{ENVELOPE_PITCHES, SoundEnvelope};
-pub use session::{
-    LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineEnds, TimelineFormat,
-    TimelineLine, TimelineLyrics, TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable,
-    TimelineTempo,
-};
 pub use session::{RecordQuantize, record_quantized};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;

@@ -188,9 +188,9 @@ pub use singer::{
 pub use song_sources::PartSource;
 pub(crate) use song_timeline::StagedTimeline;
 pub use song_timeline::{
-    LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineEnds, TimelineFormat,
-    TimelineLine, TimelineLyrics, TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable,
-    TimelineTempo,
+    CutReason, LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineChange,
+    TimelineCut, TimelineEnds, TimelineFormat, TimelineLevels, TimelineLine, TimelineLyrics,
+    TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable, TimelineTempo,
 };
 pub use spectrogram::{RenderedSpectrogramJob, SpectrogramJob};
 

@@ -7,7 +7,8 @@
 //!
 //! The times are the *score's*. What a sound does after its note begins — a slow attack, a sung
 //! consonant leading its vowel — is not in them; only [`SongTimeline::attach_audio`] looks at
-//! rendered sound, to say how long the finished file is and which file that was.
+//! rendered sound, to say how long the finished file is, how strong it is from moment to moment
+//! and where it is heard to change, and which file that was.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -23,6 +24,11 @@ use crate::error::SessionError;
 use super::Session;
 use super::lyric_lines::continues_word;
 
+mod cuts;
+mod sound;
+
+pub use cuts::CutReason;
+
 /// The level below which the end of a file counts as silence, in dBFS.
 const AUDIBLE_FLOOR_DB: f32 = -60.0;
 
@@ -31,6 +37,18 @@ const FRAME_RATES: std::ops::RangeInclusive<f64> = 1.0..=240.0;
 
 /// How much shorter than the score a file may be before it is taken for an excerpt, in seconds.
 const SHORT_AUDIO: f64 = 0.05;
+
+/// How far a change in the sound may be from a cut to be that cut heard, in seconds.
+const HEARD_WITHIN: f64 = 0.2;
+
+/// How many bars around a section's start are searched for the change it is heard as.
+const SECTION_REACH_BARS: f64 = 1.25;
+
+/// How many times the change on the spot one further off must be to be the section's instead.
+const FAR_FACTOR: f64 = 1.5;
+
+/// The smallest change, in dB, that is a cut where the score has none.
+const SOUND_CUT_DB: f64 = 5.0;
 
 /// The shortest time a caption can be read in, in seconds; a line shown for less is reported.
 const SHORT_LINE: f64 = 0.5;
@@ -96,6 +114,60 @@ pub struct TimelineSection {
     pub bar: u32,
     /// The 1-based beat of that bar, fractional when it starts between beats.
     pub beat: f64,
+    /// The clearest change in the sound around its start, when there is audio and a change. It
+    /// can be a bar away: a chorus whose band comes in late is heard to start late.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heard: Option<TimelineChange>,
+}
+
+/// A change heard in the rendered sound.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
+pub struct TimelineChange {
+    /// When it is heard, to about a hundredth of a second, on the score's clock: a shifted file's
+    /// shift is taken off.
+    pub at: Moment,
+    /// How much later it is than the score has it, in seconds; negative is earlier.
+    pub offset_seconds: f64,
+    /// How different the two bars after are from the two before, in dB across the spectrum.
+    pub change_db: f64,
+    /// How much louder the two bars after are, in dB; negative is softer.
+    pub louder_db: f64,
+}
+
+/// A moment a picture could change at.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TimelineCut {
+    /// When, by the score; by the sound where [`CutReason::Sound`] is the reason.
+    pub at: Moment,
+    /// The 1-based bar it is in.
+    pub bar: u32,
+    /// The 1-based beat of that bar, fractional between beats.
+    pub beat: f64,
+    /// How much the score turns here, 0 to 1. A ranking within one song and nothing more.
+    pub strength: f64,
+    /// What happens.
+    pub reasons: Vec<CutReason>,
+    /// The change in the sound at this moment, when there is audio and it is heard to change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heard: Option<TimelineChange>,
+}
+
+/// How strong the sound is over time, for pictures that move with it.
+///
+/// Point `n` of every curve is centred on `n` times `interval_seconds` of the file, which is not
+/// the score's clock when the file is shifted.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TimelineLevels {
+    /// Seconds between two points.
+    pub interval_seconds: f64,
+    /// Momentary loudness in LUFS; null where it is silent.
+    pub loudness_lufs: Vec<Option<f32>>,
+    /// Up to about 250 Hz: 1 is this curve's loudest point and 0 is 30 dB under it or less.
+    pub low: Vec<f32>,
+    /// From about 250 Hz to 2.5 kHz, likewise.
+    pub mid: Vec<f32>,
+    /// Above about 2.5 kHz, likewise.
+    pub high: Vec<f32>,
 }
 
 /// A change of tempo.
@@ -208,6 +280,10 @@ pub struct TimelineAudio {
     pub end: Moment,
     /// Where it was last louder than -60 dBFS.
     pub audible_end: Moment,
+    /// How much later the file plays the notes than the times here say, in seconds, to about a
+    /// hundredth; null when the notes could not be matched to it. A soundtrack behind a title
+    /// card is shifted: add this to every time of the score.
+    pub shift_seconds: Option<f64>,
 }
 
 /// The song's structure on a video's clock.
@@ -236,6 +312,8 @@ pub struct SongTimeline {
     pub warnings: Vec<String>,
     /// The named sections, in order.
     pub sections: Vec<TimelineSection>,
+    /// The moments a picture could change at, in order.
+    pub cuts: Vec<TimelineCut>,
     /// The tempo changes, the first at the start. A glide is listed a beat at a time.
     pub tempos: Vec<TimelineTempo>,
     /// The meter changes, the first at the start.
@@ -244,6 +322,12 @@ pub struct SongTimeline {
     pub bars: Vec<TimelineBar>,
     /// The words.
     pub lyrics: TimelineLyrics,
+    /// How strong the rendered file is over time, when one was named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub levels: Option<TimelineLevels>,
+    /// When the notes begin, for matching a file to them.
+    #[serde(skip)]
+    onsets: Vec<f64>,
 }
 
 /// Turns seconds into [`Moment`]s at one frame rate.
@@ -308,6 +392,22 @@ impl Session {
                     span: clock.span(seconds(span.start), seconds(span.end)),
                     bar: meter.bar_of(span.start),
                     beat: 1.0 + into.raw() as f64 / beat as f64,
+                    heard: None,
+                }
+            })
+            .collect();
+        let cuts = cuts::score_cuts(project, &sections, clock)
+            .into_iter()
+            .map(|cut| {
+                let beat = meter.signature_at(cut.tick).ticks_per_beat().raw().max(1);
+                let into = cut.tick - meter.bar_floor(cut.tick);
+                TimelineCut {
+                    at: clock.at(seconds(cut.tick)),
+                    bar: meter.bar_of(cut.tick),
+                    beat: 1.0 + into.raw() as f64 / beat as f64,
+                    strength: cut.strength,
+                    reasons: cut.reasons,
+                    heard: None,
                 }
             })
             .collect();
@@ -358,7 +458,7 @@ impl Session {
         };
         Ok(SongTimeline {
             format: "auris-timeline",
-            version: 1,
+            version: 2,
             project: project.name.clone(),
             document_revision: self
                 .agent_document_revision()
@@ -376,6 +476,7 @@ impl Session {
             audio: None,
             warnings,
             sections,
+            cuts,
             tempos: score
                 .tempos
                 .iter()
@@ -395,6 +496,8 @@ impl Session {
                 .collect(),
             bars,
             lyrics,
+            levels: None,
+            onsets: score.notes.iter().map(|note| note.start).collect(),
         })
     }
 
@@ -528,20 +631,154 @@ impl SongTimeline {
             .map_or(0, |frame| frame + 1);
         let clock = Clock { fps: self.fps };
         let end = clock.at(buffer.duration_seconds());
-        if end.seconds + SHORT_AUDIO < self.ends.score.seconds {
+        let measured = sound::measure(buffer, self.usual_bar(), &self.onsets);
+        let shift = measured.shift.unwrap_or(0.0);
+        if end.seconds - shift + SHORT_AUDIO < self.ends.score.seconds {
             self.warnings.push(format!(
                 "The audio ends at {:.3} s, before the score does at {:.3} s: it is an excerpt, \
                  or a render of an earlier version.",
                 end.seconds, self.ends.score.seconds
             ));
         }
+        if shift != 0.0 {
+            self.warnings.push(format!(
+                "The audio plays the song {:.2} s {} than the times here: move every time of the \
+                 score by that much to cut to this file.",
+                shift.abs(),
+                if shift > 0.0 { "later" } else { "earlier" }
+            ));
+        }
+        if measured.shift.is_none() {
+            self.warnings.push(
+                "The notes could not be matched to the audio, so a file that starts early or late \
+                 goes unnoticed."
+                    .to_owned(),
+            );
+        }
+        let changes: Vec<sound::Change> = measured
+            .changes
+            .iter()
+            .map(|change| sound::Change {
+                seconds: change.seconds - shift,
+                ..*change
+            })
+            .collect();
+        self.hear(&changes);
+        let [low, mid, high] = measured.bands;
         self.audio = Some(TimelineAudio {
             path: path.to_path_buf(),
             sha256: hex::encode(hasher.finalize()),
             end,
             audible_end: clock.at(audible as f64 / buffer.sample_rate()),
+            shift_seconds: measured.shift,
+        });
+        self.levels = Some(TimelineLevels {
+            interval_seconds: sound::CURVE_SECONDS,
+            loudness_lufs: measured.loudness,
+            low,
+            mid,
+            high,
         });
         Ok(())
+    }
+
+    /// The length of the song's middling bar, in seconds.
+    fn usual_bar(&self) -> f64 {
+        let mut lengths: Vec<f64> = self
+            .bars
+            .iter()
+            .map(|bar| bar.span.end.seconds - bar.span.start.seconds)
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        lengths.get(lengths.len() / 2).copied().unwrap_or(0.0)
+    }
+
+    /// Says where the sections and the cuts are heard, and adds the cuts only the sound makes.
+    fn hear(&mut self, changes: &[sound::Change]) {
+        let clock = Clock { fps: self.fps };
+        let heard = |change: &sound::Change, score: f64| TimelineChange {
+            at: clock.at(change.seconds),
+            offset_seconds: ((change.seconds - score) * 1e3).round() / 1e3,
+            change_db: change.change_db,
+            louder_db: change.louder_db,
+        };
+        let distance = |change: &sound::Change, score: f64| (change.seconds - score).abs();
+        let starts: Vec<f64> = self
+            .sections
+            .iter()
+            .map(|section| section.span.start.seconds)
+            .collect();
+        for section in &mut self.sections {
+            let start = section.span.start.seconds;
+            let anothers = |change: &sound::Change| {
+                starts
+                    .iter()
+                    .any(|other| *other != start && distance(change, *other) <= HEARD_WITHIN)
+            };
+            let bar = self
+                .bars
+                .iter()
+                .find(|bar| bar.bar == section.bar)
+                .map_or(0.0, |bar| bar.span.end.seconds - bar.span.start.seconds);
+            let reach = (bar * SECTION_REACH_BARS).max(HEARD_WITHIN);
+            let strongest = |within: f64| {
+                changes
+                    .iter()
+                    .filter(|change| distance(change, start) <= within && !anothers(change))
+                    .filter(|change| change.stands_out || distance(change, start) <= HEARD_WITHIN)
+                    .max_by(|a, b| a.change_db.total_cmp(&b.change_db))
+            };
+            let near = strongest(HEARD_WITHIN);
+            section.heard = strongest(reach)
+                .filter(|far| near.is_none_or(|near| far.change_db >= near.change_db * FAR_FACTOR))
+                .or(near)
+                .map(|change| heard(change, start));
+        }
+        self.cuts
+            .retain(|cut| !cut.reasons.contains(&CutReason::Sound));
+        for cut in &mut self.cuts {
+            let at = cut.at.seconds;
+            cut.heard = changes
+                .iter()
+                .filter(|change| distance(change, at) <= HEARD_WITHIN)
+                .min_by(|a, b| distance(a, at).total_cmp(&distance(b, at)))
+                .map(|change| heard(change, at));
+        }
+        let mut found = Vec::new();
+        for change in changes {
+            let explained = self
+                .cuts
+                .iter()
+                .any(|cut| distance(change, cut.at.seconds) <= HEARD_WITHIN);
+            if explained || !change.stands_out || change.change_db < SOUND_CUT_DB {
+                continue;
+            }
+            let Some(bar) = self.bars.iter().find(|bar| {
+                (bar.span.start.seconds..bar.span.end.seconds).contains(&change.seconds)
+            }) else {
+                continue;
+            };
+            // Between two beats, how far along: the tempo may be moving, but not that fast.
+            let index = bar
+                .beats
+                .iter()
+                .rposition(|beat| beat.seconds <= change.seconds)
+                .unwrap_or(0);
+            let from = bar.beats[index].seconds;
+            let to = bar.beats.get(index + 1).unwrap_or(&bar.span.end).seconds;
+            let beat = 1.0 + index as f64 + (change.seconds - from) / (to - from).max(1e-6);
+            found.push(TimelineCut {
+                at: clock.at(change.seconds),
+                bar: bar.bar,
+                beat: (beat * 100.0).round() / 100.0,
+                strength: 0.0,
+                reasons: vec![CutReason::Sound],
+                heard: Some(heard(change, change.seconds)),
+            });
+        }
+        self.cuts.extend(found);
+        self.cuts
+            .sort_by(|a, b| a.at.seconds.total_cmp(&b.at.seconds));
     }
 
     /// The timeline as the text of a file.
@@ -929,10 +1166,17 @@ mod tests {
             audio.sha256,
             hex::encode(Sha256::digest(std::fs::read(&path).unwrap()))
         );
-        assert!(timeline.warnings.is_empty());
+        assert_eq!(audio.shift_seconds, None);
+        let excerpt = |timeline: &SongTimeline| {
+            timeline
+                .warnings
+                .iter()
+                .any(|line| line.contains("excerpt"))
+        };
+        assert!(!excerpt(&timeline));
         write_wav(&path, 5.0, 5.0);
         timeline.attach_audio(&path).unwrap();
-        assert_eq!(timeline.warnings.len(), 1);
+        assert!(excerpt(&timeline));
         assert!(
             timeline
                 .attach_audio(&directory.path().join("none.wav"))
@@ -967,5 +1211,116 @@ mod tests {
         let timeline = session.song_timeline(None).unwrap();
         assert_eq!(timeline.bars[0].beats.len(), 6);
         near(timeline.bars[0].span.end, 1.5);
+    }
+
+    fn change(seconds: f64, change_db: f64, stands_out: bool) -> sound::Change {
+        sound::Change {
+            seconds,
+            change_db,
+            louder_db: 3.0,
+            stands_out,
+        }
+    }
+
+    #[test]
+    fn a_section_is_heard_where_the_sound_turns() {
+        // The chorus is at four seconds, in a bar of four; nothing turns on the spot.
+        let mut timeline = song().song_timeline(Some(10.0)).unwrap();
+        timeline.hear(&[change(8.0, 9.0, true)]);
+        let heard = timeline.sections[1].heard.unwrap();
+        near(heard.at, 8.0);
+        assert_eq!((heard.offset_seconds, heard.at.frame), (4.0, Some(80)));
+        assert_eq!(timeline.sections[0].heard, None);
+        // A change on the spot is the section's unless one further off is far larger.
+        timeline.hear(&[change(4.05, 7.0, false), change(8.0, 9.0, true)]);
+        assert_eq!(timeline.sections[1].heard.unwrap().offset_seconds, 0.05);
+        timeline.hear(&[change(4.05, 4.0, false), change(8.0, 9.0, true)]);
+        assert_eq!(timeline.sections[1].heard.unwrap().offset_seconds, 4.0);
+        // What the music does all the time is not a section heard late.
+        timeline.hear(&[change(8.0, 9.0, false)]);
+        assert_eq!(timeline.sections[1].heard, None);
+        // Nor is another section's own change.
+        let mut session = song();
+        section(&mut session, BAR * 3, "Outro");
+        let mut timeline = session.song_timeline(None).unwrap();
+        timeline.hear(&[change(8.0, 9.0, true)]);
+        assert_eq!(timeline.sections[1].heard, None);
+        assert_eq!(timeline.sections[2].heard.unwrap().offset_seconds, 0.0);
+    }
+
+    #[test]
+    fn a_cut_takes_the_change_at_it_and_the_sound_adds_its_own() {
+        let mut timeline = song().song_timeline(None).unwrap();
+        let before = timeline.cuts.len();
+        for _ in 0..2 {
+            timeline.hear(&[
+                change(1.25, 9.0, true),
+                change(3.95, 4.0, false),
+                change(6.0, 9.0, false),
+                change(7.0, 3.5, true),
+            ]);
+            assert_eq!(timeline.cuts.len(), before + 1, "{:?}", timeline.cuts);
+        }
+        let sound = &timeline.cuts[0];
+        assert_eq!(sound.reasons, [CutReason::Sound]);
+        assert_eq!((sound.bar, sound.beat, sound.strength), (1, 3.5, 0.0));
+        let chorus = timeline.cuts.iter().find(|cut| cut.bar == 3).unwrap();
+        assert_eq!(chorus.heard.unwrap().offset_seconds, -0.05);
+    }
+
+    #[test]
+    fn a_shifted_file_is_named_and_its_changes_are_put_back() {
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("Lead").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Tune", Ticks::ZERO, BAR * 8)
+            .unwrap();
+        // Uneven steps, so that only one shift fits.
+        let mut at = 0;
+        let notes: Vec<Note> = (0..48)
+            .map(|index: i64| {
+                at += 240 + (index * index * 37 % 11) * 60;
+                Note::new(60, Ticks(at), Ticks(120))
+            })
+            .collect();
+        session.replace_notes(clip, notes).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mix.wav");
+        let mut timeline = session.song_timeline(None).unwrap();
+        let onsets = timeline.onsets.clone();
+        assert!(onsets.len() >= 32);
+        for (shift, expected) in [(0.0, 0.0), (1.2, 1.2)] {
+            let mut writer = hound::WavWriter::create(
+                &path,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 16_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for frame in 0..(20.0 * 16_000.0) as usize {
+                let seconds = frame as f64 / 16_000.0 - shift;
+                let since = onsets
+                    .iter()
+                    .map(|onset| seconds - onset)
+                    .filter(|since| *since >= 0.0)
+                    .fold(9.0, f64::min);
+                let level = (-since * 40.0).exp() * 12_000.0;
+                let wave = (seconds * 440.0 * std::f64::consts::TAU).sin();
+                writer.write_sample((level * wave) as i16).unwrap();
+            }
+            writer.finalize().unwrap();
+            timeline.warnings.clear();
+            timeline.attach_audio(&path).unwrap();
+            let found = timeline.audio.as_ref().unwrap().shift_seconds.unwrap();
+            assert!((found - expected).abs() <= 0.03, "{found}");
+            let warned = timeline.warnings.iter().any(|line| line.contains("later"));
+            assert_eq!(warned, shift > 0.0, "{:?}", timeline.warnings);
+        }
+        let levels = timeline.levels.as_ref().unwrap();
+        assert_eq!(levels.loudness_lufs.len(), 200);
+        assert_eq!(levels.low.len(), 200);
     }
 }
