@@ -364,6 +364,15 @@ pub enum Command {
         /// New workspace-relative (midi/song.mid) or absolute local MIDI file path.
         output: String,
     },
+    /// Write where sections, bars, beats, tempo, meter and sung lyrics fall in seconds, for cutting a music video. A .json output holds everything with the document revision; .srt and .lrc hold the lyric lines. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, audible end and SHA-256. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, ends and warnings.
+    ExportTimeline {
+        /// New workspace-relative (video/timeline.json) or absolute .json, .srt or .lrc path.
+        output: String,
+        /// Frame rate 1..240, such as 60 or 29.97, to number frames in.
+        fps: Option<f64>,
+        /// Workspace-relative (renders/mix.wav) or absolute rendered whole-song audio to measure.
+        audio: Option<String>,
+    },
     /// Measure an existing encoded WAV and return PASS/FAIL against supplied delivery limits. A failed verdict is an unfinished delivery, not a successful listening check.
     VerifyRender {
         /// Workspace-relative (renders/mix.wav) or absolute local WAV path to inspect.
@@ -377,7 +386,7 @@ pub enum Command {
         /// Optional final half-second RMS limit, -120..0 dBFS.
         ending_rms_max_db: Option<f32>,
     },
-    /// List the files in the project workspace, the folder beside the song where agent tools read and write without a permission prompt. Every file tool (render, export_midi, verify_render, load_sample, import_audio, import_midi) takes a path relative to it, such as renders/mix.wav or samples/kick.wav; folders are created on demand and '..' is refused. The workspace travels with the project folder on save, but nothing in it is part of the song until it is imported or loaded, which copies it into the project's Audio folder. Returns at most 256 files with their workspace paths and sizes.
+    /// List the files in the project workspace, the folder beside the song where agent tools read and write without a permission prompt. Every file tool (render, export_midi, export_timeline, verify_render, load_sample, import_audio, import_midi) takes a path relative to it, such as renders/mix.wav or samples/kick.wav; folders are created on demand and '..' is refused. The workspace travels with the project folder on save, but nothing in it is part of the song until it is imported or loaded, which copies it into the project's Audio folder. Returns at most 256 files with their workspace paths and sizes.
     Workspace {
         /// Optional subfolder to list, relative to the workspace; omitted lists all of it.
         folder: Option<String>,
@@ -793,6 +802,9 @@ impl Command {
                 !samples.is_empty() && samples.iter().all(|sample| inside(&sample.path))
             }
             Self::ExportMidi { output } => inside(output),
+            Self::ExportTimeline { output, audio, .. } => {
+                inside(output) && audio.as_deref().is_none_or(inside)
+            }
             Self::Render {
                 destination,
                 analysis,
@@ -860,6 +872,7 @@ impl Command {
             | Self::Render { .. }
             | Self::Preview { .. }
             | Self::ExportMidi { .. }
+            | Self::ExportTimeline { .. }
             | Self::VerifyRender { .. }
             | Self::Workspace { .. } => false,
             _ => true,
@@ -913,6 +926,7 @@ impl Command {
                 | Self::Render { .. }
                 | Self::Preview { .. }
                 | Self::ExportMidi { .. }
+                | Self::ExportTimeline { .. }
                 | Self::VerifyRender { .. }
                 | Self::LintProject { audio: true, .. }
                 | Self::ImportAudio { .. }
@@ -1409,6 +1423,7 @@ impl Session {
             | Command::Render { .. }
             | Command::Preview { .. }
             | Command::ExportMidi { .. }
+            | Command::ExportTimeline { .. }
             | Command::VerifyRender { .. }
             | Command::LintProject { audio: true, .. }
             | Command::ImportAudio { .. }

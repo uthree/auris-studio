@@ -8,6 +8,8 @@ Ask whether the cue is a loop, one-shot, adaptive layer, or transition. For an e
 
 Confirm frame rate, start time, duration, and whether the editor needs a two-pop or handle. Choose a tempo/meter and integer bar count that fits the requested seconds; disclose any small duration tradeoff. Render a full-length WAV at the requested sample rate and provide stems only when they improve the edit. Check the final file's duration, peak, and loudness with Auris analysis/verification before reporting it as ready.
 
+When the song is to be cut into a music video, also deliver its timeline: `export_timeline`, or `auris timeline <project> --fps <rate> --audio <mix.wav>`. The JSON holds the sections, bars, beats, tempo, lyric lines and sung notes in seconds and frames, where the score and the rendered file end, and the document revision and audio hash it was made for; an `.srt` or `.lrc` output holds the lyric lines. Take cut times from it instead of deriving them from a BPM, and write it again after any change to the song or the mix. The times are the score's: an entrance or a return can be heard later than its section boundary, so check important cuts against the render.
+
 Preview files are disposable candidates for structure and rough listening. A final render is the delivery artifact and must be checked independently; do not report a preview as verified output.
 
 ## Editable projects and stems

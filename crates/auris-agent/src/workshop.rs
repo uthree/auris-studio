@@ -2432,6 +2432,7 @@ fn candidate_withheld(deny: &[String]) -> Vec<String> {
 const CANDIDATE_WORKSPACE_FILES: &[&str] = &[
     "render",
     "export_midi",
+    "export_timeline",
     "import_audio",
     "import_midi",
     "verify_render",

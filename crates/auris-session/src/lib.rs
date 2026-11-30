@@ -181,6 +181,11 @@ pub use session::{
     DrumPad, DrumPadEdit, HI_HAT_CHOKE, PAD_MAX_GAIN_DB, PAD_MIN_GAIN_DB, PAD_TUNE_RANGE,
 };
 pub use session::{ENVELOPE_PITCHES, SoundEnvelope};
+pub use session::{
+    LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineEnds, TimelineFormat,
+    TimelineLine, TimelineLyrics, TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable,
+    TimelineTempo,
+};
 pub use session::{RecordQuantize, record_quantized};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;

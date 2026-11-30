@@ -110,7 +110,10 @@ impl Session {
             for note in notes {
                 let start = clip.start + note.start;
                 let end = start + note.length;
-                let word = note.lyric.trim();
+                let word = match note.lyric.trim() {
+                    word if continues_word(word) => "",
+                    word => word,
+                };
                 let breaks = current
                     .as_ref()
                     .is_some_and(|line| start - line.end >= LINE_BREAK);
@@ -310,6 +313,11 @@ fn push_line(lines: &mut Vec<SungLine>, line: SungLine) {
     if !line.text.trim().is_empty() {
         lines.push(line);
     }
+}
+
+/// Whether a note's lyric is the `+` that carries on the word an earlier note began.
+pub(super) fn continues_word(lyric: &str) -> bool {
+    lyric.trim() == "+"
 }
 
 /// Appends one note's word to a line: run together, as Japanese is written, except between two

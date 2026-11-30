@@ -66,6 +66,7 @@ mod drum_analysis;
 mod envelope;
 mod event_list;
 mod song_sources;
+mod song_timeline;
 pub use envelope::{ENVELOPE_PITCHES, SoundEnvelope};
 pub use event_list::{ClipEvent, ClipEventKind, EventEdit, EventRef, clip_events};
 pub mod arrangement_shape;
@@ -185,6 +186,12 @@ pub use singer::{
     SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, take_fingerprint,
 };
 pub use song_sources::PartSource;
+pub(crate) use song_timeline::StagedTimeline;
+pub use song_timeline::{
+    LineSource, Moment, SongTimeline, TimelineAudio, TimelineBar, TimelineEnds, TimelineFormat,
+    TimelineLine, TimelineLyrics, TimelineMeter, TimelineSection, TimelineSpan, TimelineSyllable,
+    TimelineTempo,
+};
 pub use spectrogram::{RenderedSpectrogramJob, SpectrogramJob};
 
 pub use note_take::{NoteRecordMode, RecordQuantize, record_quantized};
