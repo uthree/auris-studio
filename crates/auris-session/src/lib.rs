@@ -169,7 +169,8 @@ pub use session::{
     SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, StepInputState, Struck, SungFrames,
     TARGET_LUFS, TYPING_BEND, TakeReport, TrackLevel, TrackLoudness, TypingRole, VELOCITY_STEP,
     WHEEL_STEPS, decode_audio, fader_for, faders_lift_db, input_level_of, master_gain_db,
-    quantized, read_soundfont, recovery_dir, shadows_musical_typing, take_fingerprint,
+    quantized, read_soundfont, read_soundfont_onto, recovery_dir, shadows_musical_typing,
+    take_fingerprint,
 };
 pub use session::{AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription};
 pub use session::{CheckpointJob, CheckpointOperation, CheckpointResult};
@@ -189,12 +190,12 @@ pub use session::{
     DrumVoiceAnalysis, probe_drum_request,
 };
 pub use session::{InstrumentParamChange, InstrumentParamEdit};
+pub use session::{MissingAsset, MissingAssetKind, PreparedAudioSource, prepare_audio_source};
 pub use session::{MusicalClipAnalysis, RenderedSpectrogramJob, SpectrogramJob};
 pub use session::{
     PatchOrigin, TimbreCluster, TimbreMap, TimbreMapControl, TimbreMapJob, TimbrePreviewJob,
     TimbreSound, TimbreSource,
 };
-pub use session::{PreparedAudioSource, prepare_audio_source};
 pub use session::{
     SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice,
 };
@@ -279,7 +280,7 @@ pub fn midi_extensions() -> &'static [&'static str] {
 pub mod prelude {
     pub use crate::session::CommentHost;
     pub use crate::session::PartSource;
-    pub use crate::session::{PlaybackReadiness, PlaybackState};
+    pub use crate::session::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
     pub use crate::session::{RhythmGrid, RhythmRow};
     pub use crate::session::{TrackConversion, TrackConversionJob};
     pub use crate::{RenderedSpectrogramJob, SpectrogramJob};
@@ -396,7 +397,7 @@ pub mod prelude {
         RecoveryQuarantineCleanupJob, RecoveryResult, RenderJob, SaveJob, SaveReport, SaveResult,
         Session, SessionError, SessionOptions, Settings, SingerLandingJob, SingerLandingResult,
         SingerVoiceLoadJob, SingerVoiceLoadResult, StemRenderFailure, StemSummary, TakeReport,
-        decode_audio, input_level_of, read_soundfont,
+        decode_audio, input_level_of, read_soundfont, read_soundfont_onto,
     };
 }
 

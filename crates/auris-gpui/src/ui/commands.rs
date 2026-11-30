@@ -14,6 +14,8 @@ use auris_i18n::{Key, messages};
 use auris_session::prelude::*;
 use auris_session::session::{MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT};
 use auris_session::{RecoverySnapshot, SingerTakeState};
+
+use crate::ui::missing_assets::{MissingStatus, missing_status, notice_lines, wants_notice};
 use gpui::{Context, Window};
 
 use crate::app::{
@@ -1086,30 +1088,29 @@ impl AurisApp {
                             // an absent audio file is a silent track right now, and the version note
                             // matters the day a regenerate button is pressed, not before.
                             let foreign = this.session.saved_by_another_build().map(str::to_string);
-                            this.set_status(match (missing.len(), foreign) {
-                                (0, Some(version)) if version.is_empty() => {
+                            this.set_status(match (missing_status(&missing), foreign) {
+                                (MissingStatus::Nothing, Some(version)) if version.is_empty() => {
                                     messages::opened_from_older_build(language, &shown)
                                 }
-                                (0, Some(version)) => {
+                                (MissingStatus::Nothing, Some(version)) => {
                                     messages::opened_from_build(language, &shown, &version)
                                 }
-                                (0, None) => messages::opened(language, &shown),
-                                (1, _) => messages::opened_missing_one(
-                                    language,
-                                    &shown,
-                                    missing[0].display().to_string(),
-                                ),
-                                (n, _) => messages::opened_missing_many(language, &shown, n),
+                                (MissingStatus::Nothing, None) => {
+                                    messages::opened(language, &shown)
+                                }
+                                (MissingStatus::Audio(path), _) => {
+                                    messages::opened_missing_one(language, &shown, path)
+                                }
+                                (MissingStatus::SoundFont { file, tracks }, _) => {
+                                    messages::opened_missing_soundfont(
+                                        language, &shown, file, tracks,
+                                    )
+                                }
+                                (MissingStatus::Several(count), _) => {
+                                    messages::opened_missing_many(language, &shown, count)
+                                }
                             });
-                            // Which files, not how many. The clips that lost their audio are
-                            // indistinguishable from silence, and a count in a status line that the
-                            // next command overwrites left the log as the only way to find out.
-                            if missing.len() > 1 {
-                                this.open_prompt(crate::ui::prompt::Prompt::notice(
-                                    this.t(Key::MissingAudioTitle),
-                                    missing.iter().map(|path| path.display().to_string().into()),
-                                ));
-                            }
+                            this.show_missing_notice(&missing);
                         }
                         None => this.set_status(this.t(Key::BackgroundCommandChanged).to_string()),
                     },
@@ -1178,25 +1179,21 @@ impl AurisApp {
                                 this.resync_selection();
                                 this.reset_view();
                                 let language = this.language();
-                                this.set_status(match missing.len() {
-                                    0 => messages::recovered(language, &name),
-                                    1 => messages::recovered_missing_one(
-                                        language,
-                                        &name,
-                                        missing[0].display().to_string(),
-                                    ),
-                                    count => {
+                                this.set_status(match missing_status(&missing) {
+                                    MissingStatus::Nothing => messages::recovered(language, &name),
+                                    MissingStatus::Audio(path) => {
+                                        messages::recovered_missing_one(language, &name, path)
+                                    }
+                                    MissingStatus::SoundFont { file, tracks } => {
+                                        messages::recovered_missing_soundfont(
+                                            language, &name, file, tracks,
+                                        )
+                                    }
+                                    MissingStatus::Several(count) => {
                                         messages::recovered_missing_many(language, &name, count)
                                     }
                                 });
-                                if missing.len() > 1 {
-                                    this.open_prompt(crate::ui::prompt::Prompt::notice(
-                                        this.t(Key::MissingAudioTitle),
-                                        missing
-                                            .iter()
-                                            .map(|path| path.display().to_string().into()),
-                                    ));
-                                }
+                                this.show_missing_notice(&missing);
                                 cx.notify();
                                 Some(cleanup)
                             }
@@ -3268,6 +3265,26 @@ impl AurisApp {
         ))
     }
 
+    /// Opens the notice listing the files a project could not find, when the status line alone
+    /// would not say enough.
+    ///
+    /// Which files and which tracks, not how many. The clips and parts that lost their sound are
+    /// indistinguishable from silence on the timeline, and a count in a status line that the
+    /// next command overwrites left the log as the only way to find out. When that is "enough"
+    /// is [`wants_notice`]'s decision.
+    fn show_missing_notice(&mut self, missing: &[auris_session::MissingAsset]) {
+        if !wants_notice(missing) {
+            return;
+        }
+        let lines = notice_lines(self.language(), missing, |track| {
+            self.project().track(track).map(|track| track.name.clone())
+        });
+        self.open_prompt(crate::ui::prompt::Prompt::notice(
+            self.t(Key::MissingAudioTitle),
+            lines.into_iter().map(Into::into),
+        ));
+    }
+
     /// Prompts for a SoundFont and adds it to the project's library.
     ///
     /// Unlike importing audio this puts nothing on the timeline: a font is a shelf of sounds, and
@@ -3288,20 +3305,21 @@ impl AurisApp {
             let Some(handle) = handle else { return };
             let path = handle.path().to_path_buf();
 
-            let shown = this.update(cx, |this, cx| {
+            let Ok(shelf) = this.update(cx, |this, cx| {
                 let text = messages::importing(this.language(), path.display().to_string());
                 this.set_status(text);
                 cx.notify();
-            });
-            if shown.is_err() {
+                this.session.soundfont_shelf()
+            }) else {
                 return;
-            }
+            };
 
             // A font is hundreds of megabytes often enough that reading one here would be a
-            // window that stops answering for a second or two.
+            // window that stops answering for a second or two — and placing it in the library
+            // is a copy of all of it when the library is on another volume.
             let loaded = read_file(
                 cx.background_executor().clone(),
-                Reading::Font,
+                Reading::Font { shelf },
                 path.clone(),
             )
             .await;
@@ -3393,11 +3411,11 @@ impl AurisApp {
 
         cx.spawn(async move |this, cx| {
             for (path, kind) in dropped.accepted {
-                let Ok(rate) = this.update(cx, |this, cx| {
+                let Ok((rate, shelf)) = this.update(cx, |this, cx| {
                     let text = messages::importing(this.language(), path.display().to_string());
                     this.set_status(text);
                     cx.notify();
-                    this.project().sample_rate
+                    (this.project().sample_rate, this.session.soundfont_shelf())
                 }) else {
                     return;
                 };
@@ -3407,7 +3425,7 @@ impl AurisApp {
                 // dropped at once would otherwise decode all of them into memory together.
                 let loaded = read_file(
                     cx.background_executor().clone(),
-                    Reading::of(kind, rate),
+                    Reading::of(kind, rate, shelf),
                     path.clone(),
                 )
                 .await;
@@ -4031,14 +4049,17 @@ async fn read_file(
         .spawn(async move {
             match reading {
                 Reading::Audio { rate } => decode_audio(&path, rate).map(Loaded::Audio),
-                Reading::Font => read_soundfont(&path).map(Loaded::Font),
+                Reading::Font { shelf: Some(shelf) } => {
+                    read_soundfont_onto(&shelf, &path).map(Loaded::Font)
+                }
+                Reading::Font { shelf: None } => read_soundfont(&path).map(Loaded::Font),
             }
         })
         .await
 }
 
 /// What is to be read, and the one thing the reader needs that the file does not say.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Reading {
     /// Audio, to be decoded and resampled to the project's rate.
     ///
@@ -4049,15 +4070,22 @@ enum Reading {
         rate: f64,
     },
     /// A SoundFont, read whole.
-    Font,
+    ///
+    /// Carried for the audio rate's reason: where the library keeps its fonts is the session's
+    /// to say, and placing the file there is part of the work that must not happen on the
+    /// thread that draws.
+    Font {
+        /// The library's folder, or `None` when this session keeps no library.
+        shelf: Option<PathBuf>,
+    },
 }
 
 impl Reading {
     /// What a dropped file of this kind needs read.
-    fn of(kind: DropKind, rate: f64) -> Reading {
+    fn of(kind: DropKind, rate: f64, shelf: Option<PathBuf>) -> Reading {
         match kind {
             DropKind::Audio => Reading::Audio { rate },
-            DropKind::SoundFont => Reading::Font,
+            DropKind::SoundFont => Reading::Font { shelf },
             // `drop_action` sends everything that replaces the document down another branch, and
             // the two file dialogs that come here name what they asked for themselves.
             DropKind::Project | DropKind::Midi => {

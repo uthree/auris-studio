@@ -960,6 +960,71 @@ mod tests {
         remove_project_folder(&app, cx, &root);
     }
 
+    /// A song whose SoundFont has gone, opened in the window.
+    ///
+    /// The file is what a project saved while the font was still there looks like: a reference
+    /// to a path that no longer exists, and a track whose sound is a preset of that font. The
+    /// track's notes are silence, and nothing on the timeline says so — which is why the window
+    /// has to, at the one moment it knows.
+    #[gpui::test]
+    fn a_song_whose_font_is_gone_opens_with_a_notice_naming_the_silent_track(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx) = open(cx);
+        let root =
+            std::env::temp_dir().join(format!("auris-harness-missing-font-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let document = app.update(cx, |this, _| {
+            this.session
+                .add_instrument_track("Lost Piano", SAMPLER_ID)
+                .unwrap();
+            this.session.save_as(&root.join("Song.auris")).unwrap();
+            this.session.path().unwrap().to_path_buf()
+        });
+        let lost = root.join("Downloads").join("Lost GM.sf2");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&document).unwrap()).unwrap();
+        saved["soundfonts"] = serde_json::json!({
+            "900": {"id": 900, "name": "Lost GM", "path": {"external": lost}, "byte_size": 4096}
+        });
+        let track = saved["tracks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|track| track["name"] == "Lost Piano")
+            .unwrap();
+        track["kind"]["instrument_state"]["extra"] =
+            serde_json::json!({"preset": {"font": 900, "bank": 0, "patch": 0}});
+        std::fs::write(&document, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+        app.update(cx, |this, _| this.new_project());
+        app.update(cx, |this, cx| this.open_project_at(document.clone(), cx));
+        cx.run_until_parked();
+
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.session.path(), Some(document.as_path()));
+            assert!(
+                this.status.contains("Lost GM.sf2"),
+                "the status line names the font: {}",
+                this.status
+            );
+            let prompt = this.prompt.as_ref().expect("a notice opens");
+            let crate::ui::prompt::PromptBody::Notice(lines) = &prompt.body else {
+                panic!("the sheet is a notice: {prompt:?}");
+            };
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].contains("SoundFont")
+                    && lines[0].contains("Lost GM.sf2")
+                    && lines[0].contains("Lost Piano"),
+                "the notice names the font and the track it silences: {}",
+                lines[0]
+            );
+        });
+
+        remove_project_folder(&app, cx, &root);
+    }
+
     /// Another writer at the open file, seen from the window: a clean window follows the
     /// disk silently, a dirty one gets a standing offer and autosave holds its fire, and a
     /// save of its own takes the file back and the offer down.

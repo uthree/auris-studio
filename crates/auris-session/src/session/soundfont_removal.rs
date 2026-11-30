@@ -3,7 +3,8 @@
 //! A font is imported into the application's library, not into one song, so removing it is a
 //! library operation too: it stops being offered to every project, and — like importing it — it
 //! is not an edit of the open document and leaves no undo step. Two things are deliberately left
-//! alone. The file is the person's own and was referred to where it lies, so it is never deleted;
+//! alone. The file is never deleted — not the one the font was picked from, which is the person's
+//! own, and not the library's placed copy either, which a song saved earlier may still name;
 //! and a track that plays one of its sounds keeps it, because silencing a part of somebody's song
 //! is not what taking a font off a shelf means. A document therefore holds a font for one of three
 //! reasons only: the library has it, a track plays it, or it was collected into the project folder.

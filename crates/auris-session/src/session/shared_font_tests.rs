@@ -96,7 +96,11 @@ fn missing_library_files_remain_visible_without_preventing_new_projects() {
     let library = scratch.join("soundfonts.json");
     let path = scratch.soundfont("Piano.sf2");
     with_library(&library).import_soundfont(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    // The library's own file, not the one it was picked from: that one no longer matters.
+    let placed = crate::library::soundfonts::read(&library).unwrap()[0]
+        .path
+        .clone();
+    std::fs::remove_file(&placed).unwrap();
     let mut session = with_library(&library);
     session.new_project();
     assert_eq!(session.soundfonts().count(), 1);
@@ -104,6 +108,83 @@ fn missing_library_files_remain_visible_without_preventing_new_projects() {
     assert_eq!(font.name, "Test Font");
     assert!(!session.soundfont_is_loaded(font.id));
     assert!(!session.is_dirty());
+}
+
+#[test]
+fn a_song_goes_on_playing_after_the_folder_its_font_was_picked_from_is_emptied() {
+    // What silenced a month of workshop songs: the library named a file in a downloads folder,
+    // every song composed with it named that file too, and then the folder was tidied.
+    let scratch = Scratch::new("shared-font-tidied");
+    let library = scratch.join("soundfonts.json");
+    let downloads = scratch.join("Downloads");
+    std::fs::create_dir(&downloads).unwrap();
+    let picked = downloads.join("Piano.sf2");
+    std::fs::rename(scratch.soundfont("Piano.sf2"), &picked).unwrap();
+
+    let mut session = with_library(&library);
+    let font = session.import_soundfont(&picked).unwrap();
+    let track = session.add_default_instrument_track("Piano").unwrap();
+    let preset = auris_core::PresetRef {
+        font,
+        bank: 0,
+        patch: 0,
+    };
+    session.set_track_preset(track, preset).unwrap();
+    let stored = session.project().soundfonts[&font].path.clone();
+    assert!(
+        !stored
+            .as_stored()
+            .starts_with(std::fs::canonicalize(&downloads).unwrap()),
+        "the song must not name the downloads folder: {stored}"
+    );
+    session.save_as(&scratch.join("Song.auris")).unwrap();
+    let saved = session.path().unwrap().to_path_buf();
+    drop(session);
+
+    std::fs::remove_dir_all(&downloads).unwrap();
+
+    let mut reopened = with_library(&library);
+    let missing = reopened.open(&saved).unwrap();
+    assert!(missing.is_empty(), "nothing is missing: {missing:?}");
+    assert!(reopened.soundfont_is_loaded(font));
+    assert_eq!(reopened.track_preset(track), Some(preset));
+    assert!(!reopened.is_dirty());
+}
+
+#[test]
+fn a_song_that_names_the_picked_file_is_re_aimed_at_the_library_copy() {
+    // A document saved before fonts were placed names the file where it was picked from, and
+    // that file is still there. Importing it must not leave the song holding two references to
+    // one font — and two decoded copies of it — and must leave it naming the copy that stays.
+    let scratch = Scratch::new("shared-font-re-aimed");
+    let library = scratch.join("soundfonts.json");
+    let picked = scratch.soundfont("Piano.sf2");
+    let mut old = session();
+    let font = old.import_soundfont(&picked).unwrap();
+    let track = old.add_default_instrument_track("Piano").unwrap();
+    let preset = auris_core::PresetRef {
+        font,
+        bank: 0,
+        patch: 0,
+    };
+    old.set_track_preset(track, preset).unwrap();
+    old.save_as(&scratch.join("Old.auris")).unwrap();
+    let saved = old.path().unwrap().to_path_buf();
+    drop(old);
+
+    let mut session = with_library(&library);
+    session.open(&saved).unwrap();
+    assert_eq!(session.import_soundfont(&picked).unwrap(), font);
+    assert_eq!(session.soundfonts().count(), 1);
+    let placed = crate::library::soundfonts::read(&library).unwrap()[0]
+        .path
+        .clone();
+    assert_eq!(
+        session.project().soundfonts[&font].path,
+        auris_core::AssetPath::external(&placed)
+    );
+    assert_eq!(session.track_preset(track), Some(preset));
+    assert!(session.soundfont_is_loaded(font));
 }
 
 #[test]

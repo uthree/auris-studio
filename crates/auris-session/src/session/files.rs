@@ -33,7 +33,7 @@ use auris_io::{
 use crate::error::SessionError;
 use crate::history::Edit;
 
-use super::assets::{PreparedAssets, prepare_project_assets};
+use super::assets::{MissingAsset, PreparedAssets, prepare_project_assets};
 use super::physical_sounds::{GM_PROGRAMS, native_sound};
 use super::{CachedFont, MidiReport, SaveReport, Session};
 
@@ -52,7 +52,10 @@ pub fn decode_audio(path: &Path, sample_rate: f64) -> Result<AudioBuffer, Sessio
 /// Opaque on purpose. It exists to be carried from the thread that read it to the thread that owns
 /// the session, and a frontend has no other use for one; what is inside belongs to the sampler,
 /// and naming it here would put a sampler type in the signatures of every frontend.
-pub struct LoadedFont(pub(crate) Arc<SoundFont>);
+///
+/// The second field is where [`read_soundfont_onto`] placed the file, when it did: the path the
+/// library is to list instead of the one the font was picked from.
+pub struct LoadedFont(pub(crate) Arc<SoundFont>, pub(crate) Option<PathBuf>);
 
 /// Reads a SoundFont into memory, without a session and without touching a document.
 ///
@@ -60,7 +63,20 @@ pub struct LoadedFont(pub(crate) Arc<SoundFont>);
 /// megabytes, and reading one on the thread that draws is a window that stops answering for a
 /// second or two with nothing to say for itself.
 pub fn read_soundfont(path: &Path) -> Result<LoadedFont, SessionError> {
-    Ok(LoadedFont(load_soundfont(path)?))
+    Ok(LoadedFont(load_soundfont(path)?, None))
+}
+
+/// [`read_soundfont`] for a font on its way into the library: places the file on `shelf` first.
+///
+/// `shelf` is [`Session::soundfont_shelf`], captured on the session's thread before the work
+/// starts. Placing is a hard link where the filesystem allows one and a copy of the whole file
+/// where it does not, and a copy is no more something to do on the thread that draws than the
+/// read is. [`Session::install_soundfont`] places a font nobody placed for it, so calling this is
+/// never required to be right — only to keep a window answering while a large font crosses from
+/// one volume to another.
+pub fn read_soundfont_onto(shelf: &Path, path: &Path) -> Result<LoadedFont, SessionError> {
+    let placed = crate::library::soundfonts::place(shelf, path)?;
+    Ok(LoadedFont(load_soundfont(&placed)?, Some(placed)))
 }
 
 /// The instrument a track that played on the drum channel is given.
@@ -583,11 +599,22 @@ impl SaveJob {
 }
 
 impl Session {
+    /// The folder imported SoundFonts are kept in, or `None` for a session with no library.
+    ///
+    /// What [`read_soundfont_onto`] is given, so that the copy a font may need is made where the
+    /// font is read rather than on this thread.
+    pub fn soundfont_shelf(&self) -> Option<PathBuf> {
+        self.soundfont_library
+            .as_deref()
+            .and_then(crate::library::soundfonts::shelf)
+    }
+
     /// Registers a song picker's font in the shared library without editing the open document.
     ///
-    /// The caller reads it off-thread with [`read_soundfont`]. Cancellation preserves the song's
-    /// edits and undo history. The application library registration survives cancellation of
-    /// the song dialog. Returns the registered path, display name and available presets.
+    /// The caller reads it off-thread with [`read_soundfont_onto`]. Cancellation preserves the
+    /// song's edits and undo history. The application library registration survives cancellation
+    /// of the song dialog. Returns the registered path — the font's place on the library's shelf,
+    /// not the path it was picked from — with its display name and available presets.
     pub fn cache_song_soundfont(
         &mut self,
         path: &Path,
@@ -596,7 +623,11 @@ impl Session {
         let name = font_name(&font.0, path);
         let presets = presets(&font.0);
         let path = if let Some(library) = &self.soundfont_library {
-            let entry = crate::library::soundfonts::register(library, path, name.clone())?;
+            let entry = crate::library::soundfonts::register(
+                library,
+                font.1.as_deref().unwrap_or(path),
+                name.clone(),
+            )?;
             self.adopt_loaded_library_font(&entry.path, font.0);
             self.revision = self.revision.wrapping_add(1);
             self.rebuild_graph();
@@ -902,14 +933,17 @@ impl Session {
 
     /// Opens a project file.
     ///
-    /// Returns the references that could not be found — audio files and SoundFonts alike. The
-    /// project still opens; whatever named them is silent until the files come back, which is
-    /// far friendlier than refusing to open a session because one sample moved.
+    /// Returns the files that could not be found — audio and SoundFonts alike — each with the
+    /// tracks that play it. The project still opens; those tracks are silent until the files come
+    /// back, which is far friendlier than refusing to open a session because one sample moved.
+    /// A font is in the list only when a track plays it: every project names each font that was
+    /// in the library when it was saved, and the absence of one nothing plays costs the song
+    /// nothing.
     ///
     /// A file that has moved but can still be found is written back into the document under its
     /// new reference, which leaves the project dirty. That is the point: the search happens once,
     /// and saving makes the repair permanent.
-    pub fn open(&mut self, path: &Path) -> Result<Vec<PathBuf>, SessionError> {
+    pub fn open(&mut self, path: &Path) -> Result<Vec<MissingAsset>, SessionError> {
         let path = &document_path(path);
         let project = load_project(path)?;
         self.history.clear();
@@ -939,6 +973,7 @@ impl Session {
         // to be installed. The other way round, the same font would arrive twice under two ids —
         // and be held in memory twice, which for this font is four hundred megabytes.
         self.install_library_fonts();
+        let missing = self.missing_assets(missing);
         self.rebuild_graph();
         // After the rebuild, because a hosted plugin cannot say where its parameters are until it
         // has been placed — and again afterwards when a lane moved, since the graph resolved the
@@ -965,7 +1000,10 @@ impl Session {
     /// Applies a worker-loaded project if the originating session is still unchanged.
     ///
     /// `None` is a stale result and leaves all document, history, asset, and path state alone.
-    pub fn continue_open_project(&mut self, result: OpenProjectResult) -> Option<Vec<PathBuf>> {
+    pub fn continue_open_project(
+        &mut self,
+        result: OpenProjectResult,
+    ) -> Option<Vec<MissingAsset>> {
         if !Arc::ptr_eq(&self.registry, &result.owner)
             || self.revision != result.revision
             || self.engine.sample_rate() != result.assets.render_rate
@@ -988,6 +1026,7 @@ impl Session {
         self.adopt_project(result.project);
         let missing = self.install_prepared_assets(result.assets);
         self.install_library_fonts();
+        let missing = self.missing_assets(missing);
         self.rebuild_graph();
         if self.realign_automation() {
             self.rebuild_graph();
@@ -1229,7 +1268,7 @@ impl Session {
     /// Local unsaved changes remain on the undo stack. Callers should offer this explicitly
     /// when the window is dirty; an active gesture is always refused. Missing assets are
     /// reported exactly as by [`Self::open`].
-    pub fn reload_external_changes(&mut self) -> Result<Vec<PathBuf>, SessionError> {
+    pub fn reload_external_changes(&mut self) -> Result<Vec<MissingAsset>, SessionError> {
         if self.transaction.is_some() {
             return Err(SessionError::EditInProgress);
         }
@@ -1253,12 +1292,13 @@ impl Session {
     }
 
     /// Rebuilds file-backed state while keeping assets referenced by older undo entries alive.
-    pub(super) fn replace_external_project(&mut self, project: Project) -> Vec<PathBuf> {
+    pub(super) fn replace_external_project(&mut self, project: Project) -> Vec<MissingAsset> {
         self.hosted.clear();
         self.vst3.clear();
         self.adopt_project(project);
         let missing = self.reload_assets();
         self.install_library_fonts();
+        let missing = self.missing_assets(missing);
         self.rebuild_graph();
         if self.realign_automation() {
             self.rebuild_graph();
@@ -1482,9 +1522,13 @@ impl Session {
 
     /// Imports a SoundFont into the application library and makes it available to every track.
     ///
-    /// The file is referred to where it lies rather than copied in — see [`Self::save_as`] for
-    /// why — so what the document records is enough to recognise it again: the path, and the
-    /// size that tells the font which moved from a different one wearing its name.
+    /// A session with a library places the file on the library's shelf — a hard link where the
+    /// filesystem allows one, a copy where it does not — and the document names the placed file,
+    /// so the song goes on playing after the folder the font was picked from has been emptied.
+    /// That is one copy for the installation, not one for each project; see [`Self::save_as`]
+    /// for why a project does not take its own. A session without a library refers to the file
+    /// where it lies. Either way the document records the path and the size that tells the font
+    /// which moved from a different one wearing its name.
     ///
     /// Importing the same file twice returns the id it already has, so a second attempt costs
     /// nothing and, more to the point, does not put a second copy of a very large object in
@@ -1506,12 +1550,16 @@ impl Session {
         path: &Path,
         font: LoadedFont,
     ) -> Result<SoundFontId, SessionError> {
-        let font = font.0;
+        let LoadedFont(font, placed) = font;
         let name = font_name(&font, path);
         if let Some(library) = &self.soundfont_library {
             // Persist before changing the live library: a failed write must not report a
             // successful import that will disappear on the next launch.
-            let entry = crate::library::soundfonts::register(library, path, name)?;
+            let entry = crate::library::soundfonts::register(
+                library,
+                placed.as_deref().unwrap_or(path),
+                name,
+            )?;
             let id = self.adopt_loaded_library_font(&entry.path, font);
             if let Some(directory) = entry.path.parent() {
                 self.recover_fonts_from(directory);
@@ -1852,8 +1900,15 @@ fn install_library_reference(
             ids.push(reference.id);
         } else if reference.path.file_name() == path.file_name()
             && path.is_file()
-            && (reference.byte_size == 0 || reference.byte_size == size)
-            && !resolved.is_some_and(|file| file.is_file())
+            && match resolved.filter(|file| file.is_file()) {
+                // Gone from where the document says: the recorded size is the only fingerprint.
+                None => reference.byte_size == 0 || reference.byte_size == size,
+                // Still there, outside the project: the file the library placed this font from,
+                // or a document written before fonts were placed. It is re-aimed at the library's
+                // copy, which is the one that will still be there. A font the project collected
+                // is its own and keeps its reference.
+                Some(file) => !reference.path.is_inside() && byte_size(&file) == size,
+            }
         {
             reference.path = AssetPath::external(path);
             reference.byte_size = size;
@@ -2515,7 +2570,8 @@ mod tests {
         session.save(&document).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(session.open(&document).unwrap(), vec![old_path]);
+        // Absent, and not reported: no track plays it, so the song has lost nothing.
+        assert_eq!(session.open(&document).unwrap(), Vec::new());
         assert!(!session.soundfont_is_loaded(original));
         std::fs::write(&path, bytes).unwrap();
         let loaded = read_soundfont(&path).unwrap();

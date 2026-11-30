@@ -140,7 +140,7 @@ mod fixtures;
 
 pub use accompany::{AccompanyReport, DEFAULT_PARTS};
 pub use analysis::{MixAnalysis, SectionLoudness, TrackLoudness};
-pub use assets::{PreparedAudioSource, prepare_audio_source};
+pub use assets::{MissingAsset, MissingAssetKind, PreparedAudioSource, prepare_audio_source};
 pub use autosave::{
     AUTOSAVE_INTERVAL, AutosaveJob, AutosaveResult, AutosaveState, DiscardRecoveryJob,
     DiskWatchJob, DiskWatchResult, RECOVERY_DIR_VAR, RecoveryCleanupJob, RecoveryJob,
@@ -156,7 +156,7 @@ pub use drum_analysis::{
 pub use files::{
     CollectAssetsJob, CollectAssetsResult, LoadedFont, MidiExportJob, MidiExportReport,
     MidiExportResult, MidiImportJob, MidiImportResult, OpenProjectJob, OpenProjectResult, SaveJob,
-    SaveResult, decode_audio, read_soundfont,
+    SaveResult, decode_audio, read_soundfont, read_soundfont_onto,
 };
 pub use hosted::PluginWindow;
 pub(crate) use levels::NEW_DOCUMENT_CEILING_DB;
@@ -174,7 +174,7 @@ pub use notes::{Quantize, quantized};
 pub use output_preview::{prepare_looping_output_preview, prepare_output_preview};
 pub use plugin_discovery::InstalledPluginFiles;
 pub(crate) use plugin_discovery::scan_installed_plugin_files;
-pub use readiness::{PlaybackReadiness, PlaybackState};
+pub use readiness::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
 pub use recognition::{
     AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription,
 };
