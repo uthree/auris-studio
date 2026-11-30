@@ -2711,7 +2711,8 @@ pub mod documents {
     //! render does not fail for want of a sound, it writes the track as silence and succeeds.
     //! [`Session::silent_tracks`](crate::Session::silent_tracks) is the question an export asks
     //! first — which tracks have notes and nothing to play them with — and the command line
-    //! refuses to render while the answer is not empty, unless told to. The audio lint carries
+    //! refuses to render while the answer is not empty, unless told to. The window puts the same
+    //! list to the user before it asks where to write the file. The audio lint carries
     //! the same answer on its silent-track finding as a
     //! [`SilenceCause`](crate::prelude::SilenceCause).
     //!

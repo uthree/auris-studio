@@ -652,6 +652,15 @@ pub enum Question {
         /// opening, and dropping it here silently un-gave the command.
         then: Option<PendingAction>,
     },
+    /// An export would write some of the song as silence.
+    ///
+    /// Two answers: go on without those parts, or write nothing.
+    SilentExport {
+        /// The tracks that have notes and nothing to play them with, as they were when asked.
+        tracks: Vec<SilentTrack>,
+        /// The export that is waiting.
+        export: crate::ui::silent_export::PendingExport,
+    },
     /// Stops scanning one machine-local plugin search folder.
     ///
     /// The path, rather than a row index, keeps the answer attached to the folder named in the
@@ -1612,6 +1621,10 @@ impl AurisApp {
                 }
             }
             (Question::Replace { .. }, Answer::Deny) => {}
+            (Question::SilentExport { export, .. }, Answer::Confirm) => {
+                self.run_export(export, cx);
+            }
+            (Question::SilentExport { .. }, Answer::Deny) => {}
             (Question::RemovePluginPath(path), Answer::Confirm) => {
                 let shown = path.display().to_string();
                 match self.forget_plugin_path(&path) {
@@ -1834,6 +1847,7 @@ impl AurisApp {
                     | Question::RemovePluginPath(_)
                     | Question::DeleteAgentConversation(..)
                     | Question::DeleteWorkshopThread { .. }
+                    | Question::SilentExport { .. }
             )
         );
         let (body, buttons) = match &prompt.body {
@@ -2356,6 +2370,11 @@ impl AurisApp {
             Question::Replace { existing, .. } => (
                 messages::would_replace(self.language(), existing.display().to_string()).into(),
                 self.t(Key::Replace).into(),
+                None,
+            ),
+            Question::SilentExport { tracks, .. } => (
+                crate::ui::silent_export::silence_body(self.language(), tracks).into(),
+                self.t(Key::SilentExportConfirm).into(),
                 None,
             ),
             Question::RemovePluginPath(_) => (

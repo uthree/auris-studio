@@ -1492,6 +1492,11 @@ effects for at least one cycle and their reported tail duration. Reverb and dela
 the opening; no tail is appended, so the file can repeat at the marked boundary. Ordinary
 whole-project and explicit frame-range exports continue to include their release tails.
 
+An export asks first when a track has notes and nothing to play them with — its SoundFont or
+sample was not found, or its instrument could not be loaded. It names each such track and what is
+missing; *Export Anyway* writes the file with those tracks silent, and *Cancel* writes nothing.
+Stems and videos ask the same question.
+
 ### Stems
 
 *File → Export Stems…* asks for a folder and writes **one file per track** into it, named after

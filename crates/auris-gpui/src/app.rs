@@ -1790,6 +1790,8 @@ pub struct AurisApp {
     /// [`Self::export`] is not set until a path comes back, so this is what stops a second
     /// Export while the picker is still up.
     pub(crate) choosing_export: bool,
+    /// What a test answers the next export destination dialog with; always empty outside tests.
+    pub(crate) scripted_export_destination: Option<PathBuf>,
     /// What the library is being filtered by.
     ///
     /// Always present rather than opened: a browser with twenty rows of plugins and a hundred
@@ -2305,6 +2307,7 @@ impl AurisApp {
             native_menu_snapshot: None,
             voice_setup_window: None,
             choosing_export: false,
+            scripted_export_destination: None,
             status_failed: false,
             external_change: None,
             last_disk_watch: None,
@@ -3796,6 +3799,10 @@ impl AurisApp {
     /// Nothing in the running session reads it — an export takes a copy when it starts — so
     /// unlike the audio preferences this cannot fail and has nothing to restart.
     pub(crate) fn apply_export(&mut self, export: ExportPreferences) {
+        // An export form confirmed as it opened has nothing to remember.
+        if self.settings.export == export {
+            return;
+        }
         self.settings.export = export;
         if let Err(error) = self.save_settings() {
             log::warn!("could not save settings: {error}");

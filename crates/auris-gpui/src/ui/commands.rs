@@ -16,6 +16,7 @@ use auris_session::session::{MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT};
 use auris_session::{RecoverySnapshot, SingerTakeState};
 
 use crate::ui::missing_assets::{MissingStatus, missing_status, notice_lines, wants_notice};
+use crate::ui::silent_export::PendingExport;
 use gpui::{Context, Window};
 
 use crate::app::{
@@ -995,6 +996,15 @@ impl AurisApp {
         // The observed editor closes on the next draw, before reused clip ids can be edited.
         self.rhythm_window = None;
         self.export_dialog = None;
+        // The tracks it names, and the export it would go on with, are the last document's.
+        self.prompt.take_if(|prompt| {
+            matches!(
+                prompt.body,
+                crate::ui::prompt::PromptBody::Ask(
+                    crate::ui::prompt::Question::SilentExport { .. }
+                )
+            )
+        });
         self.close_visualizer();
         self.visualizer = Default::default();
         self.spectrogram_tracks.clear();
@@ -3696,16 +3706,51 @@ impl AurisApp {
         cx.notify();
     }
 
-    /// Commits the visible audio choices and opens the appropriate destination picker.
+    /// Commits the visible audio choices and opens the appropriate destination picker, asking
+    /// first when part of the song would be written as silence.
     pub(crate) fn confirm_export_dialog(&mut self, cx: &mut Context<Self>) {
         let Some(dialog) = self.export_dialog.take() else {
             return;
         };
         self.apply_export(dialog.settings);
+        let export = PendingExport::Audio(dialog);
+        if self.confirm_silence(export) {
+            self.run_export(export, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the destination picker an audio export's target asks for.
+    pub(crate) fn choose_audio_destination(
+        &mut self,
+        dialog: ExportDialog,
+        cx: &mut Context<Self>,
+    ) {
         match dialog.target {
             AudioExportTarget::Mix => self.choose_export_destination(false, dialog.settings, cx),
             AudioExportTarget::Cycle => self.choose_export_destination(true, dialog.settings, cx),
             AudioExportTarget::Stems => self.choose_stems_destination(dialog.settings, cx),
+        }
+    }
+
+    /// Where an export is to be written, from the dialog `ask` opens.
+    ///
+    /// A test has nobody to answer a native dialog, so there it is never opened: the answer is
+    /// [`Self::scripted_export_destination`], and an empty one is a dialog that was cancelled.
+    pub(crate) fn export_destination<A, F>(
+        &mut self,
+        ask: A,
+    ) -> impl Future<Output = Option<PathBuf>> + use<A, F>
+    where
+        A: FnOnce() -> F + 'static,
+        F: Future<Output = Option<rfd::FileHandle>> + 'static,
+    {
+        let scripted = self.scripted_export_destination.take();
+        async move {
+            if cfg!(test) {
+                return scripted;
+            }
+            ask().await.map(|handle| handle.path().to_path_buf())
         }
     }
 
@@ -3740,16 +3785,17 @@ impl AurisApp {
         self.choosing_export = true;
         let language = self.language();
 
-        cx.spawn(async move |this, cx| {
-            let handle = rfd::AsyncFileDialog::new()
+        let destination = self.export_destination(move || {
+            rfd::AsyncFileDialog::new()
                 .set_title(Key::DialogExportStems.get(language))
                 .pick_folder()
-                .await;
-            let Some(handle) = handle else {
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = destination.await else {
                 let _ = this.update(cx, |this, _| this.choosing_export = false);
                 return;
             };
-            let folder = handle.path().to_path_buf();
 
             let progress = Arc::new(AtomicU32::new(0));
             let cancel = Arc::new(AtomicBool::new(false));
@@ -3893,18 +3939,19 @@ impl AurisApp {
             AudioExportFormat::Mp3 => Key::FilterMp3,
         };
 
-        cx.spawn(async move |this, cx| {
-            let handle = rfd::AsyncFileDialog::new()
+        let destination = self.export_destination(move || {
+            rfd::AsyncFileDialog::new()
                 .set_title(Key::DialogExportWav.get(language))
                 .set_file_name(suggested)
                 .add_filter(filter.get(language), &[extension])
                 .save_file()
-                .await;
-            let Some(handle) = handle else {
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Some(path) = destination.await else {
                 let _ = this.update(cx, |this, _| this.choosing_export = false);
                 return;
             };
-            let path = handle.path().to_path_buf();
 
             let progress = Arc::new(AtomicU32::new(0));
             let cancel = Arc::new(AtomicBool::new(false));

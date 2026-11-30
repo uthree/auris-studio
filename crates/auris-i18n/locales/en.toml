@@ -1472,6 +1472,9 @@ ErrorRecoveryUnavailable = "This recovery is no longer available"
 ReplaceTitle = "Replace project?"
 Replace = "Replace"
 MissingAudioTitle = "Files not found"
+SilentExportTitle = "Export with silent tracks?"
+SilentExportBody = "These tracks have notes but nothing to play them with. They will be silent in what is exported."
+SilentExportConfirm = "Export Anyway"
 DialogSaveProject = "Save project"
 DialogOpenProject = "Open project"
 DialogPluginFolder = "Choose a plugin folder"
@@ -2550,6 +2553,14 @@ opened_missing_soundfont = "Opened {path} — SoundFont {missing} was not found;
 missing_soundfont_line = "SoundFont: {path} — silent: {tracks}"
 # One line of the missing-files notice: an audio file, and the tracks that play it.
 missing_audio_line = "Audio: {path} — {tracks}"
+# One line of the question before an export: tracks whose SoundFont was not found.
+silent_export_soundfont = "{tracks}: SoundFont not found ({path})"
+# The same question: tracks with no SoundFont sound that can be played.
+silent_export_no_sound = "{tracks}: no SoundFont sound is chosen"
+# The same question: sampler tracks with no sample.
+silent_export_sample = "{tracks}: the sampler has no sample, or the sample was not found"
+# The same question: tracks whose instrument is not on this machine.
+silent_export_instrument = "{tracks}: the instrument could not be loaded"
 # While a file is being decoded.
 importing = "Importing {path}…"
 # While a project is being read.

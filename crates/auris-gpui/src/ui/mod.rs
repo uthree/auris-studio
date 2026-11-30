@@ -68,6 +68,7 @@ pub(crate) mod sample_map;
 pub(crate) mod score_layer;
 pub mod scrollbars;
 pub mod selection;
+pub(crate) mod silent_export;
 pub mod singer;
 pub(crate) mod singer_portrait;
 pub(crate) mod song_workshop;
