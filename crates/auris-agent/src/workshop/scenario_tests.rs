@@ -82,6 +82,7 @@ fn candidate(id: u64, parent: Option<u64>, ready: bool) -> Candidate {
         recoveries: 0,
         tools: Default::default(),
         feedback: None,
+        production: Default::default(),
     }
 }
 

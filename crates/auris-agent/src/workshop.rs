@@ -91,6 +91,9 @@ pub struct Snapshot {
     pub preview_errors: BTreeMap<u64, String>,
     /// Real current stages; absence means the job is not running.
     pub progress: BTreeMap<u64, String>,
+    /// When each running job was launched, so a card can count its production time up live on
+    /// top of [`auris_session::workshop::Production::seconds`].
+    pub running_since: BTreeMap<u64, std::time::Instant>,
     /// The composer's own latest account of what it is doing, from its report_status calls.
     /// Shown only while its stage is the composer's; see [`Snapshot::status_line`].
     pub status: BTreeMap<u64, String>,
@@ -170,6 +173,7 @@ impl Workshop {
                         previews: BTreeMap::new(),
                         preview_errors: BTreeMap::new(),
                         progress: BTreeMap::new(),
+                        running_since: BTreeMap::new(),
                         status: BTreeMap::new(),
                         planning: false,
                         preferences: Preferences::default(),
@@ -508,11 +512,27 @@ fn numbered_choices(reply: &str) -> Option<(String, auris_session::choices::Choi
 
 enum JobEvent {
     Tool(u64, String, Option<bool>),
+    /// Input and output tokens one model turn reported.
+    Tokens(u64, u64, u64),
     Progress(u64, String),
     Status(u64, String),
     Preview(u64, Result<Preview, String>),
     Recovering(u64, u32, String),
     Done(u64, Result<Arc<SongCandidate>, String>),
+}
+
+/// The input and output tokens a worker event reports, if it reports any.
+///
+/// The CLI backends close each turn with a `usage` event of their own shape; the in-process
+/// client puts the turn's totals on its `answer` instead. No backend sends both.
+fn turn_tokens(event: &serde_json::Value) -> Option<(u64, u64)> {
+    let count = |key: &str| event[key].as_u64().unwrap_or(0);
+    let tokens = match event["event"].as_str()? {
+        "usage" => (count("input"), count("output")),
+        "answer" => (count("total_input_tokens"), count("output_tokens")),
+        _ => return None,
+    };
+    (tokens != (0, 0)).then_some(tokens)
 }
 
 // Backends can repeat call notifications while streaming. Count each invocation once,
@@ -666,6 +686,7 @@ impl Owner {
                 previews: BTreeMap::new(),
                 preview_errors: BTreeMap::new(),
                 progress: BTreeMap::new(),
+                running_since: BTreeMap::new(),
                 status: BTreeMap::new(),
                 planning: false,
                 preferences,
@@ -714,6 +735,7 @@ impl Owner {
             previews: self.snapshot.previews.clone(),
             preview_errors: self.snapshot.preview_errors.clone(),
             progress: self.snapshot.progress.clone(),
+            running_since: self.snapshot.running_since.clone(),
             status: self.snapshot.status.clone(),
             planning: self.planner.is_some(),
             preferences: self.snapshot.preferences.clone(),
@@ -840,6 +862,7 @@ impl Owner {
                                     recoveries: 0,
                                     tools: Default::default(),
                                     feedback: None,
+                                    production: Default::default(),
                                 });
                             }
                             self.snapshot.document.rounds.push(Round {
@@ -871,6 +894,21 @@ impl Owner {
                                 Some(true) => usage.succeeded += 1,
                                 Some(false) => usage.failed += 1,
                             }
+                        }
+                        self.publish(true);
+                    }
+                    JobEvent::Tokens(id, input, output) if self.jobs.contains_key(&id) => {
+                        if let Some(candidate) = self
+                            .snapshot
+                            .document
+                            .rounds
+                            .iter_mut()
+                            .flat_map(|r| &mut r.candidates)
+                            .find(|c| c.id == id)
+                        {
+                            let production = &mut candidate.production;
+                            production.input_tokens += input;
+                            production.output_tokens += output;
                         }
                         self.publish(true);
                     }
@@ -929,6 +967,7 @@ impl Owner {
                             .is_none_or(|c| c.load(Ordering::Acquire));
                         self.snapshot.progress.remove(&id);
                         self.snapshot.status.remove(&id);
+                        let started = self.snapshot.running_since.remove(&id);
                         // A single completed edit advances the selected song. Comparisons,
                         // older recovery jobs and a selection changed during production do not.
                         let advance_selection = !cancelled
@@ -955,6 +994,9 @@ impl Owner {
                             if let Some(entry) = entry {
                                 for usage in entry.tools.values_mut() {
                                     usage.interrupt();
+                                }
+                                if let Some(started) = started {
+                                    entry.production.seconds += started.elapsed().as_secs_f64();
                                 }
                                 match result {
                                     Ok(candidate) => {
@@ -1498,6 +1540,9 @@ impl Owner {
         self.snapshot
             .progress
             .insert(candidate.id, "planning".into());
+        self.snapshot
+            .running_since
+            .insert(candidate.id, std::time::Instant::now());
         let settings = self.settings.clone();
         let prefs = self.prefs.clone();
         let sender = self.job_sender.clone();
@@ -1558,6 +1603,7 @@ impl Owner {
             Err(e) => {
                 self.jobs.remove(&id);
                 self.snapshot.progress.remove(&id);
+                self.snapshot.running_since.remove(&id);
                 self.snapshot.error = Some(e.to_string());
             }
         }
@@ -1837,6 +1883,7 @@ pub fn compose_trial(
         recoveries: 0,
         tools: Default::default(),
         feedback: None,
+        production: Default::default(),
     };
     candidate.direction.instructions = match guidance {
         Guidance::Full => composition_assignment(&candidate, document),
@@ -2120,6 +2167,9 @@ fn compose_guided(
             Err(_) => return Err("Candidate worker stopped".into()),
         };
         observe_tool_event(candidate.id, &event, &mut tool_calls, sender);
+        if let Some((input, output)) = turn_tokens(&event) {
+            let _ = sender.send(JobEvent::Tokens(candidate.id, input, output));
+        }
         log.observe(&event);
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
@@ -2741,6 +2791,55 @@ mod tests {
             store.active_thread().unwrap().load().unwrap().title,
             "Second song"
         );
+    }
+    #[test]
+    fn a_candidate_keeps_the_time_and_tokens_its_production_spent() {
+        use super::*;
+        // Each backend's way of saying what a turn cost, and the events that say nothing.
+        let usage = json!({"event":"usage","input":1200,"cached_input":900,"output":40});
+        let answer = json!({"event":"answer","text":"done","input_tokens":30,"total_input_tokens":300,"output_tokens":12});
+        assert_eq!(turn_tokens(&usage), Some((1200, 40)));
+        assert_eq!(turn_tokens(&answer), Some((300, 12)));
+        assert_eq!(turn_tokens(&json!({"event":"answer","text":"done"})), None);
+        assert_eq!(
+            turn_tokens(&json!({"event":"call","tool":"add_track"})),
+            None
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().into());
+        let (sender, _events) = mpsc::channel();
+        let mut owner = Owner::new(store.clone(), Settings::default(), sender);
+        owner.lease = Some(store.lease().unwrap());
+        owner.snapshot.document.rounds.push(Round {
+            after_message: 0,
+            candidates: vec![assignment()],
+        });
+        owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        owner
+            .snapshot
+            .running_since
+            .insert(1, Instant::now() - Duration::from_secs(90));
+        // Turns add up, the send-backs and recoveries of one candidate included.
+        for (input, output) in [(1200, 40), (300, 12)] {
+            owner
+                .job_sender
+                .send(JobEvent::Tokens(1, input, output))
+                .unwrap();
+        }
+        owner
+            .job_sender
+            .send(JobEvent::Done(1, Err("Composition stopped".into())))
+            .unwrap();
+        owner.tick();
+        assert!(owner.snapshot.running_since.is_empty());
+        let production = store.load().unwrap().rounds[0].candidates[0].production;
+        assert_eq!(
+            (production.input_tokens, production.output_tokens),
+            (1500, 52)
+        );
+        assert_eq!(production.tokens(), 1552);
+        assert!((90.0..95.0).contains(&production.seconds), "{production:?}");
     }
     #[test]
     fn a_conversation_at_work_keeps_working_while_another_is_open() {
@@ -3527,6 +3626,7 @@ mod tests {
             recoveries: 0,
             tools: Default::default(),
             feedback: None,
+            production: Default::default(),
             direction: Direction {
                 title: "Test".into(),
                 description: "A short instrumental".into(),
@@ -4194,6 +4294,7 @@ mod tests {
             previews: BTreeMap::new(),
             preview_errors: BTreeMap::new(),
             progress: BTreeMap::new(),
+            running_since: BTreeMap::new(),
             status: BTreeMap::new(),
             planning: false,
             preferences: Preferences::default(),
