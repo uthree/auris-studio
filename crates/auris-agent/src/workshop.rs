@@ -2434,9 +2434,13 @@ pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
 ];
 
 /// Tools that run inside a candidate but do nothing for it, so its policy denies them: no person
-/// answers a choice card or reads an issue draft, no attachment reaches a candidate, nobody plays
-/// its loop, and an execution trace is evidence for a person debugging. GPT Luna put a choice
-/// card up and ended its turn waiting for a pick that never comes.
+/// answers a choice card or reads an issue draft, no attachment reaches a candidate,
+/// and an execution trace is evidence for a person debugging. GPT Luna put a choice card up and
+/// ended its turn waiting for a pick that never comes.
+///
+/// A tool whose effect is read later does not belong here. `set_loop` did once, because nobody
+/// plays a candidate's loop: but its audition, its loop-join check and the project it opens as
+/// all read the region, so every loop song came out as one that plays once.
 ///
 /// `ignore_lint` belongs here too: it is for a finding the user agreed is deliberate, and no
 /// user is there to agree. Sonnet used it to silence 60 findings before declaring the song done,
@@ -2446,7 +2450,6 @@ const CANDIDATE_NO_EFFECT: &[&str] = &[
     "suggest_issue_report",
     "export_audio_attachment",
     "execution_trace",
-    "set_loop",
     "ignore_lint",
 ];
 
@@ -2622,6 +2625,8 @@ mod tests {
             assert!(offered.iter().any(|name| name == tool), "{tool}");
         }
         assert!(offered.iter().any(|name| name == "edit_notes"));
+        // The audition and the opened project read the loop, so a composer must be able to set it.
+        assert!(offered.iter().any(|name| name == "set_loop"));
     }
 
     #[test]
