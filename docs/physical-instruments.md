@@ -237,9 +237,11 @@ Pitch bend reaches sounding notes, up to two octaves either way. On the piano **
 the damper: the time it takes to remove 80 dB, longer in the bass, and the keys above F6 have
 none.
 
-**Legato** is on by default for the strings, reeds, whistles and brass, which then play one line:
-overlapping notes reuse the sounding string or pipe without a new attack, and letting the newest
-key go returns to the one still held. Turn it off to play two keys as two notes.
+With **Legato** on, the strings, reeds, whistles and brass play one line: overlapping notes reuse
+the sounding string or pipe without a new attack, and letting the newest key go returns to the
+one still held. Off, two keys are two notes. It is on by default for the reeds and whistles and
+for the solo string sounds (Violin, Viola, Cello, Contrabass), and off for the string sections
+and the brass, which play chords.
 
 A slur reaches only so far. On the strings a note more than a fifth from the one it is slurred
 from is on another string or out of the hand's reach, and is played afresh with a new stroke,
