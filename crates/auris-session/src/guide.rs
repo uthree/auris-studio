@@ -134,7 +134,7 @@
 //! A composer is offered only the tools that work inside its candidate and do something there.
 //! A tool the candidate refuses (playback, nested generator jobs, network, files outside its
 //! workspace) or one that has no reader there (a choice card, an issue draft, an attachment
-//! export, a playback loop, an execution trace, silencing a lint finding the user never agreed
+//! export, an execution trace, silencing a lint finding the user never agreed
 //! to) is left out of its catalog, of `discover_tools`
 //! and of `capabilities`, and is still refused if called. A cheaper model reads an offered tool as
 //! a usable one: given the whole catalog, Sonnet spent most of its failed calls on refused tools,
@@ -2101,6 +2101,9 @@ pub mod composition {
     //! clock. Unnamed score gaps and rendered effect tails stay unnamed.
     //!
     //! A loop song — looping on, with a region holding all the music — is auditioned as a loop.
+    //! So is one whose usage is loop music and that has no region: it loops its whole form, and
+    //! finishing the candidate writes that region into the document. A region already there is
+    //! kept, and the `loop_covers_song` check reports one that is off or misses the form's end.
     //! [`RenderJob::render_audition`](crate::RenderJob::render_audition) renders the lead-in
     //! before the region as written and then one warmed-up cycle of it, so what rings over the
     //! loop's end already sounds at its start and the buffer ends exactly at the region's end.

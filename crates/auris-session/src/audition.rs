@@ -145,13 +145,80 @@ impl AuditionTimeline {
 /// `ending: loop`, or an agent's `set_loop` over the whole form. A region that ends with bars still
 /// to come is somebody listening to a passage, and auditioning it forever would hide the rest of
 /// the song, so that plays once. A beat of grace allows a release that rings past the region.
+///
+/// A song whose usage is loop music and that has no region at all loops its whole form: naming
+/// the usage already says so, and a writer who forgot `set_loop` did not mean an ending. A region
+/// that is present and switched off is somebody's choice and is left alone.
 pub(crate) fn audition_loop(project: &Project) -> Option<(Ticks, Ticks)> {
+    if project.loop_region.is_none() && is_loop_music(project) {
+        return loop_form(project);
+    }
     if !project.loop_enabled {
         return None;
     }
     let (start, end) = project.loop_region?;
     let (start, end) = (start.max_zero(), end.max_zero());
     (end > start && project.end_tick() <= end + Ticks::QUARTER).then_some((start, end))
+}
+
+fn is_loop_music(project: &Project) -> bool {
+    project.style.usage == Some(auris_core::style::Usage::LoopBgm)
+}
+
+/// The whole form of a song that loops: from the start to the bar line its music ends at.
+///
+/// Where the sections close within a bar of the music's end, that close is the form's end, so a
+/// rest in the last bar is kept and a release ringing a beat past it does not add a bar. A draft
+/// whose sections run on past what is written so far ends at its own music instead.
+fn loop_form(project: &Project) -> Option<(Ticks, Ticks)> {
+    let end = project.end_tick();
+    if end <= Ticks::ZERO {
+        return None;
+    }
+    let floor = project.signatures.bar_floor(end);
+    let next = project
+        .signatures
+        .bar_start(project.signatures.bar_of(end) + 1);
+    let closed = project
+        .sections
+        .points()
+        .last()
+        .filter(|point| point.label.is_none() && point.tick > Ticks::ZERO)
+        .map(|point| point.tick)
+        .filter(|close| end <= *close + Ticks::QUARTER && *close <= next);
+    let end = closed.unwrap_or(
+        if floor > Ticks::ZERO && end - floor <= Ticks(Ticks::QUARTER.raw() / 4) {
+            floor
+        } else {
+            next
+        },
+    );
+    Some((Ticks::ZERO, end))
+}
+
+/// Writes the loop a loop song is auditioned with into its document, so the project opened from
+/// a candidate cycles the way its audition did.
+pub(crate) fn settle_loop(project: &mut Project) {
+    if project.loop_region.is_none()
+        && let Some(region) = audition_loop(project)
+    {
+        project.loop_region = Some(region);
+        project.loop_enabled = true;
+    }
+}
+
+/// What keeps loop music from looping as a whole, in words for the model that wrote it: a region
+/// switched off, or one that no longer reaches the form's end. `None` for anything else.
+pub(crate) fn loop_fault(project: &Project) -> Option<&'static str> {
+    let (_, end) = project.loop_region.filter(|_| is_loop_music(project))?;
+    let (_, form_end) = loop_form(project)?;
+    if !project.loop_enabled {
+        return Some(
+            "the style is loop_bgm but the loop is off: call set_loop over the whole form",
+        );
+    }
+    ((end - form_end).raw().abs() > Ticks::QUARTER.raw())
+        .then_some("the loop region does not end where the music does: call set_loop again")
 }
 
 fn tracks_for_project(project: &Project) -> Vec<AuditionTrack> {
@@ -255,6 +322,84 @@ mod tests {
         session.set_loop_enabled(true);
         session.set_loop_region(region.0, region.1);
         session
+    }
+
+    #[test]
+    fn loop_music_without_a_region_loops_its_whole_form() {
+        use auris_core::style::{Style, Usage};
+        let bar = Ticks::QUARTER * 4;
+        let rate = 22_050.0;
+        let mut session = looping_song((Ticks::ZERO, bar));
+        session.set_loop_region(Ticks::ZERO, Ticks::ZERO);
+        session.set_loop_enabled(false);
+        assert_eq!(session.project().loop_region, None);
+        let render = |session: &mut crate::Session| {
+            session
+                .render_job_at(Some(rate))
+                .render_audition(rate, true, &mut RenderProgress::default())
+                .unwrap()
+        };
+        assert_eq!(render(&mut session).1, None, "an ordinary song plays once");
+        session.set_style(Style {
+            usage: Some(Usage::LoopBgm),
+            ..Default::default()
+        });
+        let (audio, loop_start) = render(&mut session);
+        assert_eq!(loop_start, Some(0.0));
+        let cycle = session
+            .project()
+            .tempo_map
+            .ticks_to_samples(bar * 4, rate)
+            .raw() as usize;
+        assert_eq!(audio.frame_count(), cycle);
+        let mut project = session.project().clone();
+        settle_loop(&mut project);
+        assert_eq!(project.loop_region, Some((Ticks::ZERO, bar * 4)));
+        assert!(project.loop_enabled);
+        assert_eq!(loop_fault(&project), None);
+
+        // A region somebody set is theirs: kept, and reported when it leaves the form's end out.
+        project.loop_region = Some((Ticks::ZERO, bar * 2));
+        settle_loop(&mut project);
+        assert_eq!(project.loop_region, Some((Ticks::ZERO, bar * 2)));
+        assert!(loop_fault(&project).unwrap().contains("set_loop again"));
+        project.loop_enabled = false;
+        settle_loop(&mut project);
+        assert!(!project.loop_enabled);
+        assert!(loop_fault(&project).unwrap().contains("is off"));
+        assert_eq!(audition_loop(&project), None);
+        project.style.usage = Some(Usage::Song);
+        assert_eq!(loop_fault(&project), None);
+    }
+
+    #[test]
+    fn a_loop_form_ends_at_its_sections_close_or_the_next_bar_line() {
+        use auris_core::style::Usage;
+        let bar = Ticks::QUARTER * 4;
+        let mut project = looping_song((Ticks::ZERO, bar * 4)).project().clone();
+        project.loop_region = None;
+        project.style.usage = Some(Usage::LoopBgm);
+        let resize = |project: &mut Project, length| {
+            let auris_core::project::TrackKind::Instrument(track) = &mut project.tracks[0].kind
+            else {
+                panic!("the fixture's track is an instrument");
+            };
+            track.clips[0].length = length;
+        };
+        // A hair past the bar line is a release; a beat past it is music of the next bar.
+        resize(&mut project, bar * 4 + Ticks(60));
+        assert_eq!(loop_form(&project), Some((Ticks::ZERO, bar * 4)));
+        resize(&mut project, bar * 4 + Ticks::QUARTER);
+        assert_eq!(loop_form(&project), Some((Ticks::ZERO, bar * 5)));
+        // Sections that close there say the beat past it is a release.
+        project.sections.set_point(Ticks::ZERO, Some("A".into()));
+        project.sections.set_point(bar * 4, None);
+        assert_eq!(loop_form(&project), Some((Ticks::ZERO, bar * 4)));
+        // A rest at the end of the closing bar stays; a draft far short of its plan does not wait.
+        resize(&mut project, bar * 3 + Ticks::QUARTER);
+        assert_eq!(loop_form(&project), Some((Ticks::ZERO, bar * 4)));
+        resize(&mut project, bar * 2);
+        assert_eq!(loop_form(&project), Some((Ticks::ZERO, bar * 2)));
     }
 
     #[test]

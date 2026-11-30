@@ -488,6 +488,14 @@ fn phase_checks(
                 check("vocal_takes_current", behind_takes),
                 check("foreground_covers_song", foreground_unmet(roles, facts)),
                 check("melody_develops", development_unmet(roles, facts)),
+                check(
+                    "loop_covers_song",
+                    facts["loop_fault"]
+                        .as_str()
+                        .map(|fault| json!(fault))
+                        .into_iter()
+                        .collect(),
+                ),
                 // Read again in every later phase, since an arrangement can add findings too.
                 check("lint_warnings_resolved", lint_unmet(facts)),
             ]
@@ -737,6 +745,7 @@ pub fn phase_facts(session: &crate::Session) -> Value {
     json!({"bars":bars,"unsectioned_bars":unsectioned.into_iter().take(CAP).collect::<Vec<_>>(),
         "sections_without_chords":without_chords,"tracks":tracks,"unannotated_lyric_lines":unannotated,
         "lint":session.unresolved_lint_counts(),
+        "loop_fault":crate::audition::loop_fault(project),
         "drum_dynamics":crate::session::arrangement_shape::flat_drums(project, &spans),
         "score_bars":crate::phase::score_bars(project)})
 }
@@ -765,8 +774,8 @@ pub fn verification_regions(project: &Project) -> Value {
     regions.push(
         json!({"kind":"ending","start_bar":end_bar.saturating_sub(2).max(1),"end_bar":end_bar}),
     );
-    if project.loop_enabled
-        && let Some((start, end)) = project.loop_region
+    if let Some((start, end)) = crate::audition::audition_loop(project)
+        .or(project.loop_region.filter(|_| project.loop_enabled))
     {
         regions.push(json!({"kind":"loop_join","tail_tick":end.raw(),"head_tick":start.raw()}));
     }
