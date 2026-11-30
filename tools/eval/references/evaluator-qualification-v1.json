@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "name": "evaluator-qualification-v1",
+  "frozen": "2026-11-30",
+  "purpose": "Decide which scorer axes may be read for which kind of change, from pairs whose worse member is known by construction. Written before any pair was scored.",
+  "bases": {
+    "source": "finished workshop candidates (song.auris beside a production.json that names a foreground)",
+    "one_per_thread": "the highest-numbered candidate, so no two bases share a request",
+    "minimum_bars": 32,
+    "vocal": 8,
+    "instrumental": 8,
+    "order": "threads sorted by name, shuffled with seed 0; the first that qualify and render",
+    "frozen_original": "every clip's recipe is removed in the base as well as in its copies, so a pair differs by the damage alone"
+  },
+  "preparation": {
+    "render": "auris render at the project rate, 24-bit; a singer track whose notes changed is sung again with the same voice, speaker and seed, and the base is sung again too",
+    "loudness": "gain only to -14 LUFS integrated (ffmpeg ebur128), per file, after any audio damage",
+    "seed": 0
+  },
+  "damages": {
+    "melody_semitone_up": {
+      "level": "score",
+      "what": "every foreground note a semitone up, the rest where it was",
+      "needs": "a foreground"
+    },
+    "wrong_notes_10": {
+      "level": "score",
+      "what": "one foreground note in ten moved a semitone to a pitch outside the key",
+      "needs": "a foreground"
+    },
+    "wrong_notes_40": {
+      "level": "score",
+      "what": "four foreground notes in ten moved a semitone to a pitch outside the key",
+      "needs": "a foreground"
+    },
+    "quarter_grid": {
+      "level": "score",
+      "what": "foreground onsets snapped down to quarter notes, one note a beat, held to the next",
+      "needs": "a foreground"
+    },
+    "scrambled_pitch": {
+      "level": "score",
+      "what": "the pitches of each foreground phrase dealt again in a random order under the same rhythm",
+      "needs": "a foreground"
+    },
+    "bass_tritone": {
+      "level": "score",
+      "what": "the bass a tritone up",
+      "needs": "a bass track"
+    },
+    "drums_shifted": {
+      "level": "score",
+      "what": "every drum clip 160 ticks late, a sixth of a beat, off every grid the song uses",
+      "needs": "a drum track"
+    },
+    "no_performance": {
+      "level": "score",
+      "what": "every performance stage removed and each track's velocities set to its median; singer tracks are left alone, so their take is not sung again",
+      "needs": "nothing"
+    },
+    "bars_shuffled": {
+      "level": "audio",
+      "what": "the render cut at its bar lines and the bars dealt again in a random order, 10 ms crossfades",
+      "needs": "one tempo and one meter"
+    },
+    "phrases_shuffled": {
+      "level": "audio",
+      "what": "the same in blocks of eight bars: phrases whole, their order lost",
+      "needs": "one tempo and one meter"
+    },
+    "four_bar_loop": {
+      "level": "audio",
+      "what": "the four bars starting a third of the way in, repeated for the song's whole length",
+      "needs": "one tempo and one meter"
+    },
+    "clipped": {
+      "level": "audio",
+      "what": "18 dB of gain into a hard clip",
+      "needs": "nothing"
+    },
+    "lowpassed": {
+      "level": "audio",
+      "what": "an eighth-order low-pass at 3 kHz",
+      "needs": "nothing"
+    }
+  },
+  "neutral_controls": {
+    "identity": {
+      "level": "audio",
+      "what": "the same samples under another name: every scorer must return the same numbers"
+    },
+    "transposed_up": {
+      "level": "score",
+      "what": "every pitched note a semitone up and every written key with it, drums where they were: the same song in another key",
+      "amended": "2026-11-30, before any audio was scored: the written keys now move too. The first copies left them where they were, which is the same audio but reads to the score linter as a song out of its key"
+    }
+  },
+  "scorers": {
+    "songeval": ["Coherence", "Musicality", "Memorability", "Clarity", "Naturalness"],
+    "audiobox": ["CE", "CU", "PQ"],
+    "sae": ["Overall", "Singing", "Melody", "Arrange", "AudioQ"],
+    "reported_without_a_direction": {"audiobox": ["PC"]},
+    "sae_on_instrumentals": "reported, never counted: the separator hears a lead as a voice"
+  },
+  "rule": {
+    "win": "the base scores strictly higher than its damaged copy",
+    "subsets": ["vocal", "instrumental", "all"],
+    "minimum_pairs": 7,
+    "pass": "wins / pairs >= 0.8 and a one-sided exact binomial test against one half gives p <= 0.05",
+    "reverse": "the same rule with the damaged copy winning is reported as reversed: the axis prefers the damage",
+    "neutral": "an axis that passes or reverses on transposed_up has a taste for key or register; its passes are reported with that note",
+    "scale": "each damage's median difference is printed beside the median absolute difference of transposed_up, as a multiple of it",
+    "reading": "a pass says the axis notices that damage at this size on these songs. It does not say the axis ranks two finished songs, and with this many cells one pass in twenty is expected by chance"
+  }
+}

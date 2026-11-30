@@ -170,6 +170,49 @@ warning sits at the 90th percentile and fires on one in ten: at the 95th, four s
 a row all finished at 76-78%, just under it. With `--any-part`, 518 songs give 3.9%, 5.8% and
 11% for the three rows.
 
+### Which habits tell a set of songs from a corpus
+
+```
+uv run tools/eval/melody_profile.py corpus corpus/ --out corpus-profile.json
+uv run tools/eval/melody_profile.py songs runs/ --out songs-profile.json
+uv run tools/eval/melody_profile.py compare corpus-profile.json songs-profile.json
+```
+
+The entry warnings above came from looking for one habit. This looks for all of them at once.
+`corpus` and `songs` give every melody one value for each of thirty features — where its lines
+enter the bar, how its onsets sit on the beat, how long its notes and lines are, how its pitch
+moves, how much it repeats itself — after cutting both sides into lines by one rule: a rest of a
+beat or more, and a line over four bars again at its longest rest. Lyric annotations and clip
+boundaries are ignored, because a MIDI file has neither. `compare` prints the two groups' medians,
+the corpus's 5th to 95th percentile, and the chance that a song of the second group has a higher
+value than a corpus song: 0.5 means the feature cannot tell the groups apart.
+
+The 282 PDMX sung parts beside 27 sung workshop songs, the last candidate of each thread
+(2026-11-30). The first eight rows are the features that separate most; the last three are among
+the many that do not:
+
+| A song's | Corpus | 5th–95th | Workshop | Outside that range | Chance of a higher value |
+| --- | --- | --- | --- | --- | --- |
+| Lines entering in the second half of a bar | 43% | 5–91% | 0% | 67% | 0.09 |
+| Lines entering on the downbeat | 14% | 0–66% | 75% | 63% | 0.90 |
+| Lines entering as a pickup | 32% | 0–77% | 0% | 0% | 0.14 |
+| Lines sharing the commonest entry point | 45% | 26–87% | 76% | 37% | 0.83 |
+| Different line rhythms, per line | 0.61 | 0.23–0.94 | 0.22 | 56% | 0.22 |
+| Different bar rhythms, per bar | 0.31 | 0.11–0.66 | 0.16 | 48% | 0.24 |
+| Bars with the rhythm of four bars before | 21% | 0–53% | 44% | 48% | 0.68 |
+| Onsets on a sixteenth or finer | 10% | 0–57% | 0% | 0% | 0.29 |
+| Mean interval, semitones | 2.0 | 1.2–2.9 | 1.9 | 4% | 0.52 |
+| Range of a line, semitones | 7 | 3–10 | 7 | 0% | 0.49 |
+| Bars a line lasts | 1.9 | 0.9–4.0 | 1.8 | 11% | 0.50 |
+
+What sets the workshop's melodies apart is where a line starts and how often a rhythm comes back.
+How far the pitch moves, how wide a line ranges and how long it lasts are the corpus's own.
+
+A separation is a difference and not a fault. The corpus is pop and rock as somebody transcribed
+it, in whatever language each score was sung; the workshop songs are all sung in Japanese, half
+of them at 158 beats a minute or faster. A tempo changes what a beat holds, and a language
+changes how many notes a line needs. Read a row as a place to look.
+
 ## What the accompaniment writers write
 
 ```
@@ -368,9 +411,13 @@ questions are for the symbolic checks: `melody_shape`, the lyric fit and the sco
 
 Use them on a Japanese vocal song this way:
 
-* SongEval catches only gross audio regressions there.
-* SAE's Arrange and AudioQ axes read the accompaniment and the mix. Its Singing and Melody axes
-  carry the four experts' taste for Chinese pop.
+* SongEval says nothing about the words, and it does notice a tune off its harmony, a clashing
+  bass, drums off the grid and a performance taken away: read it for whether a change broke
+  something. It prefers a plainer melodic rhythm, so never for that.
+* SAE's Melody and AudioQ notice a tune's wrong notes. Its Arrange noticed none of the damages
+  tried, in the tune or under it. Its Singing and Melody carry the four experts' taste for
+  Chinese pop.
+* [What each instrument notices](#what-each-instrument-notices) has the measurement behind both.
 * On an instrumental, SAE has nothing to score, so SongEval is the main learned reference, read
   alongside Audiobox.
 
@@ -408,6 +455,138 @@ answers. Audiobox takes the GPU whenever one is visible. On a GPU, scores match 
 0.001. Under ROCm 7.14 on gfx1201 the memory-efficient and flash attention kernels fail, so the
 adapters turn both off. `song_aesthetics.py --precision bf16` is about 1.6 times faster but moves
 scores by up to 0.8; fp16 turns MuQ's output into NaN.
+
+## What each instrument notices
+
+```sh
+uv run tools/eval/known_damage.py bases <workshop threads> --out bases.json
+uv run tools/eval/known_damage.py score Song/song.auris --melody 3 --out work/
+uv run tools/eval/known_damage.py audio base.wav --bpm 120 --out renders/ --stem song
+uv run tools/eval/evaluator_qualification.py --manifest manifest.json --scores songeval.json audiobox.json sae.json
+```
+
+A number is worth reading only for a change its instrument can be shown to notice, and nobody's
+ear is needed to find that out: make a copy of a song that is worse in a known way and ask
+whether the instrument scores it lower. `known_damage.py score` writes a saved project again
+with one thing wrong in each copy, and `audio` does the same to a render where the damage is to
+the form. Both also write a copy that is not worse — the whole song a semitone up, the same
+samples under another name — which shows a scorer's taste for something that is not a fault, and
+how far a score moves when nothing got worse. `evaluator_qualification.py` counts, for every axis
+and every damage, the pairs in which the base scored strictly higher.
+
+The damages and the rule are in
+[evaluator-qualification-v1.json](../tools/eval/references/evaluator-qualification-v1.json),
+written before anything was scored: an axis passes a damage with seven pairs or more, four wins
+in five, and a one-sided exact binomial test against one half at 0.05. The same rule with the
+copy winning is *reversed*: the axis prefers the damage.
+
+### The learned scorers
+
+Sixteen finished workshop songs, eight sung in Japanese and eight instrumental, one from each of
+sixteen threads; 251 renders at 48 kHz, each gain-matched to -14 LUFS (2026-11-30). A singer
+track whose notes changed was sung again. The counts for every axis are in
+[evaluator-qualification-2026-11-30.json](../tools/eval/references/evaluator-qualification-2026-11-30.json).
+
+| The copy has | SongEval, of 5 axes | Audiobox, of CE, CU, PQ | SAE, sung songs only |
+| --- | --- | --- | --- |
+| 18 dB into a hard clip | all | all | Singing, Melody |
+| A low-pass at 3 kHz | all | all | Overall, AudioQ |
+| The tune a semitone off its harmony | all | none; all on instrumentals | Overall, Singing, Melody, AudioQ |
+| Four tune notes in ten out of key | 4, not Naturalness | none; all on instrumentals | Melody, AudioQ |
+| One tune note in ten out of key | Musicality, Naturalness | none; CU and PQ on instrumentals | Melody, AudioQ |
+| The bass a tritone up | all | none | none |
+| The drums a sixth of a beat late | all | all | Singing, Melody, AudioQ; Arrange reversed |
+| No performance stages, level velocities | all | none | none; Singing and Melody reversed |
+| Each phrase's pitches in another order | Clarity | none | none; Arrange reversed |
+| The tune on quarter notes | none; Memorability, Clarity and Naturalness reversed | none | none; Singing reversed |
+| Its bars in another order | Clarity | none; PQ reversed | AudioQ |
+| Its eight-bar blocks in another order | none | none; PQ reversed | none; Singing and AudioQ reversed |
+| Four bars looped for its whole length | none | none | none; Singing reversed |
+| The whole song a semitone up, no fault | Musicality prefers the base | none | none |
+
+What follows from it:
+
+* **SongEval notices wrong notes, a clashing bass, drums off the grid and a performance taken
+  away**, on Japanese songs as on instrumentals. That is more than the gross audio faults it was
+  held to before, and it makes SongEval the scorer to read for whether a change broke a song's
+  pitch, harmony or ensemble.
+* **SongEval prefers a tune flattened to quarter notes.** Naturalness scored the flattened copy
+  higher in all sixteen songs. A change to a melody's rhythm cannot be judged by it: it would
+  reward the plainest rhythm. The melody features above move the other way on the same damage.
+* **Nothing here hears form.** Shuffling the eight-bar blocks or looping four bars for three
+  minutes passed on no axis over the sixteen songs. On the sung songs alone SongEval did score
+  the shuffled and the looped copies lower on three axes each; on the instrumentals it did not,
+  and Audiobox PQ rates a shuffled song above the song.
+* **SAE's Arrange passed nothing**, the two audio faults included, and scored the copy higher
+  when the drums were late or the tune's pitches were dealt again. Its Melody and AudioQ notice a
+  tune off its harmony down to one note in ten. Its Singing and Melody score a song *higher* with
+  the performance stages removed, in all eight.
+* **Audiobox notices a tune's wrong notes only where nobody sings**, and it notices late drums.
+
+A pass says an axis notices that damage at that size on these songs. It does not say the axis
+ranks two finished songs, and it is no measure of how much worse a copy is. With fourteen damages,
+thirteen axes and three ways to group the songs, a pass standing alone can be chance: read the
+rows that pass across axes.
+
+The sizes matter as much as the directions. SongEval's Musicality fell by a median 0.25 for the
+clip, 0.37 for the late drums, 0.13 for the tune a semitone off, 0.09 for four wrong notes in ten
+and 0.05 for the lost performance. Moving the whole song up a semitone, which is no fault, moved
+it by a median 0.05 in one direction or the other. A difference of a few hundredths between two
+takes is inside what a change of key does.
+
+### The checks the composer reads
+
+The same score-level copies of thirty-four songs went through
+`cargo run --release -p auris-session --example song_shapes`, which prints what the composing
+agent reads: the score linter by rule, and the warnings of `melody_shape`, `arrangement_shape`
+and `lyric_rhythm`. Nothing is rendered. A row counts the copies that raised more of a check
+than their base did; the last two rows count the linter's findings of every rule:
+
+| The copy has | What notices | Copies raising more |
+| --- | --- | --- |
+| The tune a semitone off its harmony | `OutOfKey` | 33 of 33 |
+| One tune note in ten out of key | `OutOfKey` | 33 of 33 |
+| The bass a tritone up | `OutOfKey` | 24 of 24 |
+| Each phrase's pitches in another order | `HarshInterval` | 22 of 22 |
+| The tune on quarter notes | `melody_shape`, sung songs | 15 of 17 |
+| No performance stages | `arrangement_shape` | 27 of 34 |
+| The drums a sixth of a beat late | nothing | 0 of 31 |
+| The whole song a semitone up, keys with it | nothing, as it should | 2 of 34 |
+
+The linter is a dependable reader of pitch against the written harmony. Two things it and the
+shapes do not read: parts that are out of time with each other, and a tune whose contour has
+been lost — `melody_shape` raised more for the dealt-again pitches in 2 songs of 34, and the
+linter caught them only by the clashes they happened to make.
+
+The melody features of `melody_profile.py` move as expected under the same damages. Flattening
+the rhythm put more features outside the corpus's 5th to 95th percentile in all 27 sung songs, a
+median of 5 becoming 12. Wrong notes raised the corpus model's information content in all 27, by
+0.37 standard deviations for one note in ten and 0.88 for four. None of those features reads a
+key or a chord, so they cannot tell a wrong note from an unexpected one.
+
+### Whether a song fits its request
+
+One experiment, kept as its result and not as a tool. Every finished workshop candidate — 135
+songs of 55 threads — was embedded from its preview render, and each of 49 distinct requests and
+each candidate's written direction from its text, by MuQ-MuLan and by
+[EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2), which puts text and audio in
+one space and takes text in over a hundred languages. The question was whether a song lands
+nearest its own text.
+
+| | EmbeddingGemma 2 | MuQ-MuLan | Chance |
+| --- | --- | --- | --- |
+| A song's audio picks its request among 49 | 4% | 9% | 2% |
+| Median rank of its request | 13 | 12 | 25 |
+| It picks its direction among its thread's own | 39% | 43% | 31% |
+| A sung song's lyrics pick its direction among 67 | 30% | — | 1% |
+| Median rank of that direction | 4 | — | 34 |
+
+Audio against a Japanese request is better than chance with both and useful with neither: the
+request sat twelfth or thirteenth of forty-nine. EmbeddingGemma 2's audio encoder was trained on speech and
+sound events, and it did no better than the music model. Its text is another matter: a song's
+lyrics found the direction they were written for among sixty-seven in three songs of ten, and
+within the first five in more than half. The requests include several that say only "leave it to
+you" and several near copies of each other, so no model could have reached the top of this table.
 
 ## Performance dials against human playing
 
@@ -484,6 +663,8 @@ uv run --with pytest --with mido==1.3.3 pytest tools/eval/test_accompaniment_par
 uv run --with ruff ruff check tools/eval/accompaniment_parts.py
 uv run --with pytest --with mido==1.3.3 --with numpy pytest tools/eval/test_performance_stats.py
 uv run --with ruff ruff check tools/eval/performance_stats.py tools/eval/test_performance_stats.py
+uv run --with pytest --with numpy --with scipy --with soundfile pytest tools/eval/test_known_damage.py tools/eval/test_evaluator_qualification.py tools/eval/test_melody_profile.py
+uv run --with ruff ruff check tools/eval/known_damage.py tools/eval/evaluator_qualification.py tools/eval/melody_profile.py
 ```
 
 The contract tests require no model download. Real-model comparisons should use
