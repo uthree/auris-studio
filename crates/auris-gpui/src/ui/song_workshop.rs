@@ -33,6 +33,42 @@ fn tool_counts(template: &str, usage: &auris_session::workshop::ToolUsage) -> St
         .replace("{interrupted}", &usage.interrupted.to_string())
 }
 
+/// A duration as a clock reads it: `4:05`, or `1:02:05` past the hour.
+fn clock(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
+fn compact(count: u64) -> String {
+    let count_f = count as f64;
+    match count {
+        // Each bound is where the next shorter form would round up into the following one.
+        0..1_000 => count.to_string(),
+        1_000..99_950 => format!("{:.1}k", count_f / 1e3),
+        99_950..999_500 => format!("{:.0}k", count_f / 1e3),
+        _ => format!("{:.2}M", count_f / 1e6),
+    }
+}
+
+/// A count with every digit, grouped in thousands: `1,234,567`.
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[path = "song_workshop/chat_input.rs"]
 mod input;
 mod input_assist;
@@ -55,6 +91,9 @@ pub(crate) struct SongWorkshop {
     reasoning_picker: Option<super::reasoning_picker::Handle>,
     completions: super::chat_commands::Completions,
     command_feedback: Option<Result<String, String>>,
+    /// The whole second a running candidate's production clock last showed, so the cards are
+    /// redrawn once a second while something is being made rather than on every poll.
+    clock_second: Option<u64>,
     input_assist: input_assist::InputAssist,
     input_focused: bool,
     runtime: Option<Workshop>,
@@ -514,6 +553,7 @@ impl AurisApp {
             reasoning_picker: None,
             completions: Default::default(),
             command_feedback: None,
+            clock_second: None,
             input_assist: input_assist::InputAssist::new(identity - 1, std::time::Instant::now()),
             input_focused: true,
             runtime,
@@ -890,6 +930,17 @@ impl AurisApp {
             cx.notify();
         }
         if s.sync_idle_auditions() {
+            cx.notify();
+        }
+        let second = s.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .running_since
+                .values()
+                .map(|since| since.elapsed().as_secs())
+                .max()
+        });
+        if second != s.clock_second {
+            s.clock_second = second;
             cx.notify();
         }
         if self.dispatch_queued_workshop_brief() {
@@ -1657,12 +1708,45 @@ impl AurisApp {
                     .icon(IconName::Check),
             );
         }
-        if let Some(audio) = audition.as_ref() {
-            let seconds = audio.duration_seconds().round() as u64;
-            badges = badges.child(Badge::new(format!("{}:{:02}", seconds / 60, seconds % 60)));
-            if !ready {
-                badges = badges.child(Badge::new(self.t(Key::WorkshopDraftPreview)));
-            }
+        if audition.is_some() && !ready {
+            badges = badges.child(Badge::new(self.t(Key::WorkshopDraftPreview)));
+        }
+        // What the song has cost so far: the clock counts up while it is being made.
+        let production = candidate.production;
+        let seconds = production.seconds
+            + snapshot
+                .running_since
+                .get(&id)
+                .map_or(0.0, |since| since.elapsed().as_secs_f64());
+        if seconds >= 1.0 {
+            badges = badges.child(
+                div()
+                    .id(("song-production-time", index))
+                    .debug_selector(move || format!("song-production-time-{index}"))
+                    .tooltip(super::tooltip::text_tip(
+                        self.t(Key::WorkshopProductionTimeTip).to_owned(),
+                    ))
+                    .child(Badge::new(
+                        self.t(Key::WorkshopProductionTime)
+                            .replace("{time}", &clock(seconds)),
+                    )),
+            );
+        }
+        if production.tokens() > 0 {
+            badges = badges.child(
+                div()
+                    .id(("song-tokens", index))
+                    .debug_selector(move || format!("song-tokens-{index}"))
+                    .tooltip(super::tooltip::text_tip(
+                        self.t(Key::WorkshopTokensTip)
+                            .replace("{input}", &grouped(production.input_tokens))
+                            .replace("{output}", &grouped(production.output_tokens)),
+                    ))
+                    .child(Badge::new(
+                        self.t(Key::WorkshopTokens)
+                            .replace("{tokens}", &compact(production.tokens())),
+                    )),
+            );
         }
         if running {
             badges = badges.child(
@@ -2176,6 +2260,22 @@ fn workshop_veil_layer(has_messages: bool, veil: f32, theme: &crate::theme::Them
 mod tests {
     use super::*;
 
+    #[test]
+    fn production_figures_read_as_a_clock_and_a_short_count() {
+        assert_eq!(clock(0.4), "0:00");
+        assert_eq!(clock(125.9), "2:05");
+        assert_eq!(clock(3_725.0), "1:02:05");
+        assert_eq!(compact(950), "950");
+        assert_eq!(compact(12_345), "12.3k");
+        assert_eq!(compact(99_960), "100k");
+        assert_eq!(compact(312_400), "312k");
+        assert_eq!(compact(999_600), "1.00M");
+        assert_eq!(compact(1_254_000), "1.25M");
+        assert_eq!(grouped(7), "7");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(grouped(100_000), "100,000");
+    }
+
     /// A short instrumental candidate rendered from an authored document: two bars of a lead
     /// over the axis progression.
     fn rendered_candidate(title: &str) -> SongCandidate {
@@ -2604,6 +2704,7 @@ mod tests {
                 previews: Default::default(),
                 preview_errors: Default::default(),
                 progress: Default::default(),
+                running_since: Default::default(),
                 status: Default::default(),
                 planning: false,
                 preferences: Default::default(),
@@ -2635,6 +2736,7 @@ mod tests {
             previews: Default::default(),
             preview_errors: Default::default(),
             progress: Default::default(),
+            running_since: Default::default(),
             status: Default::default(),
             planning,
             preferences: Default::default(),
@@ -2748,6 +2850,7 @@ mod tests {
                             recoveries: 0,
                             tools: Default::default(),
                             feedback: None,
+                            production: Default::default(),
                             direction: auris_session::workshop::Direction {
                                 title: format!("Candidate {id}"),
                                 description: "Piano and strings".into(),
@@ -3250,6 +3353,7 @@ mod tests {
                             recoveries: 0,
                             tools: Default::default(),
                             feedback: None,
+                            production: Default::default(),
                             direction: Direction {
                                 title: song.idea.title.clone(),
                                 description: song.idea.description.clone(),
@@ -3330,6 +3434,7 @@ mod tests {
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
+                    production: Default::default(),
                     direction: Direction {
                         title: "夜の散歩".into(),
                         description: "静かなピアノ\n柔らかな弦楽器".into(),
@@ -3422,6 +3527,7 @@ mod tests {
                         recoveries: 0,
                         tools: Default::default(),
                         feedback: None,
+                        production: Default::default(),
                         direction: Direction {
                             title: format!("Candidate {id}"),
                             description: "Piano and strings".into(),
@@ -3756,6 +3862,7 @@ mod tests {
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
+                    production: Default::default(),
                     direction: Direction {
                         title: "Midnight".into(),
                         description: "Eurobeat".into(),
@@ -3948,6 +4055,11 @@ mod tests {
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
+                    production: auris_session::workshop::Production {
+                        seconds: 125.0,
+                        input_tokens: 48_000,
+                        output_tokens: 2_000,
+                    },
                     direction: Direction {
                         title: "Draft".into(),
                         description: "A melody being written".into(),
@@ -3958,6 +4070,7 @@ mod tests {
                 }],
             });
             snapshot.progress.insert(1, "melody".into());
+            snapshot.running_since.insert(1, std::time::Instant::now());
             snapshot.previews.insert(
                 1,
                 auris_agent::workshop::Preview {
@@ -4000,7 +4113,13 @@ mod tests {
         crate::harness::paint(&app, cx);
         crate::harness::click("song-preview-0-section-1", cx);
         assert!(cx.debug_bounds("song-preview-0-seek-notes").is_some());
-        assert!(cx.debug_bounds("song-preview-0-tracks").is_some());
+        // The card says what the song has cost rather than how long it lasts; the player's
+        // own readout already says that.
+        assert!(cx.debug_bounds("song-production-time-0").is_some());
+        assert!(cx.debug_bounds("song-tokens-0").is_some());
+        // The notes say which part is which by colour; no list of names under them, which
+        // a narrow card would only cut off.
+        assert!(cx.debug_bounds("song-preview-0-tracks").is_none());
         app.read_with(cx, |this, _| {
             let s = this.song_workshop.as_ref().unwrap();
             assert_eq!(s.players[0].options(1.0).position_seconds, 0.5);
