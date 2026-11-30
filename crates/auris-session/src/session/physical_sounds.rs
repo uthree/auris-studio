@@ -113,16 +113,33 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
                 ("tone", 4500.0),
             ],
         ),
-        // One player on the instrument named, or the section that seats itself by register.
-        40 => (Model::Violin, &[("instrument", 1.0), ("players", 1.0)]),
-        41 => (Model::Violin, &[("instrument", 2.0), ("players", 1.0)]),
+        // One player on the instrument named, slurring one line, or the section that seats
+        // itself by register and plays chords.
+        40 => (
+            Model::Violin,
+            &[("instrument", 1.0), ("players", 1.0), ("legato", 1.0)],
+        ),
+        41 => (
+            Model::Violin,
+            &[("instrument", 2.0), ("players", 1.0), ("legato", 1.0)],
+        ),
         42 => (
             Model::Violin,
-            &[("instrument", 3.0), ("players", 1.0), ("release", 0.3)],
+            &[
+                ("instrument", 3.0),
+                ("players", 1.0),
+                ("legato", 1.0),
+                ("release", 0.3),
+            ],
         ),
         43 => (
             Model::Violin,
-            &[("instrument", 4.0), ("players", 1.0), ("release", 0.3)],
+            &[
+                ("instrument", 4.0),
+                ("players", 1.0),
+                ("legato", 1.0),
+                ("release", 0.3),
+            ],
         ),
         // The section with its bows going back and forth, and the section plucked.
         44 => (Model::Violin, &[("players", 4.0), ("technique", 2.0)]),
@@ -273,6 +290,34 @@ mod tests {
         for patch in [27, 40, 48] {
             let (_, state) = native_sound(0, patch).unwrap();
             assert!(!state.params.contains_key("technique"));
+        }
+    }
+
+    #[test]
+    fn string_soloists_slur_and_sections_play_chords() {
+        for (patch, slurs) in [
+            (40, true),
+            (43, true),
+            (44, false),
+            (48, false),
+            (49, false),
+        ] {
+            let mut session = Session::new(SessionOptions::headless()).unwrap();
+            let track = session.add_default_instrument_track("Part").unwrap();
+            // Over a soloist, so a section has that patch's control to put back.
+            session.set_track_general_midi(track, 0, 41).unwrap();
+            session.set_track_general_midi(track, 0, patch).unwrap();
+            let descriptors = session.param_descriptors(Model::Violin.id());
+            let legato = descriptors
+                .iter()
+                .find(|param| param.key == "legato")
+                .unwrap();
+            let target = auris_core::ParamTarget::Instrument {
+                track,
+                param: legato.id,
+            };
+            let value = session.param_value(target, legato);
+            assert_eq!(value, f32::from(slurs), "program {patch}");
         }
     }
 

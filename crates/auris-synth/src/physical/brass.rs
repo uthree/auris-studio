@@ -226,7 +226,8 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::new(P_RELEASE, "release", "Release", 0.01, 4.0, 0.15)
             .with_unit(ParamUnit::Seconds),
         ParamDescriptor::percent(P_VIBRATO, "vibrato", "Vibrato", 0.0),
-        ParamDescriptor::toggle(P_LEGATO, "legato", "Legato", true),
+        // A brass part is as often a section's chords as one line: off unless asked.
+        ParamDescriptor::toggle(P_LEGATO, "legato", "Legato", false),
         ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 1.0, 0.0)
             .with_choices(super::TONGUINGS),
         lungs::breathing(P_BREATHING, false),
