@@ -63,6 +63,64 @@ impl Session {
         Some(DrumMap::default())
     }
 
+    /// Gives a drum track whose new sound brought no assignments the ones known for that sound:
+    /// the user's saved map for it, else [`suggested_drum_map`](Self::suggested_drum_map).
+    ///
+    /// A map already stored with the instrument, an empty one included, is left alone, and
+    /// nothing is stored where no assignment is known. Like
+    /// [`set_drum_source_map`](Self::set_drum_source_map), it belongs to the undo step of the
+    /// instrument change just made, which is why only such a command may call it.
+    pub(crate) fn adopt_source_drum_map(&mut self, track: TrackId) -> Result<(), SessionError> {
+        let unassigned = self.project.track(track).is_some_and(|track| {
+            track.kind.is_drum()
+                && track
+                    .kind
+                    .as_instrument()
+                    .is_some_and(|inner| DrumMap::load(&inner.instrument_state).is_none())
+        });
+        if !unassigned {
+            return Ok(());
+        }
+        let Some(source) = self.drum_map_source(track) else {
+            return Ok(());
+        };
+        let map = crate::DrumMapBook::load()
+            .map_for(&source)
+            .map(|saved| saved.map.clone())
+            .or_else(|| self.suggested_drum_map(track))
+            .filter(|map| !map.voices.is_empty() || !map.lanes.is_empty());
+        if let Some(map) = map {
+            self.set_drum_source_map(track, map)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses to write a drum part for a track that assigns a note to none of its roles, which
+    /// would add an empty clip and call it written.
+    pub(crate) fn require_drum_sounds(
+        &self,
+        track: TrackId,
+        preset: auris_core::ClipPreset,
+    ) -> Result<(), String> {
+        // Not a drum track: generating refuses that itself, and says so better.
+        let Some(map) = self.drum_assignments(track) else {
+            return Ok(());
+        };
+        let mut roles = auris_compose::roles_of(preset)
+            .iter()
+            .filter_map(|role| role.drum_role());
+        if roles.any(|role| map.voices.contains_key(&role)) {
+            return Ok(());
+        }
+        Err(format!(
+            "This drum track's sound has no note assigned for {}, so the part would be empty and \
+             nothing was written. Assign its notes with set_drum_assignment (a General MIDI kit \
+             is kick 36, snare 38, closed_hat 42, open_hat 46, crash 49, tom 47), or choose a \
+             percussion-bank kit with set_instrument, then generate again.",
+            preset.name()
+        ))
+    }
+
     /// Stable user-library key for the sound source selected on a drum track.
     ///
     /// `None` for the drum sampler as well as for other track kinds: its lanes are its pads, each
@@ -625,6 +683,50 @@ mod tests {
             "nor is the assignment kept"
         );
         assert_eq!(session.undo(), None);
+    }
+
+    #[test]
+    fn a_new_percussion_bank_brings_its_map_and_never_replaces_a_stored_one() {
+        let mut session = session();
+        let track = session.add_default_drum_track("Kit").unwrap();
+        let font = named_font(&mut session, "Custom kit");
+        let preset = |bank| PresetRef {
+            font,
+            bank,
+            patch: 0,
+        };
+        let before = session.drum_assignments(track);
+        // A melodic bank declares nothing, and nothing is stored to stand in a later kit's way.
+        session.set_track_preset(track, preset(0)).unwrap();
+        session.adopt_source_drum_map(track).unwrap();
+        assert_eq!(session.drum_assignments(track), Some(DrumMap::default()));
+        session.undo();
+        assert_eq!(session.drum_assignments(track), before);
+
+        session.set_track_preset(track, preset(128)).unwrap();
+        session.adopt_source_drum_map(track).unwrap();
+        assert_eq!(
+            session.drum_assignments(track),
+            Some(DrumMap::general_midi())
+        );
+        // One undo step takes back the sound and the map that came with it.
+        session.undo();
+        assert_eq!(session.drum_assignments(track), before);
+
+        session.set_track_preset(track, preset(128)).unwrap();
+        session.adopt_source_drum_map(track).unwrap();
+        let mut own = DrumMap::default();
+        own.add_lane(60, "Mine");
+        session.set_drum_map(track, own.clone()).unwrap();
+        session.adopt_source_drum_map(track).unwrap();
+        assert_eq!(session.drum_assignments(track), Some(own));
+        session.set_drum_map(track, DrumMap::default()).unwrap();
+        session.adopt_source_drum_map(track).unwrap();
+        assert_eq!(
+            session.drum_assignments(track),
+            Some(DrumMap::default()),
+            "an explicitly emptied map stays empty"
+        );
     }
 
     #[test]

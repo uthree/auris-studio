@@ -81,17 +81,73 @@ pub struct PhraseSettings {
     pub range: Option<PitchRange>,
     /// A repeating grid rhythm the part plays instead of its own: x hit, X accent, o ghost,
     /// ./~/- rest, one character per subdivision step, spaces and | ignored (x..x..x. is a
-    /// 3+3+2 figure in sixteenths).
+    /// 3+3+2 figure in sixteenths). It is played exactly as written, bar after bar: no
+    /// variation, rests or fills are added, and every voice of a drums part plays it. Use
+    /// groove, syncopation and density where the part should vary.
     #[schemars(length(max = 4096), regex(pattern = r"^[xXo.~ 	|-]*$"))]
     pub rhythm: Option<String>,
+    /// Drum and bass parts: the groove the kit plays, or whose kick the bass follows. Omitted,
+    /// a kit plays basic-rock and a bass follows the generated drums under it.
+    #[schemars(schema_with = "groove_schema")]
+    pub groove: Option<String>,
+    /// How hard it is played, 0..1. Omitted, a drum part takes its section's strength.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub intensity: Option<f32>,
+    /// How far apart the hardest and softest notes are, 0 (all alike) to 1 (the default).
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub dynamics: Option<f32>,
+    /// How far figures pull off the beat, 0 (square) to 1; defaults to 0.3.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub syncopation: Option<f32>,
+    /// Drum parts only: how much of a bar the kit fills at a phrase end, 0 (a plain loop) to 1;
+    /// defaults to 0.5.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub fill: Option<f32>,
+    /// Chords and pad only: notes per chord, 2..6, or 0 for the chord's own tones.
+    #[schemars(extend("enum" = [0, 2, 3, 4, 5, 6, null]))]
+    pub voices: Option<u8>,
+    /// Chords and pad only: stagger each chord upward by this note value (16, 32, 64 or 128);
+    /// 0 strikes the notes together.
+    #[schemars(extend("enum" = [0, 16, 32, 64, 128, null]))]
+    pub strum: Option<u16>,
 }
 
 impl PhraseSettings {
     /// Writes the supplied controls into a fresh recipe, refusing an out-of-range value.
+    ///
+    /// A control the part's writer never reads is refused rather than stored: a chord clip
+    /// carrying a groove would look as though it played one.
     pub(crate) fn apply(&self, recipe: &mut ClipRecipe) -> Result<(), String> {
+        let preset = recipe.preset;
+        let chordal = matches!(preset, ClipPreset::Chords | ClipPreset::Pad);
+        for (name, supplied, read, parts) in [
+            (
+                "groove",
+                self.groove.is_some(),
+                preset.is_drums() || preset == ClipPreset::Bass,
+                "drum and bass parts",
+            ),
+            ("fill", self.fill.is_some(), preset.is_drums(), "drum parts"),
+            ("voices", self.voices.is_some(), chordal, "chords and pad"),
+            ("strum", self.strum.is_some(), chordal, "chords and pad"),
+        ] {
+            if supplied && !read {
+                return Err(format!(
+                    "{name} is for {parts}; leave it out for {}",
+                    preset.name()
+                ));
+            }
+        }
         RecipePatch {
             density: self.density,
             rhythm: self.rhythm.clone(),
+            groove: self.groove.clone(),
+            intensity: self.intensity,
+            dynamics: self.dynamics,
+            syncopation: self.syncopation,
+            fill: self.fill,
+            voices: self.voices,
+            strum: self.strum,
             ..RecipePatch::default()
         }
         .apply(recipe)
