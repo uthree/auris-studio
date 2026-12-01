@@ -273,6 +273,53 @@ one to four lines in the second half of a bar, one line in ten or fewer, where 3
 A warning fires for a song with none, and a song that answers it needs one line. The warning about
 entries cannot see past the line it asks for, and neither can a threshold put at the corpus's tail.
 
+### Two ways to move the entries, and neither
+
+```
+uv run tools/eval/arm_compare.py takes.json second_half_entry_share --control control
+```
+
+[entry-intervention-v1.json](../tools/eval/references/entry-intervention-v1.json), written before
+either was composed with, puts two changes against the composer as it is. One raises the second-half
+warning from "no line" to one line in four, the 25th percentile of both corpora. The other leaves the
+warnings and has `melody_shape` show, for the song and each section, the shares of lines on the
+downbeat and in the second half of a bar beside the middle half of both corpora, with no value asked
+for. Four directions that name no way of entering, two takes each, Sonnet: 24 takes, stopped on
+entering the arrangement, after which the melody is fixed. `arm_compare.py` takes the mean difference
+over directions and sets it against every exchange of takes within a direction. The figures are in
+[entry-intervention-2026-12-01.json](../tools/eval/references/entry-intervention-2026-12-01.json).
+
+| Mean | As it is | Higher threshold | Shown |
+| --- | --- | --- | --- |
+| Lines entering in the second half of a bar | 39% | 22% | 34% |
+| the same, lines cut as the application cuts them | 49% | 33% | 42% |
+| Lines entering on the downbeat | 31% | 38% | 34% |
+| One-sided p of a rise in the first row | | 0.98 | 0.72 |
+
+Neither passes, and neither was adopted. Four things were read from it:
+
+* The composer as it is was already beside the corpora (median 38%, PDMX 43%), on directions whose
+  logged songs stood at 0%, 4%, 10% and 12%. The instructions and checks on entries have not changed
+  since 2026-11-10, so the composer's model is the likelier difference; nothing here tests that. Two
+  of the four logged songs were by Sonnet, the others by Codex and Gemini.
+* Cut as the application cuts them, all eight takes under the higher threshold stand at 29% to 38%,
+  just above its 25%; the control's spread from 26% to 74%. The fall was found after the result and
+  has no test of its own, but a threshold near the middle is read here as a level to write to, not
+  one to pass.
+* What is shown is read and left. One take read four times that every chorus line entered on the
+  downbeat, beside a range of 0 to 49%, and kept them.
+* The warning cuts lines at lyric annotations as well as at rests, and the corpora are cut at rests
+  alone. Two takes of one direction had 35% and 38% by the warning's cut and 0% and 10% by the other:
+  a line that follows the one before without a breath counts as an entry there.
+
+The habit is not shown to remain with another composer either:
+[entry-followup-v1.json](../tools/eval/references/entry-followup-v1.json), eight takes by gpt-6.1-terra,
+gives a median of 24%, which is under its 25%, but a difference from Sonnet in the exchange test of 6
+points (p 0.33), from 2% to 81% a song. Its median downbeat share of 56%, against 34%, is the higher, and at this many takes
+it is one group of songs. The stop on entering the arrangement does not suit it: it arranges before it
+sings and is sent back, so those takes ran to their end. Read a comparison of entries one composer at a
+time.
+
 ## What the accompaniment writers write
 
 ```
