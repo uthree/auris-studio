@@ -320,6 +320,22 @@ it is one group of songs. The stop on entering the arrangement does not suit it:
 sings and is sent back, so those takes ran to their end. Read a comparison of entries one composer at a
 time.
 
+Claude Opus, which the application is set to, was measured the same way
+([entry-followup-v2.json](../tools/eval/references/entry-followup-v2.json)): eight takes of the four
+directions. The median over directions is 32% of lines entering in the second half of a bar and 23%
+on the downbeat, against the 27% and 36% written down first, so the habit is not shown there either.
+The difference from Sonnet, 5 points fewer, has p 0.28. Four of the eight are still low: each
+direction's first take is at 16% to 23% and its second at 40% to 64%. The Sonnet takes do not divide
+like that, nothing here explains it, and the first takes alone would have given the other answer. A
+habit that comes and goes between takes of one direction cannot be judged from eight.
+
+What both composers share, read after the result, is elsewhere. Over their sixteen takes the chance
+that a take has a higher value than a song of the three references is 0.75 to 0.90 for notes of a beat
+or longer (a median of 28% of notes, against 12% to 14%), 0.09 to 0.25 for bars with the rhythm of
+four bars before (1% for Sonnet and 9% for Opus, against 18% to 26%) and 0.13 to 0.26 for steps (31%
+and 36%, against 45% and 46%). They are four directions and features chosen after looking, so they say
+where to measure next and are not a finding.
+
 ## What the accompaniment writers write
 
 ```
