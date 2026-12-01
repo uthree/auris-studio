@@ -443,14 +443,6 @@ mod tests {
         harness,
     };
 
-    struct RestoreLayout(PanelLayout);
-
-    impl Drop for RestoreLayout {
-        fn drop(&mut self) {
-            let _ = self.0.save();
-        }
-    }
-
     #[gpui::test]
     fn removing_the_plugin_subject_closes_its_native_editor(cx: &mut TestAppContext) {
         let (app, cx) = harness::open(cx);
@@ -492,7 +484,6 @@ mod tests {
     fn detached_piano_roll_keeps_gestures_and_scoped_delete(cx: &mut TestAppContext) {
         use auris_session::prelude::{Note, Ticks};
         let (app, cx, _, clip) = harness::with_a_clip(cx);
-        let _restore = RestoreLayout(PanelLayout::load());
         let before = app.update(cx, |app, _| {
             app.panels = PanelLayout::default();
             app.session
@@ -557,7 +548,6 @@ mod tests {
     #[gpui::test]
     fn all_panels_open_once_and_return_to_their_docks(cx: &mut TestAppContext) {
         let (app, cx) = harness::open(cx);
-        let _restore = RestoreLayout(PanelLayout::load());
         app.update(cx, |app, _| app.panels = PanelLayout::default());
         for panel in Panel::ALL {
             cx.dispatch_action(TogglePanelWindow { panel });
@@ -716,7 +706,6 @@ mod tests {
     #[gpui::test]
     fn hidden_detached_panel_reopens_in_a_native_window(cx: &mut TestAppContext) {
         let (app, cx) = harness::open(cx);
-        let _restore = RestoreLayout(PanelLayout::load());
         app.update(cx, |app, _| app.panels = PanelLayout::default());
         cx.dispatch_action(TogglePanelWindow {
             panel: Panel::Mixer,

@@ -1471,7 +1471,10 @@ ErrorRecoveryWouldDiscard = "別のプロジェクトを復旧する前に、現
 ErrorRecoveryUnavailable = "この復旧データは利用できなくなりました"
 ReplaceTitle = "プロジェクトを置き換えますか？"
 Replace = "置き換える"
-MissingAudioTitle = "見つからないオーディオファイル"
+MissingAudioTitle = "見つからないファイル"
+SilentExportTitle = "鳴らないトラックがあります"
+SilentExportBody = "次のトラックには音符がありますが、鳴らす音源がありません。書き出すと、これらのトラックは無音になります。"
+SilentExportConfirm = "このまま書き出す"
 DialogSaveProject = "プロジェクトを保存"
 DialogOpenProject = "プロジェクトを開く"
 DialogPluginFolder = "プラグインのフォルダを選択"
@@ -1881,7 +1884,7 @@ ErrorFile = "ファイルエラー"
 ErrorEngine = "オーディオエンジンのエラー"
 ErrorPlugin = "プラグインのエラー"
 ErrorDocument = "ドキュメントが不正です"
-CliUsage = "auris — コマンドラインから使う Auris Studio\n\n使い方\n    auris <コマンド> [オプション]\n\nコマンド\n    progressions                  名前の付いたコード進行を一覧表示\n    plugins                       登録済みの音源とエフェクトを一覧表示\n    soundfonts [--manifest]       同梱サウンドフォントを一覧表示\n    dictionary [--manifest]       同梱日本語辞書とその導入状態を表示\n    info <project.auris>          プロジェクトのトラック・クリップ・長さを表示\n    analyze-chords <project.auris> [--track <name>] [--apply]\n                                  ノーツからコードをCPUで推定\n    render <project.auris> [opts] プロジェクトを WAV に書き出す\n    video <project.auris> [opts]  ノートが流れる動画を ffmpeg で書き出す\n    sing <project.auris> [opts]   シンガートラックを声のモデルで歌わせる\n    frames <project.auris> [opts] シンガートラックが声のモデルに渡すフレームを書き出す\n    sing-frames <frames.json> [opts]\n                                  フレームファイルを声のモデルで歌わせて WAV にする\n    new <project.auris> [opts]    ソフト音源トラック 1 本のプロジェクトを作成\n    collect <project.auris>       プロジェクトが使うファイルをフォルダ内に集める\n    analyze-drums <project.auris> --track <name|id:number> [--apply] [--remap-clips]\n                                  実際の出音を解析し、ドラムの割り当てを提案する\n        --first-note <n> --last-note <n>  測定するMIDIノートの範囲を指定（既定: 0〜127）\n    help                          このメッセージを表示\n\nrender のオプション\n    -o, --output <file.wav>       出力先（既定: プロジェクトと同じ場所）\n        --bit-depth <16|24|32>    量子化ビット数。32 は 32bit float（既定: 24）\n        --dither                  TPDF ディザを付加（16bit マスター向け）\n        --no-tail                 エフェクトの残響を待たず最後のクリップで終える\n        --loop                    サイクル範囲のみを書き出す\n        --stems <folder>          ミックスの代わりにトラックごとのファイルをフォルダに書き出す\n        --force                   出力ファイルが既にあれば置き換える\n\nsing のオプション\n        --track <name>            歌わせるシンガートラック（既定: プロジェクト唯一の 1 本）\n        --voice <voice-file>      先にボイスを選んで記憶させる\n                                  dsconfig.yaml、.voicevox.json、.leapsinger.json\n        --speaker <name>          声のどの話者が歌うかを選んで記憶させる\n        --seed <n>                合成用シード（対応ボイスのみ。既定: 現在のテイクのシード）\n\nframes のオプション\n        --track <name>            対象のシンガートラック（既定: プロジェクト唯一の 1 本）\n    -o, --output <file.json>      出力先（既定: プロジェクトと同じ場所）\n\nsing-frames のオプション\n        --voice <voice-file>      歌わせるボイス（必須）\n        --speaker <name>          声のどの話者が歌うか（既定: 最初の話者）\n        --seed <n>                合成用シード（対応ボイスのみ。既定: 0）\n        --acceleration <auto|gpu|cpu>\n                                  モデルの推論を走らせる場所（既定: auto）\n    -o, --output <file.wav>       出力先（既定: フレームファイルと同じ場所）\n        --report <file.json>      テイクの情報と所要時間を JSON でも書き出す\n\nvideo のオプション（既定: デスクトップ版で最後に選んだ見た目）\n    -o, --output <file.mp4>       出力先（既定: プロジェクトと同じ場所）\n        --size <width>x<height>   画面サイズ（例: 1920x1080）\n        --fps <n>                 1 秒あたりのフレーム数\n        --colors <track|palette|pitch|single>\n                                  ノートの色の付け方\n        --background <image>      ノートの背後に敷く PNG・JPEG・WebP\n        --seconds <n>             画面の幅に収める曲の秒数\n        --lead-in <seconds>       演奏が始まる前の無音の秒数（既定: 1）\n        --tail <seconds>          演奏が終わった後の無音の秒数（既定: 2）\n        --particles <amount>      再生線でノートが散らす火花の量（0 でなし、1 が標準）\n        --sink <amount>           演奏中のノートが沈み込む深さ（0 で動かない、1 が標準）\n        --parallax <amount>       トラックごとにスクロール速度をずらす奥行き（既定の 0 で平面、1 が標準）\n        --drums                   ドラムトラックも描く\n        --no-chords               左上のコード名を表示しない\n        --no-lyrics               歌詞の字幕を表示しない\n        --no-tempo                右上のテンポ（BPM）を表示しない\n        --no-beats                右上の拍子カウンターを表示しない\n\nnew のオプション\n        --bpm <tempo>             新規プロジェクトのテンポ（既定: 120）\n        --sample-rate <hz>        新規プロジェクトのサンプルレート（既定: 48000）\n        --force                   同名のプロジェクトフォルダがあっても書き出す"
+CliUsage = "auris — コマンドラインから使う Auris Studio\n\n使い方\n    auris <コマンド> [オプション]\n\nコマンド\n    progressions                  名前の付いたコード進行を一覧表示\n    plugins                       登録済みの音源とエフェクトを一覧表示\n    soundfonts [--manifest]       同梱サウンドフォントを一覧表示\n    dictionary [--manifest]       同梱日本語辞書とその導入状態を表示\n    info <project.auris>          プロジェクトのトラック・クリップ・長さを表示\n    analyze-chords <project.auris> [--track <name>] [--apply]\n                                  ノーツからコードをCPUで推定\n    render <project.auris> [opts] プロジェクトを WAV に書き出す\n    video <project.auris> [opts]  ノートが流れる動画を ffmpeg で書き出す\n    timeline <project.auris> [opts]\n                                  セクション・カット候補・歌詞の時刻を秒で書き出す\n    sing <project.auris> [opts]   シンガートラックを声のモデルで歌わせる\n    frames <project.auris> [opts] シンガートラックが声のモデルに渡すフレームを書き出す\n    sing-frames <frames.json> [opts]\n                                  フレームファイルを声のモデルで歌わせて WAV にする\n    new <project.auris> [opts]    ソフト音源トラック 1 本のプロジェクトを作成\n    collect <project.auris>       プロジェクトが使うファイルをフォルダ内に集める\n    analyze-drums <project.auris> --track <name|id:number> [--apply] [--remap-clips]\n                                  実際の出音を解析し、ドラムの割り当てを提案する\n        --first-note <n> --last-note <n>  測定するMIDIノートの範囲を指定（既定: 0〜127）\n    help                          このメッセージを表示\n\nrender のオプション\n    -o, --output <file.wav>       出力先（既定: プロジェクトと同じ場所）\n        --bit-depth <16|24|32>    量子化ビット数。32 は 32bit float（既定: 24）\n        --dither                  TPDF ディザを付加（16bit マスター向け）\n        --no-tail                 エフェクトの残響を待たず最後のクリップで終える\n        --loop                    サイクル範囲のみを書き出す\n        --stems <folder>          ミックスの代わりにトラックごとのファイルをフォルダに書き出す\n        --force                   出力ファイルが既にあれば置き換える\n        --allow-silent            音符があるのに音源のないトラックがあっても書き出す\n\nsing のオプション\n        --track <name>            歌わせるシンガートラック（既定: プロジェクト唯一の 1 本）\n        --voice <voice-file>      先にボイスを選んで記憶させる\n                                  dsconfig.yaml、.voicevox.json、.leapsinger.json\n        --speaker <name>          声のどの話者が歌うかを選んで記憶させる\n        --seed <n>                合成用シード（対応ボイスのみ。既定: 現在のテイクのシード）\n\nframes のオプション\n        --track <name>            対象のシンガートラック（既定: プロジェクト唯一の 1 本）\n    -o, --output <file.json>      出力先（既定: プロジェクトと同じ場所）\n\nsing-frames のオプション\n        --voice <voice-file>      歌わせるボイス（必須）\n        --speaker <name>          声のどの話者が歌うか（既定: 最初の話者）\n        --seed <n>                合成用シード（対応ボイスのみ。既定: 0）\n        --acceleration <auto|gpu|cpu>\n                                  モデルの推論を走らせる場所（既定: auto）\n    -o, --output <file.wav>       出力先（既定: フレームファイルと同じ場所）\n        --report <file.json>      テイクの情報と所要時間を JSON でも書き出す\n\nvideo のオプション（既定: デスクトップ版で最後に選んだ見た目）\n    -o, --output <file.mp4>       出力先（既定: プロジェクトと同じ場所）\n        --size <width>x<height>   画面サイズ（例: 1920x1080）\n        --fps <n>                 1 秒あたりのフレーム数\n        --colors <track|palette|pitch|single>\n                                  ノートの色の付け方\n        --background <image>      ノートの背後に敷く PNG・JPEG・WebP\n        --seconds <n>             画面の幅に収める曲の秒数\n        --lead-in <seconds>       演奏が始まる前の無音の秒数（既定: 1）\n        --tail <seconds>          演奏が終わった後の無音の秒数（既定: 2）\n        --particles <amount>      再生線でノートが散らす火花の量（0 でなし、1 が標準）\n        --sink <amount>           演奏中のノートが沈み込む深さ（0 で動かない、1 が標準）\n        --parallax <amount>       トラックごとにスクロール速度をずらす奥行き（既定の 0 で平面、1 が標準）\n        --drums                   ドラムトラックも描く\n        --no-chords               左上のコード名を表示しない\n        --no-lyrics               歌詞の字幕を表示しない\n        --no-tempo                右上のテンポ（BPM）を表示しない\n        --no-beats                右上の拍子カウンターを表示しない\n        --allow-silent            音符があるのに音源のないトラックがあっても書き出す\n\ntimeline のオプション\n    -o, --output <file>           出力先（既定: <project>.timeline.json）\n                                  .json はすべて、.srt と .lrc は歌詞の行だけ、\n                                  .edl・.xml・.csv は動画編集用のマーカー\n        --fps <n>                 このフレームレートでフレーム番号も付ける\n                                  （.edl と .xml では必須）\n        --audio <file>            レンダリング済みの曲。終わりの時刻、強弱、音の変化を加える\n        --force                   出力ファイルが既にあれば置き換える\n\nnew のオプション\n        --bpm <tempo>             新規プロジェクトのテンポ（既定: 120）\n        --sample-rate <hz>        新規プロジェクトのサンプルレート（既定: 48000）\n        --force                   同名のプロジェクトフォルダがあっても書き出す"
 LogPanel = "ログ"
 ProblemsTab = "問題"
 ProblemsLogTab = "ログ"
@@ -1990,6 +1993,9 @@ LintTooQuiet = "ミックスの音量が小さすぎます（{{value}} LUFS、�
 LintOffTargetQuiet = "ミックスの音量がスタイルの目安より小さいです（{{value}} LUFS、下限 {{limit}} LUFS）"
 LintOffTargetLoud = "ミックスの音量がスタイルの目安より大きいです（{{value}} LUFS、上限 {{limit}} LUFS）"
 LintSilentTrack = "演奏しているのに音が出ていません"
+LintSilentTrackNoSoundFont = "演奏しているのに音が出ていません。このトラックの SoundFont が読み込まれていません"
+LintSilentTrackNoSample = "演奏しているのに音が出ていません。サンプラーのサンプルが読み込まれていません"
+LintSilentTrackNoInstrument = "演奏しているのに音が出ていません。このトラックの音源を読み込めませんでした"
 LintFixRemove = "重複を削除"
 LintFixTrim = "前のノートを短くする"
 LintFixPitch = "{{pitch}}に移動"
@@ -2519,8 +2525,10 @@ recovering = "「{project}」を復旧しています…"
 recovered = "「{project}」を未保存のプロジェクトとして復旧しました"
 # Recovery succeeded, but one referenced audio file was absent.
 recovered_missing_one = "「{project}」を未保存のプロジェクトとして復旧しました — オーディオファイル {missing} が見つかりません"
-# Recovery succeeded, but several referenced audio files were absent.
-recovered_missing_many = "「{project}」を未保存のプロジェクトとして復旧しました — {count} 件のオーディオファイルが見つかりません"
+# Recovery succeeded, but several referenced files were absent: audio, SoundFonts or both.
+recovered_missing_many = "「{project}」を未保存のプロジェクトとして復旧しました — {count} 件のファイルが見つかりません"
+# Recovery succeeded, but the SoundFont some tracks play was absent.
+recovered_missing_soundfont = "「{project}」を未保存のプロジェクトとして復旧しました — SoundFont {missing} が見つからず、{count} 件のトラックが鳴りません"
 # Status after one crash-recovery snapshot has been deliberately deleted.
 recovery_discarded = "「{project}」の復旧データを破棄しました"
 # A project saved, but some referenced files could not be brought into its folder.
@@ -2537,8 +2545,22 @@ opened_from_build = "{path} を開きました — Auris Studio {version} で保
 opened_from_older_build = "{path} を開きました — 以前のバージョンで保存されたプロジェクトです。再生成は現在のスタイルで書き直します"
 # A project opened, but one of its audio files was not where it said.
 opened_missing_one = "{path} を開きました — オーディオファイル {missing} が見つかりません"
-# A project opened, but several of its audio files were missing.
-opened_missing_many = "{path} を開きました — オーディオファイル {count} 件が見つかりません"
+# A project opened, but several of the files it plays were missing: audio, SoundFonts or both.
+opened_missing_many = "{path} を開きました — ファイル {count} 件が見つかりません"
+# A project opened, but the SoundFont some of its tracks play was not found.
+opened_missing_soundfont = "{path} を開きました — SoundFont {missing} が見つからず、{count} 件のトラックが鳴りません"
+# One line of the missing-files notice: a SoundFont, and the tracks silent without it.
+missing_soundfont_line = "SoundFont: {path} — 鳴らないトラック: {tracks}"
+# One line of the missing-files notice: an audio file, and the tracks that play it.
+missing_audio_line = "オーディオ: {path} — {tracks}"
+# One line of the question before an export: tracks whose SoundFont was not found.
+silent_export_soundfont = "{tracks}: SoundFont が見つかりません（{path}）"
+# The same question: tracks with no SoundFont sound that can be played.
+silent_export_no_sound = "{tracks}: SoundFont の音色が選ばれていません"
+# The same question: sampler tracks with no sample.
+silent_export_sample = "{tracks}: サンプラーにサンプルがないか、サンプルが見つかりません"
+# The same question: tracks whose instrument is not on this machine.
+silent_export_instrument = "{tracks}: 音源を読み込めません"
 # While a file is being decoded.
 importing = "{path} を読み込み中…"
 # While a project is being read.
@@ -2724,6 +2746,8 @@ render_progress = "書き出し中 {percent:>3}%"
 wrote_file = "{path} を書き出しました · {duration} · {channels} ch · {bits} bit · ピーク {peak_db:.1} dBFS"
 # Confirmation that a note-roll video was written.
 wrote_video = "{path} を書き出しました · {duration} · {frames} フレーム · {encoder}"
+# Confirmation that a song's timeline was written.
+wrote_timeline = "{path} を書き出しました · セクション {sections} · 歌詞 {lines} 行"
 # No ffmpeg was found, with the command that installs one.
 ffmpeg_missing = "動画の書き出しには ffmpeg が必要ですが、見つかりませんでした。`{command}` でインストールするか、{page} から入手してから、もう一度お試しください。"
 # Confirmation that the command line tool created a project.
@@ -2801,6 +2825,21 @@ monitoring_on = "{device} をモニターしています — ソフトウェア�
 monitor_gaps = "モニター音が {count} 回途切れました — オーディオのブロックサイズを大きくしてみてください"
 # A file a project refers to that is not there.
 warning_missing_audio = "警告: オーディオファイル {path} が見つかりません"
+# A missing audio file, with the tracks that play it.
+warning_missing_audio_tracks = "警告: オーディオファイル {path} が見つかりません — 使っているトラック: {tracks}"
+# A SoundFont a project's tracks play that is not there, with those tracks.
+#
+# Said apart from audio because the remedy is different: a font is not in the project folder,
+# and is found again by putting a file of the same name and size in the SoundFonts folder.
+warning_missing_soundfont = "警告: SoundFont {path} が見つかりません — 鳴らないトラック: {tracks}"
+# A render or video refused because some tracks have notes and nothing to play them with.
+#
+# `{tracks}` is one line per track, each saying what that track is missing. Refused rather than
+# warned about because the file would otherwise be written, report success, and be a mix with
+# parts missing — or, when every part is missing, a file of silence.
+silent_tracks_refused = "音符があるのに音源のないトラックが {count} 件あるため、書き出しませんでした:\n{tracks}\n見つからないファイルを戻すか、これらのトラックを抜いたまま書き出すなら `--allow-silent` を指定してください。"
+# The same tracks, after `--allow-silent` let the file be written without them.
+warning_silent_tracks = "警告: 音符があるのに音源のないトラックが {count} 件あり、このファイルでは無音です:\n{tracks}"
 # The command line's version of the door-side note, for a build that named itself.
 warning_saved_by_build = "警告: Auris Studio {version} で保存されたプロジェクトです。再生成は現在のスタイルで書き直します"
 # Confirmation that a mix was set by measuring it.

@@ -13,8 +13,6 @@ fn open_appearance_settings(
 ) {
     let (app, cx) = crate::harness::open(cx);
     app.update(cx, |this, cx| {
-        // Every test starts from explicit preferences, regardless of what another window test
-        // has saved in the harness's isolated configuration directory.
         this.appearance = Appearance {
             font_family: Some("Test Interface".to_owned()),
             ..Appearance::default()
@@ -35,7 +33,6 @@ fn open_appearance_settings(
 
 #[gpui::test]
 fn imported_themes_and_the_glass_switch_keep_independent_saved_choices(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     crate::harness::click("glass-effect", cx);
@@ -70,7 +67,6 @@ fn imported_themes_and_the_glass_switch_keep_independent_saved_choices(cx: &mut 
 
 #[gpui::test]
 fn a_japanese_theme_is_committed_then_edited_without_losing_its_font(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let before = app.read_with(cx, |this, _| this.appearance.clone());
@@ -214,7 +210,6 @@ fn cancelling_a_theme_draft_preserves_the_applied_appearance(cx: &mut TestAppCon
 
 #[gpui::test]
 fn palette_edits_apply_only_on_save_and_can_return_to_theme_defaults(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let before = app.read_with(cx, |this, _| this.theme.track_palette);
@@ -322,7 +317,6 @@ fn invalid_theme_input_stays_open_for_correction(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn preset_selection_and_theme_base_changes_use_each_schemes_palette(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let project = app.read_with(cx, |this, _| this.project().clone());
@@ -389,7 +383,6 @@ fn preset_selection_and_theme_base_changes_use_each_schemes_palette(cx: &mut Tes
 
 #[gpui::test]
 fn chord_palette_editing_saves_degrees_without_changing_the_progression(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let project = app.read_with(cx, |this, _| this.project().clone());
@@ -443,7 +436,6 @@ fn chord_palette_editing_saves_degrees_without_changing_the_progression(cx: &mut
 fn signal_editor_saves_overrides_preserves_base_edits_and_restores_fallbacks(
     cx: &mut TestAppContext,
 ) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let before = app.read_with(cx, |this, _| this.theme.playing);
@@ -494,7 +486,6 @@ fn signal_editor_saves_overrides_preserves_base_edits_and_restores_fallbacks(
 
 #[gpui::test]
 fn intermediate_gradient_points_edit_validate_persist_and_delete(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let project = app.read_with(cx, |this, _| this.project().clone());
@@ -586,7 +577,6 @@ fn intermediate_gradient_points_edit_validate_persist_and_delete(cx: &mut TestAp
 
 #[gpui::test]
 fn velocity_gradient_edits_save_and_override_only_the_edited_endpoint(cx: &mut TestAppContext) {
-    let _appearance = crate::harness::AppearanceTestGuard::new();
     let (app, handle, mut cx) = open_appearance_settings(cx);
     let cx = &mut cx;
     let before = app.read_with(cx, |this, _| this.theme.velocity_soft);

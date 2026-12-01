@@ -402,20 +402,9 @@ impl SettingsWindow {
 mod tests {
     use super::*;
 
-    struct RestoreSettings(auris_session::Settings);
-
-    impl Drop for RestoreSettings {
-        fn drop(&mut self) {
-            self.0
-                .save()
-                .expect("restore isolated settings after the test");
-        }
-    }
-
     #[gpui::test]
     fn a_dropdown_applies_only_a_confirmed_choice(cx: &mut gpui::TestAppContext) {
         let (app, cx) = crate::harness::open(cx);
-        let _restore = RestoreSettings(auris_session::Settings::load());
         app.update(cx, |this, cx| this.open_settings(cx));
         cx.run_until_parked();
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
@@ -526,7 +515,6 @@ mod tests {
         use auris_session::prelude::{AudioExportFormat, WavBitDepth};
 
         let (app, cx) = crate::harness::open(cx);
-        let _restore = RestoreSettings(auris_session::Settings::load());
         app.update(cx, |this, cx| this.open_settings(cx));
         cx.run_until_parked();
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());

@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use auris_core::{AssetPath, AudioBuffer, AudioSourceBank, Project, SoundFontId, SourceId};
+use auris_core::{
+    AssetPath, AudioBuffer, AudioSourceBank, Project, SoundFontId, SourceId, TrackId,
+};
 use auris_gpu::{WaveformPeaks, compute_peaks};
 use auris_io::{
     AUDIO_DIR, SoundFont, byte_size, copy_into, find_named, import_audio_file, load_soundfont,
@@ -26,6 +28,47 @@ use crate::error::SessionError;
 use crate::render::{fill_stretches, source_at_rate};
 
 use super::Session;
+
+/// What kind of file a reference that could not be followed named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingAssetKind {
+    /// An audio file: a clip's recording, a sampler's sample, a singer's take.
+    Audio,
+    /// A SoundFont some track plays a sound from.
+    SoundFont,
+}
+
+/// One file the document names that this session could not find, or could not read.
+///
+/// What opening a project hands back, so that a frontend can say which file, what kind of file
+/// and — the part a path alone never said — which tracks are silent for the want of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct MissingAsset {
+    /// The reference as the document stores it.
+    pub path: PathBuf,
+    /// What the file was.
+    pub kind: MissingAssetKind,
+    /// The tracks that play it, in track order: silent wholly or in part until it comes back.
+    /// Empty for an audio file nothing in the arrangement uses any more.
+    pub tracks: Vec<TrackId>,
+}
+
+impl MissingAsset {
+    /// The missing file's name, for a line with no room for the whole path.
+    ///
+    /// Through [`AssetPath::file_name`], which reads both separators: the path is what some
+    /// machine stored, and a file that is missing here is often one a different platform named.
+    pub fn file_name(&self) -> String {
+        AssetPath::External(self.path.clone())
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+}
+
+/// The audio sources a load could not find, on their way to becoming [`MissingAsset`]s.
+pub(super) type MissingSources = Vec<(SourceId, PathBuf)>;
 
 /// How many samples one waveform bucket covers.
 ///
@@ -95,7 +138,7 @@ pub(super) struct PreparedAssets {
     pub(super) render_rate: f64,
     waveforms: HashMap<SourceId, Arc<WaveformPeaks>>,
     fonts: Vec<(SoundFontId, AssetPath, PathBuf, Arc<SoundFont>)>,
-    missing: Vec<PathBuf>,
+    missing: MissingSources,
 }
 
 /// Locates and decodes every asset in `project`, cooperatively stopping between files.
@@ -125,7 +168,9 @@ pub(super) fn prepare_project_assets(
         }
         let stored = source.path.clone();
         let Some(found) = locate(&stored, folder, &search, source.byte_size) else {
-            prepared.missing.push(stored.as_stored().to_path_buf());
+            prepared
+                .missing
+                .push((source.id, stored.as_stored().to_path_buf()));
             continue;
         };
         match import_audio_file(&found, project.sample_rate) {
@@ -142,7 +187,9 @@ pub(super) fn prepare_project_assets(
             }
             Err(error) => {
                 log::warn!("could not reload {}: {error}", found.display());
-                prepared.missing.push(stored.as_stored().to_path_buf());
+                prepared
+                    .missing
+                    .push((source.id, stored.as_stored().to_path_buf()));
             }
         }
     }
@@ -157,8 +204,8 @@ pub(super) fn prepare_project_assets(
             return None;
         }
         let stored = font.path.clone();
+        // A font that is not found is not reported from here: see `Session::missing_assets`.
         let Some(found) = locate(&stored, folder, &search, font.byte_size) else {
-            prepared.missing.push(stored.as_stored().to_path_buf());
             continue;
         };
         match load_soundfont(&found) {
@@ -166,10 +213,7 @@ pub(super) fn prepare_project_assets(
                 remember_directory(&mut search, &found);
                 prepared.fonts.push((font.id, stored, found, samples));
             }
-            Err(error) => {
-                log::warn!("could not reload {}: {error}", found.display());
-                prepared.missing.push(stored.as_stored().to_path_buf());
-            }
+            Err(error) => log::warn!("could not reload {}: {error}", found.display()),
         }
     }
     (!cancelled.load(Ordering::Relaxed)).then_some(prepared)
@@ -183,7 +227,7 @@ impl Session {
         self.bank.insert(id, prepared.buffer);
     }
     /// Installs assets already read by [`prepare_project_assets`].
-    pub(super) fn install_prepared_assets(&mut self, assets: PreparedAssets) -> Vec<PathBuf> {
+    pub(super) fn install_prepared_assets(&mut self, assets: PreparedAssets) -> MissingSources {
         let PreparedAssets {
             source_locations,
             bank,
@@ -222,12 +266,15 @@ impl Session {
         missing
     }
 
-    /// Reads every file the document names, reporting the references nothing could be found for.
+    /// Reads every file the document names, reporting the audio nothing could be found for.
     ///
     /// Two passes, because the second needs what the first learned. Anything whose stored
     /// reference is still true is read straight away; only then is there a set of directories
     /// that assets are demonstrably living in, which is where the ones that moved are looked for.
-    pub(super) fn reload_assets(&mut self) -> Vec<PathBuf> {
+    ///
+    /// Fonts are read here and not reported here: [`Self::missing_assets`] says which of them
+    /// are missing, once the library has had its turn.
+    pub(super) fn reload_assets(&mut self) -> MissingSources {
         let rate = self.project.sample_rate;
         let folder = self.project_folder().map(Path::to_path_buf);
 
@@ -250,7 +297,7 @@ impl Session {
         for (id, stored, size) in sources {
             let Some(found) = locate(&stored, folder.as_deref(), &search, size) else {
                 log::warn!("no audio file for {stored}");
-                missing.push(stored.as_stored().to_path_buf());
+                missing.push((id, stored.as_stored().to_path_buf()));
                 continue;
             };
             match import_audio_file(&found, rate) {
@@ -261,15 +308,13 @@ impl Session {
                 }
                 Err(error) => {
                     log::warn!("could not reload {}: {error}", found.display());
-                    missing.push(stored.as_stored().to_path_buf());
+                    missing.push((id, stored.as_stored().to_path_buf()));
                 }
             }
         }
 
         for (id, stored, size) in fonts {
             let Some(found) = locate(&stored, folder.as_deref(), &search, size) else {
-                log::warn!("no SoundFont file for {stored}");
-                missing.push(stored.as_stored().to_path_buf());
                 continue;
             };
             match load_soundfont(&found) {
@@ -279,13 +324,61 @@ impl Session {
                     self.cache_font(&found, Arc::clone(&font), false);
                     self.fonts.insert(id, font);
                 }
-                Err(error) => {
-                    log::warn!("could not reload {}: {error}", found.display());
-                    missing.push(stored.as_stored().to_path_buf());
-                }
+                Err(error) => log::warn!("could not reload {}: {error}", found.display()),
             }
         }
 
+        missing
+    }
+
+    /// What the document names and this session does not have, with the tracks that play it.
+    ///
+    /// `audio` is what [`Self::reload_assets`] or [`Self::install_prepared_assets`] could not
+    /// find. The fonts are worked out here instead, from what is loaded *now*, and that is why
+    /// this is called after [`Self::install_library_fonts`] rather than folded into the read:
+    /// the library changes the answer twice over. It drops a reference no track plays and the
+    /// library no longer lists, and it re-aims a reference at the library's own copy of the same
+    /// font — and a list drawn up before either reported fonts that were about to be forgotten
+    /// or found. Every project saved while a font was on the shelf names that font, so the first
+    /// of those warned about a file that had nothing to do with the song, in most songs.
+    ///
+    /// A font is reported only when a track plays it. One that nothing plays costs the song
+    /// nothing by being absent, whatever the reason the document still names it.
+    pub(super) fn missing_assets(&self, audio: MissingSources) -> Vec<MissingAsset> {
+        let mut missing: Vec<MissingAsset> = audio
+            .into_iter()
+            .map(|(id, path)| MissingAsset {
+                path,
+                kind: MissingAssetKind::Audio,
+                tracks: source_users(&self.project, id),
+            })
+            .collect();
+        for font in self.project.soundfonts.values() {
+            if self.fonts.contains(font.id) {
+                continue;
+            }
+            // The tracks that play it *now*. A track switched to another instrument keeps its
+            // preset in its state, and is not silent for the want of this font.
+            let tracks: Vec<TrackId> = self
+                .project
+                .tracks
+                .iter()
+                .filter(|track| {
+                    self.track_preset(track.id)
+                        .is_some_and(|preset| preset.font == font.id)
+                })
+                .map(|track| track.id)
+                .collect();
+            if tracks.is_empty() {
+                continue;
+            }
+            log::warn!("no SoundFont file for {}", font.path);
+            missing.push(MissingAsset {
+                path: font.path.as_stored().to_path_buf(),
+                kind: MissingAssetKind::SoundFont,
+                tracks,
+            });
+        }
         missing
     }
 
@@ -472,6 +565,32 @@ impl Session {
     }
 }
 
+/// The tracks that play an audio source: in a clip, as a sampler's sample, or as a sung take.
+fn source_users(project: &Project, source: SourceId) -> Vec<TrackId> {
+    project
+        .tracks
+        .iter()
+        .filter(|track| {
+            if let Some(audio) = track.kind.as_audio() {
+                return audio.clips.iter().any(|clip| clip.source == source);
+            }
+            if let Some(singer) = track.kind.as_singer() {
+                return singer
+                    .take
+                    .as_ref()
+                    .is_some_and(|take| take.source == source);
+            }
+            track.kind.as_instrument().is_some_and(|instrument| {
+                auris_sampler::plays_project_audio(&instrument.instrument_id)
+                    && auris_sampler::stored_zones(&instrument.instrument_state)
+                        .iter()
+                        .any(|zone| zone.source == source)
+            })
+        })
+        .map(|track| track.id)
+        .collect()
+}
+
 /// Where an asset's file actually is.
 ///
 /// The stored reference when it is still true, and otherwise the first place a search turns up a
@@ -602,6 +721,113 @@ mod tests {
             AssetPath::inside(Path::new(AUDIO_DIR).join("kick.wav")),
             "and finding it is written down, so it is found once rather than every time"
         );
+    }
+
+    /// A saved song with one track playing an imported font, and the font's file.
+    fn song_playing_a_font(scratch: &Scratch) -> (PathBuf, PathBuf, TrackId) {
+        let font_file = scratch.soundfont("Piano.sf2");
+        let mut session = session();
+        let font = session.import_soundfont(&font_file).unwrap();
+        let track = session.add_default_instrument_track("Piano").unwrap();
+        session
+            .set_track_preset(
+                track,
+                auris_core::PresetRef {
+                    font,
+                    bank: 0,
+                    patch: 0,
+                },
+            )
+            .unwrap();
+        let clip = session
+            .add_midi_clip(track, "Riff", Ticks::ZERO, Ticks::from_beats(4.0))
+            .unwrap();
+        session
+            .add_note(
+                clip,
+                auris_core::project::Note::new(60, Ticks::ZERO, Ticks::QUARTER),
+            )
+            .unwrap();
+        session.save_as(&scratch.join("Song.auris")).unwrap();
+        (session.path().unwrap().to_path_buf(), font_file, track)
+    }
+
+    #[test]
+    fn a_missing_font_is_reported_as_a_font_with_the_tracks_it_silences() {
+        let scratch = Scratch::new("missing-font-report");
+        let (document, font_file, track) = song_playing_a_font(&scratch);
+        std::fs::remove_file(&font_file).unwrap();
+
+        let mut reopened = self::tests::session();
+        let missing = reopened.open(&document).unwrap();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(missing[0].kind, MissingAssetKind::SoundFont);
+        assert_eq!(missing[0].path, font_file);
+        assert_eq!(missing[0].tracks, vec![track]);
+
+        // And the export gate sees the same track, for the same file.
+        let silent = reopened.silent_tracks();
+        assert_eq!(silent.len(), 1, "{silent:?}");
+        assert_eq!(silent[0].track, track);
+        assert_eq!(
+            silent[0].cause,
+            crate::prelude::SilenceCause::MissingSoundfont
+        );
+        assert_eq!(silent[0].soundfont.as_deref(), Some(font_file.as_path()));
+    }
+
+    #[test]
+    fn a_missing_file_is_named_the_same_whichever_platform_stored_its_path() {
+        for path in [r"C:\Users\me\Downloads\Grand.sf2", "/home/me/Grand.sf2"] {
+            let asset = MissingAsset {
+                path: path.into(),
+                kind: MissingAssetKind::SoundFont,
+                tracks: Vec::new(),
+            };
+            assert_eq!(asset.file_name(), "Grand.sf2", "{path}");
+        }
+    }
+
+    #[test]
+    fn a_missing_font_no_track_plays_is_not_reported() {
+        // Every project saved while a font was in the library names that font. Most of them
+        // never play it, and a warning about its absence on each is a warning nobody can act on:
+        // twenty-seven of thirty-four workshop songs warned, and fourteen of those had no part
+        // that could have been silenced by it.
+        let scratch = Scratch::new("missing-font-unused");
+        let font_file = scratch.soundfont("Piano.sf2");
+        let mut session = session();
+        session.import_soundfont(&font_file).unwrap();
+        let track = session.add_default_instrument_track("Synth").unwrap();
+        session.save_as(&scratch.join("Song.auris")).unwrap();
+        let document = session.path().unwrap().to_path_buf();
+        std::fs::remove_file(&font_file).unwrap();
+
+        let mut reopened = self::tests::session();
+        let missing = reopened.open(&document).unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(reopened.silent_tracks().is_empty());
+        let _ = track;
+    }
+
+    #[test]
+    fn a_missing_audio_file_names_the_track_that_plays_it() {
+        let scratch = Scratch::new("missing-audio-track");
+        let folder = scratch.join("MySong");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut session = session();
+        session
+            .import_audio(&scratch.tone("kick.wav"), Ticks::ZERO)
+            .unwrap();
+        let track = session.project().tracks.last().unwrap().id;
+        session.save(&folder.join("MySong.auris")).unwrap();
+        std::fs::remove_file(scratch.join("kick.wav")).unwrap();
+
+        let mut reopened = self::tests::session();
+        let missing = reopened.open(&folder.join("MySong.auris")).unwrap();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(missing[0].kind, MissingAssetKind::Audio);
+        assert_eq!(missing[0].tracks, vec![track]);
     }
 
     #[test]

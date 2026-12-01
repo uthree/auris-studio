@@ -66,6 +66,7 @@ mod drum_analysis;
 mod envelope;
 mod event_list;
 mod song_sources;
+mod song_timeline;
 pub use envelope::{ENVELOPE_PITCHES, SoundEnvelope};
 pub use event_list::{ClipEvent, ClipEventKind, EventEdit, EventRef, clip_events};
 pub mod arrangement_shape;
@@ -140,7 +141,7 @@ mod fixtures;
 
 pub use accompany::{AccompanyReport, DEFAULT_PARTS};
 pub use analysis::{MixAnalysis, SectionLoudness, TrackLoudness};
-pub use assets::{PreparedAudioSource, prepare_audio_source};
+pub use assets::{MissingAsset, MissingAssetKind, PreparedAudioSource, prepare_audio_source};
 pub use autosave::{
     AUTOSAVE_INTERVAL, AutosaveJob, AutosaveResult, AutosaveState, DiscardRecoveryJob,
     DiskWatchJob, DiskWatchResult, RECOVERY_DIR_VAR, RecoveryCleanupJob, RecoveryJob,
@@ -156,7 +157,7 @@ pub use drum_analysis::{
 pub use files::{
     CollectAssetsJob, CollectAssetsResult, LoadedFont, MidiExportJob, MidiExportReport,
     MidiExportResult, MidiImportJob, MidiImportResult, OpenProjectJob, OpenProjectResult, SaveJob,
-    SaveResult, decode_audio, read_soundfont,
+    SaveResult, decode_audio, read_soundfont, read_soundfont_onto,
 };
 pub use hosted::PluginWindow;
 pub(crate) use levels::NEW_DOCUMENT_CEILING_DB;
@@ -174,7 +175,7 @@ pub use notes::{Quantize, quantized};
 pub use output_preview::{prepare_looping_output_preview, prepare_output_preview};
 pub use plugin_discovery::InstalledPluginFiles;
 pub(crate) use plugin_discovery::scan_installed_plugin_files;
-pub use readiness::{PlaybackReadiness, PlaybackState};
+pub use readiness::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
 pub use recognition::{
     AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription,
 };
@@ -185,6 +186,13 @@ pub use singer::{
     SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, take_fingerprint,
 };
 pub use song_sources::PartSource;
+pub use song_timeline::{
+    CutReason, LineSource, Moment, Mouth, SongTimeline, TimelineAudio, TimelineBar, TimelineChange,
+    TimelineCut, TimelineEnds, TimelineFormat, TimelineHit, TimelineLevels, TimelineLine,
+    TimelineLyrics, TimelineMeter, TimelineMouth, TimelineNote, TimelineSection, TimelineSpan,
+    TimelineSyllable, TimelineTempo,
+};
+pub(crate) use song_timeline::{MARKED_CUT, StagedTimeline};
 pub use spectrogram::{RenderedSpectrogramJob, SpectrogramJob};
 
 pub use note_take::{NoteRecordMode, RecordQuantize, record_quantized};

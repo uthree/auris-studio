@@ -263,6 +263,7 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.execution_trace",
     "edit_project.preview",
     "edit_project.export_midi",
+    "edit_project.export_timeline",
     "edit_project.verify_render",
     "edit_project.workspace",
     "edit_project.read_notes",
@@ -348,6 +349,7 @@ impl Operation {
                         | crate::live_agent::Command::ImportMidi { .. }
                         | crate::live_agent::Command::Render { .. }
                         | crate::live_agent::Command::ExportMidi { .. }
+                        | crate::live_agent::Command::ExportTimeline { .. }
                         | crate::live_agent::Command::VerifyRender { .. }
                 ) && !parsed.uses_only_workspace())
                 // Silencing a check is the user's call: the agent proposes it, the user confirms.
@@ -655,6 +657,7 @@ mod tests {
         "edit_project.edit_vocal_notes",
         "edit_project.execution_trace",
         "edit_project.export_midi",
+        "edit_project.export_timeline",
         "edit_project.generate_phrase",
         "edit_project.history",
         "edit_project.ignore_lint",

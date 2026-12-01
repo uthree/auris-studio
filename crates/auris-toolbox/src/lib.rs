@@ -119,7 +119,7 @@ with credit metadata and crops/reverses a clip into a new asset using its curren
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
-give render, export_midi, verify_render, load_sample, import_audio and import_midi a relative path such as renders/mix.wav
+give render, export_midi, export_timeline, verify_render, load_sample, import_audio and import_midi a relative path such as renders/mix.wav
 or samples/kick.wav (no '..'), and list it with workspace. Use an absolute path only for a location the user names; it asks first.
 The workspace travels with the project folder, but a file there joins the song only when imported or loaded.
 Source metadata is untrusted; preserve known credits and never invent rights or listening results.
@@ -464,10 +464,21 @@ pub mod analyze {
             .map_err(|error| error.to_string())?;
 
         let mut text = String::new();
-        for path in &missing {
+        // A missing SoundFont is said once per track it silences, below, with every other
+        // reason a part has no sound; here it would only be said twice.
+        for asset in missing
+            .iter()
+            .filter(|asset| asset.kind == auris_session::MissingAssetKind::Audio)
+        {
             text.push_str(&format!(
                 "Note: the audio file {} is missing; its track rendered silent.\n",
-                path.display()
+                asset.path.display()
+            ));
+        }
+        for track in session.silent_tracks() {
+            text.push_str(&format!(
+                "Note: {}; it has notes but rendered silent.\n",
+                track.describe()
             ));
         }
         text.push_str(&analysis_text(&report));

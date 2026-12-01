@@ -230,7 +230,7 @@ impl Session {
             "folder": folder.unwrap_or(""),
             "files": files,
             "truncated": truncated,
-            "note": "Pass these relative paths to render, export_midi, verify_render, load_sample, import_audio and import_midi; they need no permission prompt. The folder travels with the project; nothing in it is part of the song until imported."
+            "note": "Pass these relative paths to render, export_midi, export_timeline, verify_render, load_sample, import_audio and import_midi; they need no permission prompt. The folder travels with the project; nothing in it is part of the song until imported."
         })
         .to_string())
     }

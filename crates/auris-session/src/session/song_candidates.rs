@@ -316,6 +316,7 @@ impl SongCandidate {
             idea.title,
             idea.description
         ));
+        crate::audition::settle_loop(&mut project);
         progress("render");
         // A loop song's audition is one seamless cycle, which the timeline recognises by length.
         let (audio, _) = session
@@ -462,6 +463,8 @@ impl Session {
             }
         }
         self.project.creation_brief = Some(format!("{}\n{}", idea.title, idea.description));
+        crate::audition::settle_loop(&mut self.project);
+        self.publish_loop();
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         // This is the host-owned candidate directory. A failed audition may have left
         // an earlier score here; recovery replaces that partial result from its checkpoint.
@@ -674,6 +677,37 @@ mod tests {
         assert_eq!(original.project.tracks, derived.project.tracks);
         assert_eq!(std::fs::read(parent).unwrap(), bytes);
         assert!(derived.audio.duration_seconds() > 0.0);
+    }
+
+    #[test]
+    fn a_loop_music_candidate_opens_as_a_loop() {
+        use auris_core::style::{Style, Usage};
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        crate::session::fixtures::song(&mut session, 4);
+        session.set_style(Style {
+            usage: Some(Usage::LoopBgm),
+            ..Default::default()
+        });
+        assert_eq!(session.project().loop_region, None);
+        let idea = SongIdea {
+            title: "Loop".into(),
+            description: "Game music".into(),
+            tempo: 120.0,
+            key: "C major".into(),
+            density: 0.5,
+            lead: "synth".into(),
+        };
+        let candidate = session
+            .finish_workshop_candidate(&root.path().join("1"), idea, &AtomicBool::new(false))
+            .unwrap();
+        let (start, end) = candidate.project.loop_region.unwrap();
+        assert!(candidate.project.loop_enabled);
+        assert_eq!(start, auris_core::time::Ticks::ZERO);
+        assert!(end >= candidate.project.end_tick());
+        // The saved audition is the cycle itself, so the reopened candidate plays round it.
+        let timeline = crate::AuditionTimeline::from_project(&candidate.project, &candidate.audio);
+        assert_eq!(timeline.loop_start_seconds, Some(0.0));
     }
 
     #[test]

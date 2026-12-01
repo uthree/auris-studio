@@ -72,16 +72,23 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
             family(
                 Physical::new(Model::Violin),
                 &[
+                    // A section plays chords; a soloist plays one line, and slurs it.
                     ("String section", &[]),
                     (
                         "Violin",
-                        &[("instrument", 1.0), ("players", 1.0), ("vibrato", 0.45)],
+                        &[
+                            ("instrument", 1.0),
+                            ("players", 1.0),
+                            ("legato", 1.0),
+                            ("vibrato", 0.45),
+                        ],
                     ),
                     (
                         "Viola",
                         &[
                             ("instrument", 2.0),
                             ("players", 1.0),
+                            ("legato", 1.0),
                             ("vibrato", 0.4),
                             ("bow_pressure", 0.45),
                             ("level", -12.5),
@@ -92,6 +99,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                         &[
                             ("instrument", 3.0),
                             ("players", 1.0),
+                            ("legato", 1.0),
                             ("vibrato", 0.4),
                             ("bow_pressure", 0.45),
                             ("release", 0.3),
@@ -103,6 +111,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                         &[
                             ("instrument", 4.0),
                             ("players", 1.0),
+                            ("legato", 1.0),
                             ("vibrato", 0.2),
                             ("bow_pressure", 0.5),
                             ("bow_response", 0.06),

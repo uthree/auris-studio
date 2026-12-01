@@ -32,6 +32,7 @@ mod audio;
 mod fix;
 mod score;
 
+pub use crate::session::SilenceCause;
 pub(crate) use audio::off_target;
 pub use audio::{AUDIO_LINT_RATE, AudioLintJob, AudioLintResult, AudioSummary};
 pub use score::{TIGHT_STRUM_MS, lint_score, long_lyric_landscape, long_lyric_portrait};
@@ -317,6 +318,14 @@ pub struct Diagnostic {
     pub limit: Option<f32>,
     /// The obvious repair, when there is one.
     pub fix: Option<Fix>,
+    /// Why a silent track is silent, when the session can say: the track's sound is not loaded.
+    ///
+    /// A track can measure as silent for reasons only a person can find — a filter closed, a
+    /// send routed nowhere — and for those this stays `None`. A font that is not there is not
+    /// one of them, and saying only "no sound comes out" about it sends somebody to look at the
+    /// mixer for a problem that is in the file system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<SilenceCause>,
 }
 
 impl Diagnostic {
@@ -333,6 +342,7 @@ impl Diagnostic {
             value: None,
             limit: None,
             fix: None,
+            cause: None,
         }
     }
 
@@ -481,8 +491,20 @@ impl Diagnostic {
                 "the mix measures {value:.1} LUFS integrated, louder than this style's {limit:.0} LUFS"
             ),
             Rule::SilentTrack => {
+                let why = match self.cause {
+                    Some(SilenceCause::MissingSoundfont) => {
+                        ": its SoundFont is not loaded (the file is missing or unreadable, or no sound was chosen), so give the track a sound that is available"
+                    }
+                    Some(SilenceCause::MissingSample) => {
+                        ": its sampler has no loaded sample, so load one or give the track another sound"
+                    }
+                    Some(SilenceCause::MissingInstrument) => {
+                        ": its instrument could not be loaded, so give the track a sound that is available"
+                    }
+                    None => "",
+                };
                 format!(
-                    "the track plays notes here but its rendered signal stays below {limit:.0} dBFS"
+                    "the track plays notes here but its rendered signal stays below {limit:.0} dBFS{why}"
                 )
             }
         }

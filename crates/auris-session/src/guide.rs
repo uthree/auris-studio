@@ -134,7 +134,7 @@
 //! A composer is offered only the tools that work inside its candidate and do something there.
 //! A tool the candidate refuses (playback, nested generator jobs, network, files outside its
 //! workspace) or one that has no reader there (a choice card, an issue draft, an attachment
-//! export, a playback loop, an execution trace, silencing a lint finding the user never agreed
+//! export, an execution trace, silencing a lint finding the user never agreed
 //! to) is left out of its catalog, of `discover_tools`
 //! and of `capabilities`, and is still refused if called. A cheaper model reads an offered tool as
 //! a usable one: given the whole catalog, Sonnet spent most of its failed calls on refused tools,
@@ -1795,11 +1795,17 @@ pub mod plugins {
     //! [`auris_sampler::needs_asset`] names all three samplers for whatever picks an instrument on
     //! somebody's behalf: each is registered, and each is silent until a file is chosen.
     //!
-    //! SoundFont imports also register their absolute file identity in the application's
-    //! `soundfonts.json` catalog. Every new or opened document adopts these library entries
-    //! without creating an undo step or making the project dirty. The file itself stays at its
-    //! original location; collecting project assets remains the opt-in way to copy it. Missing
-    //! library files stay listed as unavailable and never prevent a project from opening.
+    //! A SoundFont import places the file on the library's shelf — the `SoundFonts` folder
+    //! beside the application's `soundfonts.json` catalog — and lists the placed file there. A
+    //! hard link where the filesystem allows one and a copy where it does not, so the place the
+    //! font was picked from can be emptied and every song that plays it goes on playing. It used
+    //! to list the picked path, which made the library as durable as a downloads folder.
+    //! [`crate::read_soundfont_onto`] does the placing where the font is read, off the thread
+    //! that draws. Every new or opened document adopts the catalog's entries without creating an
+    //! undo step or making the project dirty, and an external reference to the same font by name
+    //! and size is re-aimed at the shelf rather than joined by a second one. A project still
+    //! takes no copy of its own; collecting project assets remains the opt-in way to get one.
+    //! Missing library files stay listed as unavailable and never prevent a project from opening.
     //! [`crate::Session::remove_soundfont`] is the way back off the shelf, and is not an edit
     //! either: the catalog entry goes, the file stays, and a document keeps a font only while the
     //! library lists it, one of its tracks plays it, or it was collected into the project folder —
@@ -2101,6 +2107,9 @@ pub mod composition {
     //! clock. Unnamed score gaps and rendered effect tails stay unnamed.
     //!
     //! A loop song — looping on, with a region holding all the music — is auditioned as a loop.
+    //! So is one whose usage is loop music and that has no region: it loops its whole form, and
+    //! finishing the candidate writes that region into the document. A region already there is
+    //! kept, and the `loop_covers_song` check reports one that is off or misses the form's end.
     //! [`RenderJob::render_audition`](crate::RenderJob::render_audition) renders the lead-in
     //! before the region as written and then one warmed-up cycle of it, so what rings over the
     //! loop's end already sounds at its start and the buffer ends exactly at the region's end.
@@ -2659,7 +2668,8 @@ pub mod documents {
     //! Which one an asset gets is policy, not a property of the file. Imported audio belongs to
     //! one song and is copied in by [`Session::import_audio`](crate::Session::import_audio). A
     //! SoundFont is a library shared by every project that uses it, often hundreds of megabytes,
-    //! and is referred to where it lies;
+    //! and no project takes a copy: the document names the one the application keeps on its
+    //! library shelf, or — in a session with no library — the file where it lies.
     //! [`Session::collect_assets`](crate::Session::collect_assets) is how somebody archiving a
     //! project asks for those too.
     //!
@@ -2690,6 +2700,21 @@ pub mod documents {
     //! signal: there is a repair to save. Anything genuinely gone is returned to the caller and
     //! the project still opens, because refusing to open a session over one moved sample would be
     //! a poor trade.
+    //!
+    //! What is returned is a [`MissingAsset`](crate::MissingAsset) for each file: its path, whether
+    //! it was audio or a SoundFont, and the tracks that play it. A font is in the list only when
+    //! a track plays it, and the list is drawn up after the library has been adopted — every
+    //! project names each font that was on the shelf when it was saved, so a list drawn up from
+    //! the references alone warned about a file the song never used, in most songs.
+    //!
+    //! Opening is where a missing file is harmless. *Exporting* is where it is not: an offline
+    //! render does not fail for want of a sound, it writes the track as silence and succeeds.
+    //! [`Session::silent_tracks`](crate::Session::silent_tracks) is the question an export asks
+    //! first — which tracks have notes and nothing to play them with — and the command line
+    //! refuses to render while the answer is not empty, unless told to. The window puts the same
+    //! list to the user before it asks where to write the file. The audio lint carries
+    //! the same answer on its silent-track finding as a
+    //! [`SilenceCause`](crate::prelude::SilenceCause).
     //!
     //! # Versions
     //!

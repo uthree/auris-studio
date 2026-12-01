@@ -1819,12 +1819,7 @@ fn the_soft_pedal_strikes_two_strings_of_three_with_softer_felt() {
 
 #[test]
 fn the_single_line_instruments_slur_out_of_the_box() {
-    for model in [
-        Model::Clarinet,
-        Model::TinWhistle,
-        Model::Violin,
-        Model::Brass,
-    ] {
+    for model in [Model::Clarinet, Model::TinWhistle] {
         let mut line = rig(model, 48_000.0);
         line.render(12_000, &[on(72, 0.8)]);
         line.render(12_000, &[on(74, 0.8)]);
@@ -1833,6 +1828,17 @@ fn the_single_line_instruments_slur_out_of_the_box() {
             1,
             "{model:?}: a key over a held one should move the line, not start a second note"
         );
+    }
+}
+
+#[test]
+fn the_section_instruments_play_chords_out_of_the_box() {
+    for model in [Model::Violin, Model::Brass] {
+        // Within a slur's reach of one another, so only the control keeps them apart.
+        let chord = [on(60, 0.8), on(64, 0.8), on(67, 0.8)];
+        let mut section = rig(model, 48_000.0);
+        section.render(12_000, &chord);
+        assert_eq!(section.instrument.active_voices(), 3, "{model:?}");
     }
 }
 
@@ -3259,6 +3265,7 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
     ] {
         let build = || {
             let mut instrument = Physical::new(model);
+            instrument.set_param_by_key("legato", 1.0);
             for (key, value) in params {
                 instrument.set_param_by_key(key, value);
             }
@@ -3314,6 +3321,7 @@ fn a_leap_out_of_a_slurs_reach_is_played_afresh_and_one_within_it_is_not() {
         // dying away beside it.
         let voices = |leap: i16, portamento: f32| {
             let mut line = rig(model, 48_000.0);
+            line.set_param("legato", 1.0);
             line.render(24_000, &[controller(0, 65, portamento), on(low, 0.8)]);
             line.render(480, &[on((i16::from(low) + leap) as u8, 0.8)]);
             line.instrument.active_voices()
@@ -3337,6 +3345,7 @@ fn a_leap_out_of_a_slurs_reach_is_played_afresh_and_one_within_it_is_not() {
 #[test]
 fn nothing_between_two_notes_of_a_leap_is_heard_and_the_key_under_it_is_returned_to() {
     let mut violin = rig(Model::Violin, 48_000.0);
+    violin.set_param("legato", 1.0);
     let leap = {
         violin.render(24_000, &[on(62, 0.8)]);
         violin.render(24_000, &[on(81, 0.8)])

@@ -193,7 +193,6 @@ mod tests {
 
     #[gpui::test]
     fn the_top_bar_layout_is_chosen_from_the_toolbar_settings_and_saved(cx: &mut TestAppContext) {
-        let _appearance = crate::harness::AppearanceTestGuard::new();
         let (app, main_cx) = crate::harness::open(cx);
         app.update(main_cx, |app, cx| {
             app.appearance.top_bar_layout = TopBarLayout::Spacious;

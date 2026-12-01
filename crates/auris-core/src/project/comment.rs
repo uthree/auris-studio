@@ -53,6 +53,19 @@ pub struct Comment {
 }
 
 impl Comment {
+    /// What the comment says to whoever makes the song's video: the text after a leading `MV:`.
+    ///
+    /// `None` for every other comment, which is about the music.
+    pub fn direction(&self) -> Option<&str> {
+        let rest = self
+            .text
+            .get(..2)
+            .filter(|word| word.eq_ignore_ascii_case("MV"))?;
+        let rest = &self.text[rest.len()..];
+        let said = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：'))?;
+        Some(said.trim()).filter(|said| !said.is_empty())
+    }
+
     /// The longest comment kept, in UTF-8 bytes: a paragraph, not a document.
     pub const MAX_TEXT: usize = 4096;
 
@@ -196,6 +209,24 @@ mod tests {
             Comment::clean_text("\n  first line\r\n\r\nsecond paragraph\r  \n").as_deref(),
             Some("first line\n\nsecond paragraph")
         );
+    }
+
+    #[test]
+    fn a_direction_is_what_follows_mv_and_a_colon() {
+        let said = |text: &str| {
+            let comment = Comment {
+                id: CommentId(1),
+                at: Ticks::ZERO,
+                pitch: None,
+                text: text.into(),
+            };
+            comment.direction().map(str::to_owned)
+        };
+        assert_eq!(said("MV: fade to black").as_deref(), Some("fade to black"));
+        assert_eq!(said("mv：暗転\n2小節").as_deref(), Some("暗転\n2小節"));
+        for music in ["MV:", "MVP: no", "MV fade", "サビ: 強く", "M", ""] {
+            assert_eq!(said(music), None, "{music}");
+        }
     }
 
     #[test]

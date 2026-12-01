@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use auris_core::param::gain_to_db;
 use auris_core::project::{TrackKind, UNSTRETCHED, stretch_key};
+use auris_core::time::Ticks;
 use auris_core::{AudioBuffer, AudioSourceBank, PluginRegistry, Project, SourceId, TrackId};
 use auris_dsp::stretch::time_stretch;
 use auris_engine::{
@@ -519,7 +520,14 @@ impl RenderJob {
     /// exporting that span is meaningful whether or not playback happens to be looping over it
     /// right now.
     pub fn loop_options(&self, options: OfflineOptions) -> Option<OfflineOptions> {
-        let (start, end) = self.project.loop_region?;
+        self.cycle_options(self.project.loop_region?, options)
+    }
+
+    fn cycle_options(
+        &self,
+        (start, end): (Ticks, Ticks),
+        options: OfflineOptions,
+    ) -> Option<OfflineOptions> {
         let (start, end) = (start.max_zero(), end.max_zero());
         if end <= start {
             return None;
@@ -555,7 +563,7 @@ impl RenderJob {
             ..Default::default()
         };
         let cycle = crate::audition::audition_loop(&self.project)
-            .and_then(|_| self.loop_options(whole.clone()));
+            .and_then(|region| self.cycle_options(region, whole.clone()));
         let Some(cycle) = cycle else {
             return Ok((self.render(&whole, progress)?, None));
         };

@@ -155,8 +155,10 @@ whole thing work is **one folder, one project**: two documents in one folder wou
   are stored with `/` separators on every platform — `Audio\kick.wav` is a *file called that* on
   a Mac, and a Windows-saved project would open there with silent tracks.
 * Which one an asset gets is **policy**. Imported audio is copied in; a SoundFont is a library
-  shared by every project and is left where it lies. `Session::collect_assets` is the opt-in that
-  copies the fonts too, for archiving.
+  shared by every project, so no project takes a copy. Importing one places it *once* on the
+  application's shelf — `SoundFonts/` beside `soundfonts.json`, a hard link where possible — and
+  the document names that file, never the downloads folder it was picked from.
+  `Session::collect_assets` is the opt-in that copies the fonts into the project too, for archiving.
 * Never `Path::join` a stored relative path — an absolute one would discard the folder.
   `AssetPath::resolve` rebuilds it component by component for exactly that reason.
 * `Workspace/` is where agents read and write without asking: a file tool given a path relative
@@ -165,7 +167,11 @@ whole thing work is **one folder, one project**: two documents in one folder wou
   carry it with the folder.
 * A file that has moved is searched for by name and confirmed by size, and what is found is
   written back into the document. Missing assets are reported, never fatal: the project opens
-  with that one track silent.
+  with that one track silent. The report is a `MissingAsset` — which file, audio or SoundFont, and
+  the tracks that play it — and a font no track plays is not in it.
+* Opening tolerates silence; **exporting does not**. A render writes an unplayable track as
+  silence and succeeds, so `auris render` and `auris video` ask `Session::silent_tracks` first and
+  refuse without `--allow-silent`, and the window asks before it opens the file dialog.
 
 Bump `Project::FORMAT_VERSION` whenever an older build could *misread* a newer file, and carry the
 other direction with `serde(default)`. A new field carries backwards on a default; a new *variant*

@@ -28,6 +28,8 @@ use crate::app::{AurisApp, ExportState};
 use crate::auxiliary_window::Surface;
 use crate::theme::{Metrics, Theme};
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
+use crate::ui::prompt::PromptBody;
+use crate::ui::silent_export::PendingExport;
 use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled};
 
 /// Width of the preview image; a portrait video is previewed at this height instead.
@@ -428,9 +430,23 @@ impl AurisApp {
         .detach();
     }
 
+    /// Exports the video, asking first when part of the song would be silent in it.
+    fn start_video_export(&mut self, cx: &mut Context<Self>) {
+        if self.choosing_export || self.export.as_ref().is_some_and(|e| e.result.is_none()) {
+            self.set_status(self.t(Key::ExportAlreadyRunning));
+            return;
+        }
+        // A finished export's sheet would otherwise hold the keyboard over the question.
+        self.export = None;
+        if self.confirm_silence(PendingExport::Video) {
+            self.run_export(PendingExport::Video, cx);
+        }
+        cx.notify();
+    }
+
     /// Asks where to write the video, then renders and encodes it on a worker behind the same
     /// progress overlay and Cancel as an audio export.
-    fn start_video_export(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn choose_video_destination(&mut self, cx: &mut Context<Self>) {
         if self.choosing_export || self.export.as_ref().is_some_and(|e| e.result.is_none()) {
             self.set_status(self.t(Key::ExportAlreadyRunning));
             return;
@@ -445,18 +461,19 @@ impl AurisApp {
         let suggested = format!("{}.mp4", self.session.document_title());
         let language = self.language();
 
-        cx.spawn(async move |this, cx| {
-            let handle = rfd::AsyncFileDialog::new()
+        let destination = self.export_destination(move || {
+            rfd::AsyncFileDialog::new()
                 .set_title(Key::DialogExportVideo.get(language))
                 .set_file_name(suggested)
                 .add_filter(Key::FilterMp4.get(language), &["mp4"])
                 .save_file()
-                .await;
-            let Some(handle) = handle else {
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Some(path) = destination.await else {
                 let _ = this.update(cx, |this, _| this.choosing_export = false);
                 return;
             };
-            let path = handle.path().to_path_buf();
             let progress = Arc::new(AtomicU32::new(0));
             let cancel = Arc::new(AtomicBool::new(false));
             let _ = this.update(cx, |this, cx| {
@@ -652,8 +669,15 @@ impl AurisApp {
         // column, wherever they happened to end.
         let exporting =
             self.choosing_export || self.export.as_ref().is_some_and(|e| e.result.is_none());
-        let ready =
-            matches!(self.video_export.ffmpeg, FfmpegProbe::Found(_)) && !exporting && !empty;
+        // A question open in another window is answered there before this one asks its own.
+        let asking = matches!(
+            self.prompt.as_ref().map(|prompt| &prompt.body),
+            Some(PromptBody::Ask(_))
+        );
+        let ready = matches!(self.video_export.ffmpeg, FfmpegProbe::Found(_))
+            && !exporting
+            && !asking
+            && !empty;
         let footer = div()
             .flex()
             .flex_none()
@@ -1567,6 +1591,78 @@ mod tests {
         assert!(cancel.load(Ordering::Relaxed), "and its Cancel stops it");
         app.read_with(&video, |app, _| {
             assert!(app.export.as_ref().unwrap().cancelling());
+        });
+    }
+
+    /// An ffmpeg that answers the probe and encodes nothing: enough to be exported through.
+    fn pretend_ffmpeg(folder: &std::path::Path) -> Ffmpeg {
+        let lines = ["ffmpeg version 1.0", " V libx264 H.264", " A aac AAC"];
+        let name = if cfg!(windows) {
+            "ffmpeg.bat"
+        } else {
+            "ffmpeg"
+        };
+        let script = if cfg!(windows) {
+            lines.map(|line| format!("@echo {line}\r\n")).concat()
+        } else {
+            let echoes = lines.map(|line| format!("echo '{line}'\n")).concat();
+            format!("#!/bin/sh\n{echoes}")
+        };
+        let path = folder.join(name);
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Ffmpeg::probe(&path).expect("the pretend ffmpeg answers")
+    }
+
+    #[gpui::test]
+    fn a_video_of_a_silent_part_is_asked_about_in_its_own_window(cx: &mut TestAppContext) {
+        use crate::ui::silent_export::tests::{add_part, asked, is_empty};
+
+        let tools = tempfile::tempdir().unwrap();
+        let ffmpeg = pretend_ffmpeg(tools.path());
+        let (app, main) = harness::open(cx);
+        app.update(main, |app, _| {
+            add_part(app, "Lost Piano", SAMPLER_ID);
+            app.video_export.ffmpeg = FfmpegProbe::Found(ffmpeg);
+        });
+        main.dispatch_action(crate::actions::ExportVideo);
+        harness::paint(&app, main);
+        let handle = app.read_with(main, |app, _| app.auxiliary_windows[&Surface::VideoExport]);
+        let mut video = gpui::VisualTestContext::from_window(handle.into(), main);
+        harness::paint(&app, &mut video);
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Song.mp4");
+        app.update(&mut video, |app, _| {
+            app.scripted_export_destination = Some(path.clone());
+        });
+        harness::click("video-export", &mut video);
+        harness::paint(&app, &mut video);
+        let body = asked(&app, &mut video).expect("a question is open");
+        assert!(body.contains("Lost Piano"), "{body}");
+        harness::click("prompt-cancel", &mut video);
+        harness::paint(&app, &mut video);
+        app.read_with(&video, |app, _| {
+            assert!(app.prompt.is_none());
+            assert!(app.export.is_none() && !app.choosing_export);
+            assert!(app.scripted_export_destination.is_some());
+        });
+        assert!(is_empty(folder.path()));
+
+        harness::click("video-export", &mut video);
+        harness::paint(&app, &mut video);
+        harness::click("prompt-ok", &mut video);
+        harness::paint(&app, &mut video);
+        app.read_with(&video, |app, _| {
+            assert!(app.prompt.is_none());
+            let export = app.export.as_ref().expect("the export ran");
+            assert_eq!(export.path, path);
+            assert_eq!(export.window, Some(handle.window_id()));
+            assert!(export.result.is_some(), "and reached the encoder");
         });
     }
 

@@ -35,7 +35,7 @@ pub mod project_file;
 pub mod record;
 pub mod soundfont;
 
-pub use assets::{byte_size, copy_into, find_named};
+pub use assets::{byte_size, copy_into, find_named, link_or_copy_into};
 pub use error::{IoError, MidiExportResource, MidiImportResource, Result};
 pub use export::{
     AudioExportFormat, AudioExportSettings, AudioExportWriter, Mp3Bitrate, StagedAudioExport,

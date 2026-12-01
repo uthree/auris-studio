@@ -12,7 +12,9 @@ use std::process::ExitCode;
 
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::*;
-use auris_session::{Ffmpeg, NoteColoring, Session, SessionOptions, VideoError, VideoSize};
+use auris_session::{
+    Ffmpeg, NoteColoring, Session, SessionOptions, TimelineFormat, VideoError, VideoSize,
+};
 
 /// The language every message is printed in.
 ///
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
         "info" => with_path(&args, info),
         "render" => render(&args),
         "video" => video(&args),
+        "timeline" => timeline(&args),
         "convert-track-to-audio" => convert_track_to_audio(&args),
         "analyze-drums" => analyze_drums(&args),
         "analyze-chords" => music_analysis::run(&args),
@@ -200,6 +203,78 @@ fn warn_foreign_build(session: &Session) {
         Some("") => warned(messages::warning_saved_by_older_build(LANGUAGE)),
         Some(version) => warned(messages::warning_saved_by_build(LANGUAGE, version)),
         None => {}
+    }
+}
+
+/// Says which of a project's files were not found, and which tracks that leaves without sound.
+///
+/// On stderr, once per file. A SoundFont is named as one and so is an audio file: the two are
+/// found again in different places, and "missing audio file" over a font sent its reader to look
+/// in the project's `Audio` folder for a file that was never there.
+fn warn_missing(session: &Session, missing: &[auris_session::MissingAsset]) {
+    for asset in missing {
+        let path = asset.path.display().to_string();
+        let tracks = asset
+            .tracks
+            .iter()
+            .filter_map(|id| session.project().track(*id))
+            .map(|track| track.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        warned(match asset.kind {
+            auris_session::MissingAssetKind::SoundFont => {
+                messages::warning_missing_soundfont(LANGUAGE, path, tracks)
+            }
+            auris_session::MissingAssetKind::Audio if tracks.is_empty() => {
+                messages::warning_missing_audio(LANGUAGE, path)
+            }
+            auris_session::MissingAssetKind::Audio => {
+                messages::warning_missing_audio_tracks(LANGUAGE, path, tracks)
+            }
+        });
+    }
+}
+
+/// The tracks that have notes and no sound, one indented line each, with what each is missing.
+fn silent_track_lines(silent: &[SilentTrack]) -> String {
+    silent
+        .iter()
+        .map(|track| format!("  {}", track.describe()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Stops a render whose file would be missing parts, unless `allow` says to write it anyway.
+///
+/// An offline render does not fail when a sound is absent: the track is quiet, the file is
+/// written, and the exit code is 0. A song whose every part plays one missing SoundFont came out
+/// as three minutes at -120 dBFS that way, and a batch of sixteen renders carried seven of them
+/// into a measurement before anybody looked. A warning on stderr was there the whole time. So the
+/// default is to refuse before anything is written; `--allow-silent` is for the person who knows
+/// the part is gone and wants the rest. What comes back is what to say once the file exists.
+fn refuse_silent_tracks(session: &Session, allow: bool) -> Result<Vec<SilentTrack>, String> {
+    let silent = session.silent_tracks();
+    if silent.is_empty() || allow {
+        return Ok(silent);
+    }
+    Err(messages::silent_tracks_refused(
+        LANGUAGE,
+        silent.len(),
+        silent_track_lines(&silent),
+    ))
+}
+
+/// The closing remark of a render that `--allow-silent` let through: which parts are not in it.
+///
+/// After the file is reported rather than before the progress line, so it is the last thing on
+/// the screen instead of the first thing to scroll away.
+fn warn_silent_tracks(silent: &[SilentTrack]) {
+    if !silent.is_empty() {
+        warned(messages::warning_silent_tracks(
+            LANGUAGE,
+            silent.len(),
+            silent_track_lines(silent),
+        ));
     }
 }
 
@@ -562,12 +637,8 @@ fn sing(args: &[String]) -> Result<(), String> {
     }
 
     let mut session = headless()?;
-    for missing in session.open(&source).map_err(|error| error.to_string())? {
-        warned(messages::warning_missing_audio(
-            LANGUAGE,
-            missing.display().to_string(),
-        ));
-    }
+    let missing = session.open(&source).map_err(|error| error.to_string())?;
+    warn_missing(&session, &missing);
     warn_foreign_build(&session);
 
     let target = singer_track(&session, track_name.as_deref())?;
@@ -677,12 +748,8 @@ fn frames(args: &[String]) -> Result<(), String> {
     }
 
     let mut session = headless()?;
-    for missing in session.open(&source).map_err(|error| error.to_string())? {
-        warned(messages::warning_missing_audio(
-            LANGUAGE,
-            missing.display().to_string(),
-        ));
-    }
+    let missing = session.open(&source).map_err(|error| error.to_string())?;
+    warn_missing(&session, &missing);
     warn_foreign_build(&session);
     let target = singer_track(&session, track_name.as_deref())?;
     let output = output.unwrap_or_else(|| source.with_extension("frames.json"));
@@ -839,12 +906,8 @@ fn sing_frames(args: &[String]) -> Result<(), String> {
 /// place on an ordinary save because one font is shared by every project that uses it.
 fn collect(path: &Path) -> Result<(), String> {
     let mut session = headless()?;
-    for missing in session.open(path).map_err(|error| error.to_string())? {
-        warned(messages::warning_missing_audio(
-            LANGUAGE,
-            missing.display().to_string(),
-        ));
-    }
+    let missing = session.open(path).map_err(|error| error.to_string())?;
+    warn_missing(&session, &missing);
     warn_foreign_build(&session);
     let collected = session
         .collect_assets()
@@ -1020,12 +1083,7 @@ fn info(path: &Path) -> Result<(), String> {
         Ok(())
     })();
 
-    for path in &missing {
-        warned(messages::warning_missing_audio(
-            LANGUAGE,
-            path.display().to_string(),
-        ));
-    }
+    warn_missing(&session, &missing);
     printed(print)
 }
 
@@ -1042,6 +1100,7 @@ fn render(args: &[String]) -> Result<(), String> {
     let mut loop_only = false;
     let mut stems: Option<PathBuf> = None;
     let mut force = false;
+    let mut allow_silent = false;
 
     let mut index = 2;
     while index < args.len() {
@@ -1071,6 +1130,7 @@ fn render(args: &[String]) -> Result<(), String> {
             "--no-tail" => options.include_tail = false,
             "--loop" => loop_only = true,
             "--force" => force = true,
+            "--allow-silent" => allow_silent = true,
             "--stems" => {
                 index += 1;
                 stems = Some(PathBuf::from(args.get(index).ok_or_else(|| {
@@ -1095,13 +1155,10 @@ fn render(args: &[String]) -> Result<(), String> {
     }
 
     let mut session = headless()?;
-    for path in session.open(&source).map_err(|error| error.to_string())? {
-        warned(messages::warning_missing_audio(
-            LANGUAGE,
-            path.display().to_string(),
-        ));
-    }
+    let missing = session.open(&source).map_err(|error| error.to_string())?;
+    warn_missing(&session, &missing);
     warn_foreign_build(&session);
+    let silent = refuse_silent_tracks(&session, allow_silent)?;
 
     let mut job = session.render_job();
     if loop_only {
@@ -1148,6 +1205,7 @@ fn render(args: &[String]) -> Result<(), String> {
                 )
             ))?;
         }
+        warn_silent_tracks(&silent);
         return Ok(());
     }
 
@@ -1185,7 +1243,87 @@ fn render(args: &[String]) -> Result<(), String> {
             summary.peak_db,
         )
     ))?;
+    warn_silent_tracks(&silent);
     Ok(())
+}
+
+/// Writes where the song's sections, bars, tempo and words fall in seconds.
+///
+/// What is written is named by the output's extension: `.json` is everything, `.srt` and `.lrc`
+/// the lyric lines alone.
+fn timeline(args: &[String]) -> Result<(), String> {
+    let source = args
+        .get(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .ok_or_else(|| Key::CliExpectedProjectPath.get(LANGUAGE).to_string())?;
+    let source = PathBuf::from(source);
+    let mut output = source.with_extension("timeline.json");
+    let mut fps: Option<f64> = None;
+    let mut audio: Option<PathBuf> = None;
+    let mut force = false;
+
+    let mut index = 2;
+    let value = |index: &mut usize, option: &str, what: Key| {
+        *index += 1;
+        args.get(*index)
+            .cloned()
+            .ok_or_else(|| messages::option_needs_value(LANGUAGE, option, what.get(LANGUAGE)))
+    };
+    while index < args.len() {
+        let option = args[index].as_str();
+        match option {
+            "-o" | "--output" => {
+                output = PathBuf::from(value(&mut index, option, Key::CliNeedsPath)?)
+            }
+            "--fps" => {
+                let text = value(&mut index, option, Key::CliNeedsValue)?;
+                fps =
+                    Some(text.parse().map_err(|_| {
+                        messages::unknown_option(LANGUAGE, format!("{option} {text}"))
+                    })?);
+            }
+            "--audio" => audio = Some(PathBuf::from(value(&mut index, option, Key::CliNeedsPath)?)),
+            "--force" => force = true,
+            other => return Err(messages::unknown_option(LANGUAGE, other)),
+        }
+        index += 1;
+    }
+    TimelineFormat::from_path(&output).map_err(|error| error.to_string())?;
+    if !force && output.exists() {
+        return Err(messages::output_exists(
+            LANGUAGE,
+            output.display().to_string(),
+        ));
+    }
+
+    let mut session = headless()?;
+    let missing = session.open(&source).map_err(|error| error.to_string())?;
+    warn_missing(&session, &missing);
+    warn_foreign_build(&session);
+    let mut timeline = session
+        .song_timeline(fps)
+        .map_err(|error| error.to_string())?;
+    if let Some(audio) = audio {
+        timeline
+            .attach_audio(&audio)
+            .map_err(|error| error.to_string())?;
+    }
+    session
+        .export_timeline(&timeline, &output, force)
+        .map_err(|error| error.to_string())?;
+    for warning in &timeline.warnings {
+        warned(warning);
+    }
+    printed(writeln!(
+        std::io::stdout(),
+        "{}",
+        messages::wrote_timeline(
+            LANGUAGE,
+            output.display().to_string(),
+            timeline.sections.len(),
+            timeline.lyrics.lines.len(),
+        )
+    ))
 }
 
 /// Renders a note-roll video through an installed ffmpeg.
@@ -1200,6 +1338,7 @@ fn video(args: &[String]) -> Result<(), String> {
     let source = PathBuf::from(source);
     let mut output = source.with_extension("mp4");
     let mut style = auris_session::Settings::load().video;
+    let mut allow_silent = false;
 
     let mut index = 2;
     let value = |index: &mut usize, option: &str, what: Key| {
@@ -1223,6 +1362,7 @@ fn video(args: &[String]) -> Result<(), String> {
             "--no-lyrics" => style.lyrics = false,
             "--no-tempo" => style.tempo = false,
             "--no-beats" => style.beat_counter = false,
+            "--allow-silent" => allow_silent = true,
             "--size" => {
                 let text = value(&mut index, option, Key::CliNeedsValue)?;
                 let (width, height) = text
@@ -1304,13 +1444,10 @@ fn video(args: &[String]) -> Result<(), String> {
         other => other.to_string(),
     })?;
     let mut session = headless()?;
-    for path in session.open(&source).map_err(|error| error.to_string())? {
-        warned(messages::warning_missing_audio(
-            LANGUAGE,
-            path.display().to_string(),
-        ));
-    }
+    let missing = session.open(&source).map_err(|error| error.to_string())?;
+    warn_missing(&session, &missing);
     warn_foreign_build(&session);
+    let silent = refuse_silent_tracks(&session, allow_silent)?;
 
     let mut job = session.video_job(style);
     let mut last_percent = -1i32;
@@ -1342,6 +1479,7 @@ fn video(args: &[String]) -> Result<(), String> {
             summary.codec.encoder(),
         )
     ))?;
+    warn_silent_tracks(&silent);
     Ok(())
 }
 

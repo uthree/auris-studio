@@ -3522,10 +3522,10 @@ impl AurisApp {
                 self.invalidate_sung_previews();
                 self.agent_chat
                     .push_entry(ChatEntry::Note(Key::AgentReloaded));
-                for path in missing {
+                for asset in missing {
                     self.agent_chat.push_entry(ChatEntry::Error(format!(
                         "Missing asset: {}",
-                        path.display()
+                        asset.path.display()
                     )));
                 }
             }
