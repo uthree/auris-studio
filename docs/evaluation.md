@@ -206,8 +206,8 @@ the many that do not:
 | Bars a line lasts | 1.9 | 0.9–4.0 | 1.8 | 11% | 0.50 |
 
 Read that table by the date of the songs before reading it as the composer's habit. Fifteen of the
-27 were composed before 2026-11-10, when the entry and rhythm checks went in, and most of the gap
-is theirs. The same comparison split by age, beside the eight takes of
+27 were composed before 2026-11-10, when the entry and rhythm checks went in. The rhythm that kept
+returning is theirs; the entries are not only theirs. The same comparison split by age, beside the eight takes of
 [the next measurement](#how-far-takes-of-one-direction-wander) (two directions, four times each):
 
 | Median | Corpus | 15 songs before 11-10 | 12 songs since | 8 takes, 12-01 |
@@ -220,11 +220,15 @@ is theirs. The same comparison split by age, beside the eight takes of
 | Onset spacings of the commonest length | 51% | 76% | 55% | 68% |
 | Notes a beat or longer | 12% | 7% | 23% | 35% |
 
-The old habit, every line on the downbeat and one rhythm returning, has gone. In the takes the
-rhythm leans the other way: a bar's rhythm comes back four bars later in 4% of bars against the
-corpus's 21%, while most onsets are still one length apart. The directions matter as much as the
-build: the first of the two asks in words for lines that enter before the bar, the second for a
-chorus that lands on it, and their takes enter in the second half of a bar 37% and 12% of the time.
+Two things read differently from the single table. One rhythm returning every four bars has gone: 13%
+in the songs since, and 4% in the takes, now under the corpus's 21%, while most onsets are still one
+length apart. Lines on the downbeat have not gone: the songs since 11-10 still enter there 70% of the
+time and in the second half of a bar 7%. The eight takes do neither, but they cannot say that the
+habit has passed. They are two directions, and the first asks in words for lines that enter before
+the bar and for entries on the off-beat: its takes enter in the second half of a bar 37% of the time.
+The second asks for a chorus that lands on the beat, and its takes do so 12% of the time, close to
+the songs of the weeks before. The two together suggest that the direction's words set the entries, which two directions cannot
+show. Of 157 logged directions, 16 name a pickup or a late entry.
 
 A separation is a difference and not a fault. The corpus is pop and rock as somebody transcribed
 it, in whatever language each score was sung; the workshop songs are all sung in Japanese, half
