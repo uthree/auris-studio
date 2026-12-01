@@ -205,8 +205,26 @@ the many that do not:
 | Range of a line, semitones | 7 | 3–10 | 7 | 0% | 0.49 |
 | Bars a line lasts | 1.9 | 0.9–4.0 | 1.8 | 11% | 0.50 |
 
-What sets the workshop's melodies apart is where a line starts and how often a rhythm comes back.
-How far the pitch moves, how wide a line ranges and how long it lasts are the corpus's own.
+Read that table by the date of the songs before reading it as the composer's habit. Fifteen of the
+27 were composed before 2026-11-10, when the entry and rhythm checks went in, and most of the gap
+is theirs. The same comparison split by age, beside the eight takes of
+[the next measurement](#how-far-takes-of-one-direction-wander) (two directions, four times each):
+
+| Median | Corpus | 15 songs before 11-10 | 12 songs since | 8 takes, 12-01 |
+| --- | --- | --- | --- | --- |
+| Lines entering in the second half of a bar | 43% | 0% | 7% | 28% |
+| Lines entering on the downbeat | 14% | 100% | 70% | 20% |
+| Different line rhythms, per line | 0.61 | 0.16 | 0.49 | 0.73 |
+| Different bar rhythms, per bar | 0.31 | 0.06 | 0.23 | 0.48 |
+| Bars with the rhythm of four bars before | 21% | 79% | 13% | 4% |
+| Onset spacings of the commonest length | 51% | 76% | 55% | 68% |
+| Notes a beat or longer | 12% | 7% | 23% | 35% |
+
+The old habit, every line on the downbeat and one rhythm returning, has gone. In the takes the
+rhythm leans the other way: a bar's rhythm comes back four bars later in 4% of bars against the
+corpus's 21%, while most onsets are still one length apart. The directions matter as much as the
+build: the first of the two asks in words for lines that enter before the bar, the second for a
+chorus that lands on it, and their takes enter in the second half of a bar 37% and 12% of the time.
 
 A separation is a difference and not a fault. The corpus is pop and rock as somebody transcribed
 it, in whatever language each score was sung; the workshop songs are all sung in Japanese, half
@@ -587,6 +605,60 @@ sound events, and it did no better than the music model. Its text is another mat
 lyrics found the direction they were written for among sixty-seven in three songs of ten, and
 within the first five in more than half. The requests include several that say only "leave it to
 you" and several near copies of each other, so no model could have reached the top of this table.
+
+## How far takes of one direction wander
+
+```sh
+cargo run --release -p auris-agent --example workshop_trial -- <thread folder> <candidate> <take folder>
+uv run tools/eval/take_variance.py takes.json --effects effects.json --json variance.json
+```
+
+A comparison of two prompts composes a direction under each and compares the scores, and one or two
+takes a side have been read as an answer. How many it takes depends on how far a measure wanders
+when nothing changes. Two directions of one sung thread were composed four times each by the same
+build and model (Sonnet), and every take rendered at 48 kHz and gain-matched to -14 LUFS. The plan
+is [take-variance-v1.json](../tools/eval/references/take-variance-v1.json), written first; the
+figures are in [take-variance-2026-12-01.json](../tools/eval/references/take-variance-2026-12-01.json).
+
+The spread is the standard deviation within a direction, pooled over the two. The next columns are
+the difference two conditions of that many takes each must have to be found four times in five, and
+the last two the smallest damage the axis was shown to notice on sung songs and the takes a side
+needs for it:
+
+| Measure | Spread | 2 takes | 4 takes | 8 takes | Smallest damage noticed | Takes for it |
+| --- | --- | --- | --- | --- | --- | --- |
+| SongEval Coherence | 0.057 | 0.16 | 0.11 | 0.08 | 0.053 | 19 |
+| SongEval Musicality | 0.094 | 0.26 | 0.19 | 0.13 | 0.066 | 33 |
+| SongEval Memorability | 0.101 | 0.28 | 0.20 | 0.14 | 0.064 | 39 |
+| SongEval Clarity | 0.055 | 0.15 | 0.11 | 0.08 | 0.031 | 49 |
+| SongEval, mean of five axes | 0.062 | 0.17 | 0.12 | 0.09 | — | — |
+| Audiobox CU | 0.141 | 0.39 | 0.28 | 0.20 | 0.602 | 2 |
+| SAE Overall | 2.69 | 7.5 | 5.3 | 3.8 | 0.69 | 241 |
+| SAE Melody | 0.35 | 0.98 | 0.69 | 0.49 | 0.17 | 69 |
+| SAE Arrange | 0.29 | 0.82 | 0.58 | 0.41 | none | — |
+| Lines entering in the second half of a bar | 0.097 | 0.27 | 0.19 | 0.14 | — | — |
+| Lines entering on the downbeat | 0.151 | 0.42 | 0.30 | 0.21 | — | — |
+| Different line rhythms, per line | 0.094 | 0.26 | 0.19 | 0.13 | — | — |
+| Different bar rhythms, per bar | 0.030 | 0.08 | 0.06 | 0.04 | — | — |
+| Bars with the rhythm of four bars before | 0.032 | 0.09 | 0.06 | 0.04 | — | — |
+| Accent changes the melody opposes, percent | 5.6 | 15.7 | 11.1 | 7.8 | — | — |
+
+* **A learned score cannot compare two prompts at two takes a side.** SongEval hears a wrong note
+  inside one song, because the song and its copy share everything else; between takes, the same
+  difference is smaller than the spread. The genre benchmark's gate, a mean improvement of 0.03
+  over the five axes, is half the spread of a single take on one direction. Its mean over seven
+  genres is steadier than one direction, but not by enough to make two takes a side readable.
+* **So hold the song still.** Score a change on copies of one song where that is possible, and use
+  whole takes only for what the composer does with a whole song.
+* **The rhythm features are the steadiest.** A difference in how a bar's rhythm varies and returns
+  shows at two to four takes a side. Where lines enter is looser and follows the direction's words.
+* **The linter has nothing left to say.** All eight takes finished with no warning and no
+  out-of-key note: the composer clears what it can read, so a count of warnings compares nothing.
+
+Eight takes know a spread only loosely: the 95% interval runs from 0.64 to 2.2 times the figure, so
+the takes needed run from under half to nearly five times what the table says. One thread, two
+directions, one model; a direction that leaves more open would wander further. Only the last three
+takes are known to have run Claude Code 2.1.332, and the last two were both of the second direction.
 
 ## Performance dials against human playing
 
