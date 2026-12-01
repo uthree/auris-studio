@@ -259,7 +259,8 @@ side, at p of 0.01, and the eight takes stand on that side too. The figures are 
 | Bars whose rhythm came before, at any distance | 68% | 69% | 70% | 65% | 50% | 0.53, 0.49, 0.50 |
 | Commonest onset spacing | 51% | 50% | 60% | 58% | 68% | 0.65, 0.68, 0.44 |
 
-Only the entries pass, and all three of their features do. The pitch rows pass for the songs and not
+Of the five families only the entries pass, with three of their four features; how many lines share
+the commonest entry misses it against the fast songs and POP909. The pitch rows pass for the songs and not
 for the takes, so they may be out of date; the notes of a beat or longer miss the rule by the fast
 songs. Nothing about repetition differs: the songs since 11-10 return as often as either corpus, at
 four bars or at any distance. The takes alone return less, and they are two directions.
