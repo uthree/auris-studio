@@ -221,8 +221,8 @@ returning is theirs; the entries are not only theirs. The same comparison split 
 | Notes a beat or longer | 12% | 7% | 23% | 35% |
 
 Two things read differently from the single table. One rhythm returning every four bars has gone: 13%
-in the songs since, and 4% in the takes, now under the corpus's 21%, while most onsets are still one
-length apart. Lines on the downbeat have not gone: the songs since 11-10 still enter there 70% of the
+in the songs since, which the corpus's 21% cannot be told from. The 4% of the takes is two
+directions and says nothing about other songs. Lines on the downbeat have not gone: the songs since 11-10 still enter there 70% of the
 time and in the second half of a bar 7%. The eight takes do neither, but they cannot say that the
 habit has passed. They are two directions, and the first asks in words for lines that enter before
 the bar and for entries on the off-beat: its takes enter in the second half of a bar 37% of the time.
@@ -234,6 +234,43 @@ A separation is a difference and not a fault. The corpus is pop and rock as some
 it, in whatever language each score was sung; the workshop songs are all sung in Japanese, half
 of them at 158 beats a minute or faster. A tempo changes what a beat holds, and a language
 changes how many notes a line needs. Read a row as a place to look.
+
+### Which habit to work on
+
+The comparison above has one reference, transcribed mostly in other languages and at other tempos.
+[weakness-selection-v1.json](../tools/eval/references/weakness-selection-v1.json), written first, asks
+for the same difference against three: the PDMX sung parts, the 80 of them at 130 beats a minute or
+more, and 581 songs of [POP909](https://github.com/music-x-lab/POP909-Dataset) (Chinese pop, MIT),
+its MELODY track laid on the bars of its own beat annotation. The songs are those composed since
+2026-11-10, one value a request: fourteen requests, thirty-five songs. A feature is a weakness when a
+song has a chance of 0.75 or more, or 0.25 or less, of a higher value than each reference, on one
+side, at p of 0.01, and the eight takes stand on that side too. The figures are in
+[weakness-selection-2026-12-01.json](../tools/eval/references/weakness-selection-2026-12-01.json).
+
+| Median | PDMX | PDMX, fast | POP909 | Since 11-10 | 8 takes | Chance of a higher value |
+| --- | --- | --- | --- | --- | --- | --- |
+| Lines entering on the downbeat | 14% | 18% | 17% | 61% | 20% | 0.90, 0.89, 0.81 |
+| Lines entering in the second half of a bar | 43% | 48% | 50% | 9% | 28% | 0.15, 0.12, 0.19 |
+| Lines entering as a pickup | 32% | 32% | 43% | 5% | 26% | 0.22, 0.19, 0.20 |
+| Repeated pitches | 26% | 30% | 22% | 10% | 26% | 0.17, 0.12, 0.22 |
+| Steps | 46% | 45% | 46% | 66% | 42% | 0.76, 0.77, 0.76 |
+| Notes a beat or longer | 12% | 14% | 12% | 29% | 35% | 0.80, 0.74, 0.82 |
+| Bars with the rhythm of four bars before | 21% | 26% | 18% | 15% | 4% | 0.43, 0.39, 0.46 |
+| Bars whose rhythm came before, at any distance | 68% | 69% | 70% | 65% | 50% | 0.53, 0.49, 0.50 |
+| Commonest onset spacing | 51% | 50% | 60% | 58% | 68% | 0.65, 0.68, 0.44 |
+
+Only the entries pass, and all three of their features do. The pitch rows pass for the songs and not
+for the takes, so they may be out of date; the notes of a beat or longer miss the rule by the fast
+songs. Nothing about repetition differs: the songs since 11-10 return as often as either corpus, at
+four bars or at any distance. The takes alone return less, and they are two directions.
+
+Where the downbeat entries are, in the 21 songs of those threads and their 884 lines, read as a place
+to look: the chorus enters there in 72% of its lines and the verse in 45%; a line at the start of a
+clip in 86%, but most lines are not at one, and those enter there 58% of the time; the songs whose
+direction names a pickup or a late entry, 49% against 67%. By the number of songs, 48% of them have
+one to four lines in the second half of a bar, one line in ten or fewer, where 3% of PDMX songs do.
+A warning fires for a song with none, and a song that answers it needs one line. The warning about
+entries cannot see past the line it asks for, and neither can a threshold put at the corpus's tail.
 
 ## What the accompaniment writers write
 
