@@ -81,6 +81,48 @@ def bar_rhythms(notes: list[dict], meter: Meter) -> dict[int, tuple]:
     return {start: tuple(sorted(onsets)) for start, onsets in bars.items()}
 
 
+def recurrence(notes: list[dict], meter: Meter) -> dict:
+    """How much of a melody's bars come back, at any distance, whatever the song's sections.
+
+    A bar of two notes or more has been seen before when an earlier bar holds the same onsets
+    (its rhythm) or the same onsets and intervals (its melody, in any key). The lag share is the
+    largest share of bars, over distances of one to thirty-two bars, that hold the rhythm of the
+    bar that far back.
+    """
+    bars: dict[int, list[dict]] = {}
+    for note in notes:
+        bars.setdefault(meter.bar_start(note["at"]), []).append(note)
+    starts = sorted(bars)
+    rhythm = {s: tuple(n["at"] - s for n in bars[s]) for s in starts}
+    tune = {
+        s: (rhythm[s], tuple(b["pitch"] - a["pitch"] for a, b in pairwise(bars[s])))
+        for s in starts
+    }
+    counted = [s for s in starts if len(bars[s]) >= 2]
+    seen_rhythm: set = set()
+    seen_tune: set = set()
+    again_rhythm = again_tune = 0
+    for s in counted:
+        again_rhythm += rhythm[s] in seen_rhythm
+        again_tune += tune[s] in seen_tune
+        seen_rhythm.add(rhythm[s])
+        seen_tune.add(tune[s])
+    shares = []
+    for lag in range(1, 33):
+        pairs = [
+            rhythm[s] == rhythm[s - lag * meter.bar_length(s)]
+            for s in starts
+            if s - lag * meter.bar_length(s) in rhythm
+        ]
+        if len(pairs) >= 8:
+            shares.append(sum(pairs) / len(pairs))
+    return {
+        "bar_rhythm_seen_before_share": share(again_rhythm, len(counted)),
+        "bar_melody_seen_before_share": share(again_tune, len(counted)),
+        "best_rhythm_lag_share": max(shares) if shares else None,
+    }
+
+
 def features(notes: list[dict], meter: Meter) -> dict | None:
     """One melody's features, or None when it has too few lines to say anything."""
     top = top_line(notes)
@@ -185,6 +227,7 @@ def features(notes: list[dict], meter: Meter) -> dict | None:
         "distinct_bar_rhythm_share": len(bar_counts) / len(bars),
         "same_rhythm_four_bars_back_share": share(sum(four_back), len(four_back)),
         "self_information_bits": median(bits),
+        **recurrence(top, meter),
     }
 
 

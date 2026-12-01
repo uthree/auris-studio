@@ -27,6 +27,25 @@ def tune(entry: int, lines: int = 8) -> list[dict]:
     return notes
 
 
+def test_recurrence_counts_bars_seen_before_in_any_key():
+    first = line(0, [60, 62, 64, 62])
+    moved = line(5 * BAR, [65, 67, 69, 67])
+    other = line(2 * BAR, [60, 64, 60, 64])
+    found = mp.recurrence(first + other + moved, METER)
+    assert found["bar_rhythm_seen_before_share"] == pytest.approx(2 / 3)
+    assert found["bar_melody_seen_before_share"] == pytest.approx(1 / 3)
+    assert found["best_rhythm_lag_share"] is None
+
+
+def test_the_best_lag_finds_a_return_a_four_bar_rule_would_miss():
+    notes = []
+    for bar in range(18):
+        steps = [0, 480, 960] if bar % 3 == 0 else [0, 480 + 120 * (bar % 3)]
+        notes += [{"at": bar * BAR + at, "length": 240, "pitch": 60} for at in steps]
+    found = mp.recurrence(notes, METER)
+    assert found["best_rhythm_lag_share"] == 1.0
+
+
 def test_too_few_lines_is_no_profile():
     assert mp.features(tune(0, lines=7), METER) is None
 
