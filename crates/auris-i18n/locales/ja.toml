@@ -1472,6 +1472,9 @@ ErrorRecoveryUnavailable = "この復旧データは利用できなくなりま�
 ReplaceTitle = "プロジェクトを置き換えますか？"
 Replace = "置き換える"
 MissingAudioTitle = "見つからないファイル"
+SilentExportTitle = "鳴らないトラックがあります"
+SilentExportBody = "次のトラックには音符がありますが、鳴らす音源がありません。書き出すと、これらのトラックは無音になります。"
+SilentExportConfirm = "このまま書き出す"
 DialogSaveProject = "プロジェクトを保存"
 DialogOpenProject = "プロジェクトを開く"
 DialogPluginFolder = "プラグインのフォルダを選択"
@@ -2550,6 +2553,14 @@ opened_missing_soundfont = "{path} を開きました — SoundFont {missing} �
 missing_soundfont_line = "SoundFont: {path} — 鳴らないトラック: {tracks}"
 # One line of the missing-files notice: an audio file, and the tracks that play it.
 missing_audio_line = "オーディオ: {path} — {tracks}"
+# One line of the question before an export: tracks whose SoundFont was not found.
+silent_export_soundfont = "{tracks}: SoundFont が見つかりません（{path}）"
+# The same question: tracks with no SoundFont sound that can be played.
+silent_export_no_sound = "{tracks}: SoundFont の音色が選ばれていません"
+# The same question: sampler tracks with no sample.
+silent_export_sample = "{tracks}: サンプラーにサンプルがないか、サンプルが見つかりません"
+# The same question: tracks whose instrument is not on this machine.
+silent_export_instrument = "{tracks}: 音源を読み込めません"
 # While a file is being decoded.
 importing = "{path} を読み込み中…"
 # While a project is being read.

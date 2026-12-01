@@ -171,7 +171,7 @@ whole thing work is **one folder, one project**: two documents in one folder wou
   the tracks that play it — and a font no track plays is not in it.
 * Opening tolerates silence; **exporting does not**. A render writes an unplayable track as
   silence and succeeds, so `auris render` and `auris video` ask `Session::silent_tracks` first and
-  refuse without `--allow-silent`.
+  refuse without `--allow-silent`, and the window asks before it opens the file dialog.
 
 Bump `Project::FORMAT_VERSION` whenever an older build could *misread* a newer file, and carry the
 other direction with `serde(default)`. A new field carries backwards on a default; a new *variant*
