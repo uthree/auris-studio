@@ -67,7 +67,6 @@ mod tests {
     fn titlebar_menu_settings_save_selected_categories_and_reset_without_changing_the_theme(
         cx: &mut TestAppContext,
     ) {
-        let _appearance = crate::harness::AppearanceTestGuard::new();
         let (app, main_cx) = crate::harness::open(cx);
         app.update(main_cx, |this, cx| {
             this.appearance.titlebar_menus = Appearance::default().titlebar_menus;

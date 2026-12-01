@@ -241,7 +241,6 @@ fn a_stale_user_sound_confirmation_preserves_the_external_edit(cx: &mut TestAppC
     assert!(cx.debug_bounds("prompt-error").is_some());
     app.read_with(cx, |this, _| {
         assert!(this.prompt.is_some());
-        // Other tests may save unrelated entries concurrently; compare the target only.
         assert!(!this.sounds.entries().contains(&original));
         let external = updated
             .entries()

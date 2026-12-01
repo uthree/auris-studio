@@ -58,6 +58,10 @@ pub const RECOVERY_DIR_VAR: &str = "AURIS_RECOVERY_DIR";
 /// where one is available. Session creation falls back to a known system-temporary registry, and
 /// finally ordinary anonymous scratch storage, when this directory cannot be written.
 pub fn recovery_dir() -> PathBuf {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(directories) = crate::testkit::thread_directories() {
+        return directories.recovery;
+    }
     if let Some(override_dir) = std::env::var_os(RECOVERY_DIR_VAR).filter(|value| !value.is_empty())
     {
         return PathBuf::from(override_dir);

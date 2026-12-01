@@ -87,6 +87,8 @@ pub mod render;
 pub mod session;
 pub mod settings;
 pub mod sounds;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub use sounds::{
     SoundBook, SoundFamily, SoundPreset, SoundPresetEffect, SoundPresetFont,
     factory_sound_families, factory_sounds,

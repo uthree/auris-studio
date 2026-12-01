@@ -524,12 +524,8 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
-    /// Both tests write the one preference file of this run's configuration directory.
-    static PREFERENCE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[gpui::test]
     fn preference_history_can_be_corrected_removed_and_reset(cx: &mut TestAppContext) {
-        let _file = PREFERENCE_FILE.lock().unwrap_or_else(|e| e.into_inner());
         let (app, cx) = crate::harness::open(cx);
         let original = Selection {
             conversation: "settings-test".into(),
@@ -667,7 +663,6 @@ mod tests {
 
     #[gpui::test]
     fn the_summary_of_earlier_choices_can_be_rewritten(cx: &mut TestAppContext) {
-        let _file = PREFERENCE_FILE.lock().unwrap_or_else(|e| e.into_inner());
         let (app, cx) = crate::harness::open(cx);
         workshop::update_preferences(|p| {
             *p = Preferences::default();

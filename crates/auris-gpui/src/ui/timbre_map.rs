@@ -1848,10 +1848,7 @@ mod tests {
         });
         app.update(&mut utility, |this, _| {
             let key = this.session.library_sound_key(&sound).unwrap();
-            // Saved, read from what the save recorded rather than from the file: every test in
-            // this binary shares one configuration directory, and another test's settings write
-            // can replace the file between this click and a `Settings::load()`. The baseline
-            // moves only once `save_changes` has returned, so it is this test's own write.
+            // The baseline moves only once `save_changes` has returned, so this was written.
             assert_eq!(
                 this.settings_baseline.borrow().sound_icons.get(&key),
                 Some(&SoundIcon::Guitar)
@@ -2240,8 +2237,7 @@ mod tests {
         });
         click("timbre-right", &mut utility);
         for configured in [false, true] {
-            // Other tests can persist a model into this run's shared preferences. Set the
-            // condition explicitly and cover both Tab paths: enabled AI naming adds one stop.
+            // Cover both Tab paths: enabled AI naming adds one stop.
             app.update(&mut utility, |this, _| {
                 this.settings.agent = Default::default();
                 if configured {

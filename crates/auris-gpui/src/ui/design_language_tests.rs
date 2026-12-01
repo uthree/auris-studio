@@ -93,7 +93,12 @@ mod tests {
     fn choosing_ai_hands_the_panel_over_and_back_returns_it(cx: &mut gpui::TestAppContext) {
         let (app, cx) = open(cx);
         cx.update(|window, cx| {
-            app.update(cx, |this, cx| this.show_project_chooser(window, cx));
+            app.update(cx, |this, cx| {
+                // The hand-over runs on the wall clock, and on a busy machine the frame after a
+                // click can come later than the real one lasts. Keep it open for the assertions.
+                this.theme.atelier.motion.normal = crate::harness::HANG_GUARD;
+                this.show_project_chooser(window, cx);
+            });
         });
         paint(&app, cx);
         crate::harness::click("chooser-ai", cx);
