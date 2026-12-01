@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "name": "melody-habits-v1",
+  "frozen": "2026-12-01",
+  "purpose": "Whether three differences found after looking, in the sixteen control takes of entry-intervention-v1 and entry-followup-v2, hold on directions not composed again before. Written before any take.",
+  "hypotheses": {
+    "notes_of_a_beat_or_more_share": "higher than the references",
+    "same_rhythm_four_bars_back_share": "lower than the references",
+    "step_share": "lower than the references"
+  },
+  "directions": {
+    "rule": "every thread since 2026-11-10 with a sung, single-lead direction that continues no parent, and that is not one of the six composed again on 2026-12-01: the lowest such candidate of each thread",
+    "chosen": ["song-18e69a4918d26e8c-72d8-0/1", "song-18e6bfacab8de1d8-6d64-0/1", "song-18e6c5627271de34-ad10-0/1", "song-18e801f1abcaeec4-8534-0/1", "song-18e80839bc8424bc-d6c8-1/1", "song-18e845a14f3e5170-58f0-0/1", "song-18e8b6dd184c1758-c60c-0/1", "song-18e907c4259e6888-131b8-2/2", "song-18eaa126f01cb02c-8260-0/1"],
+    "requests": "the nine come from seven requests: two are a rock song at 180 and two a recent Vocaloid-like song",
+    "unit": "a request is one value, the mean of its directions' takes"
+  },
+  "takes": {
+    "models": "Claude Sonnet and Claude Opus, one take a direction each, eighteen in all, AURIS_TRIAL_FAST=0, the control build of entry-intervention-v1",
+    "order": "one at a time; the models in turn, the first of each direction alternating",
+    "stop": "as entry-followup-v2",
+    "failures": "as entry-intervention-v1"
+  },
+  "references": "the three of weakness-selection-v1: PDMX sung parts (282), the 80 of them at 130 beats a minute or more, POP909 (581)",
+  "decision": {
+    "holds": "a hypothesis holds when, against each of the three references, the chance that a request has the value on the stated side is 0.75 or more (ties counted half) and a one-sided rank test gives p of 0.0167 or less; and each model alone is on that side of each reference's median by its own median over requests",
+    "why_0.0167": "three hypotheses with a stated side share 0.05; all three references must agree, so they share nothing",
+    "otherwise": "not shown"
+  },
+  "beside_it": ["bar_rhythm_seen_before_share", "best_rhythm_lag_share", "distinct_bar_rhythm_share", "repeated_pitch_share", "leap_share", "the same hypotheses against the PDMX songs at 150 to 190 beats a minute, since the directions are fast"],
+  "limits": "seven requests by one user; the references are not in Japanese; nothing here says a song would be better for moving towards them"
+}
