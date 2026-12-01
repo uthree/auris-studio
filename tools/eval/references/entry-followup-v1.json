@@ -6,5 +6,6 @@
   "takes": "the same four directions, two takes each, the control build, AURIS_TRIAL_BACKEND=codex with AURIS_TRIAL_MODEL=gpt-6.1-terra; the rest as entry-intervention-v1",
   "why_this_model": "the newest Codex model below the top tier the account offers; gpt-6.2-terra and gpt-6.2-luna are refused. The logged Codex songs of the earlier comparison were mostly gpt-6.1-sol and gpt-6.2-sol, which are not composed with here.",
   "reading": "the habit is there when the median second-half share is under 0.25, the 25th percentile of both corpora, and the exchange test of arm_compare.py against the Sonnet control stands at 0.05 downward. Otherwise it is not shown to be there.",
+  "amended": "2026-12-01, after the first eight attempts and before any was measured: six of them were stopped on entering the arrangement with little or no melody written, which this model does and is sent back for at the end. The stop of entry-intervention-v1 was checked on Sonnet alone and does not hold here, so every take runs to its end; the six are discarded uncounted and composed again, and the two that were left to run are kept.",
   "limits": "eight takes of one model on four directions; no arm is tried on it here"
 }
