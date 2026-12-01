@@ -7,8 +7,6 @@
 //! one of its parts silenced by a single absent file — so a font always gets the notice, with
 //! the tracks it silenced named.
 
-use std::path::Path;
-
 use auris_i18n::{Language, messages};
 use auris_session::prelude::TrackId;
 use auris_session::{MissingAsset, MissingAssetKind};
@@ -38,7 +36,7 @@ pub(crate) fn missing_status(missing: &[MissingAsset]) -> MissingStatus {
         [only] => match only.kind {
             MissingAssetKind::Audio => MissingStatus::Audio(only.path.display().to_string()),
             MissingAssetKind::SoundFont => MissingStatus::SoundFont {
-                file: file_name(&only.path),
+                file: only.file_name(),
                 tracks: only.tracks.len(),
             },
         },
@@ -82,13 +80,6 @@ pub(crate) fn notice_lines(
             }
         })
         .collect()
-}
-
-/// The last component of a path, or the whole of it when it has none.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
 }
 
 #[cfg(test)]

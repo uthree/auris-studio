@@ -54,6 +54,19 @@ pub struct MissingAsset {
     pub tracks: Vec<TrackId>,
 }
 
+impl MissingAsset {
+    /// The missing file's name, for a line with no room for the whole path.
+    ///
+    /// Through [`AssetPath::file_name`], which reads both separators: the path is what some
+    /// machine stored, and a file that is missing here is often one a different platform named.
+    pub fn file_name(&self) -> String {
+        AssetPath::External(self.path.clone())
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+}
+
 /// The audio sources a load could not find, on their way to becoming [`MissingAsset`]s.
 pub(super) type MissingSources = Vec<(SourceId, PathBuf)>;
 
@@ -761,6 +774,18 @@ mod tests {
             crate::prelude::SilenceCause::MissingSoundfont
         );
         assert_eq!(silent[0].soundfont.as_deref(), Some(font_file.as_path()));
+    }
+
+    #[test]
+    fn a_missing_file_is_named_the_same_whichever_platform_stored_its_path() {
+        for path in [r"C:\Users\me\Downloads\Grand.sf2", "/home/me/Grand.sf2"] {
+            let asset = MissingAsset {
+                path: path.into(),
+                kind: MissingAssetKind::SoundFont,
+                tracks: Vec::new(),
+            };
+            assert_eq!(asset.file_name(), "Grand.sf2", "{path}");
+        }
     }
 
     #[test]

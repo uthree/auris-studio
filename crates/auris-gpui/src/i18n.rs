@@ -375,6 +375,7 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         | SessionError::TrackConversion(detail)
         | SessionError::RenderSource(detail)
         | SessionError::OutputPreview(detail)
+        | SessionError::Timeline(detail)
         | SessionError::InvalidDrumAssignment(detail)
         | SessionError::SoundPreset(detail)
         | SessionError::PluginState(detail)
