@@ -631,6 +631,7 @@ needs for it:
 | SongEval Musicality | 0.094 | 0.26 | 0.19 | 0.13 | 0.066 | 33 |
 | SongEval Memorability | 0.101 | 0.28 | 0.20 | 0.14 | 0.064 | 39 |
 | SongEval Clarity | 0.055 | 0.15 | 0.11 | 0.08 | 0.031 | 49 |
+| SongEval Naturalness | 0.061 | 0.17 | 0.12 | 0.09 | 0.017 | 200 |
 | SongEval, mean of five axes | 0.062 | 0.17 | 0.12 | 0.09 | — | — |
 | Audiobox CU | 0.141 | 0.39 | 0.28 | 0.20 | 0.602 | 2 |
 | SAE Overall | 2.69 | 7.5 | 5.3 | 3.8 | 0.69 | 241 |
