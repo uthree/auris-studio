@@ -336,6 +336,35 @@ four bars before (1% for Sonnet and 9% for Opus, against 18% to 26%) and 0.13 to
 and 36%, against 45% and 46%). They are four directions and features chosen after looking, so they say
 where to measure next and are not a finding.
 
+### Three habits that held on new directions
+
+The three were then measured again under rules written before any take
+([melody-habits-v1.json](../tools/eval/references/melody-habits-v1.json)): nine directions not composed
+again before, one take each by Sonnet and Opus, as seven requests, since some directions come from one
+kind of request. A habit holds when each of the three references gives the stated side a chance of 0.75
+or more and a one-sided p of 0.0167 or less, and both models stand on that side alone. All three hold
+([melody-habits-2026-12-01.json](../tools/eval/references/melody-habits-2026-12-01.json)).
+
+| Median over requests | Sonnet | Opus | References | Chance of the side | Largest p |
+| --- | --- | --- | --- | --- | --- |
+| Notes of a beat or longer | 30% | 25% | 12% to 14% | 0.80 to 0.91 | 0.0045 |
+| Bars with the rhythm of four bars before | 5% | 1% | 18% to 26% | 0.86 to 0.91 | 0.0004 |
+| Steps between notes | 36% | 31% | 45% to 46% | 0.78 to 0.86 | 0.0070 |
+
+* Tempo does not explain them: against the 33 PDMX songs at 150 to 190 beats a minute the chances are
+  0.83, 0.89 and 0.79.
+* The missing four-bar return is not a return at another distance. At each song's best distance 22% of
+  bars match, against 40% to 55%, and a song has 46 different bar rhythms for each hundred bars, against
+  29 to 31.
+* Fewer steps are not more leaps (9%, beside 9% to 13%) and not clearly more repeated notes.
+* A likely cause, not tested: the composing instructions ask for a repeat only where the hook must be
+  recognised and elsewhere for a changed rhythm in the tail, for longer values at arrivals, and for no
+  line of one value; and `melody_shape` warned ten of the eighteen takes to "mix shorter and longer
+  values". Nothing in them warns of a rhythm that never returns.
+
+These are differences from sung melodies that are not in Japanese, on seven requests by one user.
+Nothing here says a song is better for being nearer.
+
 ## What the accompaniment writers write
 
 ```
