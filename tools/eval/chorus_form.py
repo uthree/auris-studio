@@ -117,7 +117,9 @@ def measure(project: dict, wanted: str | None = None) -> dict:
         returns.append(any(h in heads[i + 1 :] for i, h in enumerate(heads)))
         bookends.append(heads[0] in (heads[2], heads[-1]))
         top = max(n["pitch"] for line in lines for n in line)
-        first = next(i for i, line in enumerate(lines) if any(n["pitch"] == top for n in line))
+        first = next(
+            i for i, line in enumerate(lines) if any(n["pitch"] == top for n in line)
+        )
         late.append(first * 2 >= len(lines))
     verse = shares([l for label, ls in groups if is_verse(label) for l in ls], meter)
     chorus = shares([l for label, ls in groups if is_chorus(label) for l in ls], meter)
@@ -127,9 +129,15 @@ def measure(project: dict, wanted: str | None = None) -> dict:
         "chorus_head_return_share": mean(returns),
         "chorus_bookend_share": mean(bookends),
         "chorus_peak_late_share": mean(late),
-        "verse_minus_chorus_step_share": verse["step"] - chorus["step"] if both else None,
-        "chorus_minus_verse_long_share": chorus["long"] - verse["long"] if both else None,
-        "chorus_minus_verse_leap_share": chorus["leap"] - verse["leap"] if both else None,
+        "verse_minus_chorus_step_share": verse["step"] - chorus["step"]
+        if both
+        else None,
+        "chorus_minus_verse_long_share": chorus["long"] - verse["long"]
+        if both
+        else None,
+        "chorus_minus_verse_leap_share": chorus["leap"] - verse["leap"]
+        if both
+        else None,
     }
 
 
