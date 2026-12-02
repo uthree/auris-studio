@@ -845,6 +845,7 @@ name = "auris-onnx"
 version = "0.25.0"
 dependencies = [
  "ort",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -882,7 +883,9 @@ dependencies = [
  "dirs 7.0.0",
  "hex",
  "hound",
+ "jni 0.22.4",
  "log",
+ "ndk-context",
  "same-file",
  "schemars",
  "serde",
@@ -4841,6 +4844,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6186,6 +6199,7 @@ version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
 dependencies = [
+ "libloading 0.9.1",
  "ndarray",
  "ort-sys",
  "smallvec",
