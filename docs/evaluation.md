@@ -392,6 +392,33 @@ as it was: the nine directions above, one Sonnet take a side, rules frozen first
   judged only against a control composed alongside it, as this one was, and a habit is confirmed again
   on the day before anything is changed to remove it.
 
+### Advice from songwriting tutorials
+
+Advice taken from transcripts of songwriting tutorials on YouTube, and not yet in the composer's
+guidance, was tried as one added bullet in the score phase, each against its own same-day control: the
+nine directions above, one Sonnet take a side, rules frozen before composing. The transcripts stay
+outside the repository. `tools/eval/chorus_form.py` and `tools/eval/section_cells.py` read what the
+advice asks for.
+
+From thirteen English tutorials (`tutorial-advice-v1.json`, outcome in
+`tutorial-advice-2026-12-03.json`): bring the chorus's hook back on its third or last line, make the hook's
+last statement the chorus's peak, and let verse and chorus differ in how they move.
+
+| Measure (mean) | As it was | With the advice | Difference, p (upward) |
+|---|---|---|---|
+| Choruses whose first line returns third or last | 37% | 44% | +7 points, 0.44 (6 directions) |
+| Choruses whose peak comes in the second half | 4% | 39% | +28 points, 0.25 (6 directions) |
+| Verse steps less chorus steps | 1 point | 8 points | +6 points, 0.049 |
+| Distance from the references | 0.63 | 0.60 | -0.03, 0.22 (downward) |
+| Steps | 63% | 50% | -13 points |
+| Repeated pitches | 12% | 17% | +5 points, 0.006 |
+
+* It does not pass, and the guidance stays as it was. The primary measure barely moved; the peak moved
+  more, but on six directions that is not shown.
+* Three takes sang each chorus as one or two lines without a rest, and the chorus measures cannot read
+  those; the line cut, not the writing, decides how many directions are compared.
+* Nothing broke: tool calls, loops and the distance from the references stayed where the control was.
+
 ## What the accompaniment writers write
 
 ```
