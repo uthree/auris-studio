@@ -419,6 +419,29 @@ last statement the chorus's peak, and let verse and chorus differ in how they mo
   those; the line cut, not the writing, decides how many directions are compared.
 * Nothing broke: tool calls, loops and the distance from the references stayed where the control was.
 
+From twelve Japanese tutorials (`tutorial-advice-ja-v1.json`, outcome in
+`tutorial-advice-ja-2026-12-03.json`), composed after the English trial on the same day with a fresh
+control: write a section's rhythm first as cells, bar 1's returning in bar 3 and bar 2's in bar 4; give
+the chorus an anchor pitch on a fixed strong beat with one run in one direction between anchors; land an
+octave leap on the tonic or the fifth and fall after it.
+
+| Measure (mean) | As it was | With the advice | Difference, p (upward) |
+|---|---|---|---|
+| Bars whose rhythm returns two bars later in the section | 9% | 18% | +9 points, 0.022 |
+| Every bar against two bars before (PDMX median 15%) | 9% | 17% | +8 points, 0.027 |
+| Choruses with an anchor pitch | 56% | 94% | +38 points, 0.031 |
+| Same rhythm as four bars before | 10% | 23% | +14 points, 0.008 |
+| Distance from the references | 0.64 | 0.57 | -0.08, 0.086 (downward) |
+| Corpus model z | -0.20 | 0.01 | +0.21, 0.068 |
+
+* It does not pass, by the rule frozen first: the primary measure rose in the direction asked and the
+  test passes, but the rise is 0.093 against the 0.1 required. The guidance stays as it was.
+* It is the first rewording in these trials whose primary measure moved past the test, and both
+  evaluation measures moved towards the references without reaching the test. Nothing broke, and the
+  rhythm returning two bars later stayed under the PDMX upper quartile.
+* Whether it holds is a question for another day's trial with a fresh control, not for a lowered
+  threshold read off this one.
+
 ## What the accompaniment writers write
 
 ```
