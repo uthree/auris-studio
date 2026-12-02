@@ -2194,9 +2194,9 @@ mod tests {
             )
             .is_err()
         );
-        // A rhythm on a kit hides its groove, and an exact one is the same every bar: both are
-        // said, and handing it over to be varied stops the second.
-        let (result, _) = generate(
+        // A rhythm on a kit hides its groove, and that is said. A rhythm given here is varied
+        // unless the call asks for it exactly, and only the exact one is remarked on.
+        let (result, stored) = generate(
             &mut session,
             drums,
             "drums",
@@ -2205,20 +2205,33 @@ mod tests {
         .unwrap();
         session.undo();
         let said = result["notes_on_settings"].to_string();
-        assert!(
-            said.contains("groove is not heard") && said.contains("vary_rhythm"),
-            "{said}"
-        );
+        assert!(said.contains("groove is not heard"), "{said}");
+        assert!(stored.recipe.unwrap().vary_rhythm);
         let (result, stored) = generate(
             &mut session,
             bass,
             "bass",
-            serde_json::json!({"rhythm":"x..x..x.","vary_rhythm":true}),
+            serde_json::json!({"rhythm":"x..x..x."}),
         )
         .unwrap();
         session.undo();
         assert!(result.get("notes_on_settings").is_none(), "{result}");
         assert!(stored.recipe.unwrap().vary_rhythm);
+        let (result, stored) = generate(
+            &mut session,
+            bass,
+            "bass",
+            serde_json::json!({"rhythm":"x..x..x.","vary_rhythm":false}),
+        )
+        .unwrap();
+        session.undo();
+        let said = result["notes_on_settings"].to_string();
+        assert!(said.contains("played exactly"), "{said}");
+        assert!(!stored.recipe.unwrap().vary_rhythm);
+        // Without a rhythm there is nothing to vary, and the recipe stays at its default.
+        let (_, stored) = generate(&mut session, bass, "bass", serde_json::json!({})).unwrap();
+        session.undo();
+        assert!(!stored.recipe.unwrap().vary_rhythm);
         // The bass takes the kit's groove unless it was asked for one, the default included.
         generate(
             &mut session,

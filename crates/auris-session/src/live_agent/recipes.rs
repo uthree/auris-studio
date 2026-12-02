@@ -84,9 +84,9 @@ pub struct PhraseSettings {
     pub range: Option<PitchRange>,
     /// A repeating grid rhythm the part plays instead of its own: x hit, X accent, o ghost,
     /// ./~/- rest, one character per subdivision step, spaces and | ignored (x..x..x. is a
-    /// 3+3+2 figure in sixteenths). It is played exactly as written, bar after bar, unless
-    /// vary_rhythm is true; every voice of a drums part plays it, and on a kit it replaces the
-    /// groove's pattern. Prefer groove for a kit, and a kick, snare or hat part for one voice.
+    /// 3+3+2 figure in sixteenths). A drum or bass part varies it like a groove unless
+    /// vary_rhythm is false; other parts play it exactly. Every voice of a drums part plays it,
+    /// and on a kit it replaces the groove's pattern. Prefer groove for a kit, and a kick, snare or hat part for one voice.
     #[schemars(length(max = 4096), regex(pattern = r"^[xXo.~ 	|-]*$"))]
     pub rhythm: Option<String>,
     /// Drum and bass parts: the groove the kit plays, or whose kick the bass follows. Omitted,
@@ -113,9 +113,10 @@ pub struct PhraseSettings {
     /// 0 strikes the notes together.
     #[schemars(extend("enum" = [0, 16, 32, 64, 128, null]))]
     pub strum: Option<u16>,
-    /// Drum and bass parts: true treats rhythm as the part's basic figure and varies it the way
-    /// the part varies a groove (answers in every second bar, pickups and pushes into the next
-    /// chord, fills at phrase ends, density thinning or filling it). Defaults to false: exact.
+    /// Drum and bass parts given a rhythm: true (the default here) treats it as the part's basic
+    /// figure and varies it the way the part varies a groove (answers in every second bar,
+    /// pickups and pushes into the next chord, fills at phrase ends, density thinning or
+    /// filling it); false plays it exactly, the same every bar, for a riff that must not move.
     pub vary_rhythm: Option<bool>,
 }
 
@@ -167,13 +168,21 @@ impl PhraseSettings {
         let written = kept.rhythm.as_deref().is_some_and(|r| !r.trim().is_empty());
         if written && preset.is_drums() && kept.groove.is_some() {
             notes.push(
-                "rhythm replaces the groove's pattern, so the groove is not heard; leave rhythm                  out to play the groove"
+                "rhythm replaces the groove's pattern, so the groove is not heard; leave rhythm out to play the groove"
                     .into(),
             );
         }
-        if written && rhythmic && kept.vary_rhythm != Some(true) {
+        // A rhythm handed to a drum or bass part here is its basic figure, varied like a
+        // groove, unless the call says to play it exactly. Composers asked for a rhythm and
+        // never added vary_rhythm, even when told to, and got a part that repeats one bar
+        // for the whole section. The recipe's own default stays exact, so a rhythm written in
+        // the window is not rewritten by this.
+        if written && rhythmic && kept.vary_rhythm.is_none() {
+            kept.vary_rhythm = Some(true);
+        }
+        if written && rhythmic && kept.vary_rhythm == Some(false) {
             notes.push(
-                "rhythm is played exactly, the same every bar; vary_rhythm: true lets the part                  vary it"
+                "rhythm is played exactly, the same every bar, with no fills; leave vary_rhythm out to have the part vary it"
                     .into(),
             );
         }

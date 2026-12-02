@@ -271,7 +271,9 @@ pub struct ClipRecipe {
     /// than as an instruction: thinned and filled by the density, answered every second bar,
     /// pushed into the next chord and closed with a fill, the way it treats a groove's pattern.
     ///
-    /// False plays the rhythm exactly as written, bar after bar. Nothing else reads it.
+    /// False plays the rhythm exactly as written, bar after bar. Nothing else reads it. A new
+    /// recipe is exact, so a rhythm written in the window stays as written; an agent's
+    /// `generate_phrase` sets it when it hands a drum or bass part a rhythm, unless told not to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vary_rhythm: bool,
     /// What the clip is trying to be.

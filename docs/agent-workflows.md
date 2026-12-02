@@ -243,8 +243,9 @@ starting at bar 5. Parts are `lead`, `chords`, `pad`, `arp`, `bass`, `drums`, `k
 and `hat`. `start_bar` is 1-based; `bars` is 1..1024; `seed` defaults to zero.
 The optional `settings` object starts the take from `density` (0..1), a pitch `range`
 (`{"low":48,"high":64}`, MIDI notes at least an octave apart) and a grid `rhythm`
-(`x..x..x.`), which is played exactly as written with no variation or fills unless
-`vary_rhythm` is true: a drum or bass part then varies it the way it varies a groove. On a kit a
+(`x..x..x.`). A drum or bass part takes the `rhythm` as its basic figure and varies it the way
+it varies a groove; `vary_rhythm: false` plays it exactly, the same every bar with no fills, for
+a riff that must not move. Other parts always play it exactly. On a kit a
 `rhythm` replaces the groove's pattern. `groove` names
 what a kit plays, and the kick a bass follows. A control the part does not read, such as a
 `groove` on chords, is left out of the recipe and named in the result's `notes_on_settings`,
