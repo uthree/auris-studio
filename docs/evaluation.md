@@ -365,6 +365,33 @@ or more and a one-sided p of 0.0167 or less, and both models stand on that side 
 These are differences from sung melodies that are not in Japanese, on seven requests by one user.
 Nothing here says a song is better for being nearer.
 
+### Rewording the changed-rhythm instruction, and a habit gone the next day
+
+The score phase asked for a repeat only where the hook must be recognised and "elsewhere keep its head
+and change its tail (rhythm, ...)". On 2026-12-02 that sentence was reworded to vary a line by pitch more
+than by rhythm and to let a line's rhythm come back later in its section, and tried against the composer
+as it was: the nine directions above, one Sonnet take a side, rules frozen first in
+`tools/eval/references/rhythm-return-v1.json`, the outcome in `rhythm-return-2026-12-02.json`.
+
+| Measure (mean) | As it was | Reworded | Difference, p (upward) |
+|---|---|---|---|
+| Same rhythm as four bars before | 14% | 12% | -2 points, 0.69 |
+| Same rhythm at the best distance | 41% | 46% | +6 points, 0.14 |
+| Notes of a beat or more | 23% | 33% | +9 points |
+| Steps | 67% | 58% | -8 points |
+| Lines entering in the second half of a bar | 12% | 5% | -7 points |
+
+* The rewording does not pass, and the sentence stays as it was. The primary measure did not rise, and
+  the entries moved further from the references than the control takes' spread allows.
+* The control did not show the habit it was meant to fix. Composed with the same binary and the same
+  Claude Code a day later, it repeated the rhythm of four bars before in 14% of bars rather than 5%, and
+  stepped in 67% of intervals rather than 36% (exchange p 0.016 and 0.002 against the day before;
+  references 18% to 26% and 45% to 46%). The measurement reproduces the earlier takes' values, and the
+  composer reads no local settings, so it is the composer's writing that moved.
+* So a habit found in one day's takes is that day's leaning, not the composer's. An intervention is
+  judged only against a control composed alongside it, as this one was, and a habit is confirmed again
+  on the day before anything is changed to remove it.
+
 ## What the accompaniment writers write
 
 ```
