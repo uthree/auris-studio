@@ -1,16 +1,33 @@
 # Auris Studio on Android
 
-The Android editor opens a local sketch with one bar and the built-in piano.
-Tap a cell to place or remove a sixteenth note. The two beat buttons switch
-between the first and second half of the bar. Play loops the bar and
-highlights the current step. Undo and Redo use the session's edit history.
+The Android editor opens a local sketch with the built-in piano. Tap a cell
+to place or remove a sixteenth note, and use the beat buttons to switch
+between the two halves of a bar. **+ Bar** appends a bar, up to 32, and
+**Prev** and **Next** switch between bars. Tap the BPM display to change
+the tempo. Play loops the sketch and highlights the current step in the
+visible part of the piano roll. Undo and Redo cover notes, bar creation,
+tempo changes, and track and sound changes.
+
+The track button lists the sketch's tracks. Pick one to edit it, add an
+instrument or drum track, up to eight, or delete the selected track. A
+melodic track shows one octave from C4; a drum track shows its kit's lanes,
+such as Kick and Snare, instead. The sound button chooses a built-in synth
+for a melodic track or a built-in kit for a drum track. Every track plays
+together and shares the sketch's length, so **+ Bar** lengthens them all.
+
+**Mix** sets the selected track's volume, from -60 to +12 dB, and its pan,
+and mutes or solos it. Its **Effects** button lists the track's effect
+chain: add any built-in effect at its default settings, up to eight, and
+bypass or remove one. Effect parameters cannot be edited on Android yet.
 
 Save writes the sketch to the app's private storage. The app reopens it on
 launch and also saves edits when it moves to the background. Export opens
 Android's document picker to write a stereo WAV or an Auris project to the
 chosen folder. [Android document picker](https://developer.android.com/training/data-storage/shared/documents-files)
 
-The editor is limited to one piano track and a sixteen-step grid.
+The editor works in 4/4, and samplers are not offered because the sketch
+cannot choose their files yet. WAV export includes all bars of every track
+at the sketch's tempo.
 
 ## Build a debug APK on Windows
 
@@ -49,12 +66,20 @@ edits to it and paints the resulting note and transport state. The engine
 drives audio through AAudio. When the activity leaves the foreground, it
 releases audio focus and suspends the output stream. [Android audio focus](https://developer.android.com/media/optimize/audio-focus)
 
-The native editor test exercises note bounds, add/remove, undo/redo, project
-round-tripping, and a non-silent full-bar WAV.
+The native editor tests exercise note bounds, add/remove, undo/redo, project
+round-tripping, and WAV output across bars after a tempo change. They also
+open a sketch saved with the earlier one-bar layout, and add, switch,
+revoice, undo and delete drum and synth tracks, and measure how volume,
+pan, mute, solo and a bypassed effect change the rendered WAV.
 
 On an Android 14 emulator in airplane mode, touch input, undo and redo,
 AAudio playback, background save, and both document-picker exports passed.
-The x86-64 build and the ARM64 build running through the emulator's
-translation produced byte-identical WAVs with 96,000 stereo frames at
-48 kHz and 24 bits. The Windows CLI opened the exported project.
+For the one-bar editor, the x86-64 build and the ARM64 build running through
+the emulator's translation produced byte-identical WAVs with 96,000 stereo
+frames at 48 kHz and 24 bits. The Windows CLI opened the exported project.
+The multi-bar editor reopened a sketch from the one-bar version, added a
+note in bar two, and saved the result at 90 BPM. Playback reached the
+second bar and WAV export included both bars, totaling 256,000 frames at
+48 kHz.
+
 Physical-device audio latency remains unmeasured.

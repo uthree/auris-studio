@@ -4,18 +4,33 @@ use std::{
 };
 
 use auris_session::prelude::{
-    ClipId, Note, OfflineOptions, Session, SessionOptions, TICKS_PER_QUARTER, Ticks, TrackKind,
+    ClipId, DrumRole, Edit, EffectSlot, EffectSlotId, Note, OfflineOptions, ParamTarget,
+    PluginCategory, Session, SessionOptions, TICKS_PER_QUARTER, TempoMap, Ticks, TrackId,
+    midi_name,
 };
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
-const STEPS: i64 = 16;
-const BAR: Ticks = Ticks(STEPS * STEP_TICKS);
+const BAR: Ticks = Ticks(4 * TICKS_PER_QUARTER);
+const MAX_BARS: i64 = 32;
+const MAX_TRACKS: usize = 8;
+// The roll shows one octave of a melodic track, and as many drum lanes as fit the same rows.
+const PIANO_KEYS: std::ops::Range<u8> = 60..72;
+const MAX_LANES: usize = 12;
+const MAX_EFFECTS: usize = 8;
+
+/// One row of the piano roll, listed from the top of the screen down.
+pub(super) struct Row {
+    pub(super) pitch: u8,
+    pub(super) label: String,
+    /// Shaded like a black key.
+    pub(super) dark: bool,
+}
 
 pub(super) struct Editor {
     session: Session,
-    clip: ClipId,
+    selected: TrackId,
     document: PathBuf,
 }
 
@@ -34,26 +49,109 @@ impl Editor {
         if !session.open(&document)?.is_empty() {
             return Err("The sketch has missing assets".into());
         }
-        let [track] = session.project().tracks.as_slice() else {
-            return Err("The sketch needs one piano track".into());
-        };
-        let TrackKind::Instrument(instrument) = &track.kind else {
-            return Err("The sketch needs one piano track".into());
-        };
-        let [clip] = instrument.clips.as_slice() else {
-            return Err("The sketch needs one piano clip".into());
-        };
-        let clip = clip.id;
+        let tracks = &session.project().tracks;
+        if tracks.is_empty() || tracks.len() > MAX_TRACKS {
+            return Err(format!("The sketch needs 1 to {MAX_TRACKS} tracks").into());
+        }
+        let mut length = None;
+        for track in tracks {
+            if !track.kind.holds_notes() {
+                return Err("Every sketch track must play an instrument".into());
+            }
+            let Some([clip]) = track
+                .kind
+                .as_instrument()
+                .map(|inner| inner.clips.as_slice())
+            else {
+                return Err("Every sketch track needs exactly one clip".into());
+            };
+            if clip.start != Ticks::ZERO
+                || !(BAR.raw()..=BAR.raw() * MAX_BARS).contains(&clip.length.raw())
+                || clip.length.raw() % BAR.raw() != 0
+            {
+                return Err("The sketch must have 1 to 32 whole bars".into());
+            }
+            if length
+                .replace(clip.length)
+                .is_some_and(|known| known != clip.length)
+            {
+                return Err("Every sketch track must have the same length".into());
+            }
+        }
+        let selected = tracks[0].id;
         Ok(Self {
             session,
-            clip,
+            selected,
             document,
         })
     }
 
+    /// The selected track, falling back to the first when an undo removed it.
+    fn track(&self) -> TrackId {
+        let tracks = &self.session.project().tracks;
+        if tracks.iter().any(|track| track.id == self.selected) {
+            self.selected
+        } else {
+            // Opening a sketch validates that it has a track, and the editor never removes the
+            // last one.
+            tracks[0].id
+        }
+    }
+
+    fn clip_of(&self, track: TrackId) -> ClipId {
+        // Every track of an opened sketch holds one clip, and every edit keeps it that way.
+        self.session
+            .project()
+            .track(track)
+            .and_then(|track| track.kind.as_instrument())
+            .and_then(|inner| inner.clips.first())
+            .expect("sketch clip")
+            .id
+    }
+
+    fn clip(&self) -> ClipId {
+        self.clip_of(self.track())
+    }
+
+    fn is_drum(&self) -> bool {
+        self.session
+            .project()
+            .track(self.track())
+            .is_some_and(|track| track.kind.is_drum())
+    }
+
+    pub(super) fn rows(&self) -> Vec<Row> {
+        if !self.is_drum() {
+            return PIANO_KEYS
+                .rev()
+                .map(|pitch| Row {
+                    pitch,
+                    label: midi_name(i32::from(pitch)),
+                    dark: matches!(pitch % 12, 1 | 3 | 6 | 8 | 10),
+                })
+                .collect();
+        }
+        let lanes = self.session.drum_lanes(self.track()).unwrap_or_default();
+        lanes
+            .into_iter()
+            .take(MAX_LANES)
+            .map(|lane| Row {
+                pitch: lane.note,
+                label: if !lane.name.is_empty() {
+                    lane.name
+                } else if let Some(role) = lane.roles.first() {
+                    role_name(*role).to_string()
+                } else {
+                    midi_name(i32::from(lane.note))
+                },
+                dark: false,
+            })
+            .collect()
+    }
+
     pub(super) fn notes(&self) -> impl Iterator<Item = (i64, u8)> + '_ {
         self.session
-            .midi_clip(self.clip)
+            .midi_clip(self.clip())
             .into_iter()
             .flat_map(|clip| &clip.notes)
             .map(|note| (note.start.raw() / STEP_TICKS, note.pitch))
@@ -61,25 +159,244 @@ impl Editor {
 
     pub(super) fn toggle(&mut self, step: i32, pitch: i32) -> Result<()> {
         let step = i64::from(step);
-        if !(0..STEPS).contains(&step) || !(60..72).contains(&pitch) {
+        let on_roll =
+            u8::try_from(pitch).is_ok_and(|pitch| self.rows().iter().any(|row| row.pitch == pitch));
+        if !(0..self.length().raw() / STEP_TICKS).contains(&step) || !on_roll {
             return Err("Note lies outside the piano roll".into());
         }
         let start = Ticks(step * STEP_TICKS);
         let pitch = pitch as u8;
-        let clip = self
+        let clip = self.clip();
+        let existing = self
             .session
-            .midi_clip(self.clip)
-            .ok_or("Missing piano clip")?;
-        let existing = clip
+            .midi_clip(clip)
+            .ok_or("Missing sketch clip")?
             .notes
             .iter()
             .position(|note| note.start == start && note.pitch == pitch);
         if let Some(index) = existing {
-            self.session.remove_notes(self.clip, &[index])?;
+            self.session.remove_notes(clip, &[index])?;
         } else {
             self.session
-                .add_note(self.clip, Note::new(pitch, start, Ticks(STEP_TICKS)))?;
+                .add_note(clip, Note::new(pitch, start, Ticks(STEP_TICKS)))?;
         }
+        Ok(())
+    }
+
+    fn length(&self) -> Ticks {
+        self.session
+            .midi_clip(self.clip())
+            .expect("sketch clip")
+            .length
+    }
+
+    pub(super) fn add_bar(&mut self) -> Result<()> {
+        let length = self.length();
+        if length.raw() >= BAR.raw() * MAX_BARS {
+            return Err("The sketch is already 32 bars long".into());
+        }
+        let end = length + BAR;
+        let clips: Vec<_> = self
+            .session
+            .project()
+            .tracks
+            .iter()
+            .map(|track| self.clip_of(track.id))
+            .collect();
+        self.session.begin_transaction(Edit::ResizeClip);
+        for clip in clips {
+            if let Err(error) = self.session.resize_clip(clip, end) {
+                self.session.revert_transaction();
+                return Err(error.into());
+            }
+        }
+        self.session.set_loop_region(Ticks::ZERO, end);
+        self.session.end_transaction();
+        Ok(())
+    }
+
+    /// Appends a melodic or drum track as long as the others and selects it.
+    pub(super) fn add_track(&mut self, drum: bool) -> Result<()> {
+        let count = self.session.project().tracks.len();
+        if count >= MAX_TRACKS {
+            return Err(format!("The sketch already has {MAX_TRACKS} tracks").into());
+        }
+        let length = self.length();
+        let name = if drum {
+            "Drums".to_string()
+        } else {
+            format!("Track {}", count + 1)
+        };
+        self.session.begin_transaction(if drum {
+            Edit::AddDrumTrack
+        } else {
+            Edit::AddInstrumentTrack
+        });
+        let added = if drum {
+            self.session.add_default_drum_track(name.as_str())
+        } else {
+            self.session.add_default_instrument_track(name.as_str())
+        }
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|track| {
+            self.session
+                .add_midi_clip(track, name.as_str(), Ticks::ZERO, length)?;
+            Ok(track)
+        });
+        match added {
+            Ok(track) => {
+                self.session.end_transaction();
+                self.selected = track;
+                Ok(())
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn remove_track(&mut self) -> Result<()> {
+        let tracks = &self.session.project().tracks;
+        if tracks.len() <= 1 {
+            return Err("The sketch needs at least one track".into());
+        }
+        let track = self.track();
+        let index = tracks.iter().position(|t| t.id == track).unwrap_or(0);
+        let neighbour = tracks[if index == 0 { 1 } else { index - 1 }].id;
+        self.session.remove_track(track)?;
+        self.selected = neighbour;
+        Ok(())
+    }
+
+    pub(super) fn select(&mut self, index: i32) -> Result<()> {
+        let track = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.session.project().tracks.get(index))
+            .ok_or("No such track")?;
+        self.selected = track.id;
+        Ok(())
+    }
+
+    /// The built-in instruments the selected track may switch to, as id and name.
+    ///
+    /// Samplers are left out: each needs files the sketch has no way to choose yet.
+    pub(super) fn instruments(&self) -> Vec<(String, String)> {
+        let wanted = if self.is_drum() {
+            PluginCategory::Drum
+        } else {
+            PluginCategory::Synth
+        };
+        self.session
+            .registry()
+            .instruments()
+            // The drum sampler files itself under Drum, so the category alone does not keep it out.
+            .filter(|descriptor| {
+                descriptor.category == wanted && !descriptor.id.starts_with("auris.sampler.")
+            })
+            .map(|descriptor| (descriptor.id.to_string(), descriptor.name.to_string()))
+            .collect()
+    }
+
+    pub(super) fn set_instrument(&mut self, id: &str) -> Result<()> {
+        if !self.instruments().iter().any(|(known, _)| known == id) {
+            return Err("That instrument does not fit this track".into());
+        }
+        self.session.set_track_instrument(self.track(), id)?;
+        Ok(())
+    }
+
+    /// Sets the selected track's fader, in whole decibels.
+    pub(super) fn set_volume(&mut self, db: i32) -> Result<()> {
+        self.set_mixer(ParamTarget::TrackGain(self.track()), db as f32)
+    }
+
+    /// Sets the selected track's pan, from -100 (left) to 100 (right).
+    pub(super) fn set_pan(&mut self, percent: i32) -> Result<()> {
+        self.set_mixer(ParamTarget::TrackPan(self.track()), percent as f32 / 100.0)
+    }
+
+    fn set_mixer(&mut self, target: ParamTarget, value: f32) -> Result<()> {
+        let descriptor = Session::mixer_descriptor(target).ok_or("Unknown mixer control")?;
+        if !(descriptor.min..=descriptor.max).contains(&value) {
+            return Err(format!("{} lies outside its range", descriptor.name).into());
+        }
+        self.session.set_param(target, value);
+        Ok(())
+    }
+
+    pub(super) fn set_mute(&mut self, mute: bool) -> Result<()> {
+        Ok(self.session.set_track_mute(self.track(), mute)?)
+    }
+
+    pub(super) fn set_solo(&mut self, solo: bool) -> Result<()> {
+        Ok(self.session.set_track_solo(self.track(), solo)?)
+    }
+
+    /// The built-in effects a track may add, as id and name.
+    pub(super) fn effects(&self) -> Vec<(String, String)> {
+        self.session
+            .registry()
+            .effects()
+            .map(|descriptor| (descriptor.id.to_string(), descriptor.name.to_string()))
+            .collect()
+    }
+
+    /// The selected track's effect chain, in order.
+    fn chain(&self) -> &[EffectSlot] {
+        self.session
+            .project()
+            .track(self.track())
+            .map_or(&[], |track| &track.mixer.effects)
+    }
+
+    pub(super) fn add_effect(&mut self, id: &str) -> Result<()> {
+        if self.chain().len() >= MAX_EFFECTS {
+            return Err(format!("A track holds at most {MAX_EFFECTS} effects").into());
+        }
+        if !self.effects().iter().any(|(known, _)| known == id) {
+            return Err("Unknown effect".into());
+        }
+        self.session.add_effect(Some(self.track()), id)?;
+        Ok(())
+    }
+
+    /// Finds a slot on the selected track from the id the snapshot listed.
+    fn slot(&self, text: &str) -> Result<EffectSlotId> {
+        let slot = EffectSlotId(text.parse()?);
+        if !self.chain().iter().any(|effect| effect.id == slot) {
+            return Err("That effect is no longer on this track".into());
+        }
+        Ok(slot)
+    }
+
+    pub(super) fn remove_effect(&mut self, slot: &str) -> Result<()> {
+        let slot = self.slot(slot)?;
+        self.session.remove_effect(slot);
+        Ok(())
+    }
+
+    pub(super) fn set_effect_enabled(&mut self, slot: &str, enabled: bool) -> Result<()> {
+        let slot = self.slot(slot)?;
+        self.session
+            .set_effect_enabled(Some(self.track()), slot, enabled);
+        Ok(())
+    }
+
+    pub(super) fn set_tempo(&mut self, bpm: i32) -> Result<()> {
+        let bpm = f64::from(bpm);
+        if !(TempoMap::MIN_BPM..=TempoMap::MAX_BPM).contains(&bpm) {
+            return Err(format!(
+                "Tempo must be {} to {} BPM",
+                TempoMap::MIN_BPM,
+                TempoMap::MAX_BPM
+            )
+            .into());
+        }
+        self.session
+            .begin_transaction(Edit::ChangeTempo(Ticks::ZERO));
+        self.session.set_tempo_at(Ticks::ZERO, bpm);
+        self.session.end_transaction();
         Ok(())
     }
 
@@ -108,7 +425,7 @@ impl Editor {
         let project = self.session.project();
         let end = project
             .tempo_map
-            .ticks_to_samples(BAR, project.sample_rate)
+            .ticks_to_samples(self.length(), project.sample_rate)
             .raw();
         self.session.render_job().render_to_wav(
             destination,
@@ -144,18 +461,78 @@ impl Editor {
         stopped
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
     pub(super) fn snapshot(&mut self) -> serde_json::Value {
         self.session.poll();
         let playing = self.session.is_playing();
         let step = playing.then(|| self.session.playhead().raw() / STEP_TICKS);
+        let selected = self.track();
+        let project = self.session.project();
+        let registry = self.session.registry();
+        let tracks: Vec<_> = project
+            .tracks
+            .iter()
+            .map(|track| {
+                let instrument = track
+                    .kind
+                    .as_instrument()
+                    .map(|inner| inner.instrument_id.as_str())
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "name": track.name,
+                    "drum": track.kind.is_drum(),
+                    "instrument": registry
+                        .descriptor(instrument)
+                        .map_or(instrument, |descriptor| descriptor.name.as_ref()),
+                    "volume": track.mixer.gain_db.round() as i32,
+                    "pan": (track.mixer.pan * 100.0).round() as i32,
+                    "mute": track.mixer.mute,
+                    "solo": track.mixer.solo,
+                })
+            })
+            .collect();
+        let rows: Vec<_> = self
+            .rows()
+            .into_iter()
+            .map(|row| serde_json::json!([row.pitch, row.label, row.dark]))
+            .collect();
         serde_json::json!({
+            "tracks": tracks,
+            "track": project.tracks.iter().position(|track| track.id == selected),
+            "add_track": project.tracks.len() < MAX_TRACKS,
+            "rows": rows,
+            "effects": self
+                .chain()
+                .iter()
+                .map(|effect| {
+                    let name = registry
+                        .descriptor(&effect.effect_id)
+                        .map_or(effect.effect_id.as_str(), |descriptor| &descriptor.name);
+                    // The slot id travels as text: a JSON number would round it in Java's double.
+                    serde_json::json!([effect.id.0.to_string(), name, effect.enabled])
+                })
+                .collect::<Vec<_>>(),
+            "add_effect": self.chain().len() < MAX_EFFECTS,
             "notes": self.notes().collect::<Vec<_>>(),
+            "bars": self.length().raw() / BAR.raw(),
+            "add_bar": self.length().raw() < BAR.raw() * MAX_BARS,
+            "bpm": project.tempo_map.initial_bpm(),
             "undo": self.session.can_undo(),
             "redo": self.session.can_redo(),
             "dirty": self.session.is_dirty(),
             "step": step,
         })
+    }
+}
+
+fn role_name(role: DrumRole) -> &'static str {
+    match role {
+        DrumRole::Kick => "Kick",
+        DrumRole::Snare => "Snare",
+        DrumRole::ClosedHat => "Closed Hat",
+        DrumRole::OpenHat => "Open Hat",
+        DrumRole::Crash => "Crash",
+        DrumRole::Tom => "Tom",
     }
 }
 
@@ -169,6 +546,7 @@ mod tests {
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert!(!editor.session.can_undo());
         assert!(editor.toggle(16, 60).is_err());
+        assert!(editor.toggle(0, 72).is_err());
         editor.toggle(0, 60).unwrap();
         editor.toggle(15, 71).unwrap();
         editor.toggle(0, 60).unwrap();
@@ -182,7 +560,7 @@ mod tests {
         editor.export_project(&copy).unwrap();
         let mut exported = Session::new(SessionOptions::headless()).unwrap();
         exported.open(&copy).unwrap();
-        assert_eq!(exported.midi_clip(editor.clip).unwrap().notes.len(), 2);
+        assert_eq!(exported.midi_clip(editor.clip()).unwrap().notes.len(), 2);
 
         let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert!(reopened.notes().eq([(0, 60), (15, 71)]));
@@ -192,5 +570,202 @@ mod tests {
         assert_eq!(wav.duration(), 96_000);
         assert_eq!(wav.spec().channels, 2);
         assert!(wav.samples::<i32>().any(|sample| sample.unwrap() != 0));
+    }
+
+    #[test]
+    fn adding_a_bar_and_changing_tempo_fit_existing_sketches() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut legacy = Session::new(SessionOptions::headless()).unwrap();
+        let track = legacy.add_default_instrument_track("Piano").unwrap();
+        let clip = legacy
+            .add_midi_clip(track, "Piano", Ticks::ZERO, BAR)
+            .unwrap();
+        legacy
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks(STEP_TICKS)))
+            .unwrap();
+        legacy.set_loop_region(Ticks::ZERO, BAR);
+        legacy.set_loop_enabled(true);
+        legacy.save_as(&temp.path().join("Sketch.auris")).unwrap();
+
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert!(editor.notes().eq([(0, 60)]));
+        assert!(editor.set_tempo(0).is_err());
+        editor.add_bar().unwrap();
+        assert_eq!(
+            editor.session.project().loop_region,
+            Some((Ticks::ZERO, BAR + BAR))
+        );
+        editor.undo();
+        assert_eq!(editor.length(), BAR);
+        assert_eq!(
+            editor.session.project().loop_region,
+            Some((Ticks::ZERO, BAR))
+        );
+        editor.redo();
+        editor.toggle(16, 65).unwrap();
+        editor.set_tempo(90).unwrap();
+        editor.undo();
+        assert_eq!(editor.session.project().tempo_map.initial_bpm(), 120.0);
+        editor.redo();
+        editor.save().unwrap();
+
+        let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.length(), BAR + BAR);
+        assert_eq!(reopened.session.project().tempo_map.initial_bpm(), 90.0);
+        assert!(reopened.notes().eq([(0, 60), (16, 65)]));
+        let output = temp.path().join("Sketch.wav");
+        reopened.export_wave(&output).unwrap();
+        let mut wav = hound::WavReader::open(output).unwrap();
+        assert_eq!(wav.duration(), 256_000);
+        assert!(
+            wav.samples::<i32>()
+                .skip(256_000)
+                .any(|sample| sample.unwrap() != 0)
+        );
+    }
+
+    #[test]
+    fn drum_and_synth_tracks_share_the_sketch_length() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        editor.add_track(true).unwrap();
+        assert!(editor.is_drum());
+        assert_eq!(editor.notes().count(), 0);
+        let rows = editor.rows();
+        assert_eq!(rows[0].label, "Kick");
+        let kick = rows[0].pitch;
+        assert!(editor.toggle(0, 60).is_err());
+        editor.toggle(4, i32::from(kick)).unwrap();
+        assert!(
+            editor
+                .instruments()
+                .iter()
+                .all(|(id, _)| id != "auris.physical.piano" && id != "auris.sampler.drums")
+        );
+        editor.set_instrument("auris.synth.trap_kit").unwrap();
+        assert!(editor.set_instrument("auris.synth.lead").is_err());
+
+        editor.add_track(false).unwrap();
+        editor.set_instrument("auris.synth.lead").unwrap();
+        assert!(editor.set_instrument("auris.sampler.soundfont").is_err());
+        editor.toggle(8, 67).unwrap();
+        editor.add_bar().unwrap();
+        assert_eq!(editor.session.project().tracks.len(), 3);
+
+        // The bar, the note and the sound come off first; then the track goes in one step and
+        // the selection falls back to the first track until redo brings it back.
+        for _ in 0..4 {
+            editor.undo();
+        }
+        assert_eq!(editor.session.project().tracks.len(), 2);
+        assert!(editor.notes().eq([(0, 60)]));
+        for _ in 0..4 {
+            editor.redo();
+        }
+        assert!(editor.notes().eq([(8, 67)]));
+        editor.select(1).unwrap();
+        editor.remove_track().unwrap();
+        assert!(!editor.is_drum());
+        assert!(editor.notes().eq([(0, 60)]));
+        editor.undo();
+        editor.save().unwrap();
+
+        let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.session.project().tracks.len(), 3);
+        for index in 0..3 {
+            reopened.select(index).unwrap();
+            assert_eq!(reopened.length(), BAR + BAR);
+        }
+        assert!(reopened.notes().eq([(8, 67)]));
+        reopened.select(1).unwrap();
+        assert!(reopened.notes().eq([(4, kick)]));
+        assert!(reopened.select(3).is_err());
+        let snapshot = reopened.snapshot();
+        assert_eq!(snapshot["track"], 1);
+        assert_eq!(snapshot["tracks"][1]["drum"], true);
+        assert_eq!(snapshot["tracks"][1]["instrument"], "Trap Kit");
+        assert_eq!(snapshot["rows"][0][1], "Kick");
+        assert_eq!(snapshot["bars"], 2);
+        let output = temp.path().join("Sketch.wav");
+        reopened.export_wave(&output).unwrap();
+        assert_eq!(hound::WavReader::open(output).unwrap().duration(), 192_000);
+    }
+
+    fn peak(path: &Path) -> i32 {
+        hound::WavReader::open(path)
+            .unwrap()
+            .samples::<i32>()
+            .map(|sample| sample.unwrap().abs())
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn mixer_controls_change_the_render_and_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let output = temp.path().join("Sketch.wav");
+        editor.export_wave(&output).unwrap();
+        let loud = peak(&output);
+
+        assert!(editor.set_volume(13).is_err());
+        assert!(editor.set_pan(101).is_err());
+        editor.set_volume(-12).unwrap();
+        editor.export_wave(&output).unwrap();
+        // Twelve decibels down is a quarter of the amplitude.
+        let ratio = peak(&output) as f64 / loud as f64;
+        assert!((0.23..0.27).contains(&ratio), "{ratio}");
+
+        editor.set_pan(-100).unwrap();
+        editor.export_wave(&output).unwrap();
+        let samples: Vec<i32> = hound::WavReader::open(&output)
+            .unwrap()
+            .samples::<i32>()
+            .map(|s| s.unwrap())
+            .collect();
+        let right = samples.iter().skip(1).step_by(2).map(|s| s.abs()).max();
+        assert_eq!(right, Some(0));
+
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 67).unwrap();
+        editor.set_solo(true).unwrap();
+        editor.export_wave(&output).unwrap();
+        let soloed = peak(&output);
+        editor.set_solo(false).unwrap();
+        editor.select(0).unwrap();
+        editor.set_mute(true).unwrap();
+        editor.export_wave(&output).unwrap();
+        // Soloing the second track and muting the first both leave the second alone.
+        assert_eq!(peak(&output), soloed);
+
+        editor.select(1).unwrap();
+        assert!(editor.add_effect("auris.fx.nothing").is_err());
+        editor.add_effect("auris.fx.distortion").unwrap();
+        editor.export_wave(&output).unwrap();
+        assert_ne!(peak(&output), soloed);
+        let snapshot = editor.snapshot();
+        assert_eq!(snapshot["tracks"][0]["volume"], -12);
+        assert_eq!(snapshot["tracks"][0]["pan"], -100);
+        assert_eq!(snapshot["tracks"][0]["mute"], true);
+        assert_eq!(snapshot["tracks"][1]["solo"], false);
+        assert_eq!(snapshot["effects"][0][1], "Distortion");
+        let slot = snapshot["effects"][0][0].as_str().unwrap().to_string();
+        editor.set_effect_enabled(&slot, false).unwrap();
+        assert_eq!(editor.snapshot()["effects"][0][2], false);
+        editor.export_wave(&output).unwrap();
+        assert_eq!(peak(&output), soloed);
+        editor.select(0).unwrap();
+        assert!(editor.remove_effect(&slot).is_err());
+        editor.select(1).unwrap();
+        editor.remove_effect(&slot).unwrap();
+        assert!(editor.chain().is_empty());
+        editor.undo();
+        assert_eq!(editor.chain().len(), 1);
+        for _ in 0..MAX_EFFECTS - 1 {
+            editor.add_effect("auris.fx.gain").unwrap();
+        }
+        assert!(editor.add_effect("auris.fx.gain").is_err());
     }
 }

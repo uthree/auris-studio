@@ -19,5 +19,6 @@ tempfile.workspace = true
 
 [dev-dependencies]
 auris-session.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 hound.workspace = true

@@ -68,10 +68,11 @@ extern "system" fn Java_org_auris_studio_StudioActivity_edit<'caller>(
     action: JString<'caller>,
     step: i32,
     pitch: i32,
-    destination: JString<'caller>,
+    text: JString<'caller>,
 ) -> JString<'caller> {
     env.with_env(|env| {
         let action = action.to_string();
+        let text = text.to_string();
         let response = EDITOR.with_borrow_mut(|slot| {
             let Some(editor) = slot.as_mut() else {
                 return serde_json::json!({"error": "The sketch is unavailable"});
@@ -86,6 +87,19 @@ extern "system" fn Java_org_auris_studio_StudioActivity_edit<'caller>(
                     };
                 }
                 "toggle" => editor.toggle(step, pitch),
+                "add_bar" => editor.add_bar(),
+                "add_track" => editor.add_track(step != 0),
+                "remove_track" => editor.remove_track(),
+                "select" => editor.select(step),
+                "instrument" => editor.set_instrument(&text),
+                "volume" => editor.set_volume(step),
+                "pan" => editor.set_pan(step),
+                "mute" => editor.set_mute(step != 0),
+                "solo" => editor.set_solo(step != 0),
+                "add_effect" => editor.add_effect(&text),
+                "remove_effect" => editor.remove_effect(&text),
+                "effect_on" => editor.set_effect_enabled(&text, step != 0),
+                "tempo" => editor.set_tempo(step),
                 "undo" => {
                     editor.undo();
                     Ok(())
@@ -98,11 +112,17 @@ extern "system" fn Java_org_auris_studio_StudioActivity_edit<'caller>(
                 "stop" => editor.stop(),
                 "suspend" => editor.suspend(),
                 "save" => editor.save(),
-                "state" => Ok(()),
-                "project" | "wave" => export(editor, &action, &destination.to_string()),
+                "state" | "instruments" | "effects" => Ok(()),
+                "project" | "wave" => export(editor, &action, &text),
                 _ => Err("Unknown edit command".into()),
             };
             let mut snapshot = editor.snapshot();
+            if action == "instruments" {
+                snapshot["instruments"] = serde_json::json!(editor.instruments());
+            }
+            if action == "effects" {
+                snapshot["choices"] = serde_json::json!(editor.effects());
+            }
             if let Err(error) = result {
                 snapshot["error"] = serde_json::Value::String(error.to_string());
             }
