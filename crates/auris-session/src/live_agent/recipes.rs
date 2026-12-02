@@ -53,6 +53,9 @@ pub struct RecipePatch {
     /// x hit, X accent, o ghost and ./~/- rest; empty clears authored rhythm.
     #[schemars(length(max = 4096), regex(pattern = r"^[xXo.~ \t|-]*$"))]
     pub rhythm: Option<String>,
+    /// Drum and bass parts: true varies the rhythm as the part varies its own figures; false
+    /// plays it exactly.
+    pub vary_rhythm: Option<bool>,
     /// Explicit take seed; omitted preserves the current seed.
     pub seed: Option<u64>,
 }
@@ -81,9 +84,9 @@ pub struct PhraseSettings {
     pub range: Option<PitchRange>,
     /// A repeating grid rhythm the part plays instead of its own: x hit, X accent, o ghost,
     /// ./~/- rest, one character per subdivision step, spaces and | ignored (x..x..x. is a
-    /// 3+3+2 figure in sixteenths). It is played exactly as written, bar after bar: no
-    /// variation, rests or fills are added, and every voice of a drums part plays it. Use
-    /// groove, syncopation and density where the part should vary.
+    /// 3+3+2 figure in sixteenths). It is played exactly as written, bar after bar, unless
+    /// vary_rhythm is true; every voice of a drums part plays it, and on a kit it replaces the
+    /// groove's pattern. Prefer groove for a kit, and a kick, snare or hat part for one voice.
     #[schemars(length(max = 4096), regex(pattern = r"^[xXo.~ 	|-]*$"))]
     pub rhythm: Option<String>,
     /// Drum and bass parts: the groove the kit plays, or whose kick the bass follows. Omitted,
@@ -110,16 +113,26 @@ pub struct PhraseSettings {
     /// 0 strikes the notes together.
     #[schemars(extend("enum" = [0, 16, 32, 64, 128, null]))]
     pub strum: Option<u16>,
+    /// Drum and bass parts: true treats rhythm as the part's basic figure and varies it the way
+    /// the part varies a groove (answers in every second bar, pickups and pushes into the next
+    /// chord, fills at phrase ends, density thinning or filling it). Defaults to false: exact.
+    pub vary_rhythm: Option<bool>,
 }
 
 impl PhraseSettings {
-    /// Writes the supplied controls into a fresh recipe, refusing an out-of-range value.
+    /// Writes the supplied controls into a fresh recipe, refusing an out-of-range value, and
+    /// returns a note for each control that will not be heard as asked.
     ///
-    /// A control the part's writer never reads is refused rather than stored: a chord clip
-    /// carrying a groove would look as though it played one.
-    pub(crate) fn apply(&self, recipe: &mut ClipRecipe) -> Result<(), String> {
+    /// A control the part's writer never reads is left out of the recipe rather than stored —
+    /// a chord clip carrying a groove would look as though it played one — and is reported
+    /// rather than refused: the phrase it came with is still the one that was asked for, and a
+    /// refusal cost a whole call to say so.
+    pub(crate) fn apply(&self, recipe: &mut ClipRecipe) -> Result<Vec<String>, String> {
         let preset = recipe.preset;
         let chordal = matches!(preset, ClipPreset::Chords | ClipPreset::Pad);
+        let rhythmic = preset.is_drums() || preset == ClipPreset::Bass;
+        let mut notes = Vec::new();
+        let mut kept = self.clone();
         for (name, supplied, read, parts) in [
             (
                 "groove",
@@ -130,27 +143,55 @@ impl PhraseSettings {
             ("fill", self.fill.is_some(), preset.is_drums(), "drum parts"),
             ("voices", self.voices.is_some(), chordal, "chords and pad"),
             ("strum", self.strum.is_some(), chordal, "chords and pad"),
+            (
+                "vary_rhythm",
+                self.vary_rhythm.is_some(),
+                rhythmic,
+                "drum and bass parts",
+            ),
         ] {
             if supplied && !read {
-                return Err(format!(
-                    "{name} is for {parts}; leave it out for {}",
+                notes.push(format!(
+                    "{name} ignored: it is for {parts}, and {} does not read it",
                     preset.name()
                 ));
+                match name {
+                    "groove" => kept.groove = None,
+                    "fill" => kept.fill = None,
+                    "voices" => kept.voices = None,
+                    "strum" => kept.strum = None,
+                    _ => kept.vary_rhythm = None,
+                }
             }
         }
+        let written = kept.rhythm.as_deref().is_some_and(|r| !r.trim().is_empty());
+        if written && preset.is_drums() && kept.groove.is_some() {
+            notes.push(
+                "rhythm replaces the groove's pattern, so the groove is not heard; leave rhythm                  out to play the groove"
+                    .into(),
+            );
+        }
+        if written && rhythmic && kept.vary_rhythm != Some(true) {
+            notes.push(
+                "rhythm is played exactly, the same every bar; vary_rhythm: true lets the part                  vary it"
+                    .into(),
+            );
+        }
         RecipePatch {
-            density: self.density,
-            rhythm: self.rhythm.clone(),
-            groove: self.groove.clone(),
-            intensity: self.intensity,
-            dynamics: self.dynamics,
-            syncopation: self.syncopation,
-            fill: self.fill,
-            voices: self.voices,
-            strum: self.strum,
+            density: kept.density,
+            rhythm: kept.rhythm,
+            vary_rhythm: kept.vary_rhythm,
+            groove: kept.groove,
+            intensity: kept.intensity,
+            dynamics: kept.dynamics,
+            syncopation: kept.syncopation,
+            fill: kept.fill,
+            voices: kept.voices,
+            strum: kept.strum,
             ..RecipePatch::default()
         }
-        .apply(recipe)
+        .apply(recipe)?;
+        Ok(notes)
     }
 
     /// The validated range, as `(low, high)`.
@@ -305,6 +346,9 @@ impl RecipePatch {
                 )
             };
         }
+        if let Some(value) = self.vary_rhythm {
+            recipe.vary_rhythm = value;
+        }
         if let Some(seed) = self.seed {
             *recipe = recipe.with_seed(seed);
         }
@@ -313,7 +357,7 @@ impl RecipePatch {
 }
 
 pub(crate) fn summary(recipe: &ClipRecipe) -> serde_json::Value {
-    serde_json::json!({"part":recipe.preset.name(),"seed":recipe.seed,"density":recipe.density,"intensity":recipe.intensity,"dynamics":recipe.dynamics,"syncopation":recipe.syncopation,"fill":recipe.fill,"octave":recipe.octave,"low_root":recipe.low_root,"strum":recipe.strum,"centre":recipe.chord_centre(),"voices":recipe.voices,"groove":recipe.groove,"subdivision":recipe.subdivision,"motif":recipe.motif,"rhythm":recipe.rhythm,"drum_voices":recipe.drum_voices.iter().map(|voice|serde_json::json!({"name":voice.name,"has_recipe":voice.recipe.is_some()})).collect::<Vec<_>>()})
+    serde_json::json!({"part":recipe.preset.name(),"seed":recipe.seed,"density":recipe.density,"intensity":recipe.intensity,"dynamics":recipe.dynamics,"syncopation":recipe.syncopation,"fill":recipe.fill,"octave":recipe.octave,"low_root":recipe.low_root,"strum":recipe.strum,"centre":recipe.chord_centre(),"voices":recipe.voices,"groove":recipe.groove,"subdivision":recipe.subdivision,"motif":recipe.motif,"rhythm":recipe.rhythm,"vary_rhythm":recipe.vary_rhythm,"drum_voices":recipe.drum_voices.iter().map(|voice|serde_json::json!({"name":voice.name,"has_recipe":voice.recipe.is_some()})).collect::<Vec<_>>()})
 }
 
 impl Session {

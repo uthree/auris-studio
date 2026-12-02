@@ -2938,7 +2938,8 @@ pub mod harmony {
     //! lies in — a verse softer, a chorus harder, the last of several choruses hardest, at the
     //! levels the composer gives sections of those names — because drums generated at one level
     //! are what the arrangement check reports as a chorus struck no harder than the verse. Its
-    //! settings name the groove, fill and other recipe controls the part's writer reads, and a
+    //! settings name the groove, fill and other recipe controls the part's writer reads; one it
+    //! does not read is left out and reported, and a
     //! drum part whose roles are all unassigned is refused rather than written empty. The shared live catalog exposes it to native model APIs,
     //! Codex and Claude Code with the same edit permissions; melodic parts require existing
     //! harmony in the selected range.

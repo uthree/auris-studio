@@ -1693,7 +1693,7 @@ impl Session {
                     return Err("range is for melodic parts; a drum part has no register".into());
                 }
                 let mut recipe = ClipRecipe::new(preset, seed);
-                settings.apply(&mut recipe)?;
+                let heard = settings.apply(&mut recipe)?;
                 if preset.is_drums() {
                     self.require_drum_sounds(TrackId(track), preset)?;
                 }
@@ -1750,6 +1750,9 @@ impl Session {
                 }
                 if let Some((label, _)) = section {
                     result["struck_for"] = label.into();
+                }
+                if !heard.is_empty() {
+                    result["notes_on_settings"] = heard.into();
                 }
                 Ok(result.to_string())
             }
@@ -2144,19 +2147,78 @@ mod tests {
         assert_ne!(kicks(&plain), kicks(&floor));
         let recipe = floor.recipe.unwrap();
         assert_eq!((recipe.fill, recipe.intensity), (0.0, 0.9));
-        // A control the part never reads is an error, not a label on the clip.
-        for (track, part, settings) in [
-            (bass, "chords", serde_json::json!({"groove":"half-time"})),
-            (bass, "bass", serde_json::json!({"fill":0.2})),
-            (bass, "lead", serde_json::json!({"voices":3})),
-            (drums, "drums", serde_json::json!({"strum":32})),
-            (drums, "drums", serde_json::json!({"groove":"polka"})),
+        // A control the part never reads is reported and left out, not a label on the clip; a
+        // value nobody can play is still an error.
+        for (track, part, settings, name) in [
+            (
+                bass,
+                "chords",
+                serde_json::json!({"groove":"half-time"}),
+                "groove",
+            ),
+            (bass, "bass", serde_json::json!({"fill":0.2}), "fill"),
+            (bass, "lead", serde_json::json!({"voices":3}), "voices"),
+            (drums, "drums", serde_json::json!({"strum":32}), "strum"),
+            (
+                bass,
+                "chords",
+                serde_json::json!({"vary_rhythm":true}),
+                "vary_rhythm",
+            ),
         ] {
-            assert!(
-                generate(&mut session, track, part, settings.clone()).is_err(),
+            let (result, stored) = generate(&mut session, track, part, settings.clone())
+                .unwrap_or_else(|e| panic!("{part} {settings}: {e}"));
+            session.undo();
+            let said = result["notes_on_settings"].to_string();
+            assert!(said.contains(&format!("{name} ignored")), "{said}");
+            let fresh = ClipRecipe::new(stored.recipe.as_ref().unwrap().preset, 3);
+            let kept = stored.recipe.unwrap();
+            assert_eq!(
+                (
+                    &kept.groove,
+                    kept.fill,
+                    kept.voices,
+                    kept.strum,
+                    kept.vary_rhythm
+                ),
+                (&fresh.groove, fresh.fill, fresh.voices, fresh.strum, false),
                 "{part} {settings}"
             );
         }
+        assert!(
+            generate(
+                &mut session,
+                drums,
+                "drums",
+                serde_json::json!({"groove":"polka"})
+            )
+            .is_err()
+        );
+        // A rhythm on a kit hides its groove, and an exact one is the same every bar: both are
+        // said, and handing it over to be varied stops the second.
+        let (result, _) = generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"half-time","rhythm":"x...x..."}),
+        )
+        .unwrap();
+        session.undo();
+        let said = result["notes_on_settings"].to_string();
+        assert!(
+            said.contains("groove is not heard") && said.contains("vary_rhythm"),
+            "{said}"
+        );
+        let (result, stored) = generate(
+            &mut session,
+            bass,
+            "bass",
+            serde_json::json!({"rhythm":"x..x..x.","vary_rhythm":true}),
+        )
+        .unwrap();
+        session.undo();
+        assert!(result.get("notes_on_settings").is_none(), "{result}");
+        assert!(stored.recipe.unwrap().vary_rhythm);
         // The bass takes the kit's groove unless it was asked for one, the default included.
         generate(
             &mut session,

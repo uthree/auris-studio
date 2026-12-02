@@ -31,8 +31,11 @@ pub(super) fn drums(
     // does not follow GM comes out silent or playing a cowbell without this.
     let pitch = part.drum_note().unwrap_or_else(|| voice.pitch());
     // A rhythm the user wrote is played as written. Only the groove's own pattern is thinned,
-    // because that is the composer's suggestion rather than an instruction.
-    let written = part.rhythm.is_some();
+    // because that is the composer's suggestion rather than an instruction — and a written one
+    // handed over to be varied, which is the same suggestion in the writer's own words.
+    let written = part.exact_rhythm();
+    // A written rhythm is a cell that repeats, varied or not; a groove is a bar.
+    let cell_rhythm = part.rhythm.is_some();
     let pattern = part
         .rhythm
         .clone()
@@ -40,7 +43,7 @@ pub(super) fn drums(
     let grid = part_grid(frame, part);
     // A groove that keeps time on the open hat strikes every stroke of its pattern there, when
     // the kit has one to strike.
-    let open_groove = !written
+    let open_groove = !cell_rhythm
         && voice == DrumVoice::ClosedHat
         && crate::rhythm::groove(&settings.groove).is_some_and(|groove| groove.open_hat);
     let pitch = part.open_hat.filter(|_| open_groove).unwrap_or(pitch);
@@ -64,7 +67,7 @@ pub(super) fn drums(
     // is not 4/4.
     let own = crate::frame::groove_steps_per_beat(&settings.groove);
     let spelled = |step: usize| {
-        if written {
+        if cell_rhythm {
             pattern.at(step)
         } else {
             pattern.at_in_bar(step, grid.steps_per_bar(), grid.steps_per_beat(), own)
@@ -87,7 +90,11 @@ pub(super) fn drums(
     };
     // What this take's second bar says back to its first. A rhythm somebody wrote has no answer
     // for the reason it has no thinning: an instruction is not a suggestion.
-    let answer = if written {
+    // A snare that builds plays its roll in place of the groove's backbeat; see `roll_step`.
+    let building = voice == DrumVoice::Snare
+        && !cell_rhythm
+        && crate::rhythm::groove(&settings.groove).is_some_and(|groove| groove.builds);
+    let answer = if written || building {
         None
     } else {
         let mut choose = bar_stream(frame, part, section, "answer", 0);
@@ -148,7 +155,12 @@ pub(super) fn drums(
         let mut played = vec![false; grid.steps_per_bar()];
         for (step, sounded) in played.iter_mut().enumerate() {
             let weight = grid.weight(step);
-            let accent = match spelled(step) {
+            let spell = if building {
+                roll_step(grid, section.bars, bar, step)
+            } else {
+                spelled(step)
+            };
+            let accent = match spell {
                 Some(accent) => {
                     // Rolled for every hit whether the chance can fail or not, so which numbers
                     // the ghosts and every later bar see does not move with the dials — the same
@@ -177,7 +189,14 @@ pub(super) fn drums(
             let struck_on = opened
                 .filter(|(_, at)| *at == step && section.closes_phrase(bar))
                 .map_or(pitch, |(open, _)| open);
-            notes.push(stroke(struck_on, bar_start, step, accent));
+            let mut struck = stroke(struck_on, bar_start, step, accent);
+            if building {
+                // Louder all the way to the end: from just over half of the stroke to all of it.
+                let through = (bar * grid.steps_per_bar() + step) as f32
+                    / (section.bars * grid.steps_per_bar()).max(1) as f32;
+                struck.velocity = (struck.velocity * (0.55 + 0.45 * through)).clamp(0.08, 1.0);
+            }
+            notes.push(struck);
         }
         if let Some(crash) = crash
             && lands(settings, section, grid, bar)
@@ -509,6 +528,10 @@ fn fill_from(
     grid: crate::rhythm::Grid,
     bar: usize,
 ) -> Option<usize> {
+    // A build is a fill the length of its section, and a fill inside it would interrupt it.
+    if crate::rhythm::groove(&settings.groove).is_some_and(|groove| groove.builds) {
+        return None;
+    }
     let turn = turn(section, bar)?;
     let wanted = settings.fill.clamp(0.0, 1.0) * (0.6 + 0.4 * section.intensity);
     let beats = match turn {
@@ -519,6 +542,29 @@ fn fill_from(
         grid.steps_per_bar()
             .saturating_sub(beats * grid.steps_per_beat())
     })
+}
+
+/// Whether a building snare strikes `step` of `bar`: on the beats through the first half of
+/// the section, on the eighths through the third quarter and on every sixteenth in the last.
+///
+/// Counted from the end, so a short build still ends on its fastest roll: a section of one bar
+/// is all sixteenths, of two is eighths and then sixteenths.
+fn roll_step(grid: crate::rhythm::Grid, bars: usize, bar: usize, step: usize) -> Option<Accent> {
+    let left = bars.saturating_sub(bar);
+    let per_beat = grid.steps_per_beat().max(1);
+    let every = if left <= (bars / 4).max(1) {
+        1
+    } else if left <= (bars / 2).max(2) {
+        (per_beat / 2).max(1)
+    } else {
+        per_beat
+    };
+    step.is_multiple_of(every)
+        .then_some(if step.is_multiple_of(per_beat) {
+            Accent::Strong
+        } else {
+            Accent::Normal
+        })
 }
 
 /// Runs the snare into whatever follows a [`turn`].
@@ -545,7 +591,7 @@ fn fill(
     notes: &mut Vec<Draft>,
 ) {
     // A clip always leads into something — another clip, or another playing of itself.
-    if part.rhythm.is_some() || voice != DrumVoice::Snare {
+    if part.exact_rhythm() || voice != DrumVoice::Snare {
         return;
     }
 
@@ -1088,6 +1134,112 @@ mod tests {
             .map(|note| frame.grid.step_of(note.start))
             .collect();
         assert_eq!(steps, vec![0, 4, 8, 12]);
+    }
+
+    #[test]
+    fn a_build_rolls_faster_and_louder_to_the_end_of_its_section() {
+        use crate::fixture::bar_steps;
+        for bars in [1usize, 2, 4, 8] {
+            let mut song = kit("build", 0.5, 0.8, 3, bars);
+            song.settings.fill = 1.0;
+            let (frame, parts) = song.draft();
+            let snare = part(&parts, "snare");
+            let counts: Vec<usize> = (0..bars)
+                .map(|bar| bar_steps(&frame, snare, bar).len())
+                .collect();
+            // Never slower than the bar before, and the last bar is every sixteenth.
+            assert!(
+                counts.windows(2).all(|w| w[0] <= w[1]),
+                "{bars}: {counts:?}"
+            );
+            assert_eq!(*counts.last().unwrap(), 16, "{bars}: {counts:?}");
+            if bars == 8 {
+                assert_eq!(counts, vec![4, 4, 4, 4, 8, 8, 16, 16]);
+            }
+            // The downbeats grow louder from the first bar to the last.
+            let downbeat = |bar: usize| {
+                snare
+                    .notes
+                    .iter()
+                    .find(|note| note.start == frame.grid.bar_ticks() * bar as i64)
+                    .map(|note| note.velocity)
+                    .unwrap()
+            };
+            if bars > 1 {
+                assert!(downbeat(0) < downbeat(bars - 1), "{bars}");
+            }
+            assert!(part(&parts, "hat").notes.is_empty());
+            assert_eq!(
+                bar_steps(&frame, part(&parts, "kick"), 0),
+                vec![0, 4, 8, 12]
+            );
+        }
+    }
+
+    #[test]
+    fn house_keeps_time_on_the_open_hat_between_the_beats() {
+        use crate::fixture::bar_steps;
+        let mut song = kit("house", 0.5, 0.8, 3, 2);
+        for part in &mut song.parts {
+            if part.role == Role::Hat {
+                part.open_hat = Some(46);
+            }
+        }
+        let (frame, parts) = song.draft();
+        let hat = part(&parts, "hat");
+        assert_eq!(bar_steps(&frame, hat, 0), vec![2, 6, 10, 14]);
+        assert!(hat.notes.iter().all(|note| note.pitch == 46));
+        assert_eq!(
+            bar_steps(&frame, part(&parts, "kick"), 0),
+            vec![0, 4, 8, 12]
+        );
+        assert_eq!(bar_steps(&frame, part(&parts, "snare"), 0), vec![4, 12]);
+    }
+
+    #[test]
+    fn a_rhythm_handed_over_to_be_varied_is_played_like_a_groove() {
+        // Sixteen bars of a written backbeat, asked to be busy and to fill. Played as written it
+        // is one bar sixteen times; handed over, the kit varies it the way it varies a groove
+        // and still never loses a backbeat outside the fill.
+        use crate::fixture::bar_steps;
+        let snare = |vary: bool, seed: u64| {
+            let mut song = Song {
+                seed,
+                bars: 16,
+                intensity: 0.8,
+                ..Song::with_parts([Song::part(Role::Snare, |snare| {
+                    snare.rhythm = Pattern::parse("....x.......x...");
+                    snare.vary_rhythm = vary;
+                    snare.density = Some(0.8);
+                })])
+            };
+            song.settings.fill = 1.0;
+            let (frame, parts) = song.draft();
+            (0..16)
+                .map(|bar| bar_steps(&frame, part(&parts, "snare"), bar))
+                .collect::<Vec<_>>()
+        };
+        let distinct = |bars: &[Vec<usize>]| {
+            let mut bars = bars.to_vec();
+            bars.sort();
+            bars.dedup();
+            bars.len()
+        };
+        for seed in 0..8 {
+            let exact = snare(false, seed);
+            assert_eq!(distinct(&exact), 1, "seed {seed}: {exact:?}");
+            assert_eq!(exact[0], vec![4, 12]);
+            let varied = snare(true, seed);
+            assert!(distinct(&varied) > 1, "seed {seed}: {varied:?}");
+            for (bar, steps) in varied.iter().enumerate().take(15) {
+                if bar % 4 != 3 {
+                    assert!(
+                        steps.contains(&4) && steps.contains(&12),
+                        "seed {seed}, bar {bar}: {steps:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -421,7 +421,8 @@ fewer strings (`up_notes`, `up_velocity`).
 too), chords, pad, arpeggio, bass or drums. Its `settings` start the take where the song needs
 it: `density`, `intensity`, `syncopation`, a pitch `range` the part is moved into by octaves, a
 `groove` for drums and bass, `fill` for drums, `voices` and `strum` for chords and pad, and a
-grid `rhythm`, which is played exactly as written. Swing is `set_performance`'s.
+grid `rhythm`, which is played exactly as written unless `vary_rhythm` lets a drum or bass part
+vary it like a groove. Swing is `set_performance`'s.
 Read what it wrote and edit it where the song needs something else; a generated line is a
 starting point, and what a listener remembers (the hook, the bass figure, the fill into the
 chorus) is usually where the edits go.

@@ -41,6 +41,10 @@ pub struct PartSpec {
     pub gate: f32,
     /// A rhythm written out by hand, which overrides the generated one.
     pub rhythm: Option<Pattern>,
+    /// Whether [`Self::rhythm`] is a figure the drum and bass writers may vary, as they vary a
+    /// groove's, rather than an instruction; see
+    /// [`ClipRecipe::vary_rhythm`](auris_core::ClipRecipe::vary_rhythm).
+    pub vary_rhythm: bool,
     /// Which MIDI note a drum part strikes, when it is not the General MIDI one.
     ///
     /// GM is the only agreement there is about which number is a kick, and a SoundFont is under
@@ -95,6 +99,7 @@ impl PartSpec {
             subdivision: Subdivision::default(),
             gate: 1.0,
             rhythm: None,
+            vary_rhythm: false,
             note: None,
             crash: None,
             tom: None,
@@ -104,6 +109,12 @@ impl PartSpec {
             centre: None,
             voices: 0,
         }
+    }
+
+    /// Whether this part plays a written rhythm exactly: one is written and it was not handed
+    /// over to be varied.
+    pub fn exact_rhythm(&self) -> bool {
+        self.rhythm.is_some() && !self.vary_rhythm
     }
 
     /// The MIDI note this part strikes, or `None` when it is not a drum.
