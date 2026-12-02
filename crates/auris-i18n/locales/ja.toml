@@ -1657,6 +1657,7 @@ EditSoloTrack = "トラックのソロ"
 EditSetTrackOutput = "出力先の変更"
 EditSetOutputTap = "出力位置の変更"
 EditChangeInstrument = "音源の変更"
+EditRelinkPlugins = "プラグインの再リンク"
 EditAddClip = "クリップの追加"
 EditAccompany = "伴奏の追加"
 EditDeleteClip = "クリップの削除"
@@ -2549,6 +2550,11 @@ opened_missing_one = "{path} を開きました — オーディオファイル 
 opened_missing_many = "{path} を開きました — ファイル {count} 件が見つかりません"
 # A project opened, but the SoundFont some of its tracks play was not found.
 opened_missing_soundfont = "{path} を開きました — SoundFont {missing} が見つからず、{count} 件のトラックが鳴りません"
+# Hosted plugins whose files had gone were found installed elsewhere, and the project now
+# points at those files. The change is an unsaved edit that Undo takes back.
+plugins_relinked = "場所が変わったプラグイン {count} 件を、インストール済みのファイルに付け替えました — 元に戻すと以前のパスに戻ります"
+# Hosted plugins whose files had gone and that no installed plugin file holds.
+plugins_not_found = "インストールされていないプラグインファイルが {count} 件あります：{names}"
 # One line of the missing-files notice: a SoundFont, and the tracks silent without it.
 missing_soundfont_line = "SoundFont: {path} — 鳴らないトラック: {tracks}"
 # One line of the missing-files notice: an audio file, and the tracks that play it.

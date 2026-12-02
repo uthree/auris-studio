@@ -1485,6 +1485,9 @@ pub struct AurisApp {
     pub(crate) tab_bar_height: Pixels,
     pub(crate) pending_audition: Option<crate::project_windows::AuditionRequest>,
     pub(crate) opening_project: Option<std::path::PathBuf>,
+    /// Counts the documents a plugin relink was started for, so a search that finishes after
+    /// another project has been opened writes nothing into it.
+    pub(crate) plugin_relink_generation: u64,
     pub(crate) project_chooser: Option<crate::ui::project_chooser::ProjectChooser>,
     /// The start screen handing over to the song workshop, or back; see
     /// [`crate::ui::project_chooser::WelcomeTransition`].
@@ -2175,6 +2178,7 @@ impl AurisApp {
             reference_editor: reference,
             pending_audition: None,
             opening_project: None,
+            plugin_relink_generation: 0,
             project_chooser: None,
             welcome_transition: None,
             song_workshop: None,

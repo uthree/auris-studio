@@ -89,6 +89,11 @@ impl PluginTrust {
         true
     }
 
+    /// The user's own plugin folders and files, as configured.
+    pub(super) fn extra(&self) -> &[PathBuf] {
+        &self.extra
+    }
+
     /// Whether `file` lies in a plugin folder.
     pub(super) fn allows(&self, file: &Path) -> bool {
         plugin_file_is_trusted(file, &self.roots)

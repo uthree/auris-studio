@@ -1657,6 +1657,7 @@ EditSoloTrack = "soloing a track"
 EditSetTrackOutput = "the routing"
 EditSetOutputTap = "where an output is taken from"
 EditChangeInstrument = "changing the instrument"
+EditRelinkPlugins = "relinking plugins"
 EditAddClip = "adding a clip"
 EditAccompany = "adding an accompaniment"
 EditDeleteClip = "deleting a clip"
@@ -2549,6 +2550,11 @@ opened_missing_one = "Opened {path} — missing audio file {missing}"
 opened_missing_many = "Opened {path} — {count} files could not be found"
 # A project opened, but the SoundFont some of its tracks play was not found.
 opened_missing_soundfont = "Opened {path} — SoundFont {missing} was not found; {count} track(s) are silent"
+# Hosted plugins whose files had gone were found installed elsewhere, and the project now
+# points at those files. The change is an unsaved edit that Undo takes back.
+plugins_relinked = "Relinked {count} plugin(s) whose file had moved — Undo restores the old paths"
+# Hosted plugins whose files had gone and that no installed plugin file holds.
+plugins_not_found = "{count} plugin file(s) are not installed: {names}"
 # One line of the missing-files notice: a SoundFont, and the tracks silent without it.
 missing_soundfont_line = "SoundFont: {path} — silent: {tracks}"
 # One line of the missing-files notice: an audio file, and the tracks that play it.
