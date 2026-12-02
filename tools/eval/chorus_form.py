@@ -11,13 +11,18 @@ The foreground's lines are cut as `melody_profile.py` cuts them (the top note of
 rest of a beat or more ends a line) and each line is given the section most of its notes start
 in. A line's *head* is its first five notes as onsets from the line's start and the intervals
 between them, so a head sung again in another key, or to a different tail, is the same head.
+Two lines share a head when either one's head is sung anywhere in the other, since a rest-cut
+line can carry a held pickup or another figure before the hook it returns to.
 
 Per song:
 
-* `chorus_head_return_share`: of the choruses with three lines or more, the share in which some
-  line's head comes back later in the same chorus.
-* `chorus_bookend_share`: of the same choruses, the share whose first line's head comes back on
+* `chorus_head_return_share`: of the choruses with three lines or more, the share in which two
+  lines share a head.
+* `chorus_bookend_share`: of the same choruses, the share whose first line shares a head with
   its third or its last line, the two places a returning hook is usually set.
+* `chorus_head_return_strict_share` and `chorus_bookend_strict_share`: the same, counting only
+  lines whose first five notes match. These were the first definitions, and miss a hook that
+  comes back behind another note.
 * `chorus_peak_late_share`: of the same choruses, the share whose highest note is first reached
   in the second half of its lines.
 * `verse_minus_chorus_step_share`: the verses' share of steps (one or two semitones) less the
@@ -51,6 +56,7 @@ from melody_form import (
 from melody_profile import project_notes
 
 HEAD_NOTES = 5
+MINIMUM_HEAD_NOTES = 4
 MINIMUM_CHORUS_LINES = 3
 
 
@@ -60,6 +66,25 @@ def head(line: list[dict]) -> tuple:
         tuple(n["at"] - notes[0]["at"] for n in notes),
         tuple(b["pitch"] - a["pitch"] for a, b in pairwise(notes)),
     )
+
+
+def same_head(a: list[dict], b: list[dict]) -> bool:
+    """Whether either line's head is sung somewhere in the other.
+
+    Lines are cut at rests, so a held pickup or an extra note before a returning hook joins its
+    line; comparing the first notes alone would miss the hook behind it.
+    """
+    if min(len(a), len(b)) < MINIMUM_HEAD_NOTES:
+        return False
+    size = min(HEAD_NOTES, len(a), len(b))
+    return head(a[:size]) in windows_of(b, size) or head(b[:size]) in windows_of(
+        a, size
+    )
+
+
+def windows_of(line: list[dict], size: int) -> set[tuple]:
+    """The head of every run of `size` notes in a line."""
+    return {head(line[k : k + size]) for k in range(len(line) - size + 1)}
 
 
 def sections_in_order(project: dict, meter: Meter, notes: list[dict]):
@@ -99,6 +124,8 @@ def measure(project: dict, wanted: str | None = None) -> dict:
         [
             "chorus_head_return_share",
             "chorus_bookend_share",
+            "chorus_head_return_strict_share",
+            "chorus_bookend_strict_share",
             "chorus_peak_late_share",
             "verse_minus_chorus_step_share",
             "chorus_minus_verse_long_share",
@@ -110,12 +137,17 @@ def measure(project: dict, wanted: str | None = None) -> dict:
     meter = Meter(project)
     groups = sections_in_order(project, meter, project_notes(project, track))
     returns, bookends, late = [], [], []
+    strict_returns, strict_bookends = [], []
     for label, lines in groups:
         if not is_chorus(label) or len(lines) < MINIMUM_CHORUS_LINES:
             continue
         heads = [head(line) for line in lines]
-        returns.append(any(h in heads[i + 1 :] for i, h in enumerate(heads)))
-        bookends.append(heads[0] in (heads[2], heads[-1]))
+        strict_returns.append(any(h in heads[i + 1 :] for i, h in enumerate(heads)))
+        strict_bookends.append(heads[0] in (heads[2], heads[-1]))
+        returns.append(
+            any(same_head(a, b) for i, a in enumerate(lines) for b in lines[i + 1 :])
+        )
+        bookends.append(same_head(lines[0], lines[2]) or same_head(lines[0], lines[-1]))
         top = max(n["pitch"] for line in lines for n in line)
         first = next(
             i for i, line in enumerate(lines) if any(n["pitch"] == top for n in line)
@@ -128,6 +160,8 @@ def measure(project: dict, wanted: str | None = None) -> dict:
         "choruses": len(returns),
         "chorus_head_return_share": mean(returns),
         "chorus_bookend_share": mean(bookends),
+        "chorus_head_return_strict_share": mean(strict_returns),
+        "chorus_bookend_strict_share": mean(strict_bookends),
         "chorus_peak_late_share": mean(late),
         "verse_minus_chorus_step_share": verse["step"] - chorus["step"]
         if both

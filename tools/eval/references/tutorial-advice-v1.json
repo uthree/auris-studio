@@ -38,5 +38,12 @@
     "broken": "the rewrite does not pass when reference_distance or corpus_model_z moves the wrong way by more than the control takes' standard deviation, when chorus_head_return_share falls by more than its control standard deviation, when the melody_shape warnings of loops come in more rewrite takes than control takes, or when the score phase takes 1.5 times the control's tool calls or more",
     "adoption": "if it follows and is not broken, the bullet goes into composition_workflows.rs and its sense into crates/auris-agent/src/prompts/musical-design.md. If not, neither changes."
   },
-  "limits": "nine directions, seven requests by one user, one composer model, one take a side; the composer drifts from day to day, so only the same-day control is read. The references are not Japanese and carry no section labels, so the chorus measures have no reference. SongEval and the other learned audio scorers are not used: at the 2026-12-01 take-to-take spread they need 19 to 49 takes a side to separate two prompts, and the takes stop before the arrangement."
+  "amendment": {
+    "date": "2026-12-03",
+    "seen": "the first pair only (d1, control and rewrite)",
+    "what": "chorus_head_return_share and chorus_bookend_share now count two lines as sharing a head when either line's first five notes (onsets and intervals) are sung anywhere in the other, not only when their first five notes match",
+    "why": "the rewrite's d1 chorus sings its first line's hook again on line 3, but line 1 begins with a held note before the hook, so the first definition read 0. Under the amended one d1 reads 0.33 (control) and 0.67 (rewrite), both 0 under the first; the 2026-12-02 takes of rhythm-return-v1 read between 0 and 1 under it",
+    "kept": "the first definitions are reported beside them as chorus_head_return_strict_share and chorus_bookend_strict_share, with the same test; the decision is read on the amended ones"
+  },
+  "limits":"nine directions, seven requests by one user, one composer model, one take a side; the composer drifts from day to day, so only the same-day control is read. The references are not Japanese and carry no section labels, so the chorus measures have no reference. SongEval and the other learned audio scorers are not used: at the 2026-12-01 take-to-take spread they need 19 to 49 takes a side to separate two prompts, and the takes stop before the arrangement."
 }
