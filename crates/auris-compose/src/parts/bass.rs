@@ -515,12 +515,14 @@ pub(super) fn bass(
             },
         };
         // Always sound the chord's start, so a change of chord is heard whatever the figure —
-        // except under a written rhythm, whose rests are part of the instruction.
+        // except under a written rhythm, whose rests are part of the instruction even when it
+        // is handed over to be varied: an offbeat house bass given a root on every downbeat
+        // is a different figure, landing on the kick it was written to answer.
         // And except where the chord before pushed into this one: the change has been heard,
         // half a beat ago, and striking it again on the line is a stutter.
         if pushed_in {
             onsets.retain(|offset| *offset != 0);
-        } else if !part.exact_rhythm() && !onsets.contains(&0) {
+        } else if part.rhythm.is_none() && !onsets.contains(&0) {
             onsets.insert(0, 0);
         }
         // The pickup: in every second bar the last half-beat steps into the bar after it. A
@@ -791,6 +793,27 @@ mod tests {
             turned += usize::from(varied.iter().any(|bar| *bar != varied[0]));
         }
         assert!(turned >= 12, "{turned} of 16 takes ever turned a bar");
+    }
+
+    #[test]
+    fn a_varied_offbeat_rhythm_keeps_its_rest_on_the_downbeat() {
+        // A trial's house bass, ~~x~~~x~~~x~~~x~ handed over to be varied, came back with a
+        // root on every downbeat: the chord-start note meant for the bass's own figures. A
+        // written rest is an instruction whether or not the rhythm is varied; a push from the
+        // bar before may still land there, since that is the figure turning, not restated.
+        use crate::fixture::bar_steps;
+        for seed in 0..16u64 {
+            let mut song = line(seed, Some(PerformanceStyle::PopBand));
+            song.parts[0].rhythm = crate::rhythm::Pattern::parse("..x...x...x...x.");
+            song.parts[0].vary_rhythm = true;
+            let (frame, parts) = song.draft();
+            let bars: Vec<_> = (0..16)
+                .map(|bar| bar_steps(&frame, part(&parts, "bass"), bar))
+                .collect();
+            assert_eq!(bars[0], vec![2, 6, 10, 14], "seed {seed}");
+            let struck = bars.iter().filter(|bar| bar.contains(&0)).count();
+            assert!(struck <= 4, "seed {seed}: {struck} downbeats in {bars:?}");
+        }
     }
 
     #[test]
