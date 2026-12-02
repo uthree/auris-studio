@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string] $NativeLibrary,
     [ValidateSet('x86_64', 'arm64-v8a')][string] $Abi = 'x86_64',
+    [switch] $Studio,
     [string] $Sdk = $env:ANDROID_HOME,
     [string] $Ndk = $env:ANDROID_NDK_HOME,
     [string] $Jdk = $env:JAVA_HOME
@@ -15,7 +16,19 @@ $buildTools = Join-Path $Sdk 'build-tools/35.0.0'
 $androidJar = Join-Path $Sdk 'platforms/android-34/android.jar'
 $toolchain = Join-Path $Ndk 'toolchains/llvm/prebuilt/windows-x86_64'
 $output = Join-Path $PSScriptRoot '../../target/mobile-probe/apk'
-$stage = Join-Path $output $Abi
+$source = $PSScriptRoot
+$activity = 'MainActivity'
+$packagePath = 'org/auris/probe'
+$libraryName = 'libmobile_probe_android.so'
+$appName = 'AurisMobileProbe'
+if ($Studio) {
+    $source = Join-Path $PSScriptRoot '../../mobile/android'
+    $activity = 'StudioActivity'
+    $packagePath = 'org/auris/studio'
+    $libraryName = 'libauris_mobile.so'
+    $appName = 'AurisStudio'
+}
+$stage = Join-Path $output "$appName-$Abi"
 $classes = Join-Path $stage 'classes'
 $dex = Join-Path $stage 'dex'
 $lib = Join-Path $stage "lib/$Abi"
@@ -29,15 +42,15 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
 }
 
 Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" @(
-    '--release', '11', '-classpath', $androidJar, '-d', $classes,
-    "$PSScriptRoot/MainActivity.java"
+    '--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes,
+    "$source/$activity.java"
 )
-Invoke-Checked "$buildTools/d8.bat" @(
-    '--min-api', '29', '--lib', $androidJar, '--output', $dex,
-    "$classes/org/auris/probe/MainActivity.class"
+$javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter "$activity*.class"
+Invoke-Checked "$buildTools/d8.bat" (
+    @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
 )
 
-$library = Join-Path $lib 'libmobile_probe_android.so'
+$library = Join-Path $lib $libraryName
 Copy-Item -LiteralPath $NativeLibrary -Destination $library
 Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $library)
 if ($Abi -eq 'arm64-v8a') {
@@ -47,11 +60,11 @@ if ($Abi -eq 'arm64-v8a') {
 
 $unsigned = Join-Path $stage 'base.apk'
 $aligned = Join-Path $stage 'aligned.apk'
-$apk = Join-Path $output "AurisMobileProbe-$Abi.apk"
+$apk = Join-Path $output "$appName-$Abi.apk"
 $key = Join-Path $output 'debug.jks'
 Invoke-Checked "$buildTools/aapt2.exe" @(
     'link', '-I', $androidJar, '--debug-mode',
-    '--manifest', "$PSScriptRoot/AndroidManifest.xml", '-o', $unsigned
+    '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
 )
 Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" @(
     '--update', '--file', $unsigned, '-C', $dex, 'classes.dex', '-C', $stage, 'lib'

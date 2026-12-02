@@ -1,0 +1,23 @@
+[package]
+name = "auris-mobile"
+description = "Native session bridge for the Auris Studio Android editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+auris-session.workspace = true
+jni = { version = "0.22", default-features = false }
+ndk-context = "0.1"
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+auris-session.workspace = true
+tempfile.workspace = true
+hound.workspace = true

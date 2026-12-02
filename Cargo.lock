@@ -841,6 +841,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "auris-mobile"
+version = "0.25.0"
+dependencies = [
+ "auris-session",
+ "hound",
+ "jni 0.22.4",
+ "ndk-context",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "auris-onnx"
 version = "0.25.0"
 dependencies = [
