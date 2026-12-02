@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "name": "tutorial-advice-v1",
+  "frozen": "2026-12-03",
+  "purpose": "Whether advice found in thirteen English songwriting tutorials, and not yet in the composer's guidance, changes the choruses the composer writes and brings its melodies nearer the references. The advice: set the hook's place inside a chorus (Nq9jimd0JbQ, cCw0Owbn3is), make the last statement of a repeated figure its variation and the chorus's peak (K2Grnk6la2g, FJkMaq3mZBw, WMTV-HVDq9Q, FdCzQ62nYig), and contrast verse and chorus by how they move as well as by height (FJkMaq3mZBw, OEIk3bJtTNw, my5gEcQ5tzw). Transcripts are YouTube subtitles kept outside the repository. Written before either arm was composed with.",
+  "arms": {
+    "control": "the composer as it is",
+    "rewrite": "in the score phase's guidance (crates/auris-toolbox/src/composition_workflows.rs), after the bullet beginning 'Write each chorus as the song's arrival.', one bullet is added: 'Set the hook's place inside each chorus before writing it. Bring the hook line back at a fixed place, on the third line or the last (a bookend), and let the lines between answer it rather than start a second idea. Hold the chorus's peak for its second half: once the hook has been heard twice, its last statement varies it again, reaching the chorus's highest note or holding its top note longest. Make the verse and the chorus differ in how they move, not only in height: a verse mostly steps and repeats notes, with room between its lines; a pre-chorus climbs by step with more words; a chorus leaps and holds longer notes.' Nothing else changes.",
+    "build": "the branch at the commit freezing this file, the rewrite one patch on it, workshop_trial in one binary each"
+  },
+  "directions": {
+    "chosen": "the nine of melody-habits-v1, seven requests",
+    "why": "the comparison is within a direction, and these are the directions rhythm-return-v1 ran on"
+  },
+  "takes": {
+    "per_direction_and_arm": 1,
+    "total": 18,
+    "composer": "Claude Code with AURIS_TRIAL_MODEL=sonnet and AURIS_TRIAL_FAST=0, its version recorded with every take",
+    "order": "one at a time, the two arms in turn, the first of each direction alternating, all on one day where the account allows",
+    "stop": "as rhythm-return-v1: at the accepted move to the arrangement phase once melody_develops is met",
+    "failures": "as rhythm-return-v1"
+  },
+  "measures": {
+    "tools": "chorus_form.py and melody_profile.py on the foreground singer at the end of the score phase; melody_corpus.py's z against the PDMX pop-rock model",
+    "primary": "chorus_bookend_share",
+    "secondary": ["chorus_peak_late_share", "verse_minus_chorus_step_share", "chorus_minus_verse_long_share"],
+    "evaluation": {
+      "reference_distance": "the mean, over second_half_entry_share, notes_of_a_beat_or_more_share, step_share, leap_share, repeated_pitch_share, syncopated_share, same_rhythm_four_bars_back_share, best_rhythm_lag_share, distinct_bar_rhythm_share, commonest_spacing_share, exactly_repeated_line_share and line_range_semitones, of the take's distance from the PDMX pop-rock median divided by that feature's PDMX interquartile range; lower is nearer",
+      "corpus_model_z": "as rhythm-return-v1; higher is more like the PDMX melodies"
+    },
+    "guards": ["chorus_head_return_share", "corpus_model_z", "reference_distance", "lines", "notes"],
+    "also": "the seconds and tool calls of the score phase; melody_shape's warnings that lines sing the same onsets and pitches or a section's lines again note for note"
+  },
+  "decision": {
+    "test": "arm_compare.py: the mean over directions of (rewrite - control) against every exchange of the two takes within a direction; one-sided at 0.05, upward except for reference_distance, which is tested downward",
+    "follows": "the primary measure passes that test with a mean rise of 0.2 or more",
+    "improves": "reference_distance falls or corpus_model_z rises, either passing that test; neither is required for adoption, and a song nearer the references is not shown to be a better one",
+    "broken": "the rewrite does not pass when reference_distance or corpus_model_z moves the wrong way by more than the control takes' standard deviation, when chorus_head_return_share falls by more than its control standard deviation, when the melody_shape warnings of loops come in more rewrite takes than control takes, or when the score phase takes 1.5 times the control's tool calls or more",
+    "adoption": "if it follows and is not broken, the bullet goes into composition_workflows.rs and its sense into crates/auris-agent/src/prompts/musical-design.md. If not, neither changes."
+  },
+  "limits": "nine directions, seven requests by one user, one composer model, one take a side; the composer drifts from day to day, so only the same-day control is read. The references are not Japanese and carry no section labels, so the chorus measures have no reference. SongEval and the other learned audio scorers are not used: at the 2026-12-01 take-to-take spread they need 19 to 49 takes a side to separate two prompts, and the takes stop before the arrangement."
+}
