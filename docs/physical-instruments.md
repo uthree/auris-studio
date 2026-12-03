@@ -104,6 +104,11 @@ Some of what these do is worth knowing before you hear it.
 - **Pressing harder is brighter, not louder.** Bow speed is loudness. Pressure sharpens the
   corner that travels round the string, and the top of the spectrum comes up by several
   decibels while the bottom stays where it was.
+- **The corner reaches the bridge as a sweep, not a click.** A stiff string carries its top
+  faster than its bottom, so the instant the string lets go arrives at the bridge spread over a
+  quarter of a period, the highest partials first. Nothing is louder or softer for it; without
+  it a low string's corners came a fifteenth of a second apart as clicks with silence between,
+  and were heard as a crackle over the note.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
@@ -485,6 +490,16 @@ soft note under a flutter-tongue had kept little but its breath, 13 to 28 dB und
 note played plainly, and lies about 6 dB under it. A guitar's harmonics were evened against
 the note of the string they are played on and not the note heard: they are within 1.8 dB rms
 of the harmonics beside them where they were within 2.9.
+
+On 2026-12-04 the low strings were heard to carry a crackle of their own, around C2. A
+recorded cello's C2 (the Iowa *mezzo forte* and *fortissimo*, C string) has its partials around
+three kilohertz and above spread through the period as noise, with a kurtosis near three; a
+solo cello's C2 here had them only when the string let go, as one click a period with a
+kurtosis of 32 to 35. The string itself was in order: once settled it was more periodic than
+the recording. The click is now spread over 0.27 of the period, which leaves every partial's
+level where it was — the level, pitch and centroid of every note in the probe are unchanged and
+only its peaks are 2 to 4 dB lower — and brings that kurtosis to 5 to 8. The guarding test reads
+the bare string between 3 and 6 kHz, where B1 had read 66 and E1, B1, C2 and E2 now read 7 to 9.
 
 One thing was found and left: the lowest notes of a bowed bass, E1 and F1, are rougher than a
 recorded one's a third above them.

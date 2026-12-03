@@ -126,6 +126,15 @@ const FILTER_SHARE: f32 = 0.9;
 const DISPLAY: f32 = 0.012;
 /// Scale of a string's wave at the bridge before the body.
 const DRIVE: f32 = 0.35;
+/// How far a stiff string spreads the corner of Helmholtz's motion on its way to the bridge, as
+/// a share of the period: what was one instant when the string let go arrives as a sweep, its
+/// top first. Without it the corner reaches the bridge as a click, and a low string, whose
+/// clicks come far apart, is heard as a crackle over its note rather than as a bowed tone.
+const SPREAD: f32 = 0.27;
+/// Seconds by which one stage of that spread holds back the lowest frequencies, and the most
+/// stages a note is given.
+const SPREAD_STAGE: f32 = 1.28e-4;
+const SPREAD_STAGES: usize = 64;
 
 /// Where a plucking finger is along an open string, from the bridge: over the end of the
 /// fingerboard.
@@ -546,6 +555,48 @@ impl Player {
     }
 }
 
+/// First-order allpasses in a row: they hold the low frequencies back more than the high ones,
+/// and change no frequency's level.
+#[derive(Clone, Debug)]
+struct Spread {
+    states: [f32; SPREAD_STAGES],
+    stages: usize,
+    coefficient: f32,
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self {
+            states: [0.0; SPREAD_STAGES],
+            stages: 0,
+            coefficient: 0.0,
+        }
+    }
+}
+
+impl Spread {
+    /// Spreads a note at `hz` over its share of the period, at `rate`.
+    fn reset(&mut self, hz: f32, rate: f32) {
+        // A stage that holds the lowest frequencies back `d` samples has the coefficient
+        // (1 - d) / (1 + d).
+        let delay = SPREAD_STAGE * rate;
+        self.coefficient = (1.0 - delay) / (1.0 + delay);
+        self.stages = ((SPREAD / hz / SPREAD_STAGE).round() as usize).min(SPREAD_STAGES);
+        self.states = [0.0; SPREAD_STAGES];
+    }
+
+    #[inline]
+    fn next(&mut self, mut sample: f32) -> f32 {
+        let a = self.coefficient;
+        for state in self.states.iter_mut().take(self.stages) {
+            let out = a * sample + *state;
+            *state = sample - a * out;
+            sample = out;
+        }
+        sample
+    }
+}
+
 /// What every player of a note shares for one control tick.
 #[derive(Clone, Copy, Debug, Default)]
 struct Bow {
@@ -570,6 +621,7 @@ struct Voice {
     /// The stage before those, for a string run at four times the rate.
     halvers: [Decimator; 2],
     blockers: [DcBlocker; 2],
+    spreads: [Spread; 2],
     key: f32,
     /// How this note is played: a note keeps the technique it was started with.
     technique: Technique,
@@ -604,6 +656,7 @@ impl Default for Voice {
             decimators: Default::default(),
             halvers: Default::default(),
             blockers: Default::default(),
+            spreads: Default::default(),
             key: 60.0,
             technique: Technique::Arco,
             pitch: 60.0,
@@ -1105,6 +1158,9 @@ impl Engine for Bowed {
             decimator.reset();
         }
         voice.blockers = [DcBlocker::new(8.0, rate), DcBlocker::new(8.0, rate)];
+        for spread in &mut voice.spreads {
+            spread.reset(sounding, rate);
+        }
         let count = voice.count;
         let internal = rate * oversampling as f32;
         for (number, player) in voice.players.iter_mut().enumerate().take(count) {
@@ -1278,8 +1334,8 @@ impl Engine for Bowed {
                 };
                 // A bow pushes one way for as long as it is drawn; a bridge passes none of it.
                 let gate = voice.mute.next() * scale;
-                let centre = voice.blockers[0].next(centre) * gate;
-                let seated = voice.blockers[1].next(seated) * gate;
+                let centre = voice.spreads[0].next(voice.blockers[0].next(centre)) * gate;
+                let seated = voice.spreads[1].next(voice.blockers[1].next(seated)) * gate;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.level = voice.level.max(centre.abs());
                 bus_mid[frame] += centre;

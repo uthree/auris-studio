@@ -3437,3 +3437,40 @@ fn a_soft_brass_note_sounds_until_the_breath_it_stops_for() {
         }
     }
 }
+
+#[test]
+fn a_low_bowed_string_reaches_the_bridge_as_a_sweep_and_not_a_click() {
+    // A held note's partials around 4.5 kHz, through a band-pass an octave and a half wide: a
+    // click once a period has a kurtosis in the tens there, and noise spread through the
+    // period one near three.
+    let impulsive = |pitch: u8| {
+        let audio = rig(Model::Violin, 48_000.0).render(96_000, &[on(pitch, 0.65)]);
+        let w = std::f64::consts::TAU * 4_500.0 / 48_000.0;
+        let alpha = w.sin() / (2.0 * 0.7);
+        let norm = 1.0 + alpha;
+        let (b0, a1, a2) = (alpha / norm, -2.0 * w.cos() / norm, (1.0 - alpha) / norm);
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        let top: Vec<f64> = audio
+            .iter()
+            .map(|sample| {
+                let x = f64::from(*sample);
+                let y = b0 * (x - x2) - a1 * y1 - a2 * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, y);
+                y
+            })
+            .skip(48_000)
+            .collect();
+        let mean = top.iter().sum::<f64>() / top.len() as f64;
+        let (m2, m4) = top.iter().fold((0.0, 0.0), |(m2, m4), x| {
+            let d = (x - mean).powi(2);
+            (m2 + d, m4 + d * d)
+        });
+        let n = top.len() as f64;
+        (m4 / n) / (m2 / n).powi(2)
+    };
+    let kurtosis: Vec<f64> = [28, 31, 36, 40].map(impulsive).to_vec();
+    assert!(
+        kurtosis.iter().all(|k| *k < 12.0),
+        "E1, B1, C2, E2: {kurtosis:.1?}"
+    );
+}
