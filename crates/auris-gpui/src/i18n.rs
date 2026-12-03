@@ -8,7 +8,9 @@
 
 use auris_i18n::{Key, Language, audio, messages};
 use auris_session::prelude::*;
-use auris_session::{CoreError, Edit, EngineError, IoError, PluginFormat, SessionError};
+use auris_session::{
+    CoreError, Edit, EngineError, IoError, PluginFormat, SessionError, VoicevoxEngineError,
+};
 
 use crate::app::AurisApp;
 
@@ -353,6 +355,23 @@ pub fn track_kind_key(kind: &TrackKind) -> Key {
         TrackKind::Singer(_) => Key::TrackKindSinger,
         TrackKind::Audio(_) => Key::TrackKindAudio,
         TrackKind::Bus => Key::TrackKindBus,
+    }
+}
+
+/// Why the VOICEVOX Engine could not be started or stopped, in the user's language.
+pub fn voicevox_engine_error_text(error: &VoicevoxEngineError, language: Language) -> String {
+    match error {
+        VoicevoxEngineError::NotFound => Key::VoicevoxEngineNotFound.get(language).to_string(),
+        VoicevoxEngineError::Missing(path) => {
+            messages::voicevox_engine_missing(language, path.display())
+        }
+        VoicevoxEngineError::External(_) => Key::VoicevoxEngineExternal.get(language).to_string(),
+        VoicevoxEngineError::NotLocal(_) => Key::VoicevoxEngineNotLocal.get(language).to_string(),
+        VoicevoxEngineError::Exited(detail) => messages::voicevox_engine_exited(language, detail),
+        VoicevoxEngineError::Timeout(seconds) => {
+            messages::voicevox_engine_timeout(language, seconds)
+        }
+        VoicevoxEngineError::Io(error) => messages::voicevox_engine_failed(language, error),
     }
 }
 

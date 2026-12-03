@@ -343,3 +343,19 @@ folder. Each singing style the Engine offers then appears on the shelf as a voic
 with a **VOICEVOX** badge and the style's face; choosing one saves that style into the entry.
 Only an Engine on this machine (loopback) is asked for its singers automatically; a
 connection to another machine lists the styles it has saved.
+
+### Starting and stopping the Engine
+
+Auris can run the Engine for you, so VOICEVOX does not have to be opened first. Settings >
+Singing Synthesis > **VOICEVOX Engine** shows whether an Engine answers at
+`http://127.0.0.1:50021`, which executable Auris would start, and **Start**, **Stop** and
+**Restart**. The executable is found where VOICEVOX installs it — an Engine installed from a
+`.vvpp` package under the VOICEVOX editor's settings folder first, then the editor's bundled
+`vv-engine` — or chosen by hand.
+
+With **Start when a VOICEVOX voice sings** on (the default), a render through a loopback
+connection that finds no Engine answering starts one, at that connection's port, and waits up
+to two minutes for it to load its models. Auris stops the Engine it started when it quits.
+An Engine started by the VOICEVOX editor or by hand is used as it is: it is shown as running,
+and Stop and Restart are not offered for it. A connection to another machine never starts
+anything.

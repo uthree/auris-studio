@@ -2358,6 +2358,20 @@ VoiceSetupFrameRate = "Frame rate"
 VoiceSetupEngine = "Engine executable"
 VoiceSetupChooseEngine = "Choose Engine…"
 VoiceSetupStartEngine = "Start Engine"
+VoicevoxEngineNote = "Auris starts the Engine VOICEVOX installed, or the one chosen here, and stops it when Auris quits. An Engine started elsewhere is used as it is and left running."
+VoicevoxEngineStartWhenNeeded = "Start when a VOICEVOX voice sings"
+VoicevoxEngineStartWhenNeededNote = "When a VOICEVOX voice has to sing and no Engine answers, Auris starts one and waits for it to load."
+VoicevoxEngineStart = "Start"
+VoicevoxEngineStop = "Stop"
+VoicevoxEngineRestart = "Restart"
+VoicevoxEngineStopped = "Not running"
+VoicevoxEngineChecking = "Checking…"
+VoicevoxEngineDetected = "found automatically"
+VoicevoxEngineNotFound = "No VOICEVOX Engine was found. Install VOICEVOX, or choose the Engine's run executable."
+VoicevoxEngineExternal = "This Engine was started outside Auris. Stop it from the application that started it."
+VoicevoxEngineNotLocal = "Auris starts an Engine only at a loopback address such as http://127.0.0.1:50021."
+VoicevoxEngineStarting = "Starting VOICEVOX Engine…"
+DialogVoicevoxEngine = "Choose the VOICEVOX Engine executable"
 VoiceSetupCheck = "Check Connection"
 VoiceSetupChecking = "Checking VOICEVOX Engine…"
 VoiceSetupSave = "Save Connection"
@@ -2854,8 +2868,20 @@ mix_balanced = "balanced {parts} parts · {lufs:.1} LUFS"
 mix_balanced_short = "balanced {parts} parts · {lufs:.1} LUFS · one part is {short:.0} dB short of its level"
 # The name a duplicated object takes.
 copy_of = "{name} copy"
-# Confirmation that a VOICEVOX Engine process was started.
-voicevox_engine_started = "VOICEVOX Engine started (PID {pid})"
+# The local VOICEVOX Engine answers, and Auris started it.
+voicevox_engine_running = "Running — version {version}, started by Auris (PID {pid})"
+# The local VOICEVOX Engine answers, but something other than Auris started it.
+voicevox_engine_running_elsewhere = "Running — version {version}, started outside Auris"
+# Auris started the VOICEVOX Engine and it is still loading.
+voicevox_engine_loading = "Starting (PID {pid})…"
+# The VOICEVOX Engine executable chosen in Settings is gone.
+voicevox_engine_missing = "The chosen Engine executable is not there: {path}"
+# The VOICEVOX Engine exited while it was loading.
+voicevox_engine_exited = "The Engine exited before it was ready ({detail})"
+# The VOICEVOX Engine kept loading past the time allowed.
+voicevox_engine_timeout = "The Engine did not answer within {seconds} seconds"
+# The VOICEVOX Engine process could not be started.
+voicevox_engine_failed = "Could not start the Engine: {detail}"
 # Confirmation that the configured VOICEVOX Engine answered.
 voicevox_engine_connected = "Connected to VOICEVOX Engine {version}"
 # Recovery guidance when a VOICEVOX catalogue cannot be fetched.

@@ -2568,6 +2568,14 @@ pub mod singing {
     //! A stale connection snapshot is refused before a write, and only catalogue HTTP work
     //! needs a background thread: reading or switching connection metadata never waits on singing.
     //!
+    //! The Engine process itself belongs to [`crate::VoicevoxSupervisor`], one per application,
+    //! since the Engine is the machine's and every open project shares it. `auris-singer` never
+    //! starts a process: a render through a loopback connection calls the launcher that
+    //! [`crate::install_voicevox_launcher`] installed, which starts the Engine the settings name
+    //! (or the one VOICEVOX installed) when nothing answers and waits for it to load. Only an
+    //! Engine the supervisor started is ever stopped; one started by the VOICEVOX editor is used
+    //! and left alone.
+    //!
     //! # One vocabulary, two readers
     //!
     //! Lyrics in kana go through a built-in table ([`auris_vocal::kana`]) and need nothing

@@ -6,7 +6,6 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -924,32 +923,6 @@ struct EngineStyle {
     #[serde(rename = "type")]
     kind: String,
 }
-
-/// Starts a user-selected VOICEVOX Engine executable and returns its child handle.
-pub fn start_voicevox_engine(executable: &Path) -> Result<Child, VoiceSetupError> {
-    if !executable.is_file() {
-        return Err(VoiceSetupError::Invalid(format!(
-            "VOICEVOX executable was not found: {}",
-            executable.display()
-        )));
-    }
-    let mut command = Command::new(executable);
-    if let Some(folder) = executable.parent() {
-        command.current_dir(folder);
-    }
-    hide_child_window(&mut command);
-    command.spawn().map_err(VoiceSetupError::Io)
-}
-
-#[cfg(target_os = "windows")]
-fn hide_child_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(target_os = "windows"))]
-fn hide_child_window(_: &mut Command) {}
 
 /// Validates and writes `dsconfig.yaml` into a DiffSinger voicebank folder.
 pub fn write_diffsinger_config(setup: &DiffSingerSetup) -> Result<PathBuf, VoiceSetupError> {

@@ -4,14 +4,13 @@
 //! launch and file writing live in `auris-session`; this window only gathers and presents values.
 
 use std::path::PathBuf;
-use std::process::Child;
 
 use atelier::{Edge, IconName, ListItem, SectionHeader, Sidebar, StatusBar, TextInputEvent};
 use auris_i18n::{Key, Language, messages};
 use auris_session::{
     DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, LeapSingerVariant, VoicevoxCatalog,
-    VoicevoxSetup, VoicevoxStyle, check_leapsinger_setup, fetch_voicevox_catalog,
-    read_leapsinger_setup, start_voicevox_engine, write_diffsinger_config,
+    VoicevoxEngineError, VoicevoxSetup, VoicevoxStyle, VoicevoxSupervisor, check_leapsinger_setup,
+    fetch_voicevox_catalog, read_leapsinger_setup, write_diffsinger_config,
     write_leapsinger_manifest, write_voicevox_connection,
 };
 use gpui::{
@@ -226,7 +225,6 @@ pub struct VoiceSetupWindow {
     request_generation: u64,
     diffsinger: DiffSingerFields,
     leapsinger: LeapSingerFields,
-    engine: Option<Child>,
     status: String,
     status_failed: bool,
     /// Atelier's input for each field, indexed by `Field as usize`; the field structs above keep
@@ -264,7 +262,17 @@ impl VoiceSetupWindow {
             language,
             tab,
             active: Field::first(tab),
-            voicevox: VoicevoxFields::default(),
+            voicevox: VoicevoxFields {
+                // The executable chosen in Settings, so both places name the same Engine.
+                engine: TextField::new(
+                    VoicevoxSupervisor::global()
+                        .preferences()
+                        .engine
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default(),
+                ),
+                ..VoicevoxFields::default()
+            },
             catalog: None,
             styles_selected: false,
             advanced: false,
@@ -273,7 +281,6 @@ impl VoiceSetupWindow {
             request_generation: 0,
             diffsinger: DiffSingerFields::default(),
             leapsinger: LeapSingerSetup::default().into(),
-            engine: None,
             status: String::new(),
             status_failed: false,
             inputs: Field::ALL
@@ -1195,21 +1202,61 @@ impl VoiceSetupWindow {
         .detach();
     }
 
+    /// Starts the Engine through the application's supervisor, so Auris stops it on exit, then
+    /// loads its singers once it answers.
+    ///
+    /// An executable typed or chosen here becomes the one Settings names; an empty field leaves
+    /// the supervisor to use the one it finds.
     fn start_engine(&mut self, cx: &mut Context<Self>) {
         self.invalidate_request();
-        match start_voicevox_engine(PathBuf::from(self.voicevox.engine.content().trim()).as_path())
-        {
-            Ok(child) => {
-                let pid = child.id();
-                self.engine = Some(child);
-                self.status = messages::voicevox_engine_started(self.language, pid);
-            }
-            Err(error) => {
-                self.status = error.to_string();
-                self.status_failed = true;
+        let typed = self.voicevox.engine.content().trim().to_string();
+        if !typed.is_empty() {
+            let mut preferences = VoicevoxSupervisor::global().preferences();
+            let path = PathBuf::from(typed);
+            if preferences.engine.as_ref() != Some(&path) {
+                preferences.engine = Some(path);
+                let _ = self
+                    .app
+                    .update(cx, |app, _| app.apply_voicevox_preferences(preferences));
             }
         }
+        let generation = self.request_generation;
+        let url = self.voicevox.url.content().trim().to_string();
+        self.checking = true;
+        self.status = self.t(Key::VoicevoxEngineStarting).into();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let supervisor = VoicevoxSupervisor::global();
+                    match supervisor.start(&url) {
+                        // Already answering: nothing to start, and nothing to wait for.
+                        Ok(_) | Err(VoicevoxEngineError::External(_)) => {}
+                        Err(error) => return Err(error),
+                    }
+                    supervisor
+                        .wait_until_ready(&url, auris_session::voicevox_engine::START_TIMEOUT)
+                        .map(drop)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.request_generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => this.check_connection(cx),
+                    Err(error) => {
+                        this.checking = false;
+                        this.status =
+                            crate::i18n::voicevox_engine_error_text(&error, this.language);
+                        this.status_failed = true;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn check_connection(&mut self, cx: &mut Context<Self>) {

@@ -36,6 +36,37 @@ pub fn automatic_voicevox_url_safe(url: &str) -> bool {
     voicevox::loopback_url(url.trim_end_matches('/'))
 }
 
+/// Brings up the local VOICEVOX Engine at a base URL before Auris sings through it.
+///
+/// Returns once the Engine answers, or with a sentence saying why it never will. A launcher that
+/// has nothing to start returns `Ok` and leaves the request to report the connection itself.
+pub type VoicevoxLauncher = dyn Fn(&str) -> Result<(), String> + Send + Sync;
+
+static VOICEVOX_LAUNCHER: std::sync::RwLock<Option<std::sync::Arc<VoicevoxLauncher>>> =
+    std::sync::RwLock::new(None);
+
+/// Installs the process-wide launcher a VOICEVOX render calls first; `None` removes it.
+///
+/// This crate never starts a process itself: which Engine is installed, and whether starting it
+/// is welcome, are facts the frontend's settings hold. Only a numeric loopback connection asks.
+pub fn set_voicevox_launcher(launcher: Option<std::sync::Arc<VoicevoxLauncher>>) {
+    *VOICEVOX_LAUNCHER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = launcher;
+}
+
+/// Runs the installed launcher for `url`, if there is one.
+pub(crate) fn wake_voicevox(url: &str) -> Result<(), SingError> {
+    let launcher = VOICEVOX_LAUNCHER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    match launcher {
+        Some(launch) => launch(url).map_err(SingError::Inference),
+        None => Ok(()),
+    }
+}
+
 /// Checks VOICEVOX lyrics before inference, retaining the original event index on failure.
 pub fn validate_voicevox_score(score: &auris_vocal::SingerScore) -> Result<(), SingError> {
     voicevox::validate_lyrics(score)

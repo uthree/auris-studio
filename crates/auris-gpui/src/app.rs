@@ -2003,6 +2003,8 @@ impl AurisApp {
                         crate::update_check::record_update_launch_failure(&error);
                     }
                 }
+                // Only an Engine Auris started; one the VOICEVOX editor started keeps running.
+                auris_session::VoicevoxSupervisor::global().shut_down();
                 let complete = this.flush_conversation_storage();
                 cx.background_executor().spawn(async move {
                     if let Some(complete) = complete {
@@ -2090,6 +2092,13 @@ impl AurisApp {
         // the course; the first voice loaded follows it.
         session.set_singer_acceleration(settings.singer_acceleration);
         session.apply_midi_preferences(&settings.midi);
+        // The Engine is the machine's, not this project's: every window installs the same
+        // preferences into the one supervisor, and a render may then start the Engine itself.
+        // Not under test: the harness would otherwise start whatever Engine this machine has.
+        auris_session::VoicevoxSupervisor::global().set_preferences(settings.voicevox.clone());
+        if !cfg!(test) {
+            auris_session::install_voicevox_launcher();
+        }
 
         let status = audio_line(&session.audio_status(), session.audio_suspended(), language);
         log::info!("{status}");
@@ -3743,6 +3752,20 @@ impl AurisApp {
         }
     }
 
+    /// Installs how the VOICEVOX Engine is found and started, and remembers it.
+    ///
+    /// A running Engine is left as it is; the next start reads the new preferences.
+    pub(crate) fn apply_voicevox_preferences(
+        &mut self,
+        preferences: auris_session::VoicevoxPreferences,
+    ) {
+        auris_session::VoicevoxSupervisor::global().set_preferences(preferences.clone());
+        self.settings.voicevox = preferences;
+        if let Err(error) = self.save_settings() {
+            log::warn!("could not save settings: {error}");
+        }
+    }
+
     /// Points the session's Japanese text frontend at a dictionary folder, and remembers it.
     ///
     /// The error comes back in the user's language for the settings window to show beside the
@@ -3864,6 +3887,7 @@ impl AurisApp {
         let panels = self.panels.clone();
         let agent = self.settings.agent.clone();
         let midi = self.settings.midi.clone();
+        let voicevox = self.settings.voicevox.clone();
 
         // Wide enough for the navigation column and a page beside it at its reading width.
         let bounds = Bounds::centered(None, size(px(820.), px(640.)), cx);
@@ -3897,6 +3921,7 @@ impl AurisApp {
                         panels,
                         agent,
                         midi,
+                        voicevox,
                         cx,
                     )
                 })

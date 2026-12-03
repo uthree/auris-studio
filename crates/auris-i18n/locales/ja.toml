@@ -2358,6 +2358,20 @@ VoiceSetupFrameRate = "フレームレート"
 VoiceSetupEngine = "Engine実行ファイル"
 VoiceSetupChooseEngine = "Engineを選択…"
 VoiceSetupStartEngine = "Engineを起動"
+VoicevoxEngineNote = "VOICEVOXがインストールしたEngine、またはここで選んだEngineをAurisが起動し、Aurisの終了時に止めます。ほかで起動したEngineはそのまま使い、止めません。"
+VoicevoxEngineStartWhenNeeded = "VOICEVOXの声で歌わせるときに起動"
+VoicevoxEngineStartWhenNeededNote = "VOICEVOXの声で歌わせるときにEngineが応答しなければ、Aurisが起動して読み込みを待ちます。"
+VoicevoxEngineStart = "起動"
+VoicevoxEngineStop = "終了"
+VoicevoxEngineRestart = "再起動"
+VoicevoxEngineStopped = "停止中"
+VoicevoxEngineChecking = "確認しています…"
+VoicevoxEngineDetected = "自動検出"
+VoicevoxEngineNotFound = "VOICEVOX Engineが見つかりません。VOICEVOXをインストールするか、Engineの実行ファイル（run）を選んでください。"
+VoicevoxEngineExternal = "このEngineはAuris以外で起動されています。起動したアプリから終了してください。"
+VoicevoxEngineNotLocal = "AurisがEngineを起動できるのは、http://127.0.0.1:50021 のようなループバックアドレスだけです。"
+VoicevoxEngineStarting = "VOICEVOX Engineを起動しています…"
+DialogVoicevoxEngine = "VOICEVOX Engineの実行ファイルを選択"
 VoiceSetupCheck = "接続を確認"
 VoiceSetupChecking = "VOICEVOX Engineへの接続を確認しています…"
 VoiceSetupSave = "接続を保存"
@@ -2854,8 +2868,20 @@ mix_balanced = "{parts} パートのバランスを調整しました · {lufs:.
 mix_balanced_short = "{parts} パートのバランスを調整しました · {lufs:.1} LUFS · 1 パートは目標より {short:.0} dB 小さいままです"
 # The name a duplicated object takes.
 copy_of = "{name} のコピー"
-# Confirmation that a VOICEVOX Engine process was started.
-voicevox_engine_started = "VOICEVOX Engineを起動しました (PID {pid})"
+# The local VOICEVOX Engine answers, and Auris started it.
+voicevox_engine_running = "動作中（バージョン {version}、Aurisが起動、PID {pid}）"
+# The local VOICEVOX Engine answers, but something other than Auris started it.
+voicevox_engine_running_elsewhere = "動作中（バージョン {version}、Auris以外で起動）"
+# Auris started the VOICEVOX Engine and it is still loading.
+voicevox_engine_loading = "起動中（PID {pid}）…"
+# The VOICEVOX Engine executable chosen in Settings is gone.
+voicevox_engine_missing = "選んだEngineの実行ファイルが見つかりません: {path}"
+# The VOICEVOX Engine exited while it was loading.
+voicevox_engine_exited = "Engineが準備できる前に終了しました（{detail}）"
+# The VOICEVOX Engine kept loading past the time allowed.
+voicevox_engine_timeout = "Engineが {seconds} 秒以内に応答しませんでした"
+# The VOICEVOX Engine process could not be started.
+voicevox_engine_failed = "Engineを起動できませんでした: {detail}"
 # Confirmation that the configured VOICEVOX Engine answered.
 voicevox_engine_connected = "VOICEVOX Engine {version} に接続できました"
 # Recovery guidance when a VOICEVOX catalogue cannot be fetched.
