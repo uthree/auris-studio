@@ -111,6 +111,9 @@ pub enum Edit {
     SetOutputTap,
     /// A track's instrument was replaced.
     ChangeInstrument,
+    /// Hosted plugins whose files had gone were pointed at installed files holding the same
+    /// plugins.
+    RelinkPlugins,
     /// A key, a progression and a set of parts were written around a melody.
     Accompany,
     /// A clip was created.

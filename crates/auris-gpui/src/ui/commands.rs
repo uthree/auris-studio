@@ -1121,6 +1121,7 @@ impl AurisApp {
                                 }
                             });
                             this.show_missing_notice(&missing);
+                            this.relink_plugins(cx);
                         }
                         None => this.set_status(this.t(Key::BackgroundCommandChanged).to_string()),
                     },
@@ -1204,6 +1205,7 @@ impl AurisApp {
                                     }
                                 });
                                 this.show_missing_notice(&missing);
+                                this.relink_plugins(cx);
                                 cx.notify();
                                 Some(cleanup)
                             }
@@ -3293,6 +3295,62 @@ impl AurisApp {
             self.t(Key::MissingAudioTitle),
             lines.into_iter().map(Into::into),
         ));
+    }
+
+    /// Looks, off this thread, for the installed files of hosted plugins the document names from
+    /// files that have gone, and points the document at them.
+    ///
+    /// The commonest cause is a plugin author folding several files into one, as AmiSynth did
+    /// with Modular, which leaves every project saved before it naming a file the installer
+    /// retired. The search runs the plugins' code in worker processes, and what it finds is one
+    /// undo step, so the repair is visible as an unsaved change and can be taken back.
+    pub(crate) fn relink_plugins(&mut self, cx: &mut Context<Self>) {
+        self.plugin_relink_generation += 1;
+        let Some(job) = self.session.plugin_relink_job() else {
+            return;
+        };
+        let generation = self.plugin_relink_generation;
+        cx.spawn(async move |this, cx| {
+            let cancelled = std::sync::atomic::AtomicBool::new(false);
+            let plan = cx
+                .background_executor()
+                .spawn(async move { job.run(&cancelled, std::time::Duration::from_secs(60)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_relink_generation != generation {
+                    return;
+                }
+                let plan = match plan {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        log::warn!("relinking plugins failed: {error}");
+                        return;
+                    }
+                };
+                let applied = this.session.apply_plugin_relinks(&plan);
+                let language = this.language();
+                let mut missing: Vec<String> = plan
+                    .unresolved
+                    .iter()
+                    .map(|link| link.file_name())
+                    .collect();
+                missing.sort();
+                missing.dedup();
+                let relinked = (!applied.is_empty())
+                    .then(|| messages::plugins_relinked(language, applied.len()));
+                let not_found = (!missing.is_empty()).then(|| {
+                    messages::plugins_not_found(language, missing.len(), missing.join(", "))
+                });
+                let status = match (relinked, not_found) {
+                    (Some(relinked), Some(not_found)) => format!("{relinked}; {not_found}"),
+                    (Some(text), None) | (None, Some(text)) => text,
+                    (None, None) => return,
+                };
+                this.set_status(status);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Prompts for a SoundFont and adds it to the project's library.

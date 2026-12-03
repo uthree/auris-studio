@@ -100,6 +100,7 @@ mod perform;
 mod performance_presets;
 mod physical_sounds;
 pub(crate) mod plugin_discovery;
+pub mod plugin_relink;
 pub mod plugin_state;
 mod plugin_trust;
 mod punch;
@@ -175,6 +176,9 @@ pub use notes::{Quantize, quantized};
 pub use output_preview::{prepare_looping_output_preview, prepare_output_preview};
 pub use plugin_discovery::InstalledPluginFiles;
 pub(crate) use plugin_discovery::scan_installed_plugin_files;
+pub use plugin_relink::{
+    BrokenPluginLink, PluginRelink, PluginRelinkJob, PluginRelinkPlan, PluginSite,
+};
 pub use readiness::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
 pub use recognition::{
     AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription,

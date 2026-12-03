@@ -1345,6 +1345,16 @@ anywhere else — beside itself, on the disk image it arrived on — opens with 
 the status line names the file. Add its folder to load it. Opening a project is opening a document,
 and a document from somebody else must not be able to run code they put next to it.
 
+A plugin whose file has gone is looked for by the id it was saved with, which outlives the file:
+a plugin author can rename one or fold several into one, as AmiSynth did when Modular moved into
+`AmiSynth.clap`, and a project opened on another machine names a path under somebody else's home.
+After the project opens, the installed files in the plugin folders are asked which plugins they
+hold — a file of the same name first, then the old folder, then the rest — each in a worker process
+of its own, so the window keeps answering and a plugin that crashes takes nothing with it. Each one
+found is pointed at in the document as a single step that **Undo** takes back, and the status line
+says how many were relinked and names the files nothing installed holds. The change is unsaved
+until you save, like any other edit.
+
 ## Key bindings
 
 Every command is rebindable, and the settings window is where. Press a key onto a row and it takes

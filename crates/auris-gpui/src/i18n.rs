@@ -209,6 +209,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::SetTrackOutput => Key::EditSetTrackOutput,
         Edit::SetOutputTap => Key::EditSetOutputTap,
         Edit::ChangeInstrument => Key::EditChangeInstrument,
+        Edit::RelinkPlugins => Key::EditRelinkPlugins,
         Edit::Accompany => Key::EditAccompany,
         Edit::AddClip => Key::EditAddClip,
         Edit::DeleteClip => Key::EditDeleteClip,
