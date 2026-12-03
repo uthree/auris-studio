@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "name": "leap-wording-v1",
+  "frozen": "2026-12-03",
+  "purpose": "Whether the composer's verses stop leaping because its guidance tells it to keep the verse and pre-chorus 'lower and narrower' and to leap in the chorus 'where the pre-chorus moved by step'. On 2026-12-03 the lower half of a take's sung lines (by mean pitch) leapt a fifth or more 0.23 times in eight bars under Sonnet (98 takes, 12-01 to 12-03) against 0.89 in the PDMX pop-rock melodies, whose lower and upper halves leap alike (0.89 and 0.91); the upper halves of the takes leapt as the references do (0.85). Written before either arm was composed with.",
+  "arms": {
+    "control": "the composer as it is",
+    "rewrite": "the four places that tell the composer to keep the verse low say instead that low is a register and not a ban on leaps: the score phase's chorus bullet (crates/auris-toolbox/src/composition_workflows.rs) and its twin in crates/auris-agent/src/prompts/musical-design.md drop 'and narrower' and 'where the pre-chorus moved by step' and add 'Lower is where the verse sits, not how it moves: inside its lower span a verse and a pre-chorus still leap a fourth, a fifth or a sixth now and then, as sung lines do in every section (in sung pop the lower lines leap a fifth or more about as often as the higher ones, near once in eight bars), and a verse that only steps sounds recited.'; docs/composition-techniques.md's Section roles and Chorus lift and docs/genres/j_pop.md say the same in a clause each. The exact text is the patch scripts/arms.py in the trial folder. Nothing else changes.",
+    "build": "the branch at the commit freezing this file, the rewrite one patch on it, workshop_trial in one binary each"
+  },
+  "directions": {
+    "chosen": "the nine of melody-habits-v1, seven requests",
+    "why": "the directions tutorial-advice-v1 ran on the same day"
+  },
+  "takes": {
+    "per_direction_and_arm": 2,
+    "total": 36,
+    "why_two": "the nine control-rewrite differences of tutorial-advice-v1, whose arms did not touch leaps, spread with a standard deviation of 0.87 on the primary measure; one take a side would see only a rise of about 0.5",
+    "composer": "Claude Code with AURIS_TRIAL_MODEL=sonnet and AURIS_TRIAL_FAST=0, its version recorded with every take",
+    "order": "one at a time, the two arms in turn, the first of each direction alternating, on one day where the account allows",
+    "stop": "as tutorial-advice-v1: at the accepted move to the arrangement phase once melody_develops is met",
+    "failures": "as tutorial-advice-v1"
+  },
+  "measures": {
+    "lines": "the foreground singer's top line at the end of the score phase, cut into lines at rests by melody_form.cut_lines; lines of fewer than three notes are dropped and a take with fewer than eight lines is not measured",
+    "primary": "lower_half_fifths_per_8_bars: the lines sorted by mean pitch, the lower half (the extra line of an odd count goes to the upper), intervals of seven semitones or more inside a line, per eight bars of those lines' length",
+    "secondary": ["upper_half_fifths_per_8_bars", "fifth_plus_share (of all intervals inside lines)", "lower_half_has_no_fifth (0 or 1)"],
+    "guards": {
+      "beyond_major_sixth_share": "intervals wider than nine semitones other than the octave, as a share of all intervals",
+      "upper_half_fifths_per_8_bars": "the chorus side must not lose its leaps",
+      "chorus_minus_verse_pitch": "the mean pitch of the top line's notes in sections melody_form.is_chorus names, less that in sections is_verse names; the lift the guidance asks for must survive",
+      "reference_distance and corpus_model_z": "as tutorial-advice-v1",
+      "score_calls": "the score phase's tool calls"
+    }
+  },
+  "decision": {
+    "test": "arm_compare.py: the mean over directions of (rewrite - control) against every exchange of the four takes within a direction; one-sided at 0.05, upward",
+    "follows": "the primary measure passes that test with a mean rise of 0.3 or more",
+    "broken": "the rewrite does not pass when upper_half_fifths_per_8_bars falls by more than its control standard deviation, when beyond_major_sixth_share rises above the PDMX median share plus the PDMX interquartile range, when chorus_minus_verse_pitch falls by more than its control standard deviation, when reference_distance or corpus_model_z moves the wrong way by more than the control takes' standard deviation, or when the score phase takes 1.5 times the control's tool calls or more",
+    "adoption": "if it follows and is not broken, the rewrite goes in as tested. If not, nothing changes, and the cause found on 2026-12-03 stands unconfirmed."
+  },
+  "limits": "nine directions, seven requests by one user, one composer model, two takes a side, one day. The references carry no section labels, so line height stands in for the verse; a rise in the lower lines is not shown to be a better song."
+}
