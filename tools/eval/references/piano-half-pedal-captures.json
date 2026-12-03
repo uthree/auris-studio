@@ -1,0 +1,35 @@
+{
+  "source": "https://research.spa.aalto.fi/publications/papers/jasael-part-pedaling/",
+  "captures": [
+    {
+      "name": "C1",
+      "path": "C1_np_pp_fp.wav",
+      "sha256": "326353ef72bf4b749797192c31d8025ab1b984ed9dcc0b48ff3e12a5ad0a0c06"
+    },
+    {
+      "name": "A1",
+      "path": "A1_np_pp_fp.wav",
+      "sha256": "a5825758a134fd445b28afa70ff7899aa39a1c48398006eb3235983f99b9670d"
+    },
+    {
+      "name": "G2",
+      "path": "G2_np_pp_fp.wav",
+      "sha256": "3ed7b312d171e141dccdf11edb2fa426e2c39a5b5995085582c615bdd5be9437"
+    },
+    {
+      "name": "G3",
+      "path": "G3_np_pp_fp.wav",
+      "sha256": "0eb5964ad00eb8c2528e65c7014ede0edaadf20eb13e480ffdda52285054f54e"
+    },
+    {
+      "name": "D4",
+      "path": "D4_np_pp_fp.wav",
+      "sha256": "5ff4c98af53363912da6af20811cb7afd78becc50efe281ba4ae247fb135972a"
+    },
+    {
+      "name": "A4",
+      "path": "A4_np_pp_fp.wav",
+      "sha256": "f6b161bb8226c267d6e998f2a3eb053c50a935c2db8c788bfc9f707d2b11f4da"
+    }
+  ]
+}

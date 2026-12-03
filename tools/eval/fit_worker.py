@@ -32,7 +32,7 @@ class Renderer:
         self.process.stdout.close()
 
     def render(self, model, notes, params, seconds, hold, rate=RATE, effects=(), inputs=(),
-               dials=None):
+               dials=None, sustain=None):
         """One row of mono PCM per note, each `seconds` long at `rate`."""
         request = {"model": model, "notes": [{key: note[key] for key in
                     ("pitch", "velocity", "tuning_cents", "hold", "bends", "expression")
@@ -45,6 +45,8 @@ class Renderer:
             request["effects"] = effects
         if inputs:
             request["inputs"] = [str(path) for path in inputs]
+        if sustain is not None:
+            request["sustain"] = sustain
         # Voicing dials need a worker built with `--features physical-calibration`.
         if dials:
             request["dials"] = {str(index): value for index, value in dials.items()}

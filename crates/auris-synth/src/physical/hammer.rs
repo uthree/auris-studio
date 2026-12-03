@@ -63,6 +63,8 @@ pub(crate) struct Blow {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Hammer {
     blow: Option<Blow>,
+    #[cfg(feature = "physical-calibration")]
+    deep_felt: f32,
     /// Hammer displacement past the string's rest line, and its velocity.
     place: f32,
     speed: f32,
@@ -104,6 +106,15 @@ impl Hammer {
     pub(crate) fn rest(&mut self) {
         self.blow = None;
         self.squeeze = 0.0;
+        #[cfg(feature = "physical-calibration")]
+        {
+            self.deep_felt = 0.0;
+        }
+    }
+
+    #[cfg(feature = "physical-calibration")]
+    pub(super) fn set_deep_felt(&mut self, exponent: f32) {
+        self.deep_felt = exponent;
     }
 
     /// Throws the hammer. `rate` is the output sample rate.
@@ -161,6 +172,11 @@ impl Hammer {
     /// Fills `force` with the force on the string, in newtons, one value per output sample.
     /// Zero from the sample after the hammer leaves.
     pub(crate) fn strike(&mut self, force: &mut [f32]) {
+        self.strike_with(force, |_| {});
+    }
+
+    /// Also reports the delay lines' displacement after each active sample.
+    pub(super) fn strike_with(&mut self, force: &mut [f32], mut displacement: impl FnMut(f32)) {
         let Some(blow) = self.blow else {
             force.fill(0.0);
             return;
@@ -181,6 +197,16 @@ impl Hammer {
                 let pushing = if squeeze > 0.0 {
                     self.met = true;
                     let spring = blow.stiffness * squeeze.powf(blow.exponent);
+                    #[cfg(feature = "physical-calibration")]
+                    let spring = if self.deep_felt == 0.0 {
+                        spring
+                    } else {
+                        // The extra slope rises smoothly with compression. Keep the
+                        // force at the piano's 0.5 mm voicing pivot fixed.
+                        let compression = squeeze / 0.000_5;
+                        spring
+                            * (0.5 * (1.0 + compression * compression)).powf(0.5 * self.deep_felt)
+                    };
                     // The felt's own loss makes the force depend on how fast it is being
                     // compressed, which in turn depends on the force through the string's
                     // dashpot. The two are linear in the force, and solved together.
@@ -215,6 +241,7 @@ impl Hammer {
                 }
             }
             *sample = total / self.steps as f32;
+            displacement(self.string);
             let window = (self.traced as f32 / self.window) as usize;
             if let Some(slot) = self.trace.get_mut(window) {
                 *slot = slot.max(*sample);

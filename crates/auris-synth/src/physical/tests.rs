@@ -413,6 +413,37 @@ fn render_note(instrument: &mut Physical, pitch: u8, frames: usize, offline: boo
 }
 
 #[test]
+fn piano_radiation_on_a_chord_is_sample_exact_across_blocks_and_resets() {
+    let render = |piano: &mut Physical, block: usize| {
+        let rate = 48_000.0;
+        let mut buffer = AudioBuffer::stereo(block, rate);
+        let mut output = Vec::with_capacity(6144);
+        for start in (0..3072).step_by(block) {
+            let events = [on(48, 0.85), on(60, 0.72), on(70, 0.95), on(84, 0.65)];
+            piano.process(
+                if start == 0 { &events } else { &[] },
+                &mut buffer,
+                &ProcessContext::realtime(rate, block, start as u64, 120.0, true),
+            );
+            let frames = block.min(3072 - start);
+            for i in 0..frames {
+                output.extend([buffer.channel(0)[i], buffer.channel(1)[i]]);
+            }
+        }
+        output
+    };
+    let mut a = Physical::new(Model::Piano);
+    a.prepare(&PrepareContext::new(48_000.0, 256, 2));
+    let mut b = Physical::new(Model::Piano);
+    b.prepare(&PrepareContext::new(48_000.0, 127, 2));
+    let reference = render(&mut a, 256);
+    assert!(peak(&reference) > 0.01);
+    assert_eq!(reference, render(&mut b, 127));
+    a.reset();
+    assert_eq!(reference, render(&mut a, 256));
+}
+
+#[test]
 fn an_offline_block_plays_at_the_render_quality_and_a_live_one_at_the_live_quality() {
     for model in [Model::Piano, Model::Guitar, Model::Violin, Model::Clarinet] {
         let mut split = bare(model);
