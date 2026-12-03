@@ -926,6 +926,34 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> Bounds<Pixels>
         })
 }
 
+/// Applies a change the platform reported about a window.
+///
+/// Platform callbacks normally arrive from the event loop, with the app free. A message pump
+/// running inside an update (a hosted plugin's toolkit dispatching every message of the thread
+/// from a callback the app is making into it) delivers them while the app is borrowed, when an
+/// update would fail. The change is then applied once that update has returned, rather than
+/// lost and logged as `RefCell already borrowed`.
+fn update_from_platform(
+    handle: AnyWindowHandle,
+    cx: &mut crate::AsyncApp,
+    update: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    if cx.is_busy() {
+        let mut later = cx.clone();
+        cx.foreground_executor()
+            .spawn(async move {
+                handle
+                    .update(&mut later, |_, window, cx| update(window, cx))
+                    .log_err();
+            })
+            .detach();
+    } else {
+        handle
+            .update(cx, |_, window, cx| update(window, cx))
+            .log_err();
+    }
+}
+
 impl Window {
     pub(crate) fn new(
         handle: AnyWindowHandle,
@@ -1023,6 +1051,11 @@ impl Window {
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
+                // Asked from a message pump running inside an update. Nothing can be drawn
+                // until that update returns, and the platform asks again on the next frame.
+                if cx.is_busy() {
+                    return;
+                }
                 let next_frame_callbacks = next_frame_callbacks.take();
                 if !next_frame_callbacks.is_empty() {
                     handle
@@ -1068,62 +1101,57 @@ impl Window {
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
             move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .log_err();
+                update_from_platform(handle, &mut cx, |window, cx| window.bounds_changed(cx));
             }
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .log_err();
+                update_from_platform(handle, &mut cx, |window, cx| window.bounds_changed(cx));
             }
         }));
         platform_window.on_appearance_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.appearance_changed(cx))
-                    .log_err();
+                update_from_platform(handle, &mut cx, |window, cx| window.appearance_changed(cx));
             }
         }));
         platform_window.on_active_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
-                handle
-                    .update(&mut cx, |_, window, cx| {
-                        window.active.set(active);
-                        window.modifiers = window.platform_window.modifiers();
-                        window.capslock = window.platform_window.capslock();
-                        window
-                            .activation_observers
-                            .clone()
-                            .retain(&(), |callback| callback(window, cx));
+                update_from_platform(handle, &mut cx, move |window, cx| {
+                    window.active.set(active);
+                    window.modifiers = window.platform_window.modifiers();
+                    window.capslock = window.platform_window.capslock();
+                    window
+                        .activation_observers
+                        .clone()
+                        .retain(&(), |callback| callback(window, cx));
 
-                        window.bounds_changed(cx);
-                        window.refresh();
+                    window.bounds_changed(cx);
+                    window.refresh();
 
-                        SystemWindowTabController::update_last_active(cx, window.handle.id);
-                    })
-                    .log_err();
+                    SystemWindowTabController::update_last_active(cx, window.handle.id);
+                });
             }
         }));
         platform_window.on_hover_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
-                handle
-                    .update(&mut cx, |_, window, _| {
-                        window.hovered.set(active);
-                        window.refresh();
-                    })
-                    .log_err();
+                update_from_platform(handle, &mut cx, move |window, _| {
+                    window.hovered.set(active);
+                    window.refresh();
+                });
             }
         }));
         platform_window.on_input({
             let mut cx = cx.to_async();
             Box::new(move |event| {
+                // An event delivered by a message pump inside an update cannot reach the
+                // window; leaving it unhandled gives it back to the platform.
+                if cx.is_busy() {
+                    return DispatchEventResult::default();
+                }
                 handle
                     .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
                     .log_err()
@@ -1133,6 +1161,9 @@ impl Window {
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
+                if cx.is_busy() {
+                    return None;
+                }
                 handle
                     .update(&mut cx, |_, window, _cx| {
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
