@@ -101,6 +101,7 @@ pub use video::{
     VideoError, VideoJob, VideoSize, VideoSummary, ffmpeg_install_command, ffmpeg_install_page,
 };
 pub mod voice_setup;
+pub mod voicevox_engine;
 
 pub use auris_analysis::transcription::{NoteTranscription, TranscribedNote, TranscriptionSource};
 mod transcription;
@@ -233,8 +234,12 @@ pub use voice_setup::{
     DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, VoiceSetupError, VoicevoxCatalog,
     VoicevoxConnection, VoicevoxSetup, VoicevoxSpeakerChoice, VoicevoxStyle,
     check_leapsinger_setup, check_voicevox_connection, fetch_voicevox_catalog,
-    read_leapsinger_setup, start_voicevox_engine, write_diffsinger_config,
-    write_leapsinger_manifest, write_voicevox_connection,
+    read_leapsinger_setup, write_diffsinger_config, write_leapsinger_manifest,
+    write_voicevox_connection,
+};
+pub use voicevox_engine::{
+    DEFAULT_VOICEVOX_URL, VoicevoxEngineError, VoicevoxEngineState, VoicevoxEngineStatus,
+    VoicevoxPreferences, VoicevoxSupervisor, find_voicevox_engines, install_voicevox_launcher,
 };
 
 /// What a `.clap` file says is inside it, for a frontend listing one.

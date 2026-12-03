@@ -814,6 +814,8 @@ pub struct Settings {
     /// megabytes somebody keeps where they keep it, and registering it in the library means
     /// remembering where it lies, never copying it.
     pub voice_paths: Vec<PathBuf>,
+    /// The local VOICEVOX Engine Auris may start, stop and restart.
+    pub voicevox: crate::voicevox_engine::VoicevoxPreferences,
     /// How the built-in agent dials a language model.
     pub agent: AgentPreferences,
     /// MIDI keyboards, and what a note take does with what they play.
@@ -938,6 +940,7 @@ impl Default for Settings {
             japanese_dictionary: None,
             singer_acceleration: auris_singer::Acceleration::default(),
             voice_paths: Vec::new(),
+            voicevox: Default::default(),
             agent: AgentPreferences::default(),
             midi: MidiPreferences::default(),
             sound_icons: Default::default(),
