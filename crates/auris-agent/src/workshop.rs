@@ -1802,6 +1802,10 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
         .with_plugin_paths(settings.plugin_paths.clone());
     if installed {
         options = options
+            // The window's new document carries a master limiter, and a candidate is one. Without
+            // it every composer's first normalize_mix stopped at the loudest peak and asked for a
+            // limiter, costing each song a whole-mix render and two model turns.
+            .with_master_limiter(true)
             .with_soundfont_library(auris_session::config_dir().join("soundfonts.json"))
             .with_performance_presets(
                 auris_session::performance_presets::PerformancePresetBook::path(),
