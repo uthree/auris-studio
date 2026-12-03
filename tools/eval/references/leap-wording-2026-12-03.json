@@ -1,0 +1,241 @@
+{
+ "schema_version": 1,
+ "date": "2026-12-03",
+ "criteria": "leap-wording-v1.json",
+ "takes": {
+  "control": 18,
+  "rewrite": 18
+ },
+ "composer": [
+  "2.1.335 (Claude Code)"
+ ],
+ "follows": false,
+ "broken": {
+  "upper_half_falls": false,
+  "too_wide": false,
+  "chorus_lift_falls": false,
+  "reference_distance_worse": false,
+  "corpus_model_z_worse": false,
+  "score_calls_1_5x": false
+ },
+ "wide_limit": 0.00558659217877095,
+ "passes": false,
+ "measures": {
+  "lower_half_fifths_per_8_bars": {
+   "control": {
+    "mean": 0.2877,
+    "median": 0.0,
+    "sd": 0.4408,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 0.3284,
+    "median": 0.3294,
+    "sd": 0.2447,
+    "takes": 17
+   },
+   "difference": 0.0729,
+   "p_up": 0.284,
+   "p_down": 0.716,
+   "directions": 9
+  },
+  "upper_half_fifths_per_8_bars": {
+   "control": {
+    "mean": 1.2293,
+    "median": 0.4765,
+    "sd": 1.4687,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 0.6446,
+    "median": 0.3678,
+    "sd": 0.7822,
+    "takes": 17
+   },
+   "difference": -0.4203,
+   "p_up": 0.8611,
+   "p_down": 0.139,
+   "directions": 9
+  },
+  "fifth_plus_share": {
+   "control": {
+    "mean": 0.0221,
+    "median": 0.0137,
+    "sd": 0.0235,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 0.0121,
+    "median": 0.0111,
+    "sd": 0.0105,
+    "takes": 17
+   },
+   "difference": -0.0075,
+   "p_up": 0.9012,
+   "p_down": 0.0988,
+   "directions": 9
+  },
+  "lower_half_has_no_fifth": {
+   "control": {
+    "mean": 0.625,
+    "median": 1.0,
+    "sd": 0.5,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 0.1765,
+    "median": 0.0,
+    "sd": 0.393,
+    "takes": 17
+   },
+   "difference": -0.5,
+   "p_up": 0.9991,
+   "p_down": 0.0087,
+   "directions": 9
+  },
+  "beyond_major_sixth_share": {
+   "control": {
+    "mean": 0.0009,
+    "median": 0.0,
+    "sd": 0.0019,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 0.0003,
+    "median": 0.0,
+    "sd": 0.0011,
+    "takes": 17
+   },
+   "difference": -0.0005,
+   "p_up": 0.9167,
+   "p_down": 0.25,
+   "directions": 9
+  },
+  "chorus_minus_verse_pitch": {
+   "control": {
+    "mean": 9.2061,
+    "median": 9.4792,
+    "sd": 1.6411,
+    "takes": 18
+   },
+   "rewrite": {
+    "mean": 8.6356,
+    "median": 8.6524,
+    "sd": 2.1513,
+    "takes": 18
+   },
+   "difference": -0.5705,
+   "p_up": 0.8486,
+   "p_down": 0.1514,
+   "directions": 9
+  },
+  "reference_distance": {
+   "control": {
+    "mean": 0.5492,
+    "median": 0.5032,
+    "sd": 0.1463,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 0.6133,
+    "median": 0.6345,
+    "sd": 0.127,
+    "takes": 17
+   },
+   "difference": 0.0479,
+   "p_up": 0.1248,
+   "p_down": 0.8752,
+   "directions": 9
+  },
+  "corpus_model_z": {
+   "control": {
+    "mean": 0.0817,
+    "median": 0.15,
+    "sd": 0.3138,
+    "takes": 18
+   },
+   "rewrite": {
+    "mean": 0.0033,
+    "median": -0.065,
+    "sd": 0.3472,
+    "takes": 18
+   },
+   "difference": -0.0783,
+   "p_up": 0.7691,
+   "p_down": 0.2341,
+   "directions": 9
+  },
+  "lines": {
+   "control": {
+    "mean": 29.375,
+    "median": 30.0,
+    "sd": 9.9992,
+    "takes": 16
+   },
+   "rewrite": {
+    "mean": 28.1765,
+    "median": 26,
+    "sd": 10.7252,
+    "takes": 17
+   },
+   "difference": -0.9444,
+   "p_up": 0.6577,
+   "p_down": 0.3538,
+   "directions": 9
+  },
+  "notes": {
+   "control": {
+    "mean": 398.8333,
+    "median": 392.0,
+    "sd": 115.1175,
+    "takes": 18
+   },
+   "rewrite": {
+    "mean": 388.0556,
+    "median": 366.5,
+    "sd": 106.0857,
+    "takes": 18
+   },
+   "difference": -10.7778,
+   "p_up": 0.7023,
+   "p_down": 0.2996,
+   "directions": 9
+  },
+  "score_calls": {
+   "control": {
+    "mean": 114.5,
+    "median": 111.0,
+    "sd": 39.7229,
+    "takes": 18
+   },
+   "rewrite": {
+    "mean": 107.5556,
+    "median": 107.0,
+    "sd": 33.7974,
+    "takes": 18
+   },
+   "difference": -6.9444,
+   "p_up": 0.7147,
+   "p_down": 0.2884,
+   "directions": 9
+  },
+  "score_seconds": {
+   "control": {
+    "mean": 442.1652,
+    "median": 406.0047,
+    "sd": 144.6117,
+    "takes": 18
+   },
+   "rewrite": {
+    "mean": 438.3963,
+    "median": 408.3828,
+    "sd": 136.4052,
+    "takes": 18
+   },
+   "difference": -3.7689,
+   "p_up": 0.5407,
+   "p_down": 0.4593,
+   "directions": 9
+  }
+ }
+}
