@@ -6,7 +6,8 @@
 //! ```
 //!
 //! The accent of the lyrics against the melody needs the Japanese dictionary a headless session
-//! loads. The rhythm of the sung lyrics is drawn as `lyric_rhythm` draws it for the agent.
+//! loads. The rhythm of the sung lyrics is drawn as `lyric_rhythm` draws it for the agent, and
+//! `lint` counts what the score linter finds, by rule.
 //!
 //! The melody is measured on the first singer track, or the first track with notes when the song
 //! has no singer.
@@ -48,12 +49,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let rhythm = lead.zip(session.as_ref()).and_then(|(track, session)| {
             serde_json::to_value(session.lyric_rhythm(track).ok()?).ok()
         });
+        // What the score linter finds, counted by rule: the notes only, nothing rendered.
+        let lint = session.as_ref().map(|session| {
+            let mut rules = std::collections::BTreeMap::<String, usize>::new();
+            for diagnostic in session.lint_score().diagnostics {
+                *rules.entry(format!("{:?}", diagnostic.rule)).or_default() += 1;
+            }
+            rules
+        });
         let report = serde_json::json!({
             "path": path,
             "song": project.name,
             "melody": melody.map(|result| result.unwrap_or_else(|error| serde_json::json!({"error": error}))),
             "accent": accent,
             "rhythm": rhythm,
+            "lint": lint,
             "arrangement": arrangement_shape::arrangement_shape(&project),
         });
         println!("{report}");
