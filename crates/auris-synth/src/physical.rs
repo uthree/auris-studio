@@ -52,10 +52,13 @@ mod bells;
 pub(crate) mod body;
 mod bowed;
 mod brass;
+#[cfg(feature = "physical-calibration")]
+mod coupled;
 mod flutes;
 mod hammer;
 mod kettle;
 mod legato;
+mod piano_radiation;
 mod plucked;
 mod reeds;
 pub(crate) mod rotors;
@@ -649,6 +652,7 @@ pub(crate) const BLOW_WINDOW: f32 = 0.006;
 /// the default written beside it, and the compiler folds it away.
 #[cfg(feature = "physical-calibration")]
 pub mod calibration {
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Number of dials.
@@ -656,6 +660,27 @@ pub mod calibration {
     /// A bit pattern no finite value has.
     const UNSET: u32 = u32::MAX;
     static VALUES: [AtomicU32; DIALS] = [const { AtomicU32::new(UNSET) }; DIALS];
+    const MAX_LOSS_ROWS: usize = 512;
+    const MAX_BLOW_ROWS: usize = 4096;
+
+    struct PianoLossTrace {
+        rows: [[f32; 7]; MAX_LOSS_ROWS],
+        len: usize,
+    }
+
+    struct PianoBlowTrace {
+        rows: [[f32; 5]; MAX_BLOW_ROWS],
+        len: usize,
+    }
+
+    thread_local! {
+        static PIANO_LOSSES: RefCell<PianoLossTrace> = const {
+            RefCell::new(PianoLossTrace { rows: [[0.0; 7]; MAX_LOSS_ROWS], len: 0 })
+        };
+        static PIANO_BLOW: RefCell<PianoBlowTrace> = const {
+            RefCell::new(PianoBlowTrace { rows: [[0.0; 5]; MAX_BLOW_ROWS], len: 0 })
+        };
+    }
 
     /// Sets dial `index`, or with `None` returns it to its default. A dial is read when an
     /// instrument is prepared and when a note starts.
@@ -670,6 +695,48 @@ pub mod calibration {
         for slot in &VALUES {
             slot.store(UNSET, Ordering::Relaxed);
         }
+        PIANO_LOSSES.with_borrow_mut(|trace| trace.len = 0);
+        PIANO_BLOW.with_borrow_mut(|trace| trace.len = 0);
+    }
+
+    pub(crate) fn record_piano_loss(row: [f32; 7]) {
+        PIANO_LOSSES.with_borrow_mut(|trace| {
+            if let Some(slot) = trace.rows.get_mut(trace.len) {
+                *slot = row;
+                trace.len += 1;
+            }
+        });
+    }
+
+    /// Retrieves the bounded loss trace on the offline render thread, then clears it.
+    /// Each row is key, partial number, hertz, mode, string loss and bridge loss in dB/s,
+    /// and the magnitude of the mode's mixing coefficient.
+    pub fn take_piano_losses() -> Vec<[f32; 7]> {
+        PIANO_LOSSES.with_borrow_mut(|trace| {
+            let rows = trace.rows[..trace.len].to_vec();
+            trace.len = 0;
+            rows
+        })
+    }
+
+    pub(crate) fn record_piano_blow(row: [f32; 5]) {
+        PIANO_BLOW.with_borrow_mut(|trace| {
+            if let Some(slot) = trace.rows.get_mut(trace.len) {
+                *slot = row;
+                trace.len += 1;
+            }
+        });
+    }
+
+    /// Drains the offline contact trace. Each row is key, sample from note-on, force in
+    /// newtons, string displacement at the hammer in metres, and the normalised bridge
+    /// drive before the soundboard.
+    pub fn take_piano_blow() -> Vec<[f32; 5]> {
+        PIANO_BLOW.with_borrow_mut(|trace| {
+            let rows = trace.rows[..trace.len].to_vec();
+            trace.len = 0;
+            rows
+        })
     }
 
     pub(crate) fn dial(index: usize, default: f32) -> f32 {
@@ -811,6 +878,36 @@ pub(crate) mod dials {
     pub(crate) const REED_OVER_LAW: usize = 126;
     /// How far open a double reed's lips leave it at the softest breath.
     pub(crate) const REED_PINCH: usize = 127;
+    /// Fraction of internal friction removed in the 2–4 kHz band during piano calibration.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_FRICTION_CUT: usize = 128;
+    /// Selects the piano signal returned by the offline worker: strings, bridge, board input,
+    /// or board output, in that order starting at one.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_TAP: usize = 129;
+    /// Collects the contributions to the decay of each piano mode between 2 and 4 kHz.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_LOSS_TRACE: usize = 130;
+    /// Multiplies the frequency offsets of a unison's strings in the 2–4 kHz band.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_UNISON_BAND_SPREAD: usize = 131;
+    /// Scales the bass bridge phase shift; zero recovers the unrotated reference.
+    pub(crate) const PIANO_BASS_PHASE_DEPTH: usize = 132;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_COUPLED_HAMMER: usize = 133;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_BLOW_TRACE: usize = 134;
+    /// Enables the position-dependent soundboard radiation path.
+    pub(crate) const PIANO_POSITION_RADIATION: usize = 135;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_DEEP_FELT: usize = 136;
+    #[cfg(feature = "physical-calibration")]
+    /// Keyframe impact delay. A negative value restores the former hammer-driven case.
+    pub(crate) const PIANO_KEYBED_DELAY_MS: usize = 137;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_KEYBED_GAIN: usize = 138;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_DAMPER_GAP: usize = 139;
 }
 
 /// A dial for each C from C1 to C8, read at a pitch between them along straight lines.

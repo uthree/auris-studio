@@ -139,6 +139,288 @@ listening rounds against the recording preferred. It still does by a little, whi
 stages are read as medians: read partial by partial, which partial meets a beat's trough at the
 moment it is read decided the measure. The recordings are measured once and kept beside them.
 
+### Three-second piano baseline
+
+The [factory piano baseline](../tools/eval/references/piano-baseline-29feb006.json)
+uses the 83 locked character recordings. This is a development cohort already used
+to voice the piano. Reserve additional keys for a final test before fitting another model.
+
+```sh
+cargo build --locked --release -p auris-synth --example physical_fit_render
+uv run tools/eval/piano_character.py target/piano-character prepare
+uv run tools/eval/piano_baseline.py target/piano-character \
+  target/release/examples/physical_fit_render target/piano-baseline.json \
+  --source-revision "$(git rev-parse HEAD)"
+```
+
+On Windows the worker is `target/release/examples/physical_fit_render.exe`.
+The worker renders each key held at its factory settings at 48 kHz. Recording
+and render are downmixed to mono and aligned independently with the character
+measure's onset detector at 32 kHz. Both use their original tuning. At 24 kHz,
+the mel distance uses the same two windows, hop, bands and log compression as
+the one-second measure above. RMS gain is fixed per take using the first three
+seconds; samples beyond three seconds supply the last windows' real context.
+Each time-frequency cell must stand more than 10 dB above that recording's
+10th-percentile power in the same mel band and resolution. Only the reference
+determines this mask. Excess model energy in masked cells is outside this score.
+
+Average absolute error over valid cells within each window, then equally over
+windows and available takes in each phase, then equally over the three phases
+(0–0.15, 0.15–1 and 1–3 seconds). The JSON records valid cell counts and both
+render and reference values for the diagnostics. Positive bias means stronger
+0.5–1 kHz envelope modulation (A0–E3, mf/ff), a faster 2–4 kHz partial decay
+(C3–C5, loss in dB over 1–3 seconds), or a larger same-key dynamic step. The
+latter uses the original levels before per-take normalization and requires both
+recordings' 50–500 ms broadband levels to exceed their own floor (10th percentile
+of 20 ms frame powers) by more than 10 dB. Missing measurements
+are null and excluded from paired errors; check the paired counts before comparing builds.
+
+### Midrange decay and bass pulse experiments
+
+Build the calibration worker to reproduce the loss traces and the signal taps. The
+application's standard build does not include these dials. These probes disable the
+later position-dependent radiation and independent keybed path to match their
+historical controls.
+
+```sh
+cargo build --locked --release -p auris-synth --example physical_fit_render --features physical-calibration
+worker=target/release/examples/physical_fit_render
+ref=target/piano-character
+uv run tools/eval/piano_experiment.py middle "$ref" "$worker" target/piano-middle.json
+uv run tools/eval/piano_experiment.py unison "$ref" "$worker" target/piano-unison.json
+uv run tools/eval/piano_experiment.py cohort "$ref" "$worker" target/piano-cut.json --cut 1
+uv run tools/eval/piano_experiment.py low "$ref" "$worker" target/piano-low.json \
+  --control tools/eval/references/piano-baseline-29feb006.json
+```
+
+The friction probe scales only the frequency-dependent part of the strings' own
+loss, at full depth from 2 to 4 kHz with transitions to 1.5 and 5 kHz. The spread
+probe scales the offsets of the unison strings in that same band. Cohort runs
+apply each dial at full depth on C3–C5 and taper it over six keys on each side.
+`cohort --cut 0` reproduced every baseline note and aggregate value. The results
+from the 83 locked recordings were:
+
+| Calibration | C3–C5 tail log-mel L1 | C3–C5 partial decay MAE (dB, 31 takes) | All-take log-mel L1 |
+| --- | ---: | ---: | ---: |
+| Factory | 0.075495 | 16.367 | 0.221725 |
+| Friction cut by 50% | 0.075597 | 9.369 | 0.221810 |
+| Friction cut by 100% | 0.075855 | 6.865 | 0.221944 |
+| Friction cut by 100%, spread at 15% | 0.075638 | 11.399 | 0.221930 |
+
+For mf C4 and D4, the full friction cut changed the 1–3 second partial drops
+from 35.61 and 39.48 dB to 23.78 and 23.68 dB. The recordings dropped by 11.24
+and 1.24 dB. The median loss to the bridge among the slowest modes of each
+partial was 11.51 dB/s on C4 and 9.59 dB/s on D4. Narrowing the spread to 15%
+alongside the full cut moved those two drops to 12.74 and 4.51 dB, but widened
+the decay error across the cohort compared with the cut alone. No candidate
+reduced both the C3–C5 tail log-mel error and partial decay error, so these
+settings remain experimental. There was no evaluation on a held-out recording.
+
+The bass run uses the final output's onset and estimated fundamental for all
+of each note's taps. The first tap is the bridge-weighted sum of the string
+rotors, including longitudinal vibration. The bridge tap adds the voice's
+damping and declick. The board input also includes sympathetic vibration. In
+the 20 paired A0–E3 mf and ff takes, the mean excess modulation in 500–1000 Hz
+was 12.35 dB at the string output and board input, 12.39 dB after the board and
+in the final output. The board changed individual takes by −1.53 to +2.14 dB.
+Muting longitudinal vibration raised the mean excess at the first tap to
+12.66 dB. The first available string sum already contains nearly the full
+excess, so the condition for prototyping a new soundboard was not met.
+
+### Bass bridge phase
+
+The bass now rotates each partial's complex bridge coefficient by a smooth
+curve of frequency, leaving its magnitude and pole alone. All modes of a
+partial rotate by the same angle. The correction spans 250–1500 Hz, is fully
+applied through E3, and tapers to zero at B♭3. The calibration worker can still
+reproduce the original bass with dial 132 set to zero. The midrange cohort and
+bass tap commands above use that setting to preserve their original controls.
+
+The phase-curve trial gave these results before the later radiation and
+keybed changes. The second set contains 25
+takes from 13 keys of the same Iowa Steinway B, absent from the development
+cohort and held out of this phase-curve selection.
+
+| Reference takes | Bass pulse MAE (dB) | All-note log-mel L1 | Body log-mel L1 |
+| --- | ---: | ---: | ---: |
+| Development (83 takes, 20 pulse pairs) | 12.39 → 8.73 | 0.22172 → 0.22074 | 0.21078 → 0.21090 |
+| Held-out keys (25 takes, 15 pulse pairs) | 7.77 → 5.15 | 0.22481 → 0.22405 | 0.22352 → 0.22493 |
+
+To score the same held-out keys against the current factory, use a worker
+built without calibration, as in the three-second baseline above.
+
+```sh
+lock=tools/eval/references/piano-steinway-b-holdout.json
+uv run tools/eval/piano_character.py target/piano-holdout prepare --lock "$lock"
+uv run tools/eval/piano_baseline.py target/piano-holdout \
+  target/release/examples/physical_fit_render target/piano-holdout-result.json --lock "$lock"
+```
+
+### Coupled hammer and string prototype
+
+Use the calibration worker above to compare A3, C4 and D4 at mf and ff with
+the factory soundboard.
+
+```sh
+uv run tools/eval/piano_experiment.py coupled "$ref" "$worker" target/piano-coupled.json
+```
+
+Calibration dial 133 selects the contact model for these three keys. The
+factory model is 0, shared string modes are 1, and shared modes with a
+single exponential felt memory are 2. The prototype uses the existing
+string frequencies and decay rates. It projects the displacement back
+to the strike point with positive unison weights and solves the compressive
+force implicitly at each output sample. The felt memory uses a 0.35 ms time
+constant and a 0.5 weight as trial values. The bridge listener and
+soundboard use the same settings in all three cases.
+
+The report includes the 48 kHz contact force in newtons, strike-point
+displacement in metres, and the scaled bridge drive before the body
+in model units. It also compares onset-aligned 2–4 and 4–8 kHz energy as a
+share of 125 Hz–8 kHz energy in the first 30, 30–80 and 80–150 ms.
+
+| Contact | Attack log-mel L1 | Body log-mel L1 | Tail log-mel L1 | 0–30 ms, 2–4 kHz share MAE (dB) | 0–30 ms, 4–8 kHz share MAE (dB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factory | 0.37543 | 0.16951 | 0.05606 | 2.95 | 4.88 |
+| Shared modes | 0.37625 | 0.16952 | 0.05590 | 2.65 | 4.88 |
+| Shared modes and felt memory | 0.37821 | 0.17106 | 0.05620 | 2.65 | 5.11 |
+
+Across these six Iowa Steinway B recordings, sharing the modes reduced the
+2–4 kHz error in the attack. The 4–8 kHz share of ff A3 remained about
+12 dB below the recording in the first 30 ms. The prototype is available in
+calibration builds. There was no held-out comparison or fit to a measured
+hammer or bridge force.
+
+### Position-dependent radiation and recorded attacks
+
+Build the calibration worker above and prepare the development recordings
+and both held-out sets.
+
+```sh
+ref=target/piano-character
+worker=target/release/examples/physical_fit_render
+holdout=tools/eval/references/piano-steinway-b-holdout.json
+midrange=tools/eval/references/piano-steinway-b-midrange-holdout.json
+uv run tools/eval/piano_character.py "$ref" prepare
+uv run tools/eval/piano_character.py target/piano-holdout prepare --lock "$holdout"
+uv run tools/eval/piano_character.py target/piano-contact-holdout prepare --lock "$midrange"
+uv run tools/eval/piano_radiation.py radiation "$ref" "$worker" target/piano-radiation.json \
+  --held target/piano-holdout "$holdout" --held target/piano-contact-holdout "$midrange"
+uv run tools/eval/piano_radiation.py splice "$ref" "$worker" target/piano-splice.json \
+  --held target/piano-holdout "$holdout" --held target/piano-contact-holdout "$midrange"
+```
+
+The radiation probe blends the stock soundboard output with a separate
+3.7–8.2 kHz path driven by the bridge tap. The 129-tap FIR has its delay
+compensated offline. Both the bridge feedback and the case use the stock
+model. Compare one common blend with a blend fitted at three bridge
+positions and interpolated by MIDI key. The grid fit minimises the
+4–8 kHz energy share errors in 0–30, 30–80 and 80–150 ms on 30 development
+recordings. The bridge input is simulated. No measured force-to-pressure
+impulse response was used.
+
+The splice takes the closest development key at the same dynamic,
+resamples its recording to the pitch of the synthesised note, and fits
+gain and phase alignment from the low partials around the splice.
+The equal-amplitude raised-cosine crossfade runs from 20 to 40 ms.
+The same 28 takes on 14 unseen keys are used for both trials. Their
+recordings enter the comparison after the candidates are determined.
+
+| Candidate | Attack log-mel L1 | First 30 ms, 4–8 kHz share MAE (dB) | Attack improvements out of 28 |
+| --- | ---: | ---: | ---: |
+| Factory | 0.29432 | 7.88 | |
+| Common radiation | 0.29446 | 7.84 | 6 |
+| Radiation by bridge position | 0.29422 | 5.90 | 13 |
+| Recorded attack | 0.27597 | 4.66 | 25 |
+
+The position-dependent path reduced the narrow-band error across all
+three attack windows. The effect on the full attack was small. The splice
+gave a larger improvement even with donor keys shifted by one or two
+semitones, although both B-flat 3 takes became worse in log-mel. The
+unscaled splice equals the factory waveform from 40 ms onwards. Its
+later log-mel scores move slightly because the metric normalises RMS
+over the whole note. The 50–500 ms ff-to-mf level-step MAE was about
+1.66 dB in all trials.
+
+The built-in Piano now uses the position-dependent radiation path. In a
+chord, each sounding or sympathetic string course contributes to the
+weighted bridge signals at its own position before the soundboard mixes
+them. The original soundboard still carries the full input. The extra
+path uses the filter to replace a share of that soundboard output with
+direct radiation from the bridge. The fitted blend is applied from MIDI
+49 to 75, with six-key tapers outside that range. The body control scales
+the correction together with the soundboard response.
+
+The audio callback uses a symmetric FIR designed at the host rate and
+aligns the rest of the piano with its approximately 2 ms group delay.
+At 48 kHz the integrated output, aligned to the audition, differed by
+at most 0.004% RMS of the audition's first 150 ms across the same 28
+takes. Dial 135 at zero recovers the pre-adoption output in the
+calibration worker. The offline experiment above already sets this dial.
+
+### Touch response, keybed impact and part-pedaling probes
+
+Use the same worker and the Iowa reference and holdout directories above.
+These variants require the calibration feature. With no dials set, the
+worker produces the integrated position-dependent piano.
+
+```sh
+for probe in touch keybed; do
+  uv run tools/eval/piano_touch.py "$probe" "$ref" "$worker" "target/piano-$probe.json" \
+    --held target/piano-holdout "$holdout" --held target/piano-contact-holdout "$midrange"
+done
+mkdir -p target/piano-next
+for key in C1 A1 G2 G3 D4 A4; do
+  name="${key}_np_pp_fp.wav"
+  curl -fsSL "https://research.spa.aalto.fi/publications/papers/jasael-part-pedaling/sounds/$name" \
+    -o "target/piano-next/$name"
+done
+uv run tools/eval/piano_touch.py pedal target/piano-next "$worker" target/piano-pedal.json
+```
+
+For each strike experiment, the candidates were selected on the development
+keys and measured on the same 28 held-out takes, with the known 2 ms FIR
+delay removed and each note's factory onset used for all candidates.
+Two STFT resolutions with masks around the estimated stiff-string
+partials gave similar estimates for the rise in 2–4 kHz energy from mf to
+ff. The shortage appeared both close to the partials and in the residual.
+The residual includes leakage around changing partials.
+
+| Attack candidate | 0–150 ms log-mel L1 | Improvements out of 28 |
+| --- | ---: | ---: |
+| Integrated factory | 0.29422 | |
+| Steeper velocity curve, anchored at mf | 0.29379 | 17 |
+| Compression-dependent felt slope | 0.29967 | 7 |
+| Case muted | 0.29664 | 13 |
+| Independent keybed impulse, delayed by 2.5 ms | 0.29256 | 22 |
+
+The keybed pulse uses the existing case resonators and a fixed 0.7 ms
+triangular drive. The pulse's impulse is scaled by the hammer's incoming
+momentum and the existing case gain. The calibration dials are 136 for
+the felt knee, 137 and 138 for keybed delay and gain, and 139 for the
+amplitude threshold in the damper contact probe.
+
+The built-in Piano now uses the independent keybed pulse from MIDI
+49 to 96 (C-sharp 3 through C7). An added comparison with the same
+pulse found improvements on 15 of 18 scorable high notes, and on 3 of 11
+held-out low notes. The C8 recording had a larger error with the pulse.
+The blend therefore tapers into the former hammer-driven case between
+G2 and C-sharp 3 below the tested range, and between C7 and C8 above it.
+A case-owned queue keeps an impact at its scheduled sample even if its
+string voice is reused. In calibration builds, a negative value for
+dial 137 recovers the former case; an explicit nonnegative delay enables
+the untapered trial across the keyboard.
+
+The part-pedal recordings use a Steinway C with no pedal, partial pedal
+and full pedal. The key-release time is estimated from the unpedalled
+take. A fixed level measured before release is used per take. The
+primary score compares the difference in log-mel between partial and
+full pedal over 50–1150 ms after release. The time and frequency
+resolutions are the same as the strike measure. On the three held-out
+notes (A1, G2 and D4), constant damping scored 0.142686 and
+amplitude-dependent contact scored 0.142683. The absolute half-pedal
+log-mel errors were 0.038720 and 0.038689.
+
 ## B♭ clarinet
 
 The [University of Iowa Bb Clarinet MIS page](https://theremin.music.uiowa.edu/MISBbclarinet.html)

@@ -59,6 +59,8 @@ struct Request {
     seconds: f32,
     hold: f32,
     params: BTreeMap<String, f32>,
+    #[serde(default)]
+    sustain: Option<f32>,
     #[serde(default = "default_rate")]
     sample_rate: u32,
     #[serde(default)]
@@ -163,6 +165,9 @@ fn render_blocks(request: &Request, block: usize) -> Result<Vec<f32>, Box<dyn Er
         || !(0.05..=20.0).contains(&request.seconds)
         || !request.hold.is_finite()
         || !(0.0..=request.seconds).contains(&request.hold)
+        || request
+            .sustain
+            .is_some_and(|value| !(0.0..=1.0).contains(&value))
         || request.notes.is_empty()
         || request.notes.len() > 128
         || !(8_000..=192_000).contains(&request.sample_rate)
@@ -247,6 +252,13 @@ fn render_blocks(request: &Request, block: usize) -> Result<Vec<f32>, Box<dyn Er
             frame: 0,
             semitones: note.tuning_cents / 100.0,
         }];
+        if let Some(value) = request.sustain {
+            scheduled.push(NoteEvent::Controller {
+                frame: 0,
+                number: 64,
+                value,
+            });
+        }
         scheduled.extend(note.bends.iter().map(|point| NoteEvent::PitchBend {
             frame: (point.seconds * rate as f32).round() as u32,
             semitones: point.value,
@@ -363,6 +375,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     for line in io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?)?;
         let samples = render(&request)?;
+        #[cfg(feature = "physical-calibration")]
+        for [key, order, hz, mode, own, bridge, mix] in
+            auris_synth::physical::calibration::take_piano_losses()
+        {
+            eprintln!("loss,{key},{order},{hz},{mode},{own},{bridge},{mix}");
+        }
+        #[cfg(feature = "physical-calibration")]
+        for [key, frame, force, displacement, bridge] in
+            auris_synth::physical::calibration::take_piano_blow()
+        {
+            eprintln!("blow,{key},{frame},{force},{displacement},{bridge}");
+        }
         output.write_all(&u32::try_from(samples.len())?.to_le_bytes())?;
         for sample in samples {
             output.write_all(&sample.to_le_bytes())?;
@@ -461,6 +485,7 @@ mod tests {
             sample_rate: RATE,
             effects: Vec::new(),
             inputs: Vec::new(),
+            sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
         };
@@ -511,6 +536,7 @@ mod tests {
             sample_rate: RATE,
             effects: Vec::new(),
             inputs: Vec::new(),
+            sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
         };
@@ -547,6 +573,7 @@ mod tests {
             sample_rate: 48_000,
             effects: Vec::new(),
             inputs: Vec::new(),
+            sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
         };
