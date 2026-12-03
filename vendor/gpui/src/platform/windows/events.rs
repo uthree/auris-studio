@@ -377,7 +377,14 @@ impl WindowsWindowInner {
                 is_held: lparam.0 & (0x1 << 30) > 0,
             })
         }) else {
-            return Some(1);
+            drop(lock);
+            // A key with no keystroke of its own — Hankaku/Zenkaku, Katakana/Hiragana, Henkan —
+            // is one only the IME understands, so it has to reach the IME rather than be
+            // swallowed here. `VK_PACKET` was translated already.
+            if VIRTUAL_KEY(wparam.loword()) != VK_PACKET {
+                translate_message(handle, wparam, lparam);
+            }
+            return None;
         };
         drop(lock);
 

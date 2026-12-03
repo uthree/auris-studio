@@ -46,9 +46,18 @@ out: `midir` reaches CoreMIDI through `coremidi` 0.9, which wants `core-foundati
 an exact pin admits no other version anywhere in the graph. 0.10.1 is a patch release of the same
 API, and nothing else in either crate changes.
 
+In `src/platform/windows/events.rs`, a key that makes no keystroke reaches the IME. The published
+crate answered `WM_KEYDOWN` for such a key as handled and stopped there, calling neither
+`TranslateMessage` nor `DefWindowProcW`. The Japanese IME's own keys — Hankaku/Zenkaku,
+Katakana/Hiragana — have no character, so with a text field focused they never switched the IME
+on or off, and the only way in was the taskbar. The handler now translates the message and leaves
+it to `DefWindowProcW`. Upstream fixed this in zed#41259 by translating every message in the
+message loop, together with a change to how a key is weighed against a binding; this takes only
+the half the symptom needed.
+
 `src/gpui.rs` also allows warnings. From crates.io the crate was built under Cargo's
 `--cap-lints`; as a path dependency it would be held to CI's `-D warnings`, and Rust 1.100 already
 warns about two float literals in `src/taffy.rs`.
 
 Remove the fork once an upstream release measures text in a way that does not depend on the order
-of the questions asked about it.
+of the questions asked about it, and passes the IME's keys on.
