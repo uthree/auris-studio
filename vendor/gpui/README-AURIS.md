@@ -55,6 +55,16 @@ it to `DefWindowProcW`. Upstream fixed this in zed#41259 by translating every me
 message loop, together with a change to how a key is weighed against a binding; this takes only
 the half the symptom needed.
 
+In `src/platform/windows/window.rs` and `events.rs`, a closed window no longer reports that it
+lost focus. Closing a window removes it from gpui first and destroys the Win32 window after, and
+destroying the active window sends it `WM_ACTIVATE`, which the published crate hands to a task
+that runs later still. That task updated a gpui window that no longer existed, so every active
+window closed on Windows — the settings, an analysis or plugin window, the issue report — logged
+`[ERROR] window not found`. Nothing else went wrong; the line only made real errors harder to
+find. The platform window now marks itself released when gpui drops it, and the task does
+nothing for a released window. Opening two windows and removing the active one reproduces the
+line with the published crate and no longer does with this one.
+
 `src/gpui.rs` also allows warnings. From crates.io the crate was built under Cargo's
 `--cap-lints`; as a path dependency it would be held to CI's `-D warnings`, and Rust 1.100 already
 warns about two float literals in `src/taffy.rs`.
