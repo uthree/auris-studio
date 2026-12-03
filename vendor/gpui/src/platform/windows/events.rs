@@ -762,6 +762,9 @@ impl WindowsWindowInner {
         let this = self.clone();
         self.executor
             .spawn(async move {
+                if this.released.get() {
+                    return;
+                }
                 let mut lock = this.state.borrow_mut();
                 if let Some(mut func) = lock.callbacks.active_status_change.take() {
                     drop(lock);
