@@ -567,7 +567,9 @@ pub(super) fn bass(
         } else {
             half
         };
-        let pickup = steps - half;
+        // Saturating: a chord shorter than half a beat has no room for a pickup, and `varies`
+        // already says so, but the step is named before that is asked.
+        let pickup = steps.saturating_sub(half);
         // Only a bar that would have picked up runs: one that drew a dropped note drops it.
         // With every turn but the plain one running, 38 bar lines in a hundred were stepped
         // into, where the corpus's lines step into 26 and no more than 31.
@@ -1301,6 +1303,23 @@ mod tests {
             .find(|note| note.start == section.start + event.start)
             .expect("a note at the change");
         assert_eq!(PitchClass::new(i32::from(note.pitch)), expected);
+    }
+
+    #[test]
+    fn a_chord_shorter_than_half_a_beat_is_still_written() {
+        // Nine chords in four four on a sixteenth grid leave each one a single step, where half
+        // a beat is two: the pickup, measured back from the chord's end, was taken before
+        // anything asked whether the chord had room for one, and underflowed. Dragging a
+        // generated clip's edge in the window wrote such a chord and took the process down.
+        let (_, parts) = Song {
+            chords: "| I ii iii IV V vi vii I bII |".into(),
+            bars: 1,
+            ..Song::with_parts([Song::part(Role::Bass, |bass| {
+                bass.subdivision = auris_core::Subdivision::Sixteenth;
+            })])
+        }
+        .draft();
+        assert!(part(&parts, "bass").notes.len() >= 9, "one note per chord");
     }
 
     #[test]
