@@ -243,18 +243,30 @@ starting at bar 5. Parts are `lead`, `chords`, `pad`, `arp`, `bass`, `drums`, `k
 and `hat`. `start_bar` is 1-based; `bars` is 1..1024; `seed` defaults to zero.
 The optional `settings` object starts the take from `density` (0..1), a pitch `range`
 (`{"low":48,"high":64}`, MIDI notes at least an octave apart) and a grid `rhythm`
-(`x..x..x.`). The phrase is written straight and legato; swing and held length are
+(`x..x..x.`). A drum or bass part takes the `rhythm` as its basic figure and varies it the way
+it varies a groove; `vary_rhythm: false` plays it exactly, the same every bar with no fills, for
+a riff that must not move. Other parts always play it exactly. On a kit a
+`rhythm` replaces the groove's pattern. `groove` names
+what a kit plays, and the kick a bass follows. A control the part does not read, such as a
+`groove` on chords, is left out of the recipe and named in the result's `notes_on_settings`,
+which also says when a rhythm hides the groove or plays the same every bar. Without it a kit
+plays `basic-rock` and a bass follows the generated drums under it. `intensity`, `dynamics`
+and `syncopation` apply to any part that reads them, `fill` to drum parts, `voices` and `strum`
+to chords and pad. The phrase is written straight and legato; swing and held length are
 `set_performance`'s `swing_percent` and `gate`. The range moves the part by whole octaves, at most two from its own
 register; the result's `pitch_range` says where it landed and `range_missed` that it could not
 get there. A lead on a singer track arrives without a recipe, in the A3..E5 singing range unless
 `range` says otherwise, ready for `write_lyrics`.
 Melodic parts use the project's key and chords, so write their harmony with `edit_harmony`
-first. Drum parts use the drum track's sound assignments and do not require chords.
+first. Drum parts use the drum track's sound assignments and do not require chords. A kit whose
+assignments are known, such as a SoundFont percussion bank, gets them when `set_instrument`
+chooses it; a drum part is refused, not written empty, while the track assigns none of its roles.
 A drum part is struck for the section most of it lies in: softer in a verse, harder in a
 chorus, hardest in the last of several choruses. Any other section keeps the recipe's own
-level, and `edit_recipe`'s `intensity` changes it afterwards.
+level. `settings.intensity` sets it, and `edit_recipe`'s `intensity` changes it afterwards.
 
-The result reports the new clip ID, note count, seed and intensity, and for a drum part
+The result reports the new clip ID, note count, seed and intensity, the groove of a drum or
+bass part, and for a drum part
 fitted to a verse or a chorus the section's name as `struck_for`. The clip retains its
 generation recipe and stored notes, so it can be edited or regenerated through the usual
 clip controls.

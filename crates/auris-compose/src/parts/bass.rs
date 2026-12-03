@@ -515,7 +515,9 @@ pub(super) fn bass(
             },
         };
         // Always sound the chord's start, so a change of chord is heard whatever the figure —
-        // except under a written rhythm, whose rests are part of the instruction.
+        // except under a written rhythm, whose rests are part of the instruction even when it
+        // is handed over to be varied: an offbeat house bass given a root on every downbeat
+        // is a different figure, landing on the kick it was written to answer.
         // And except where the chord before pushed into this one: the change has been heard,
         // half a beat ago, and striking it again on the line is a stutter.
         if pushed_in {
@@ -539,7 +541,7 @@ pub(super) fn bass(
         // that waited for the line would be restriking the old root under the new chord. A
         // walk does not push: it is on every beat by definition.
         // A rhythm somebody wrote says where its notes are.
-        let pushes_out = part.rhythm.is_none()
+        let pushes_out = !part.exact_rhythm()
             && figure != BassFigure::Walk
             && steps > half
             && section
@@ -549,7 +551,7 @@ pub(super) fn bass(
                     next.start == event.end() && band_pushes(event, next, settings.mood.syncopation)
                 })
             && !section.continues_chord(position_in_section + 1);
-        let varies = part.rhythm.is_none()
+        let varies = !part.exact_rhythm()
             && (bar % PICKUP_EVERY == PICKUP_EVERY - 1 || closing)
             // A push is already the way into the next bar, and takes the same half-beat.
             && !pushes_out
@@ -635,7 +637,7 @@ pub(super) fn bass(
             // A rhythm somebody wrote keeps its notes as long as it spelled them: where it
             // wanted a rest it wrote one.
             if lifting
-                && part.rhythm.is_none()
+                && !part.exact_rhythm()
                 && let Some(next) = onsets.get(position + 1)
                 && let Some(boundary) = lift_before(grid, first + offset, first + next)
                     .or_else(|| breath_before(grid, first + offset, first + next))
@@ -762,6 +764,56 @@ mod tests {
         };
         song.settings.style = style;
         song
+    }
+
+    #[test]
+    fn a_rhythm_handed_over_to_be_varied_turns_its_second_bars() {
+        // The same written figure: exact, every bar is the figure; handed over, the bass turns
+        // its second bars and closes its phrases the way it does its own figures, and the
+        // figure's own hits stay where they were written in the bars it states plainly.
+        use crate::fixture::bar_steps;
+        let mut turned = 0;
+        for seed in 0..16u64 {
+            let bars = |vary: bool| {
+                let mut song = line(seed, Some(PerformanceStyle::PopBand));
+                song.parts[0].rhythm = crate::rhythm::Pattern::parse("x..x..x.x.......");
+                song.parts[0].vary_rhythm = vary;
+                let (frame, parts) = song.draft();
+                (0..16)
+                    .map(|bar| bar_steps(&frame, part(&parts, "bass"), bar))
+                    .collect::<Vec<_>>()
+            };
+            let exact = bars(false);
+            assert!(
+                exact.iter().all(|bar| *bar == vec![0, 3, 6, 8]),
+                "seed {seed}: {exact:?}"
+            );
+            let varied = bars(true);
+            assert_eq!(varied[0], vec![0, 3, 6, 8], "seed {seed}");
+            turned += usize::from(varied.iter().any(|bar| *bar != varied[0]));
+        }
+        assert!(turned >= 12, "{turned} of 16 takes ever turned a bar");
+    }
+
+    #[test]
+    fn a_varied_offbeat_rhythm_keeps_its_rest_on_the_downbeat() {
+        // A trial's house bass, ~~x~~~x~~~x~~~x~ handed over to be varied, came back with a
+        // root on every downbeat: the chord-start note meant for the bass's own figures. A
+        // written rest is an instruction whether or not the rhythm is varied; a push from the
+        // bar before may still land there, since that is the figure turning, not restated.
+        use crate::fixture::bar_steps;
+        for seed in 0..16u64 {
+            let mut song = line(seed, Some(PerformanceStyle::PopBand));
+            song.parts[0].rhythm = crate::rhythm::Pattern::parse("..x...x...x...x.");
+            song.parts[0].vary_rhythm = true;
+            let (frame, parts) = song.draft();
+            let bars: Vec<_> = (0..16)
+                .map(|bar| bar_steps(&frame, part(&parts, "bass"), bar))
+                .collect();
+            assert_eq!(bars[0], vec![2, 6, 10, 14], "seed {seed}");
+            let struck = bars.iter().filter(|bar| bar.contains(&0)).count();
+            assert!(struck <= 4, "seed {seed}: {struck} downbeats in {bars:?}");
+        }
     }
 
     #[test]

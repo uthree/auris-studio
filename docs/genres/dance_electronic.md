@@ -10,9 +10,9 @@ Form in builds and drops rather than verses and choruses, four-on-the-floor or b
 
 ## Arrangement
 
-- Kick on every beat in the drop (four on the floor), clap or snare on two and four, offbeat open hats; the bass (`synth_bass_tight`) on the offbeats or in a rolling sixteenth pattern that leaves the kick alone.
+- Kick on every beat in the drop (four on the floor), clap or snare on two and four, offbeat open hats (`generate_phrase` drums with `settings.groove` `house`); the bass (`synth_bass_tight`) on the offbeats or in a rolling sixteenth pattern that leaves the kick alone.
 - Chords as sidechained stabs or a pad (`synth_pad`), an arpeggio (`synth_arp_tight`) for motion, the hook on a bright lead (`synth_lead`). Keep the grid exact: swing 50, no humanize on the drums.
-- Builds: a snare roll that doubles its rate, rising notes, a filter opening, the kick dropping out for the last bar. Breaks: the drums and bass out, pads and the hook's melody alone.
+- Builds: a snare roll that doubles its rate (the `build` groove, over the whole build section), rising notes, a filter opening, the kick dropping out for the last bar. Breaks: the drums and bass out, pads and the hook's melody alone.
 - A bass meant to growl takes `auris.fx.distortion` mode 0 (`drive_db` 6 to 18, `mix` 0.3 to 0.6) so its fundamental stays; a guitar, if any, goes through `auris.fx.guitar_amp`.
 - Look up Sounds that need an insert.
 

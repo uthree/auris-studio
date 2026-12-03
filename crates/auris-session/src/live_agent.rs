@@ -753,7 +753,7 @@ pub enum Command {
         #[serde(default)]
         pickup_beats: Option<f64>,
     },
-    /// Generate a new MIDI phrase on an existing instrument or drum track using the project's key, chords and meter. Write melodic harmony with edit_harmony first; drum parts use the track's sound assignments. part is lead, chords, pad, arp, bass, drums, kick, snare or hat. A drum part is struck for the section most of it lies in: softer in a verse, harder in a chorus, hardest in the last chorus; edit_recipe's intensity changes it where that tool is offered. Returns clip ID, note count, seed and intensity; zero notes is an empty clip, not a finished phrase. Existing clips are preserved. One Undo removes the new clip; persistence follows the host.
+    /// Generate a new MIDI phrase on an existing instrument or drum track using the project's key, chords and meter. Write melodic harmony with edit_harmony first; drum parts use the track's sound assignments. part is lead, chords, pad, arp, bass, drums, kick, snare or hat. A drum part is struck for the section most of it lies in: softer in a verse, harder in a chorus, hardest in the last chorus; settings.intensity overrides it. settings.groove chooses what a kit plays (four-on-the-floor, half-time, breakbeat and others), so give each section its own. A drum part is refused when the track's sound has no note assigned to its roles. Returns clip ID, note count, seed, intensity and, for a drum or bass part, the groove; zero notes is an empty clip, not a finished phrase. Existing clips are preserved. One Undo removes the new clip; persistence follows the host.
     GeneratePhrase {
         /// Stable instrument or drum track ID from inspect_project or add_track.
         track: u64,
@@ -769,7 +769,8 @@ pub enum Command {
         /// Deterministic take seed; defaults to zero. A different seed selects a different take.
         #[serde(default)]
         seed: u64,
-        /// Optional starting controls: density, pitch range and a grid rhythm. The phrase is
+        /// Optional starting controls: density, pitch range, a grid rhythm, groove, intensity,
+        /// dynamics, syncopation, fill, voices and strum. The phrase is
         /// written straight; swing it with set_performance swing_percent.
         #[serde(default)]
         settings: recipes::PhraseSettings,
@@ -1692,9 +1693,11 @@ impl Session {
                     return Err("range is for melodic parts; a drum part has no register".into());
                 }
                 let mut recipe = ClipRecipe::new(preset, seed);
-                settings.apply(&mut recipe)?;
-                let section = preset
-                    .is_drums()
+                let heard = settings.apply(&mut recipe)?;
+                if preset.is_drums() {
+                    self.require_drum_sounds(TrackId(track), preset)?;
+                }
+                let section = (preset.is_drums() && settings.intensity.is_none())
                     .then(|| {
                         crate::session::arrangement_shape::drum_intensity(
                             self.project(),
@@ -1707,17 +1710,16 @@ impl Session {
                     recipe.intensity = *intensity;
                 }
                 let intensity = recipe.intensity;
-                let clip = match range {
-                    Some(range) => self.generate_clip_in_range(
+                let clip = self
+                    .generate_clip_with(
                         TrackId(track),
                         start,
                         end - start,
                         recipe,
                         range,
-                    ),
-                    None => self.generate_clip(TrackId(track), start, end - start, recipe),
-                }
-                .map_err(error)?;
+                        settings.groove.is_some(),
+                    )
+                    .map_err(error)?;
                 let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
                 let notes = written.map_or(0, |clip| clip.notes.len());
                 let pitches = written
@@ -1728,6 +1730,11 @@ impl Session {
                 let mut result = serde_json::json!({"clip":clip.0,"track":track,
                     "part":preset.name(),"start_bar":start_bar,"bars":bars,"seed":seed,
                     "notes":notes,"intensity":intensity,"unsaved":true});
+                if (preset.is_drums() || preset == ClipPreset::Bass)
+                    && let Some(recipe) = written.and_then(|clip| clip.recipe.as_ref())
+                {
+                    result["groove"] = recipe.groove.as_str().into();
+                }
                 if !preset.is_drums()
                     && let Some((low, high)) = pitch_range
                 {
@@ -1743,6 +1750,9 @@ impl Session {
                 }
                 if let Some((label, _)) = section {
                     result["struck_for"] = label.into();
+                }
+                if !heard.is_empty() {
+                    result["notes_on_settings"] = heard.into();
                 }
                 Ok(result.to_string())
             }
@@ -2089,6 +2099,184 @@ mod tests {
                     .all(|track| track.kind.note_clips().is_none_or(|clips| clips.is_empty()))
             );
         }
+    }
+
+    #[test]
+    fn a_generated_kit_plays_the_groove_it_was_asked_for_and_its_bass_follows() {
+        let mut session = session();
+        session
+            .agent_edit_harmony(1, 8, Some("A minor"), Some("| i | VI |"), false, None)
+            .unwrap();
+        let drums = session.add_default_drum_track("Beat").unwrap();
+        let bass = session.add_default_instrument_track("Bass").unwrap();
+        let generate =
+            |session: &mut Session, track: TrackId, part: &str, settings: serde_json::Value| {
+                let command = serde_json::json!({"action":"generate_phrase","track":track.0,
+                "part":part,"start_bar":1,"bars":4,"seed":3,"settings":settings});
+                let text = session.agent_command(serde_json::from_value(command).unwrap())?;
+                let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let clip = ClipId(result["clip"].as_u64().unwrap());
+                let stored = session.project().midi_clip(clip).unwrap().1.clone();
+                Ok::<_, String>((result, stored))
+            };
+        let kicks = |clip: &auris_core::MidiClip| {
+            let mut steps: Vec<_> = clip
+                .notes
+                .iter()
+                .filter(|n| n.drum_voice == "kick" && n.start < Ticks::QUARTER * 4)
+                .map(|n| n.start)
+                .collect();
+            steps.sort();
+            steps
+        };
+        let (_, plain) = generate(&mut session, drums, "drums", serde_json::json!({})).unwrap();
+        session.undo();
+        let (result, floor) = generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"four-on-the-floor","fill":0.0,"intensity":0.9}),
+        )
+        .unwrap();
+        session.undo();
+        assert_eq!(result["groove"], "four-on-the-floor");
+        assert_eq!(
+            kicks(&floor),
+            (0..4).map(|b| Ticks::QUARTER * b).collect::<Vec<_>>()
+        );
+        assert_ne!(kicks(&plain), kicks(&floor));
+        let recipe = floor.recipe.unwrap();
+        assert_eq!((recipe.fill, recipe.intensity), (0.0, 0.9));
+        // A control the part never reads is reported and left out, not a label on the clip; a
+        // value nobody can play is still an error.
+        for (track, part, settings, name) in [
+            (
+                bass,
+                "chords",
+                serde_json::json!({"groove":"half-time"}),
+                "groove",
+            ),
+            (bass, "bass", serde_json::json!({"fill":0.2}), "fill"),
+            (bass, "lead", serde_json::json!({"voices":3}), "voices"),
+            (drums, "drums", serde_json::json!({"strum":32}), "strum"),
+            (
+                bass,
+                "chords",
+                serde_json::json!({"vary_rhythm":true}),
+                "vary_rhythm",
+            ),
+        ] {
+            let (result, stored) = generate(&mut session, track, part, settings.clone())
+                .unwrap_or_else(|e| panic!("{part} {settings}: {e}"));
+            session.undo();
+            let said = result["notes_on_settings"].to_string();
+            assert!(said.contains(&format!("{name} ignored")), "{said}");
+            let fresh = ClipRecipe::new(stored.recipe.as_ref().unwrap().preset, 3);
+            let kept = stored.recipe.unwrap();
+            assert_eq!(
+                (
+                    &kept.groove,
+                    kept.fill,
+                    kept.voices,
+                    kept.strum,
+                    kept.vary_rhythm
+                ),
+                (&fresh.groove, fresh.fill, fresh.voices, fresh.strum, false),
+                "{part} {settings}"
+            );
+        }
+        assert!(
+            generate(
+                &mut session,
+                drums,
+                "drums",
+                serde_json::json!({"groove":"polka"})
+            )
+            .is_err()
+        );
+        // A rhythm on a kit hides its groove, and that is said. A rhythm given here is varied
+        // unless the call asks for it exactly, and only the exact one is remarked on.
+        let (result, stored) = generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"half-time","rhythm":"x...x..."}),
+        )
+        .unwrap();
+        session.undo();
+        let said = result["notes_on_settings"].to_string();
+        assert!(said.contains("groove is not heard"), "{said}");
+        assert!(stored.recipe.unwrap().vary_rhythm);
+        let (result, stored) = generate(
+            &mut session,
+            bass,
+            "bass",
+            serde_json::json!({"rhythm":"x..x..x."}),
+        )
+        .unwrap();
+        session.undo();
+        assert!(result.get("notes_on_settings").is_none(), "{result}");
+        assert!(stored.recipe.unwrap().vary_rhythm);
+        let (result, stored) = generate(
+            &mut session,
+            bass,
+            "bass",
+            serde_json::json!({"rhythm":"x..x..x.","vary_rhythm":false}),
+        )
+        .unwrap();
+        session.undo();
+        let said = result["notes_on_settings"].to_string();
+        assert!(said.contains("played exactly"), "{said}");
+        assert!(!stored.recipe.unwrap().vary_rhythm);
+        // Without a rhythm there is nothing to vary, and the recipe stays at its default.
+        let (_, stored) = generate(&mut session, bass, "bass", serde_json::json!({})).unwrap();
+        session.undo();
+        assert!(!stored.recipe.unwrap().vary_rhythm);
+        // The bass takes the kit's groove unless it was asked for one, the default included.
+        generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"half-time"}),
+        )
+        .unwrap();
+        for (settings, groove) in [
+            (serde_json::json!({}), "half-time"),
+            (serde_json::json!({"groove":"basic-rock"}), "basic-rock"),
+        ] {
+            let (result, _) = generate(&mut session, bass, "bass", settings).unwrap();
+            assert_eq!(result["groove"], groove);
+            session.undo();
+        }
+    }
+
+    #[test]
+    fn a_drum_part_with_no_assigned_sound_is_refused_and_adds_no_clip() {
+        let mut session = session();
+        let track = session.add_default_drum_track("Beat").unwrap();
+        let command = |part: &str| {
+            serde_json::from_value::<Command>(serde_json::json!({"action":"generate_phrase",
+                "track":track.0,"part":part,"start_bar":1,"bars":2}))
+            .unwrap()
+        };
+        session
+            .set_drum_map(
+                track,
+                auris_core::DrumMap::from_voices([(auris_core::project::DrumRole::Kick, 36)]),
+            )
+            .unwrap();
+        // What is assigned can be written; what is not cannot.
+        assert!(session.agent_command(command("drums")).is_ok());
+        let before = session.project().clone();
+        let refused = session.agent_command(command("snare")).unwrap_err();
+        assert!(refused.contains("set_drum_assignment"), "{refused}");
+        assert_eq!(session.project(), &before);
+        session
+            .set_drum_map(track, auris_core::DrumMap::default())
+            .unwrap();
+        let before = session.project().clone();
+        assert!(session.agent_command(command("drums")).is_err());
+        assert_eq!(session.project(), &before);
     }
 
     #[test]

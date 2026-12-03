@@ -2232,6 +2232,8 @@ pub mod composition {
     //! that wrote it, onto the map — the remap a measured map offers — leaving untagged hits
     //! where they were. Regeneration is still a separate command. Empty assignments
     //! are stored explicitly; neither SoundFont conventions nor built-in defaults fill them in.
+    //! Choosing a library sound is where they come from: a drum track whose new sound stores no
+    //! map takes the user's saved map for it, or the one its source declares.
     //! [`drum_analysis_source_key`](crate::Session::drum_analysis_source_key) supports scheduling
     //! with a digest of source state, availability and render context. It excludes the score,
     //! mixer and musical assignments and performs no plugin snapshot or filesystem scan.
@@ -2935,7 +2937,10 @@ pub mod harmony {
     //! step in the open document. A drum part's intensity follows the section most of the range
     //! lies in — a verse softer, a chorus harder, the last of several choruses hardest, at the
     //! levels the composer gives sections of those names — because drums generated at one level
-    //! are what the arrangement check reports as a chorus struck no harder than the verse. The shared live catalog exposes it to native model APIs,
+    //! are what the arrangement check reports as a chorus struck no harder than the verse. Its
+    //! settings name the groove, fill and other recipe controls the part's writer reads; one it
+    //! does not read is left out and reported, and a
+    //! drum part whose roles are all unassigned is refused rather than written empty. The shared live catalog exposes it to native model APIs,
     //! Codex and Claude Code with the same edit permissions; melodic parts require existing
     //! harmony in the selected range.
     //!

@@ -109,7 +109,7 @@ impl Session {
                 end = end.min(clip.start);
             }
         }
-        self.generate_clip_at(track, start, end - start, recipe, None)
+        self.generate_clip_at(track, start, end - start, recipe, None, false)
     }
 
     /// Writes a clip on `track` from the harmony underneath it.
@@ -132,7 +132,7 @@ impl Session {
         length: Ticks,
         recipe: ClipRecipe,
     ) -> Result<ClipId, SessionError> {
-        self.generate_clip_at(track, self.snap(start), length, recipe, None)
+        self.generate_clip_at(track, self.snap(start), length, recipe, None, false)
     }
 
     /// [`Session::generate_clip`] with the part placed in a pitch range, MIDI `low..=high`.
@@ -151,7 +151,30 @@ impl Session {
         recipe: ClipRecipe,
         range: (u8, u8),
     ) -> Result<ClipId, SessionError> {
-        self.generate_clip_at(track, self.snap(start), length, recipe, Some(range))
+        self.generate_clip_at(track, self.snap(start), length, recipe, Some(range), false)
+    }
+
+    /// [`Session::generate_clip`] for a caller that may name a pitch range and may name a groove.
+    ///
+    /// `groove_chosen` keeps the recipe's groove for a bass even where it is the default one:
+    /// a caller that asked for basic-rock by name is not one that left the choice open.
+    pub(crate) fn generate_clip_with(
+        &mut self,
+        track: TrackId,
+        start: Ticks,
+        length: Ticks,
+        recipe: ClipRecipe,
+        range: Option<(u8, u8)>,
+        groove_chosen: bool,
+    ) -> Result<ClipId, SessionError> {
+        self.generate_clip_at(
+            track,
+            self.snap(start),
+            length,
+            recipe,
+            range,
+            groove_chosen,
+        )
     }
 
     /// Commits a range whose position has already been resolved by the calling command.
@@ -162,6 +185,7 @@ impl Session {
         length: Ticks,
         recipe: ClipRecipe,
         range: Option<(u8, u8)>,
+        groove_chosen: bool,
     ) -> Result<ClipId, SessionError> {
         let index = self.require_track(track)?;
         let kind = &self.project.tracks[index].kind;
@@ -192,6 +216,7 @@ impl Session {
         // made, and kept in its recipe where it can be read and changed: writing the clip
         // again never goes looking for a different kit.
         if recipe.preset == auris_core::ClipPreset::Bass
+            && !groove_chosen
             && recipe.groove == ClipRecipe::new(recipe.preset, 0).groove
             && let Some(groove) = drum_groove_under(&self.project, start, start + length)
         {

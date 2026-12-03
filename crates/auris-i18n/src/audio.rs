@@ -871,6 +871,14 @@ const THEORY_DESCRIPTIONS: &[(&str, &str)] = &[
         "ほとんど何も鳴らさない。イントロやアンビエントな場面に",
     ),
     (
+        "A kick on every beat, the backbeat, and the open hat on every offbeat",
+        "毎拍のキックとバックビートに、裏拍ごとのオープンハット",
+    ),
+    (
+        "A kick on every beat under a snare roll that doubles towards the section's end",
+        "毎拍のキックの上で、スネアのロールがセクションの終わりに向けて倍々に細かくなる",
+    ),
+    (
         "Two dotted beats, with the hat counting the eighths between them",
         "付点 2 拍。あいだの 8 分をハットが刻む",
     ),
