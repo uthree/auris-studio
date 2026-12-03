@@ -240,8 +240,12 @@ impl WindowsWindowInner {
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
         if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
-            for runnable in self.main_receiver.drain() {
-                runnable.run();
+            // Not from a message pump inside an app update: see `run_foreground_task`. The
+            // timer fires again, and the platform window retries the tasks on its own.
+            if !crate::app::app_is_borrowed() {
+                for runnable in self.main_receiver.drain() {
+                    runnable.run();
+                }
             }
             self.handle_paint_msg(handle)
         } else {

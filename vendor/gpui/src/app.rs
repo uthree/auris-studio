@@ -1,6 +1,6 @@
 use std::{
     any::{TypeId, type_name},
-    cell::{BorrowMutError, Ref, RefCell, RefMut},
+    cell::{BorrowMutError, Cell, Ref, RefCell, RefMut},
     marker::PhantomData,
     mem,
     ops::{Deref, DerefMut},
@@ -62,7 +62,36 @@ pub struct AppCell {
     app: RefCell<App>,
 }
 
+thread_local! {
+    /// How many borrows of an app are alive on this thread.
+    static APP_BORROWS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether code on this thread is inside an app update or read.
+///
+/// The platform layer asks before running a foreground task. A message pump that runs while the
+/// app is borrowed (a hosted plugin's toolkit dispatching every message of the thread from its
+/// idle callback, say) would otherwise run the task there, and the task's own update would find
+/// the app already borrowed and panic inside a window procedure, which aborts.
+#[allow(dead_code)]
+pub(crate) fn app_is_borrowed() -> bool {
+    APP_BORROWS.with(|count| count.get() > 0)
+}
+
+fn count_borrow() {
+    APP_BORROWS.with(|count| count.set(count.get() + 1));
+}
+
+fn uncount_borrow() {
+    APP_BORROWS.with(|count| count.set(count.get().saturating_sub(1)));
+}
+
 impl AppCell {
+    /// Whether this app is borrowed, so that an update now would fail.
+    pub(crate) fn is_borrowed(&self) -> bool {
+        self.app.try_borrow_mut().is_err()
+    }
+
     #[doc(hidden)]
     #[track_caller]
     pub fn borrow(&self) -> AppRef<'_> {
@@ -70,7 +99,9 @@ impl AppCell {
             let thread_id = std::thread::current().id();
             eprintln!("borrowed {thread_id:?}");
         }
-        AppRef(self.app.borrow())
+        let app = self.app.borrow();
+        count_borrow();
+        AppRef(app)
     }
 
     #[doc(hidden)]
@@ -80,7 +111,9 @@ impl AppCell {
             let thread_id = std::thread::current().id();
             eprintln!("borrowed {thread_id:?}");
         }
-        AppRefMut(self.app.borrow_mut())
+        let app = self.app.borrow_mut();
+        count_borrow();
+        AppRefMut(app)
     }
 
     #[doc(hidden)]
@@ -90,7 +123,9 @@ impl AppCell {
             let thread_id = std::thread::current().id();
             eprintln!("borrowed {thread_id:?}");
         }
-        Ok(AppRefMut(self.app.try_borrow_mut()?))
+        let app = self.app.try_borrow_mut()?;
+        count_borrow();
+        Ok(AppRefMut(app))
     }
 }
 
@@ -100,6 +135,7 @@ pub struct AppRef<'a>(Ref<'a, App>);
 
 impl Drop for AppRef<'_> {
     fn drop(&mut self) {
+        uncount_borrow();
         if option_env!("TRACK_THREAD_BORROWS").is_some() {
             let thread_id = std::thread::current().id();
             eprintln!("dropped borrow from {thread_id:?}");
@@ -113,6 +149,7 @@ pub struct AppRefMut<'a>(RefMut<'a, App>);
 
 impl Drop for AppRefMut<'_> {
     fn drop(&mut self) {
+        uncount_borrow();
         if option_env!("TRACK_THREAD_BORROWS").is_some() {
             let thread_id = std::thread::current().id();
             eprintln!("dropped {thread_id:?}");
