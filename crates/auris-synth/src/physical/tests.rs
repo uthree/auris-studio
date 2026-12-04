@@ -3468,3 +3468,87 @@ fn a_soft_brass_note_sounds_until_the_breath_it_stops_for() {
         }
     }
 }
+
+#[test]
+fn a_low_bowed_string_reaches_the_bridge_as_a_sweep_and_not_a_click() {
+    // A held note's partials around 4.5 kHz, through a band-pass an octave and a half wide: a
+    // click once a period has a kurtosis in the tens there, and noise spread through the
+    // period one near three.
+    let impulsive = |pitch: u8| {
+        let audio = rig(Model::Violin, 48_000.0).render(96_000, &[on(pitch, 0.65)]);
+        let w = std::f64::consts::TAU * 4_500.0 / 48_000.0;
+        let alpha = w.sin() / (2.0 * 0.7);
+        let norm = 1.0 + alpha;
+        let (b0, a1, a2) = (alpha / norm, -2.0 * w.cos() / norm, (1.0 - alpha) / norm);
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        let top: Vec<f64> = audio
+            .iter()
+            .map(|sample| {
+                let x = f64::from(*sample);
+                let y = b0 * (x - x2) - a1 * y1 - a2 * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, y);
+                y
+            })
+            .skip(48_000)
+            .collect();
+        let mean = top.iter().sum::<f64>() / top.len() as f64;
+        let (m2, m4) = top.iter().fold((0.0, 0.0), |(m2, m4), x| {
+            let d = (x - mean).powi(2);
+            (m2 + d, m4 + d * d)
+        });
+        let n = top.len() as f64;
+        (m4 / n) / (m2 / n).powi(2)
+    };
+    let kurtosis: Vec<f64> = [28, 31, 36, 40].map(impulsive).to_vec();
+    assert!(
+        kurtosis.iter().all(|k| *k < 12.0),
+        "E1, B1, C2, E2: {kurtosis:.1?}"
+    );
+}
+
+#[test]
+fn a_low_bowed_string_comes_right_soon_after_its_attack_and_after_each_turn_of_the_bow() {
+    // Each fiftieth of a second set against the period before it, scaled to fit: what does
+    // not repeat is the string not yet moving as it should. Eight seconds of a cello's C,
+    // drawn hard enough to turn the bow twice, are heard for how long that lasts in all.
+    let audio: Vec<f64> = rig(Model::Violin, 48_000.0)
+        .render(48_000 * 8, &[on(36, 0.95)])
+        .iter()
+        .map(|sample| f64::from(*sample))
+        .collect();
+    let period = 48_000.0 / hz(36);
+    let (window, reach) = (960, period as usize + 24);
+    let broken = (window..audio.len() - window - reach)
+        .step_by(window)
+        .filter(|start| {
+            let now = &audio[start + reach..start + reach + window];
+            let best = (-80..=80)
+                .map(|step| {
+                    let lag = period * (1.0 + f64::from(step) * 2.5e-4);
+                    let (whole, part) = (lag as usize, lag.fract());
+                    let then: Vec<f64> = (0..window)
+                        .map(|at| {
+                            let at = start + reach + at - whole;
+                            (1.0 - part) * audio[at] + part * audio[at - 1]
+                        })
+                        .collect();
+                    let fit = now.iter().zip(&then).map(|(a, b)| a * b).sum::<f64>()
+                        / then.iter().map(|b| b * b).sum::<f64>().max(1e-20);
+                    let left: f64 = now
+                        .iter()
+                        .zip(&then)
+                        .map(|(a, b)| (a - fit * b).powi(2))
+                        .sum();
+                    left / now.iter().map(|a| a * a).sum::<f64>().max(1e-20)
+                })
+                .fold(f64::MAX, f64::min);
+            best > 0.01
+        })
+        .count();
+    let seconds = broken as f64 * window as f64 / 48_000.0;
+    // 2.6 s before the string rolled under the hair, 0.6 s after.
+    assert!(
+        seconds < 1.2,
+        "{seconds:.2} s of eight not yet moving as it should"
+    );
+}

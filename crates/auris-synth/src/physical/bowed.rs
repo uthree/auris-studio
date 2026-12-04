@@ -126,6 +126,44 @@ const FILTER_SHARE: f32 = 0.9;
 const DISPLAY: f32 = 0.012;
 /// Scale of a string's wave at the bridge before the body.
 const DRIVE: f32 = 0.35;
+/// How far a stiff string spreads the corner of Helmholtz's motion on its way to the bridge, as
+/// a share of the period: what was one instant when the string let go arrives as a sweep, its
+/// top first. Without it the corner reaches the bridge as a click, and a low string, whose
+/// clicks come far apart, is heard as a crackle over its note rather than as a bowed tone.
+const SPREAD: f32 = 0.27;
+/// Seconds by which one stage of that spread holds back the lowest frequencies, and the most
+/// stages a note is given.
+const SPREAD_STAGE: f32 = 1.28e-4;
+const SPREAD_STAGES: usize = 64;
+/// How much more readily a gripped string gives under the hair than it is carried sideways.
+///
+/// This is an effective damping, shaped after a string's torsion but not a measurement of it.
+/// The hair holds the string's surface, not its centre, so what the stick asks beyond the
+/// motion the string is already making goes partly into twisting it. Helmholtz's motion asks
+/// almost nothing of the stick and is left as it is; what is not that motion — the old
+/// stroke's wave fighting the new one after the bow turns, the bursts of chatter before a note
+/// has settled — is what the stick has to resist, and here it is soaked up within a few
+/// periods. Without it a note low on the instrument took half a second to more than a second
+/// to come right after its attack and after every turn of the bow: ten to sixty of its
+/// periods, against a dozen or two high up.
+///
+/// A real string does far less this way. Woodhouse's cello D string has a ratio of about 0.31,
+/// a sixth of this, and its twist comes back from the bridge and the finger with a Q of 34
+/// rather than vanishing here. Modelled like that the low notes stayed nearly as slow (2.6 s
+/// and 8.4 s where this gives 0.8 s and 2.4 s in the measure `docs/physical-instruments.md`
+/// describes), and so did they with a thermal friction model or with the bow turned and
+/// started differently. What does a real string's work here is not known; this value stands in
+/// for it.
+const TWIST: f32 = 2.0;
+/// The multiple of the note's frequency below which the string does not roll. A string is
+/// stiff against twisting slowly: let it roll at every frequency and a bow drags it aside and
+/// never lets it go.
+const TWIST_BELOW: f32 = 2.0;
+/// The note at and below which a string rolls by all of [`TWIST`], and the one from which it
+/// no longer does. Higher notes came right within a dozen or two periods without it, and
+/// rolling them brightened their upper middle past what the voicing allows.
+const TWIST_FULL_HZ: f32 = 131.0;
+const TWIST_NONE_HZ: f32 = 262.0;
 
 /// Where a plucking finger is along an open string, from the bridge: over the end of the
 /// fingerboard.
@@ -349,6 +387,14 @@ struct Player {
     /// State of the bridge's loss filter.
     low: f32,
     stuck: bool,
+    /// How fast the string's surface is rolling under the hair, and the friction that rolled
+    /// it a sample ago; whether the hair has gripped the string yet, and let it go since. A
+    /// string rolls only once it has slipped: before that the whole of the bow's pull goes
+    /// into the first slip, and the note speaks when it would have.
+    rolling: f32,
+    rubbed: f32,
+    caught: bool,
+    slipped: bool,
     /// How much harder than asked this player has found the string needs.
     press: f32,
     /// How far the finger has moved to bring the note into tune, as a share of the string.
@@ -422,6 +468,10 @@ impl Player {
         self.nut.clear();
         self.low = 0.0;
         self.stuck = false;
+        self.rolling = 0.0;
+        self.rubbed = 0.0;
+        self.caught = false;
+        self.slipped = false;
         self.press = 1.0;
         self.trim = 0.0;
         self.forget();
@@ -503,7 +553,20 @@ impl Player {
         let wanted = self.speed - (from_bridge + from_nut);
         let rough = bow.rough * self.noise.next();
         let weight = force * self.press;
-        let push = friction(wanted, weight, &mut self.stuck, rough) + self.hold;
+        // What the string is still rolling with is taken off what the hair asks of it, and the
+        // rest is shared between carrying the string and twisting it.
+        let twist = if self.slipped {
+            bow.roll * bow.twist
+        } else {
+            0.0
+        };
+        let asked = (wanted - twist * (self.rolling - self.rubbed)) / (1.0 + twist);
+        let rubbed = friction(asked, weight, &mut self.stuck, rough);
+        self.slipped |= self.caught && !self.stuck;
+        self.caught |= self.stuck;
+        self.rolling = bow.twist * (self.rolling + rubbed - self.rubbed);
+        self.rubbed = rubbed;
+        let push = rubbed + self.hold;
         // A slip is the string sliding for a fair part of the time a kink takes to reach the
         // bridge and return. The hair catching for a sample or two in the middle of one does
         // not make it two, and neither does a slide that comes in pieces, as it does under
@@ -546,6 +609,48 @@ impl Player {
     }
 }
 
+/// First-order allpasses in a row: they hold the low frequencies back more than the high ones,
+/// and change no frequency's level.
+#[derive(Clone, Debug)]
+struct Spread {
+    states: [f32; SPREAD_STAGES],
+    stages: usize,
+    coefficient: f32,
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self {
+            states: [0.0; SPREAD_STAGES],
+            stages: 0,
+            coefficient: 0.0,
+        }
+    }
+}
+
+impl Spread {
+    /// Spreads a note at `hz` over its share of the period, at `rate`.
+    fn reset(&mut self, hz: f32, rate: f32) {
+        // A stage that holds the lowest frequencies back `d` samples has the coefficient
+        // (1 - d) / (1 + d).
+        let delay = SPREAD_STAGE * rate;
+        self.coefficient = (1.0 - delay) / (1.0 + delay);
+        self.stages = ((SPREAD / hz / SPREAD_STAGE).round() as usize).min(SPREAD_STAGES);
+        self.states = [0.0; SPREAD_STAGES];
+    }
+
+    #[inline]
+    fn next(&mut self, mut sample: f32) -> f32 {
+        let a = self.coefficient;
+        for state in self.states.iter_mut().take(self.stages) {
+            let out = a * sample + *state;
+            *state = sample - a * out;
+            sample = out;
+        }
+        sample
+    }
+}
+
 /// What every player of a note shares for one control tick.
 #[derive(Clone, Copy, Debug, Default)]
 struct Bow {
@@ -555,6 +660,10 @@ struct Bow {
     /// The ramp a bow being turned round follows instead.
     turn: f32,
     rough: f32,
+    /// How readily the string rolls under the hair, and the pole of the high-pass that keeps
+    /// it from rolling at the note's own pace.
+    roll: f32,
+    twist: f32,
     pole: f32,
     bridge: f32,
     nut: f32,
@@ -570,6 +679,7 @@ struct Voice {
     /// The stage before those, for a string run at four times the rate.
     halvers: [Decimator; 2],
     blockers: [DcBlocker; 2],
+    spreads: [Spread; 2],
     key: f32,
     /// How this note is played: a note keeps the technique it was started with.
     technique: Technique,
@@ -604,6 +714,7 @@ impl Default for Voice {
             decimators: Default::default(),
             halvers: Default::default(),
             blockers: Default::default(),
+            spreads: Default::default(),
             key: 60.0,
             technique: Technique::Arco,
             pitch: 60.0,
@@ -845,6 +956,14 @@ impl Bowed {
             ramp: 1.0 - (-1.0 / (response.max(0.001) * internal)).exp(),
             turn: 1.0 - (-1.0 / (turn * internal)).exp(),
             rough: 0.12,
+            roll: if plucked {
+                0.0
+            } else {
+                TWIST
+                    * ((TWIST_NONE_HZ - fundamental) / (TWIST_NONE_HZ - TWIST_FULL_HZ))
+                        .clamp(0.0, 1.0)
+            },
+            twist: lowpass_pole(TWIST_BELOW * fundamental, internal),
             pole,
             // A bow puts back what the bridge's filter takes from the fundamental. Nothing does
             // for a plucked string, which would lose its note to the filter long before the
@@ -1105,6 +1224,9 @@ impl Engine for Bowed {
             decimator.reset();
         }
         voice.blockers = [DcBlocker::new(8.0, rate), DcBlocker::new(8.0, rate)];
+        for spread in &mut voice.spreads {
+            spread.reset(sounding, rate);
+        }
         let count = voice.count;
         let internal = rate * oversampling as f32;
         for (number, player) in voice.players.iter_mut().enumerate().take(count) {
@@ -1278,8 +1400,8 @@ impl Engine for Bowed {
                 };
                 // A bow pushes one way for as long as it is drawn; a bridge passes none of it.
                 let gate = voice.mute.next() * scale;
-                let centre = voice.blockers[0].next(centre) * gate;
-                let seated = voice.blockers[1].next(seated) * gate;
+                let centre = voice.spreads[0].next(voice.blockers[0].next(centre)) * gate;
+                let seated = voice.spreads[1].next(voice.blockers[1].next(seated)) * gate;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.level = voice.level.max(centre.abs());
                 bus_mid[frame] += centre;

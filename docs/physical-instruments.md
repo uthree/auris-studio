@@ -104,6 +104,20 @@ Some of what these do is worth knowing before you hear it.
 - **Pressing harder is brighter, not louder.** Bow speed is loudness. Pressure sharpens the
   corner that travels round the string, and the top of the spectrum comes up by several
   decibels while the bottom stays where it was.
+- **The corner reaches the bridge as a sweep, not a click.** A stiff string carries its top
+  faster than its bottom, so the instant the string lets go arrives at the bridge spread over a
+  quarter of a period, the highest partials first. Nothing is louder or softer for it; without
+  it a low string's corners came a fifteenth of a second apart as clicks with silence between,
+  and were heard as a crackle over the note.
+- **A gripped string rolls under the hair.** The bow holds the string's surface, and what the
+  stick asks beyond the motion the string is already making partly twists it instead of
+  carrying it, which is soon lost. Helmholtz's motion asks almost nothing of the stick and is
+  untouched; the old stroke's wave after a turn of the bow, and the chatter of a note not yet
+  settled, are what it soaks up. The string does not roll at less than twice the note's
+  frequency, nor before it has first let go, so a note speaks as soon as it did; and it rolls
+  fully at C3 and below, less up to C4 and not at all above, where notes came right within a
+  dozen or two periods anyway. How strongly it rolls is an effective damping, about six times a
+  real string's torsion, chosen because it brings low notes right; see below.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
@@ -485,6 +499,39 @@ soft note under a flutter-tongue had kept little but its breath, 13 to 28 dB und
 note played plainly, and lies about 6 dB under it. A guitar's harmonics were evened against
 the note of the string they are played on and not the note heard: they are within 1.8 dB rms
 of the harmonics beside them where they were within 2.9.
+
+On 2026-12-04 the low strings were heard to carry a crackle of their own, around C2. A
+recorded cello's C2 (the Iowa *mezzo forte* and *fortissimo*, C string) has its partials around
+three kilohertz and above spread through the period as noise, with a kurtosis near three; a
+solo cello's C2 here had them only when the string let go, as one click a period with a
+kurtosis of 32 to 35. The string itself was in order: once settled it was more periodic than
+the recording. The click is now spread over 0.27 of the period, which leaves every partial's
+level where it was — the level, pitch and centroid of every note in the probe are unchanged and
+only its peaks are 2 to 4 dB lower — and brings that kurtosis to 5 to 8. The guarding test reads
+the bare string between 3 and 6 kHz, where B1 had read 66 and E1, B1, C2 and E2 now read 7 to 9.
+
+The same notes were also slow to come right: half a second to more than a second after the
+attack, and as long again after every turn of the bow, while C4 took a tenth. Read in periods
+the low notes took ten to sixty against C4's two dozen, and no setting of pressure, speed or
+place, nor of how the bow is turned and taken up, shortened the turns. A loss at the stopping
+finger did shorten the attack, by darkening the note. The string's rolling under the hair is
+what did it: in a bare string's period-to-period residual, the time B1, C2 and E2 spend not
+moving as they should over eight seconds fell from 3.6 s to 0.8 s after the attack and from
+9.1 s to 2.4 s after the turns, each turn now 0.14 to 0.28 s, with the centroid and level of a
+single player unchanged.
+
+That rolling is stronger than a real string's, and is kept as an effective damping rather than
+as torsion. Woodhouse's measured cello D string has a sideways impedance of 0.55 kg/s against a
+torsional one of 1.8 kg/s at its surface, which makes the ratio here about 0.31 rather than 2;
+and a real twist travels to the bridge and the finger and comes back, with a Q of 34 (Mansour,
+Woodhouse and Scavone), where here it is simply lost. Modelled that way, with the twist on two
+delay lines of its own, the same measure read 2.6 s after the attacks and 8.4 s after the turns.
+Woodhouse found that a thermal friction model, in which rosin's grip follows the contact's
+temperature, makes starting transients shorter and more regular without torsion; a simplified
+one here, cooled by one pole or by six standing in for diffusion, read 1.6 to 2.6 s and 5.1 to
+8.0 s, and fell apart when its heating was changed by a factor of 1.6. Keeping the bow's weight
+on through a turn, reversing it at a constant acceleration, or starting it at one, read 5.8 to
+16.5 s after the turns. What does this work on a real string is not known.
 
 One thing was found and left: the lowest notes of a bowed bass, E1 and F1, are rougher than a
 recorded one's a third above them.
