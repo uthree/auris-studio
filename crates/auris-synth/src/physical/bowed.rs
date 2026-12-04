@@ -135,6 +135,26 @@ const SPREAD: f32 = 0.27;
 /// stages a note is given.
 const SPREAD_STAGE: f32 = 1.28e-4;
 const SPREAD_STAGES: usize = 64;
+/// How much more readily a gripped string rolls under the hair than it is carried sideways.
+///
+/// The hair holds the string's surface, not its centre. What the stick asks beyond the motion
+/// the string is already making goes partly into twisting it, and a twist is lost far sooner
+/// than a sideways wave. Helmholtz's motion asks almost nothing of the stick and is left as it
+/// is; what is not that motion — the old stroke's wave fighting the new one after the bow
+/// turns, the bursts of chatter before a note has settled — is what the stick has to resist,
+/// and it is soaked up within a few periods. Without it a note low on the instrument took half
+/// a second to more than a second to come right after its attack and after every turn of the
+/// bow: ten to sixty of its periods, against a dozen or two high up.
+const TWIST: f32 = 2.0;
+/// The multiple of the note's frequency below which the string does not roll. A string is
+/// stiff against twisting slowly: let it roll at every frequency and a bow drags it aside and
+/// never lets it go.
+const TWIST_BELOW: f32 = 2.0;
+/// The note at and below which a string rolls by all of [`TWIST`], and the one from which it
+/// no longer does. Higher notes came right within a dozen or two periods without it, and
+/// rolling them brightened their upper middle past what the voicing allows.
+const TWIST_FULL_HZ: f32 = 131.0;
+const TWIST_NONE_HZ: f32 = 262.0;
 
 /// Where a plucking finger is along an open string, from the bridge: over the end of the
 /// fingerboard.
@@ -358,6 +378,14 @@ struct Player {
     /// State of the bridge's loss filter.
     low: f32,
     stuck: bool,
+    /// How fast the string's surface is rolling under the hair, and the friction that rolled
+    /// it a sample ago; whether the hair has gripped the string yet, and let it go since. A
+    /// string rolls only once it has slipped: before that the whole of the bow's pull goes
+    /// into the first slip, and the note speaks when it would have.
+    rolling: f32,
+    rubbed: f32,
+    caught: bool,
+    slipped: bool,
     /// How much harder than asked this player has found the string needs.
     press: f32,
     /// How far the finger has moved to bring the note into tune, as a share of the string.
@@ -431,6 +459,10 @@ impl Player {
         self.nut.clear();
         self.low = 0.0;
         self.stuck = false;
+        self.rolling = 0.0;
+        self.rubbed = 0.0;
+        self.caught = false;
+        self.slipped = false;
         self.press = 1.0;
         self.trim = 0.0;
         self.forget();
@@ -512,7 +544,20 @@ impl Player {
         let wanted = self.speed - (from_bridge + from_nut);
         let rough = bow.rough * self.noise.next();
         let weight = force * self.press;
-        let push = friction(wanted, weight, &mut self.stuck, rough) + self.hold;
+        // What the string is still rolling with is taken off what the hair asks of it, and the
+        // rest is shared between carrying the string and twisting it.
+        let twist = if self.slipped {
+            bow.roll * bow.twist
+        } else {
+            0.0
+        };
+        let asked = (wanted - twist * (self.rolling - self.rubbed)) / (1.0 + twist);
+        let rubbed = friction(asked, weight, &mut self.stuck, rough);
+        self.slipped |= self.caught && !self.stuck;
+        self.caught |= self.stuck;
+        self.rolling = bow.twist * (self.rolling + rubbed - self.rubbed);
+        self.rubbed = rubbed;
+        let push = rubbed + self.hold;
         // A slip is the string sliding for a fair part of the time a kink takes to reach the
         // bridge and return. The hair catching for a sample or two in the middle of one does
         // not make it two, and neither does a slide that comes in pieces, as it does under
@@ -606,6 +651,10 @@ struct Bow {
     /// The ramp a bow being turned round follows instead.
     turn: f32,
     rough: f32,
+    /// How readily the string rolls under the hair, and the pole of the high-pass that keeps
+    /// it from rolling at the note's own pace.
+    roll: f32,
+    twist: f32,
     pole: f32,
     bridge: f32,
     nut: f32,
@@ -898,6 +947,14 @@ impl Bowed {
             ramp: 1.0 - (-1.0 / (response.max(0.001) * internal)).exp(),
             turn: 1.0 - (-1.0 / (turn * internal)).exp(),
             rough: 0.12,
+            roll: if plucked {
+                0.0
+            } else {
+                TWIST
+                    * ((TWIST_NONE_HZ - fundamental) / (TWIST_NONE_HZ - TWIST_FULL_HZ))
+                        .clamp(0.0, 1.0)
+            },
+            twist: lowpass_pole(TWIST_BELOW * fundamental, internal),
             pole,
             // A bow puts back what the bridge's filter takes from the fundamental. Nothing does
             // for a plucked string, which would lose its note to the filter long before the

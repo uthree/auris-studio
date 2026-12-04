@@ -3474,3 +3474,50 @@ fn a_low_bowed_string_reaches_the_bridge_as_a_sweep_and_not_a_click() {
         "E1, B1, C2, E2: {kurtosis:.1?}"
     );
 }
+
+#[test]
+fn a_low_bowed_string_comes_right_soon_after_its_attack_and_after_each_turn_of_the_bow() {
+    // Each fiftieth of a second set against the period before it, scaled to fit: what does
+    // not repeat is the string not yet moving as it should. Eight seconds of a cello's C,
+    // drawn hard enough to turn the bow twice, are heard for how long that lasts in all.
+    let audio: Vec<f64> = rig(Model::Violin, 48_000.0)
+        .render(48_000 * 8, &[on(36, 0.95)])
+        .iter()
+        .map(|sample| f64::from(*sample))
+        .collect();
+    let period = 48_000.0 / hz(36);
+    let (window, reach) = (960, period as usize + 24);
+    let broken = (window..audio.len() - window - reach)
+        .step_by(window)
+        .filter(|start| {
+            let now = &audio[start + reach..start + reach + window];
+            let best = (-80..=80)
+                .map(|step| {
+                    let lag = period * (1.0 + f64::from(step) * 2.5e-4);
+                    let (whole, part) = (lag as usize, lag.fract());
+                    let then: Vec<f64> = (0..window)
+                        .map(|at| {
+                            let at = start + reach + at - whole;
+                            (1.0 - part) * audio[at] + part * audio[at - 1]
+                        })
+                        .collect();
+                    let fit = now.iter().zip(&then).map(|(a, b)| a * b).sum::<f64>()
+                        / then.iter().map(|b| b * b).sum::<f64>().max(1e-20);
+                    let left: f64 = now
+                        .iter()
+                        .zip(&then)
+                        .map(|(a, b)| (a - fit * b).powi(2))
+                        .sum();
+                    left / now.iter().map(|a| a * a).sum::<f64>().max(1e-20)
+                })
+                .fold(f64::MAX, f64::min);
+            best > 0.01
+        })
+        .count();
+    let seconds = broken as f64 * window as f64 / 48_000.0;
+    // 2.6 s before the string rolled under the hair, 0.6 s after.
+    assert!(
+        seconds < 1.2,
+        "{seconds:.2} s of eight not yet moving as it should"
+    );
+}
