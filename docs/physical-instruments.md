@@ -116,7 +116,8 @@ Some of what these do is worth knowing before you hear it.
   settled, are what it soaks up. The string does not roll at less than twice the note's
   frequency, nor before it has first let go, so a note speaks as soon as it did; and it rolls
   fully at C3 and below, less up to C4 and not at all above, where notes came right within a
-  dozen or two periods anyway.
+  dozen or two periods anyway. How strongly it rolls is an effective damping, about six times a
+  real string's torsion, chosen because it brings low notes right; see below.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
@@ -518,6 +519,19 @@ what did it: in a bare string's period-to-period residual, the time B1, C2 and E
 moving as they should over eight seconds fell from 3.6 s to 0.8 s after the attack and from
 9.1 s to 2.4 s after the turns, each turn now 0.14 to 0.28 s, with the centroid and level of a
 single player unchanged.
+
+That rolling is stronger than a real string's, and is kept as an effective damping rather than
+as torsion. Woodhouse's measured cello D string has a sideways impedance of 0.55 kg/s against a
+torsional one of 1.8 kg/s at its surface, which makes the ratio here about 0.31 rather than 2;
+and a real twist travels to the bridge and the finger and comes back, with a Q of 34 (Mansour,
+Woodhouse and Scavone), where here it is simply lost. Modelled that way, with the twist on two
+delay lines of its own, the same measure read 2.6 s after the attacks and 8.4 s after the turns.
+Woodhouse found that a thermal friction model, in which rosin's grip follows the contact's
+temperature, makes starting transients shorter and more regular without torsion; a simplified
+one here, cooled by one pole or by six standing in for diffusion, read 1.6 to 2.6 s and 5.1 to
+8.0 s, and fell apart when its heating was changed by a factor of 1.6. Keeping the bow's weight
+on through a turn, reversing it at a constant acceleration, or starting it at one, read 5.8 to
+16.5 s after the turns. What does this work on a real string is not known.
 
 One thing was found and left: the lowest notes of a bowed bass, E1 and F1, are rougher than a
 recorded one's a third above them.

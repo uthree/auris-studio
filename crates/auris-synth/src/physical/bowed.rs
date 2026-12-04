@@ -135,16 +135,25 @@ const SPREAD: f32 = 0.27;
 /// stages a note is given.
 const SPREAD_STAGE: f32 = 1.28e-4;
 const SPREAD_STAGES: usize = 64;
-/// How much more readily a gripped string rolls under the hair than it is carried sideways.
+/// How much more readily a gripped string gives under the hair than it is carried sideways.
 ///
-/// The hair holds the string's surface, not its centre. What the stick asks beyond the motion
-/// the string is already making goes partly into twisting it, and a twist is lost far sooner
-/// than a sideways wave. Helmholtz's motion asks almost nothing of the stick and is left as it
-/// is; what is not that motion — the old stroke's wave fighting the new one after the bow
-/// turns, the bursts of chatter before a note has settled — is what the stick has to resist,
-/// and it is soaked up within a few periods. Without it a note low on the instrument took half
-/// a second to more than a second to come right after its attack and after every turn of the
-/// bow: ten to sixty of its periods, against a dozen or two high up.
+/// This is an effective damping, shaped after a string's torsion but not a measurement of it.
+/// The hair holds the string's surface, not its centre, so what the stick asks beyond the
+/// motion the string is already making goes partly into twisting it. Helmholtz's motion asks
+/// almost nothing of the stick and is left as it is; what is not that motion — the old
+/// stroke's wave fighting the new one after the bow turns, the bursts of chatter before a note
+/// has settled — is what the stick has to resist, and here it is soaked up within a few
+/// periods. Without it a note low on the instrument took half a second to more than a second
+/// to come right after its attack and after every turn of the bow: ten to sixty of its
+/// periods, against a dozen or two high up.
+///
+/// A real string does far less this way. Woodhouse's cello D string has a ratio of about 0.31,
+/// a sixth of this, and its twist comes back from the bridge and the finger with a Q of 34
+/// rather than vanishing here. Modelled like that the low notes stayed nearly as slow (2.6 s
+/// and 8.4 s where this gives 0.8 s and 2.4 s in the measure `docs/physical-instruments.md`
+/// describes), and so did they with a thermal friction model or with the bow turned and
+/// started differently. What does a real string's work here is not known; this value stands in
+/// for it.
 const TWIST: f32 = 2.0;
 /// The multiple of the note's frequency below which the string does not roll. A string is
 /// stiff against twisting slowly: let it roll at every frequency and a bow drags it aside and
