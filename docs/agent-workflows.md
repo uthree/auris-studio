@@ -102,11 +102,6 @@ refused. Empty requests add no step. Checkpoints serve separately named mileston
 
 ## Arrangement, curves and timeline
 
-With `AURIS_ARRANGEMENT_HARNESS=1`, use `arrangement` to inspect capabilities and phrase
-conditions, prepare a bounded section-specific proposal, and apply its exact plan as one
-Undo edit. See [arrangement proposals](arrangement-harness.md) for revoicing/layers,
-scoped automation, SFX alignment, permissions and verification.
-
 `edit_clip` takes `clip` and a typed `operation` with `kind`. Move/copy/split/resize
 positions use absolute timeline ticks. Copy preserves the source; optional
 transposition freezes only the copied recipe. Resize changes the playback window
@@ -457,13 +452,6 @@ Looped lyrics do not establish a newly written second verse; positive counts or
 a current take alone do not establish complete lyrics, correct pronunciation or
 musical quality. Synthesize the complete score when requested. If synthesis is
 blocked, preserve the score and report the specific unfinished work.
-
-The [vocal form smoke cases](../tools/eval/references/vocal-song-form-v1.json)
-exercise an unspecified song and a 16-bar one-chorus request. Run them with
-`composition_quality.py run --manifest tools/eval/references/vocal-song-form-v1.json
---no-candidate-tools --repetitions 1` and the normal executable/output arguments.
-The [recorded score checks](../tools/eval/references/vocal-song-form-validation-2026-10-24.json)
-cover initial completion and readback; they do not evaluate singing or listening quality.
 
 `edit_vocal_notes` applies 1..256 ordered lyric, phoneme, timing-pin or pitch-ornament
 corrections to one singer clip. Supply `expected_revision` from `read_notes`.

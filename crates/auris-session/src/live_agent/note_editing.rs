@@ -465,28 +465,6 @@ fn note_replacements(
     Ok(replacements)
 }
 
-pub(crate) fn candidate_project(
-    project: &Project,
-    edits: Vec<NoteEdit>,
-) -> Result<Project, String> {
-    let replacements = note_replacements(project, edits)?;
-    let mut candidate = project.clone();
-    for (clip, notes) in replacements {
-        let (track, target) = project.midi_clip(clip).ok_or("Unknown MIDI clip")?;
-        if project
-            .track(track)
-            .is_some_and(|t| matches!(t.kind, auris_core::project::TrackKind::Singer(_)))
-        {
-            return Err(
-                "Note candidates require instrument or drum clips; singer notes require synthesis"
-                    .into(),
-            );
-        }
-        *candidate.midi_clip_mut(clip).ok_or("Unknown MIDI clip")? =
-            crate::session::notes::replacement_clip(target, notes).map_err(|e| e.to_string())?;
-    }
-    Ok(candidate)
-}
 #[cfg(test)]
 mod tests {
     use super::*;

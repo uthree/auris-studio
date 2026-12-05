@@ -16,7 +16,6 @@ pub use jobs::{AgentJob, AgentResult, AgentStep};
 mod harmony;
 pub mod note_editing;
 pub mod performance;
-pub mod phrase_variation;
 
 /// Read or reverse one complete live agent request using the session's ordinary history.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -145,18 +144,6 @@ pub enum Command {
         /// Collection control or cursor read.
         operation: crate::execution_trace::TraceOperation,
     },
-    /// Propose exact local pitch variation with fixed rhythm and protected opening, or cadence pitch/length changes, without editing. Explicit clip-relative range and protected indices are enforced. Returns before/after notes and an equivalent edit_notes patch. Use candidates variation to compare and adopt the exact result; structural validity does not establish musical quality.
-    PhraseVariation {
-        /// Current content revision from read_notes.
-        expected_revision: String,
-        /// Explicit range, protected notes and allowed changes.
-        request: phrase_variation::Request,
-    },
-    /// Compare a baseline and 1..3 exact instrument-note or accompaniment alternatives without editing. Create binds snapshots to this document/revision for fifteen minutes; read returns exact note differences; preview renders the same short range with common gain. Apply adopts the selected snapshot as one Undo without regeneration. Cancel retains the original. At most three rounds per revision and three previews per round; stop and report unresolved choices at the limit. These tools establish no musical preference. Read tool_help for operation fields.
-    Candidates {
-        /// Create, read, preview, apply or cancel a bounded candidate round.
-        operation: crate::session::candidates::Operation,
-    },
     /// Suggest up to three melody-aware chord progressions without changing notes or harmony. Pass request with melody_clips, start_bar, bars and optional key/mood/ending. Keeps a plain alternative; 7th, sus4 and diminished colour needs melodic evidence and appropriate resolution, never a complexity quota. Returns explanations, tensions, a content revision and harmony objects usable by the accompaniment tool where it is offered. Read tool_help for bounds. These are heuristic proposals; compare and audition before claiming musical improvement.
     SuggestHarmony {
         /// Explicit foreground clips and musical intent for one short phrase.
@@ -174,11 +161,6 @@ pub enum Command {
         foreground_clips: Vec<u64>,
         /// Generate configured backing clips or explicitly regenerate selected recipes.
         operation: crate::session::accompaniment::Operation,
-    },
-    /// Inspect a passage's verified instrument capabilities and phrase conditions, validate a bounded arrangement proposal on an immutable snapshot, or apply its exact plan_id as one Undo edit. Requires explicit AURIS_ARRANGEMENT_HARNESS=1. Read first; validation returns changes, warnings and a fifteen-minute process-local plan bound to this document/revision. Only an explicit breath edit may shorten notes or omit named pickups; lyrics, harmony and timeline maps remain intact. Independently read back and compare the same rendered bars; structural readiness is not musical improvement.
-    Arrangement {
-        /// Inspect, validate or apply. Copy stable clip IDs and native parameter addresses from inspection.
-        operation: crate::arrangement::Operation,
     },
     /// Analyze Japanese lyrics into source-located phrases, readings and moras without editing. Each mora's slot is note, hold (a long vowel, ー or the second あ of さあ, that may end the previous note) or rest (っ, sung as a rest after the previous note). Each phrase reports min_notes..max_notes and note_reading, the reading cut into notes with '|' for write_lyrics. Pass fit to check phrases against the note count of their melody (字余り/字足らず). With the dictionary each phrase also reports its Tokyo pitch accent in kana with ＼ after the nucleus (は＼し 箸, はし＼ 橋, はし 端), the speech lyric_accent measures a melody against. readings and fit number phrases from 1: the first line is phrase 1. Explicit kana readings are diagnostic-only; use repair_lyrics to apply a pronunciation to existing note slots.
     AnalyzeLyrics {
@@ -829,11 +811,6 @@ impl Command {
         match self {
             Self::ImportTranscription { preview, .. } => !preview,
             Self::AudioAssets { operation } => operation.is_mutating(),
-            Self::Candidates { operation } => matches!(
-                operation,
-                crate::session::candidates::Operation::Apply { .. }
-            ),
-            Self::Arrangement { operation } => operation.is_mutating(),
             Self::RepairLyrics { request } => request.apply,
             Self::History { operation } => !matches!(operation, HistoryOperation::Read),
             Self::Checkpoints { operation, .. } => operation.is_mutating(),
@@ -856,7 +833,6 @@ impl Command {
             | Self::SuggestIssueReport { .. }
             | Self::OfferChoices { .. }
             | Self::ExecutionTrace { .. }
-            | Self::PhraseVariation { .. }
             | Self::SuggestHarmony { .. }
             | Self::AnalyzeLyrics { .. }
             | Self::DiagnoseSong { .. }
@@ -913,13 +889,6 @@ impl Command {
         matches!(
             self,
             Self::AudioAssets { .. }
-                | Self::Candidates {
-                    operation: crate::session::candidates::Operation::Create { .. }
-                        | crate::session::candidates::Operation::Preview { .. }
-                }
-                | Self::Arrangement {
-                    operation: crate::arrangement::Operation::Validate { .. }
-                }
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
                 | Self::SetSingerVoice { .. }
@@ -1125,11 +1094,6 @@ impl Session {
         plugin_paths: &[std::path::PathBuf],
     ) -> Result<String, String> {
         let error = |error: crate::SessionError| error.to_string();
-        if matches!(&command, Command::Arrangement { .. }) && !crate::arrangement::enabled() {
-            return Err(
-                "Arrangement harness is disabled; opt in with AURIS_ARRANGEMENT_HARNESS=1".into(),
-            );
-        }
         match command {
             Command::SuggestIssueReport { suggestion } => {
                 suggestion.validate()?;
@@ -1140,18 +1104,7 @@ impl Session {
                 Ok(serde_json::json!({"shown":true,"multiple":card.multiple,"options":card.options.len(),"next":"The desktop shows the card. End your turn now without choosing for the user; the pick arrives as the user's next message."}).to_string())
             }
             Command::ExecutionTrace { operation } => self.execution_trace(operation),
-            Command::PhraseVariation {
-                expected_revision,
-                request,
-            } => self.agent_phrase_variation(&expected_revision, request),
-            Command::Candidates { operation } => self.agent_candidates(operation),
             Command::SuggestHarmony { request } => self.agent_suggest_harmony(request),
-            Command::Arrangement {
-                operation:
-                    operation @ (crate::arrangement::Operation::Inspect { .. }
-                    | crate::arrangement::Operation::InspectBreathing { .. }
-                    | crate::arrangement::Operation::Apply { .. }),
-            } => self.agent_arrangement(operation),
             Command::AnalyzeLyrics {
                 text,
                 readings,
@@ -1431,10 +1384,7 @@ impl Session {
             | Command::LoadSample { .. }
             | Command::ImportMidi { .. }
             | Command::Checkpoints { .. }
-            | Command::ModulationSpectrum { .. }
-            | Command::Arrangement {
-                operation: crate::arrangement::Operation::Validate { .. },
-            }) => {
+            | Command::ModulationSpectrum { .. }) => {
                 let cancelled = std::sync::atomic::AtomicBool::new(false);
                 let mut job = self.begin_agent_job(command, crate::Settings::load())?;
                 loop {

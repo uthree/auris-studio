@@ -149,6 +149,11 @@ const RETIRED_OPERATIONS: &[(&str, &[&str])] = &[
     ("list_presets", &[]),
     ("spec_reference", &[]),
     ("edit_project.rename_project", &[]),
+    // Experiments that never left their opt-in: candidate rounds, the phrase variation they
+    // compared, and the arrangement harness.
+    ("edit_project.candidates", &[]),
+    ("edit_project.phrase_variation", &[]),
+    ("edit_project.arrangement", &[]),
 ];
 
 fn retired_successors(operation: &str) -> Option<&'static [&'static str]> {
@@ -209,9 +214,6 @@ pub const OPERATIONS: &[&str] = &[
     "production_record",
     "edit_project.suggest_harmony",
     "edit_project.accompaniment",
-    "edit_project.candidates",
-    "edit_project.phrase_variation",
-    "edit_project.arrangement",
     "edit_project.analyze_lyrics",
     "edit_project.diagnose_song",
     "edit_project.repair_lyrics",
@@ -332,8 +334,6 @@ impl Operation {
                     operation: crate::execution_trace::TraceOperation::Start
                 }
             ) || matches!(&parsed, crate::live_agent::Command::AudioAssets { operation } if operation.requires_confirmation())
-                || matches!(&parsed, crate::live_agent::Command::Arrangement { operation } if operation.requires_confirmation())
-                || matches!(&parsed, crate::live_agent::Command::Candidates { .. } if mutating)
                 || matches!(&parsed, crate::live_agent::Command::Checkpoints { operation, .. } if operation.is_mutating())
                 || matches!(&parsed, crate::live_agent::Command::History { .. } if mutating)
                 || matches!(&parsed, crate::live_agent::Command::EditClip { operation, .. } if operation.requires_confirmation())
@@ -456,39 +456,6 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn candidate_preparation_is_read_only_but_adoption_requires_edit_permission() {
-        use super::*;
-        for (operation, mutating) in [
-            (
-                serde_json::json!({"kind":"read","round_id":"r","candidate":0}),
-                false,
-            ),
-            (
-                serde_json::json!({"kind":"preview","round_id":"r","range":{"start_bar":1,"bars":1}}),
-                false,
-            ),
-            (
-                serde_json::json!({"kind":"apply","round_id":"r","candidate":1,"expected_revision":"v"}),
-                true,
-            ),
-        ] {
-            let parsed = Operation::parse(
-                "edit_project",
-                &serde_json::json!({"command":{"action":"candidates","operation":operation}}),
-            )
-            .unwrap();
-            assert_eq!(parsed.mutating, mutating);
-            assert_eq!(parsed.confirm, mutating);
-            let decision = Policy {
-                mode: Mode::ReadOnly,
-                ..Default::default()
-            }
-            .decide(&parsed);
-            assert_eq!(matches!(decision, Decision::Deny(_)), mutating);
-        }
-    }
-
-    #[test]
     fn harmony_suggestions_are_available_in_read_only_and_plan_modes() {
         use super::*;
         let operation = Operation::parse(
@@ -563,32 +530,6 @@ mod tests {
         assert!(undo.confirm);
     }
     use super::*;
-
-    #[test]
-    fn arrangement_preparation_is_read_only_but_compound_application_requires_edit_permission() {
-        let inspect=Operation::parse("edit_project",&serde_json::json!({"command":{"action":"arrangement","operation":{"kind":"inspect","start_bar":1,"bars":4}}})).unwrap();
-        let validate=Operation::parse("edit_project",&serde_json::json!({"command":{"action":"arrangement","operation":{"kind":"validate","expected_revision":"revision","changes":[{"purpose":"Shape articulation","edit":{"kind":"performance","clip":1,"settings":{"gate":0.5}}}]}}})).unwrap();
-        let apply=Operation::parse("edit_project",&serde_json::json!({"command":{"action":"arrangement","operation":{"kind":"apply","plan_id":"plan","expected_revision":"revision"}}})).unwrap();
-        assert!(!inspect.mutating && !inspect.confirm);
-        assert!(!validate.mutating && !validate.confirm);
-        assert!(apply.mutating && apply.confirm);
-        for mode in [Mode::ReadOnly, Mode::Plan] {
-            let policy = Policy {
-                mode,
-                allow: vec!["*".into()],
-                ..Default::default()
-            };
-            assert_eq!(policy.decide(&inspect), Decision::Allow);
-            assert!(matches!(policy.decide(&apply), Decision::Deny(_)));
-        }
-        assert_eq!(Policy::default().decide(&apply), Decision::Ask);
-        let deny = Policy {
-            mode: Mode::Bypass,
-            deny: vec!["edit_project.arrangement".into()],
-            ..Default::default()
-        };
-        assert!(matches!(deny.decide(&apply), Decision::Deny(_)));
-    }
 
     #[test]
     fn all_retired_rules_migrate_without_widening_grants_or_losing_denials() {

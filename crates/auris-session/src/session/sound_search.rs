@@ -13,9 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-mod arrangement_sound;
 pub(crate) mod native;
-pub(super) use arrangement_sound::SoundPreparation;
 
 /// One bounded sound search shared by saved-file and live-session frontends.
 ///

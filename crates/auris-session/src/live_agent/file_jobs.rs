@@ -1134,41 +1134,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires AURIS_CLIPPING_REPLAY pointing to a retained synthetic project snapshot"]
-    fn retained_composition_export_preserves_headroom() {
-        let path = std::env::var_os("AURIS_CLIPPING_REPLAY").unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let copy = directory.path().join("Replayed.auris");
-        std::fs::copy(path, &copy).unwrap();
-        let mut live = Session::new(crate::SessionOptions::headless()).unwrap();
-        assert!(live.open(&copy).unwrap().is_empty());
-        let before = live.project().clone();
-        let cancelled = AtomicBool::new(false);
-        let output = std::env::var_os("AURIS_CLIPPING_REPLAY_OUTPUT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| directory.path().join("replayed.wav"));
-        let mut command = render(&output);
-        if let Command::Render { range, .. } = &mut command {
-            *range = Some(BarRange {
-                start_bar: 1,
-                bars: 16,
-            });
-        }
-        let result = live
-            .begin_agent_file_job(command)
-            .unwrap()
-            .run(&cancelled)
-            .unwrap();
-        let response = live.continue_agent_file_job(result, &cancelled).unwrap();
-        println!("{response}");
-        let actual = crate::inspect_export(&output).unwrap();
-        assert_eq!(actual.full_scale_samples, 0);
-        assert!(actual.true_peak_db <= -1.0);
-        assert_eq!(actual.frames, 1_645_714);
-        assert_eq!(live.project(), &before);
-    }
-
-    #[test]
     fn overloaded_preview_attenuates_only_the_audition_and_preserves_the_document() {
         let mut live = fixture();
         let track = live.project().tracks[0].id;
