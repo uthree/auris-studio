@@ -228,10 +228,15 @@ pub enum Command {
         /// Current revision required for restore; omitted for list/create.
         expected_revision: Option<String>,
     },
-    /// Find audio on Wikimedia Commons or by local filename, inspect a source, import a direct HTTP(S) audio URL, or trim/reverse a clip into a new asset. Original files remain intact; processing is one Undo and rejects stale revisions. EQ uses mixer_graph add_effect with auris.fx.eq, then parameters/set_parameter. search_online needs no API key; download needs an audio URL, not a webpage. Attribution is not verified rights.
+    /// Find local or online audio, inspect web pages for direct audio links, measure URLs before importing, and trim or reverse clips. Use inspect_page on a search result, then preview_url and import_url on the selected audio link. import_url can verify the preview's SHA-256 and store source credits. Processing preserves original files, uses one Undo and checks the revision. Use mixer_graph for track EQ.
     AudioAssets {
         /// Material operation, performed off the UI thread.
         operation: crate::session::audio_assets::Operation,
+    },
+    /// Measure short workspace files or raw clip windows, compare dry instrument settings, or inspect a proposed cut or loop seam per channel. Pass profile for RMS, quiet intervals, and band energy over time.
+    SoundDesign {
+        /// Analyze a source, preview instrument edits, or inspect a join without changing the song.
+        operation: crate::session::sound_design::Operation,
     },
     /// Import a local audio file as a new track at an absolute tick position. Existing music and tempo are preserved. Copy and decode run off the UI thread; cancellation or document changes discard the staged import. One Undo removes it.
     ImportAudio {
@@ -409,6 +414,8 @@ pub enum Command {
         /// One or more parameter targets; duplicate targets are refused.
         #[schemars(length(min = 1, max = 256))]
         edits: Vec<InstrumentControl>,
+        /// Use the revision returned by sound_design preview_instrument to apply a measured candidate.
+        expected_revision: Option<String>,
     },
     /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
     PluginState {
@@ -889,6 +896,7 @@ impl Command {
         matches!(
             self,
             Self::AudioAssets { .. }
+                | Self::SoundDesign { .. }
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
                 | Self::SetSingerVoice { .. }
@@ -1219,7 +1227,15 @@ impl Session {
                 edits,
                 remove,
             } => self.agent_edit_sample_map(TrackId(track), edits, remove),
-            Command::SetInstrumentParams { edits } => {
+            Command::SetInstrumentParams {
+                edits,
+                expected_revision,
+            } => {
+                if let Some(expected) = expected_revision
+                    && self.agent_document_revision()? != expected
+                {
+                    return Err("Stale document revision; preview the instrument again before applying edits".into());
+                }
                 let edits: Vec<_> = edits
                     .into_iter()
                     .map(|edit| crate::InstrumentParamEdit {
@@ -1370,6 +1386,7 @@ impl Session {
                 section_offset,
             } => self.agent_inspect_singer(TrackId(track), offset, section_offset),
             command @ (Command::AudioAssets { .. }
+            | Command::SoundDesign { .. }
             | Command::Accompaniment { .. }
             | Command::ListVoices { .. }
             | Command::SetSingerVoice { .. }

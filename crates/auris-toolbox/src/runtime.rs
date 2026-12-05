@@ -133,6 +133,10 @@ pub fn call_saved(groups: &ToolGroups, name: &str, args: Value) -> Result<String
         ));
     }
     match name {
+        crate::script_tools::NAME => crate::script_tools::saved(
+            groups,
+            serde_json::from_value(args).map_err(|e| format!("Invalid arguments: {e}"))?,
+        ),
         "capabilities" => {
             let request: crate::capabilities::Args =
                 serde_json::from_value(args).map_err(|e| format!("Invalid arguments: {e}"))?;
@@ -333,5 +337,30 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn live_sound_design_help_exposes_full_arguments_and_callable_examples() {
+        for (operation, field) in [
+            ("analyze", "profile"),
+            ("inspect_join", "outgoing"),
+            ("preview_instrument", "profile"),
+        ] {
+            let help: Value = serde_json::from_str(
+                &call_live_reference(
+                    "tool_help",
+                    json!({"name":"sound_design","operation":operation}),
+                )
+                .unwrap()
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(help["parameters"]["properties"]["operation"]["properties"][field].is_object());
+            let command = crate::live_agent::command("sound_design", &help["examples"][0]).unwrap();
+            assert!(matches!(
+                command,
+                Some(auris_session::live_agent::Command::SoundDesign { .. })
+            ));
+        }
     }
 }

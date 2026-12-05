@@ -12,7 +12,7 @@
 
 安定した数値トラック/クリップIDを取得するには、まず`inspect_project`を呼び出してください。`discover_tools`と`tool_help`は、現在の実行環境で有効になっているツールのみを記述します。保存されたMCP起動グループは`AURIS_MCP_TOOL_GROUPS=manual,mix`（またはトランスクリプション、ボーカル、作曲、すべて）から取得されます。無効なツールは発見およびリストから除外されます。ヘルプには、そのグループが有効になっている必要があると説明されています。すべてのバックエンドにはドキュメント検索機能があります。ネットワーク検索の利用可能性はバックエンドおよび権限ポリシーによって異なります。実行レジストリは、名前、説明、スキーマ、ディスパッチをまとめて提供します。
 
-ライブバックエンドには、`BRAVE_SEARCH_API_KEY`が空でない場合にのみ`search_internet`が含まれます。Claude、Codex、rigで共通のホスト、ランタイムの発見/ヘルプ、ネットワーク権限ゲートを使用します。送信されるスキーマとデフォルトの`tool_help`レスポンスは、説明的なフィールドの説明を省略しますが、すべての検証制約は維持します。選択された操作のフィールドの完全な説明と例については、`name`と`operation`（例えば`mixer_graph`、`set_strip`）を含む`tool_help`をリクエストしてください。
+ライブバックエンドの `search_internet` は、既定で API キーなしの DuckDuckGo HTML 検索を使います。`BRAVE_SEARCH_API_KEY` を設定すると Brave Search に切り替わります。Claude、Codex、rig は共通のホストとネットワーク権限を使います。ツールの引数を詳しく確認するには、`name` と `operation`（例 `mixer_graph`、`set_strip`）を指定して `tool_help` を呼び出してください。
 
 <a id="exact-authored-notes"></a>
 ## 明示的に作成したメモ

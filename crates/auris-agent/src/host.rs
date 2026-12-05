@@ -3,6 +3,8 @@
 use crate::{Bridge, permissions, toolbox};
 use serde_json::{Value, json};
 
+mod script_tools;
+
 /// The tool that answers with audio for the model to hear.
 pub(crate) const LISTEN: &str = "listen";
 
@@ -15,10 +17,6 @@ pub(crate) struct ToolHost {
 impl ToolHost {
     pub(crate) fn new(bridge: Bridge) -> Self {
         Self { bridge }
-    }
-
-    pub(crate) fn search_available() -> bool {
-        std::env::var("BRAVE_SEARCH_API_KEY").is_ok_and(|key| !key.trim().is_empty())
     }
 
     /// The tools every door offers. `listen` is left out: it answers with audio, which only a
@@ -38,13 +36,11 @@ impl ToolHost {
             description: toolbox::conversation_recall::DESCRIPTION.into(),
             parameters: toolbox::parameter_schema::<toolbox::conversation_recall::Args>(),
         });
-        if Self::search_available() {
-            catalog.push(toolbox::live_agent::Definition {
-                name: toolbox::internet_search::NAME.into(),
-                description: toolbox::internet_search::DESCRIPTION.into(),
-                parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
-            });
-        }
+        catalog.push(toolbox::live_agent::Definition {
+            name: toolbox::internet_search::NAME.into(),
+            description: toolbox::internet_search::DESCRIPTION.into(),
+            parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
+        });
         catalog
     }
 
@@ -126,6 +122,13 @@ impl ToolHost {
     }
 
     pub(crate) async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if name == toolbox::script_tools::NAME {
+            return self.script_tools(args).await;
+        }
+        self.call_builtin(name, args).await
+    }
+
+    async fn call_builtin(&self, name: &str, args: Value) -> Result<Value, String> {
         // Keep approval and execution together even when an MCP client calls in parallel.
         let _guard = self.bridge.tool_lock().await;
         self.bridge.reserve_tool_call()?;

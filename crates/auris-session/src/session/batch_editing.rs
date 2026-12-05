@@ -40,6 +40,13 @@ pub struct InstrumentParamChange {
     pub automated: bool,
 }
 
+pub(super) struct PreparedInstrumentParam {
+    pub(super) target: ParamTarget,
+    pub(super) descriptor: auris_core::ParamDescriptor,
+    pub(super) value: f32,
+    pub(super) previous: f32,
+}
+
 impl Session {
     /// Sets 1..256 instrument controls as one undo step, validating every value first.
     /// Duplicate targets, invalid ranges and fractional discrete choices are refused.
@@ -51,6 +58,46 @@ impl Session {
         if self.transaction.is_some() {
             return Err("Finish the current edit before setting a parameter batch".into());
         }
+        let prepared = self.prepare_instrument_params(edits)?;
+        self.begin_transaction(Edit::ExternalChanges);
+        for edit in &prepared {
+            if edit.value != edit.previous {
+                self.set_param(edit.target, edit.value);
+            }
+        }
+        self.end_transaction();
+        Ok(prepared
+            .into_iter()
+            .zip(edits)
+            .map(|(edit, input)| {
+                let descriptor = edit.descriptor;
+                let vst3 = descriptor.key.starts_with("vst3.");
+                InstrumentParamChange {
+                    track: input.track,
+                    param: descriptor.key.to_string(),
+                    name: descriptor.name.to_string(),
+                    previous: edit.previous,
+                    value: self.param_value(edit.target, &descriptor),
+                    unit: format!(
+                        "{:?}",
+                        if vst3 {
+                            auris_core::param::ParamUnit::Plain
+                        } else {
+                            descriptor.unit
+                        }
+                    ),
+                    value_domain: if vst3 { "normalized" } else { "native" },
+                    display_unit: format!("{:?}", descriptor.unit),
+                    automated: self.is_automated(edit.target),
+                }
+            })
+            .collect())
+    }
+
+    pub(super) fn prepare_instrument_params(
+        &mut self,
+        edits: &[InstrumentParamEdit],
+    ) -> Result<Vec<PreparedInstrumentParam>, String> {
         if !(1..=256).contains(&edits.len()) {
             return Err("edits must contain 1..256 instrument parameters".into());
         }
@@ -101,48 +148,14 @@ impl Session {
                 track: edit.track,
                 param: descriptor.id,
             };
-            prepared.push((
-                edit.track,
+            prepared.push(PreparedInstrumentParam {
                 target,
-                descriptor.clone(),
-                edit.value,
-                self.param_value(target, descriptor),
-            ));
+                descriptor: descriptor.clone(),
+                value: edit.value,
+                previous: self.param_value(target, descriptor),
+            });
         }
-        self.begin_transaction(Edit::ExternalChanges);
-        for (_, target, _, value, previous) in &prepared {
-            if value != previous {
-                self.set_param(*target, *value);
-            }
-        }
-        self.end_transaction();
-        Ok(prepared
-            .into_iter()
-            .map(
-                |(track, target, descriptor, _, previous)| InstrumentParamChange {
-                    track,
-                    param: descriptor.key.to_string(),
-                    name: descriptor.name.to_string(),
-                    previous,
-                    value: self.param_value(target, &descriptor),
-                    unit: format!(
-                        "{:?}",
-                        if descriptor.key.starts_with("vst3.") {
-                            auris_core::param::ParamUnit::Plain
-                        } else {
-                            descriptor.unit
-                        }
-                    ),
-                    value_domain: if descriptor.key.starts_with("vst3.") {
-                        "normalized"
-                    } else {
-                        "native"
-                    },
-                    display_unit: format!("{:?}", descriptor.unit),
-                    automated: self.is_automated(target),
-                },
-            )
-            .collect())
+        Ok(prepared)
     }
 
     /// Replaces 1..16 clips, up to 65536 total notes, in one undo step.

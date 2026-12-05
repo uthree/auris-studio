@@ -1565,6 +1565,7 @@ auris soundfonts                               # optional libraries and whether 
 auris new song.auris --bpm 128
 auris info song.auris                          # tracks, clips, duration
 auris render song.auris -o song.wav --bit-depth 24   # --force to replace an existing song.wav
+auris render song.auris -o hires.wav --sample-rate 96000   # hi-res: rendered at 96 kHz, not relabelled
 auris collect song.auris                       # gather every file it uses into its folder
 ```
 

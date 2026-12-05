@@ -41,6 +41,7 @@ pub use song_candidates::{
 mod batch_editing;
 pub use batch_editing::{InstrumentParamChange, InstrumentParamEdit};
 mod setup_tracks;
+pub mod sound_design;
 pub(crate) mod sound_search;
 mod soundfont_removal;
 mod sounds;
@@ -504,6 +505,10 @@ pub struct Session {
     /// the revision it measured is still the document's.
     pub(crate) lint_audio: Option<crate::lint::AudioLintResult>,
     pub(crate) execution_trace: std::cell::RefCell<crate::execution_trace::Recorder>,
+    /// What each recently issued agent revision held, so an edit made on an older revision can
+    /// still go through when the clips it touches have not changed since.
+    pub(crate) issued_revisions:
+        std::cell::RefCell<crate::live_agent::note_editing::IssuedRevisions>,
     needs_rebuild: bool,
     /// When a rebuild was put off to wait for a hosted plugin's spare instance to come home.
     ///
@@ -848,6 +853,7 @@ impl Session {
             revision: 0,
             lint_audio: None,
             execution_trace: Default::default(),
+            issued_revisions: Default::default(),
             listening: Default::default(),
             needs_rebuild: false,
             graph_deferred_since: None,

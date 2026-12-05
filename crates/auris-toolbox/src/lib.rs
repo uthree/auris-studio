@@ -35,6 +35,7 @@ pub mod environment;
 pub mod phase_commands;
 pub mod runtime;
 pub mod score_input;
+pub mod script_tools;
 mod session_tools;
 pub mod styles;
 mod tool_exposure;
@@ -105,8 +106,17 @@ argument error. Correct the named field before retrying; never invent tools, IDs
 Shared session commands use the same arguments in every backend, with project added for saved execution.
 Changed saved commands create one checkpoint; live commands use one Undo and remain unsaved.
 
-For SFX, audio_assets searches local filenames or Commons audio, inspects clips, imports direct URLs
-with credit metadata and crops/reverses a clip into a new asset using its current revision.
+For online SFX, use search_internet when offered, then audio_assets inspect_page for static audio links
+and credit claims. Use preview_url to measure a direct audio file before import, and pass its sha256
+as expected_sha256 with the confirmed source_page, attribution and license. audio_assets also finds
+local/Commons audio and crops/reverses clips into a new asset using the current revision.
+For procedural SFX with native shell/file tools, use workspace to locate the project workspace.
+Use an already installed interpreter and write the script, arguments/seed, and candidate WAVs there.
+For example, Python math, random and wave can make a decaying sine with a short noise transient.
+Run your own synthesis code through the normal command permission path. Measure candidates with
+sound_design analyze and compare_to, then import_audio or load_sample only the selected WAV.
+Search script_tools before writing a reusable script. Inspect the shared version before running it in the current project.
+For sample edits, request sound_design analyze with profile {} for short-time RMS, quiet regions and band energy over time. Use inspect_join for a cut or loop seam to measure each channel's sample step and find a nearby cut with a smaller step. Use the source_frame and clip_seconds coordinates to align edits.
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
@@ -121,6 +131,7 @@ search_instruments takes one request: name words (all required; omit to browse),
 For a sound described by impression, translate the words yourself into targets {brightness,attack,sustain,noise}, each optional and 0..1 on the sound map's axes: brightness dark to bright, attack slow (10 s) to immediate (1 ms) on a log scale, sustain the held level from fading (-60 dB) to holding at the peak, noise tonal to noise-like. A soft pad is roughly {brightness:0.3,attack:0.3,sustain:0.8}; a pluck {attack:1,sustain:0.1}. For exact times add envelope ranges {attack_ms,decay_ms,sustain_db,release_ms}, each {min,max}, e.g. attack_ms {max:10} for a hard attack or release_ms {min:800} for a long tail; results report each sound's axes and measured envelope (C2/C4/C6, velocity 100). Combine name with targets to rank one family. Continue independent work on status indexing, then retry the same request without refresh. Preserve user-selected sounds unless asked to change them. Render candidate sounds in the intended phrase/mix before adopting; acoustic scores are not listening judgments. Search and audition do not authorize score changes.
 Copy returned sound IDs into set_instrument sound_id. Sound IDs expire after refresh/library changes.
 Use inspect_instrument for control keys/ranges/steps/read_only; set_instrument_params applies a bounded batch. VST3 uses normalized 0..1 values, never Hz/dB from display_unit; CLAP uses native ranges. For steps=N>1, valid values are min+i*(max-min)/(N-1), i=0..N-1. Read back after editing and compare rendered audio when verifying response.
+For a timbre change, sound_design preview_instrument measures dry before/after notes at the same pitch, velocity and duration. Apply the chosen proposed_edits with set_instrument_params and the preview revision. Existing automation can override them. Check the changed sound again in its arrangement with inspect_audio.
 plugin_state reads or replaces a hosted CLAP instrument's whole native state, for sound a plugin keeps outside its parameters (for example a modular patch); write needs the revision from read and a state in the plugin's own documented format.
 diagnose_song checks lyric readings, phrase counts,
 mora counts, closures and fixed-bar capacity. analyze_lyrics shows source-located readings.

@@ -3,7 +3,70 @@
 use crate::{Session, prelude::*};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+
+/// How many issued revisions an edit may still name.
+///
+/// A composer reads a clip, then makes a handful of other edits before writing to it; each of
+/// those hands out a new revision. Sixty-four covers that run many times over and is a few
+/// kilobytes of fingerprints.
+const ISSUED_REVISIONS: usize = 64;
+
+/// The recently issued document revisions, with what each held of the notes.
+///
+/// A revision is a hash of the whole document, so a model that read clip A and then changed
+/// clip B was refused its edit to A and had to read A again for nothing: about one refusal in
+/// two Sonnet songs, more on Haiku. Remembering what each revision held of every MIDI clip lets
+/// an edit stand on an older revision as long as the clips it touches, and the meter that places
+/// their notes, are exactly as they were.
+#[derive(Default)]
+pub struct IssuedRevisions(VecDeque<IssuedRevision>);
+
+struct IssuedRevision {
+    revision: String,
+    notes: NoteFingerprints,
+}
+
+/// The meter and each MIDI clip's placement and notes, each reduced to a short hash.
+#[derive(PartialEq)]
+struct NoteFingerprints {
+    signatures: [u8; 8],
+    clips: Vec<(ClipId, [u8; 8])>,
+}
+
+fn fingerprint(value: &impl Serialize) -> [u8; 8] {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let mut short = [0; 8];
+    short.copy_from_slice(&Sha256::digest(bytes)[..8]);
+    short
+}
+
+impl NoteFingerprints {
+    fn of(project: &Project) -> Self {
+        let clips = project
+            .tracks
+            .iter()
+            .filter_map(|track| track.kind.note_clips())
+            .flatten()
+            .map(|clip| {
+                (
+                    clip.id,
+                    fingerprint(&(clip.start, clip.length, &clip.notes)),
+                )
+            })
+            .collect();
+        Self {
+            signatures: fingerprint(&project.signatures),
+            clips,
+        }
+    }
+
+    fn clip(&self, id: ClipId) -> Option<[u8; 8]> {
+        self.clips
+            .iter()
+            .find_map(|(clip, print)| (*clip == id).then_some(*print))
+    }
+}
 
 /// One bounded page of authored notes in a multi-clip read.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -52,9 +115,9 @@ pub struct NoteUpdate {
     pub index: usize,
     /// Optional MIDI pitch, 0..127.
     pub pitch: Option<u8>,
-    /// Optional new 1-based song bar; supply together with beat.
+    /// Optional new 1-based song bar. Alone, it keeps the note's place within its bar.
     pub bar: Option<u32>,
-    /// Optional new 1-based beat inside bar; supply together with bar.
+    /// Optional new 1-based beat inside bar. Alone, it keeps the note in its current bar.
     pub beat: Option<f64>,
     /// Optional new duration in the meter's beats.
     pub length_beats: Option<f64>,
@@ -186,12 +249,34 @@ struct ClipClock<'a> {
 impl ClipClock<'_> {
     fn relative(&self, bar: u32, beat: f64) -> Result<Ticks, String> {
         let attack = attack_at(self.signatures, bar, beat)?;
+        self.inside(attack, || format!("bar {bar} beat {beat}"))
+    }
+
+    /// The same place within its bar, moved to `bar`: an update that names only a bar.
+    fn in_bar(&self, relative: Ticks, bar: u32) -> Result<Ticks, String> {
+        if bar == 0 {
+            return Err("bar is 1-based; the first bar is 1".into());
+        }
+        let attack = self.start + relative;
+        let offset = attack - self.signatures.bar_floor(attack);
+        let target = self.signatures.bar_start(bar);
+        let signature = self.signatures.signature_at(target);
+        if offset >= signature.ticks_per_bar() {
+            return Err(format!(
+                "bar {bar} is {signature}, too short for this note's place in its bar; supply beat as well"
+            ));
+        }
+        self.inside(target + offset, || format!("bar {bar}"))
+    }
+
+    fn inside(&self, attack: Ticks, place: impl Fn() -> String) -> Result<Ticks, String> {
         let relative = attack - self.start;
         if relative.raw() < 0 || relative >= self.length {
             let first = self.signatures.bar_of(self.start);
             let last = self.signatures.bar_of(self.start + self.length - Ticks(1));
             return Err(format!(
-                "bar {bar} beat {beat} is outside clip {}, which covers bars {first}..{last}; positions are song bars, not counted from the clip",
+                "{} is outside clip {}, which covers bars {first}..{last}; positions are song bars, not counted from the clip",
+                place(),
                 self.id.0
             ));
         }
@@ -344,12 +429,61 @@ impl Session {
     ///
     /// Sixteen hex digits of the SHA-256, not sixty-four: it only has to tell this document
     /// from the one a model last read, and a model copies it into nearly every edit.
+    ///
+    /// Every revision handed out is remembered with what it held of the notes; see
+    /// [`IssuedRevisions`].
     pub fn agent_document_revision(&self) -> Result<String, String> {
         let bytes = serde_json::to_vec(self.project()).map_err(|e| e.to_string())?;
-        Ok(Sha256::digest(bytes)[..8]
+        let revision: String = Sha256::digest(bytes)[..8]
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect())
+            .collect();
+        let mut issued = self.issued_revisions.borrow_mut();
+        if issued.0.back().is_none_or(|last| last.revision != revision) {
+            issued.0.retain(|known| known.revision != revision);
+            if issued.0.len() == ISSUED_REVISIONS {
+                issued.0.pop_front();
+            }
+            issued.0.push_back(IssuedRevision {
+                revision: revision.clone(),
+                notes: NoteFingerprints::of(self.project()),
+            });
+        }
+        Ok(revision)
+    }
+
+    /// Why an edit to `clips` may not stand on `expected`, or `None` when it may: the document
+    /// is still at that revision, or every one of those clips, and the meter, is as it was then.
+    fn stale_for(&self, expected: &str, clips: &[ClipId]) -> Result<Option<String>, String> {
+        if self.agent_document_revision()? == expected {
+            return Ok(None);
+        }
+        let issued = self.issued_revisions.borrow();
+        let Some(then) = issued.0.iter().find(|known| known.revision == expected) else {
+            return Ok(Some(
+                "Document changed; call read_notes again before editing".into(),
+            ));
+        };
+        let now = NoteFingerprints::of(self.project());
+        if now.signatures != then.notes.signatures {
+            return Ok(Some(
+                "The meter changed since that revision; call read_notes again before editing"
+                    .into(),
+            ));
+        }
+        let changed: Vec<String> = clips
+            .iter()
+            .filter(|clip| {
+                then.notes.clip(**clip).is_none() || now.clip(**clip) != then.notes.clip(**clip)
+            })
+            .map(|clip| clip.0.to_string())
+            .collect();
+        Ok((!changed.is_empty()).then(|| {
+            format!(
+                "Clip {} changed since that revision; call read_notes on it again before editing",
+                changed.join(", ")
+            )
+        }))
     }
 
     /// Apply exact note changes atomically, preserving clip recipes, curves and performance.
@@ -361,8 +495,14 @@ impl Session {
         if edits.is_empty() || edits.len() > 16 {
             return Err("edits must contain 1..16 clips".into());
         }
-        if self.agent_document_revision()? != expected_revision {
-            return Err("Document changed; call read_notes again before editing".into());
+        let clips: Vec<ClipId> = edits
+            .iter()
+            .map(|edit| match edit {
+                NoteEdit::Patch { clip, .. } | NoteEdit::Replace { clip, .. } => ClipId(*clip),
+            })
+            .collect();
+        if let Some(stale) = self.stale_for(expected_revision, &clips)? {
+            return Err(stale);
         }
         let replacements = note_replacements(self.project(), edits)?;
         let changed = self.replace_notes_batch(replacements)?;
@@ -432,13 +572,15 @@ fn note_replacements(
                     if let Some(value) = change.pitch {
                         note.pitch = value;
                     }
-                    match (change.bar, change.beat) {
-                        (Some(bar), Some(beat)) => {
-                            note.start = clock.relative(bar, beat).map_err(located)?;
+                    note.start = match (change.bar, change.beat) {
+                        (Some(bar), Some(beat)) => clock.relative(bar, beat).map_err(located)?,
+                        (None, Some(beat)) => {
+                            let bar = clock.signatures.bar_of(clock.start + note.start);
+                            clock.relative(bar, beat).map_err(located)?
                         }
-                        (None, None) => {}
-                        _ => return Err(located("supply bar and beat together".into())),
-                    }
+                        (Some(bar), None) => clock.in_bar(note.start, bar).map_err(located)?,
+                        (None, None) => note.start,
+                    };
                     if let Some(value) = change.length_beats {
                         note.length = clock.length(note.start, value).map_err(located)?;
                     }
@@ -844,6 +986,90 @@ mod tests {
         let edit: NoteEdit = serde_json::from_value(json).unwrap();
         let revision = session.agent_document_revision().unwrap();
         session.agent_edit_notes(&revision, vec![edit])
+    }
+
+    #[test]
+    fn an_update_naming_only_a_beat_or_only_a_bar_keeps_the_other() {
+        let mut session = Session::new(crate::SessionOptions::headless()).unwrap();
+        let clip = clip_at_bar_three(&mut session);
+        edit(
+            &mut session,
+            serde_json::json!({"kind":"replace","clip":clip.0,"notes":[
+                {"pitch":60,"bar":4,"beat":2,"length_beats":1,"velocity":0.8},
+                {"pitch":62,"bar":3,"beat":2.5,"length_beats":0.5,"velocity":0.8}
+            ]}),
+        )
+        .unwrap();
+        edit(
+            &mut session,
+            serde_json::json!({"kind":"patch","clip":clip.0,"update":[
+                {"index":0,"beat":3.5},
+                {"index":1,"bar":4}
+            ]}),
+        )
+        .unwrap();
+        let starts: Vec<_> = session
+            .midi_clip(clip)
+            .unwrap()
+            .notes
+            .iter()
+            .map(|n| n.start.raw())
+            .collect();
+        assert_eq!(starts, [3840 + 2400, 3840 + 1440]);
+        let error = edit(
+            &mut session,
+            serde_json::json!({"kind":"patch","clip":clip.0,"update":[{"index":0,"bar":9}]}),
+        )
+        .unwrap_err();
+        assert!(error.contains("bar 9 is outside clip"), "{error}");
+    }
+
+    #[test]
+    fn an_older_revision_still_edits_a_clip_nothing_has_touched_since() {
+        let mut session = Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("Lead").unwrap();
+        let read = session
+            .add_midi_clip(track, "Read", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        let other = session
+            .add_midi_clip(track, "Other", Ticks::QUARTER * 4, Ticks::QUARTER * 4)
+            .unwrap();
+        session
+            .replace_notes(read, vec![Note::new(60, Ticks::ZERO, Ticks::QUARTER)])
+            .unwrap();
+        let revision = session.agent_document_revision().unwrap();
+        session
+            .replace_notes(other, vec![Note::new(64, Ticks::ZERO, Ticks::QUARTER)])
+            .unwrap();
+        let pitch = |index: u64, pitch: u8| {
+            serde_json::from_value::<NoteEdit>(serde_json::json!({
+                "kind":"patch","clip":index,"update":[{"index":0,"pitch":pitch}]
+            }))
+            .unwrap()
+        };
+        session
+            .agent_edit_notes(&revision, vec![pitch(read.0, 62)])
+            .unwrap();
+        assert_eq!(session.midi_clip(read).unwrap().notes[0].pitch, 62);
+        let error = session
+            .agent_edit_notes(&revision, vec![pitch(other.0, 65)])
+            .unwrap_err();
+        assert!(
+            error.contains(&format!("Clip {} changed", other.0)),
+            "{error}"
+        );
+        let error = session
+            .agent_edit_notes(&revision, vec![pitch(read.0, 63)])
+            .unwrap_err();
+        assert!(
+            error.contains(&format!("Clip {} changed", read.0)),
+            "{error}"
+        );
+        let error = session
+            .agent_edit_notes("0000000000000000", vec![pitch(read.0, 63)])
+            .unwrap_err();
+        assert!(error.starts_with("Document changed"), "{error}");
+        assert_eq!(session.midi_clip(read).unwrap().notes[0].pitch, 62);
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                     | "search_documentation"
                     | "export_audio_attachment"
                     | "read_report"
+                    | crate::script_tools::NAME
                     // A card needs a window to draw it; a saved-project client has none.
                     | "offer_choices"
             )
@@ -438,6 +439,156 @@ mod tests {
         assert_eq!(performance["settings"]["gate"], 0.5);
         assert_eq!(read()["clips"][0]["notes"], current["clips"][0]["notes"]);
     }
+    #[test]
+    fn sound_design_compares_workspace_samples_and_only_loads_the_selected_drum_hit() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("SoundDesign.auris");
+        let mut session = crate::headless().unwrap();
+        let track = session.add_default_drum_track("Kit").unwrap();
+        session.save(&path).unwrap();
+        let workspace = session.workspace_folder();
+        std::fs::create_dir_all(&workspace).unwrap();
+        for (name, decay) in [("short.wav", 0.035_f64), ("long.wav", 0.15_f64)] {
+            let mut writer = hound::WavWriter::create(
+                workspace.join(name),
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 48_000,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                },
+            )
+            .unwrap();
+            for frame in 0..24_000 {
+                let time = f64::from(frame) / 48_000.0;
+                let sample =
+                    0.5 * (-time / decay).exp() * (std::f64::consts::TAU * 62.0 * time).sin();
+                writer.write_sample(sample as f32).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let call = |name, args| {
+            serde_json::from_str::<Value>(
+                &crate::runtime::call_saved(&crate::ToolGroups::default(), name, args).unwrap(),
+            )
+            .unwrap()
+        };
+        let measured = call(
+            "sound_design",
+            json!({"project":path,"operation":{
+                "kind":"analyze","source":{"kind":"file","path":"short.wav"},
+                "compare_to":{"kind":"file","path":"long.wav"},"profile":{}
+            }}),
+        );
+        assert!(
+            measured["delta_from_baseline"]["energy90_ms"]
+                .as_f64()
+                .unwrap()
+                < -90.0
+        );
+        assert!(measured["measured"]["spectrum"]["low"].as_f64().unwrap() > 0.95);
+        assert_eq!(measured["baseline_profile"]["start"]["source_frame"], 0);
+        let tail_level = |profile: &str| {
+            measured[profile]["bands"]["rms_dbfs"][4][0]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(tail_level("baseline_profile") - tail_level("profile") > 25.0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        call(
+            "load_sample",
+            json!({"project":path,"track":track.0,"samples":[{
+                "path":"short.wav","root_note":36,"low_key":36,"high_key":36,"one_shot":true
+            }]}),
+        );
+        let after = crate::opened(path.to_str().unwrap()).unwrap();
+        assert_eq!(after.project().audio_sources.len(), 1);
+        let hit = call(
+            "sound_design",
+            json!({"project":path,"operation":{
+                "kind":"preview_instrument","track":track.0,"pitch":36,"hold_ms":100,"tail_ms":500,
+                "profile":{"include_bands":false}
+            }}),
+        );
+        assert_eq!(hit["measured"]["silent"], false);
+        assert_eq!(hit["profile"]["end"]["source_frame"], 28_800);
+        assert!(hit["profile"].get("bands").is_none());
+    }
+
+    #[test]
+    fn sound_design_profiles_raw_clip_windows_and_finds_a_stereo_join() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().join("Seam.auris");
+        let wav = folder.path().join("stereo.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for frame in 0..4_800 {
+            let (left, right) = match frame {
+                2_300..2_403 => (0.25_f32, 0.5_f32),
+                1_440..3_360 => (0.25, -0.25),
+                _ => (0.0, 0.0),
+            };
+            writer.write_sample(left).unwrap();
+            writer.write_sample(right).unwrap();
+        }
+        writer.finalize().unwrap();
+        crate::headless().unwrap().save(&project).unwrap();
+        let call = |name, args| {
+            serde_json::from_str::<Value>(
+                &crate::runtime::call_saved(&crate::ToolGroups::default(), name, args).unwrap(),
+            )
+            .unwrap()
+        };
+        let import = call(
+            "import_audio",
+            json!({"project":project,"path":wav,"at_tick":0}),
+        );
+        let before = std::fs::read(&project).unwrap();
+        let source = json!({"kind":"clip","clip":import["clip"],"start_seconds":0.01});
+        let run = |operation| {
+            call(
+                "sound_design",
+                json!({"project":project,"operation":operation}),
+            )
+        };
+        let report = run(json!({"kind":"analyze","source":source,"profile":{}}));
+        let profile = &report["profile"];
+        assert_eq!(profile["start"]["source_frame"], 480);
+        assert_eq!(profile["quiet"]["region_count"], 2);
+        let regions = &profile["quiet"]["regions"];
+        assert_eq!(regions[0]["start"]["source_frame"], 480);
+        assert_eq!(regions[0]["start"]["clip_seconds"], 0.01);
+        assert_eq!(regions[0]["end"]["source_frame"], 1_440);
+        assert_eq!(regions[1]["start"]["source_frame"], 3_360);
+        assert_eq!(regions[1]["end"]["source_frame"], 4_800);
+        assert!(profile["broadband"]["rms_dbfs"][0].is_null());
+        assert_eq!(profile["broadband"]["rms_dbfs"][2], -12.0);
+        let join = |search_ms| {
+            run(json!({"kind":"inspect_join",
+                "outgoing":{"source":source,"at_seconds":0.0275},
+                "incoming":{"source":source,"at_seconds":0.04},"search_ms":search_ms
+            }))
+        };
+        let seam = join(1);
+        assert_eq!(seam["measured"]["incoming"]["source_frame"], 2_400);
+        assert_eq!(seam["measured"]["channels"][0]["amplitude_step"], 0.0);
+        assert_eq!(seam["measured"]["channels"][1]["amplitude_step"], 0.75);
+        assert_eq!(seam["nearby_join"]["outgoing"]["source_frame"], 1_800);
+        assert_eq!(seam["nearby_join"]["incoming"]["source_frame"], 2_403);
+        assert_eq!(seam["nearby_join"]["max_abs_step"], 0.0);
+        assert!(join(0)["nearby_join"].is_null());
+        assert_eq!(std::fs::read(&project).unwrap(), before);
+    }
+
     #[test]
     fn saved_audio_material_processing_reopens_sources_and_persists_provenance() {
         let directory = tempfile::tempdir().unwrap();
