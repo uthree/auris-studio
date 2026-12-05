@@ -79,17 +79,20 @@ pub enum Panel {
     Log,
     /// The conversation with a language model driving this project.
     Agent,
+    /// The song's versions on disk and the edits Undo walked back from.
+    History,
 }
 
 impl Panel {
     /// Every panel, in the order a dock stacks their icons.
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Library,
         Panel::PianoRoll,
         Panel::Mixer,
         Panel::Inspector,
         Panel::Log,
         Panel::Agent,
+        Panel::History,
     ];
 
     /// Where the keyboard is while this panel holds it.
@@ -101,6 +104,7 @@ impl Panel {
             Panel::Inspector => Pane::Inspector,
             Panel::Log => Pane::Log,
             Panel::Agent => Pane::Agent,
+            Panel::History => Pane::History,
         }
     }
 
@@ -113,6 +117,7 @@ impl Panel {
             Panel::Inspector => Key::Inspector,
             Panel::Log => Key::LogPanel,
             Panel::Agent => Key::AgentPanel,
+            Panel::History => Key::HistoryPanel,
         }
     }
 
@@ -129,6 +134,7 @@ impl Panel {
             Panel::Inspector => "view.inspector",
             Panel::Log => "view.log",
             Panel::Agent => "view.agent",
+            Panel::History => "view.history",
         }
     }
 
@@ -145,6 +151,7 @@ impl Panel {
             Panel::Inspector => Icon::Inspector,
             Panel::Log => Icon::Log,
             Panel::Agent => Icon::Agent,
+            Panel::History => Icon::History,
         }
     }
 
@@ -298,13 +305,13 @@ impl TimelineLanes {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelLayout {
     /// Which dock each panel is in, in [`Panel::ALL`] order.
-    docks: [Dock; 6],
+    docks: [Dock; 7],
     /// Whether each panel is showing, in [`Panel::ALL`] order.
     ///
     /// At most one docked panel is open per dock; detached panels are independent.
-    open: [bool; 6],
+    open: [bool; 7],
     /// Panels displayed in separate operating-system windows.
-    detached: [bool; 6],
+    detached: [bool; 7],
     /// How large each dock is drawn, in [`Dock::ALL`] order: a width for the sides, a height for
     /// the bottom.
     sizes: [Pixels; 3],
@@ -385,6 +392,7 @@ impl Default for PanelLayout {
                 Dock::Right,
                 Dock::Bottom,
                 Dock::Right,
+                Dock::Right,
             ],
             // The mixer starts closed because the piano roll has the dock they share. The library
             // starts open, unlike Logic, which defaults its Library closed: there, a channel
@@ -396,8 +404,10 @@ impl Default for PanelLayout {
             // The agent shares the right dock with the inspector and starts closed, like the
             // log: the panel is interesting on the day somebody wants a conversation, and a
             // model nobody has configured yet has nothing to say.
-            open: [true, true, false, true, false, false],
-            detached: [false; 6],
+            // The history joins them on the right, closed: it is read beside the song, when
+            // somebody wants to go back, and is nothing to look at on every other day.
+            open: [true, true, false, true, false, false, false],
+            detached: [false; 7],
             sizes: [
                 Metrics::LEFT_DOCK_WIDTH,
                 Metrics::BOTTOM_DOCK_HEIGHT,
@@ -803,6 +813,7 @@ mod tests {
                     Panel::Inspector => Key::CmdShowInspector,
                     Panel::Log => Key::CmdShowLog,
                     Panel::Agent => Key::CmdShowAgent,
+                    Panel::History => Key::CmdShowHistory,
                 }),
                 "{panel:?} is wired to another panel's command"
             );

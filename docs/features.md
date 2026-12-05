@@ -1364,6 +1364,17 @@ running Auris process are locked and never appear in this list.
 
 Autosave is on by default. **Settings → General → Autosave** turns it off.
 
+## History
+
+**View → History** (⌘⌥Z, or Ctrl+Alt+Z on Windows) opens a panel listing the song's past. At
+the top are the edits an Undo walked back from: a new edit after Undo keeps those steps instead of
+discarding them, and **Restore** returns to them. Below are the saved versions, newest first: one
+at every save, one before and one after every agent request, with the request's words underneath,
+and any you name with **File → Name Version…**. Choosing a version shows what has changed since
+it, in tracks, clips, notes and bars. **Restore** brings it back as a single edit, which Undo takes
+back. Before the first save the versions are kept in the session's working folder, and Save As
+carries them into the new project folder.
+
 ## The project folder
 
 A project is a folder, not a lone file. **Save As** creates it: choosing `MySong.auris` writes

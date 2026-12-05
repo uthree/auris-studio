@@ -592,6 +592,7 @@ impl AurisApp {
                     .on_action(Self::window_listener(cx, Self::on_balance_levels))
                     .on_action(Self::window_listener(cx, Self::on_save_project))
                     .on_action(Self::window_listener(cx, Self::on_save_project_as))
+                    .on_action(Self::window_listener(cx, Self::on_name_version))
                     .on_action(Self::window_listener(cx, Self::on_import_audio))
                     .on_action(Self::window_listener(cx, Self::on_import_soundfont))
                     .on_action(Self::window_listener(cx, Self::on_import_midi))
@@ -663,6 +664,7 @@ impl AurisApp {
                         |this, _: &actions::OpenLogFolder, _, cx| this.open_log_folder(cx),
                     ))
                     .on_action(Self::window_listener(cx, Self::on_toggle_agent))
+                    .on_action(Self::window_listener(cx, Self::on_toggle_history))
                     .on_action(Self::window_listener(cx, Self::on_toggle_structure_lane))
                     .on_action(Self::window_listener(cx, Self::on_toggle_key_lane))
                     .on_action(Self::window_listener(cx, Self::on_toggle_chord_lane))
@@ -982,6 +984,7 @@ impl AurisApp {
             Panel::Inspector => self.render_inspector(window, cx).into_any_element(),
             Panel::Log => self.render_log(window, cx).into_any_element(),
             Panel::Agent => self.render_agent_chat(window, cx).into_any_element(),
+            Panel::History => self.render_history(window, cx).into_any_element(),
         }
     }
 
@@ -3058,6 +3061,16 @@ impl AurisApp {
         self.save_as(window, cx);
     }
 
+    fn on_name_version(
+        &mut self,
+        _: &actions::NameVersion,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_to_name_version();
+        cx.notify();
+    }
+
     fn on_import_audio(
         &mut self,
         _: &actions::ImportAudio,
@@ -3968,6 +3981,16 @@ impl AurisApp {
         cx.notify();
     }
 
+    fn on_toggle_history(
+        &mut self,
+        _: &actions::ToggleHistory,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_panel(Panel::History);
+        cx.notify();
+    }
+
     /// Shows or hides one of the annotation strips over the arrangement, and keeps the choice.
     ///
     /// The one place they are switched, so the View menu, the shortcuts and the strips' own
@@ -4646,6 +4669,7 @@ mod window_tests {
                     ["roll-snap", "roll-lanes", "roll-zoom"].as_slice(),
                 ),
                 (Panel::Log, ["log-clear"].as_slice()),
+                (Panel::History, ["history-name-version"].as_slice()),
             ] {
                 app.update(cx, |this, _| this.show_panel(panel));
                 resize(&app, cx, viewport);
