@@ -13,12 +13,8 @@ pub enum AgentJob {
     AudioAssets(Box<crate::session::audio_assets::Job>),
     /// Sound design measurements on short, immutable sources.
     SoundDesign(Box<crate::session::sound_design::Job>),
-    /// Private candidate construction or comparison rendering.
-    Candidates(crate::session::candidates::Job),
     /// Bounded backing generation against an owned document snapshot.
     Accompaniment(Box<crate::session::accompaniment::Job>),
-    /// Capability-aware preparation of an immutable arrangement candidate.
-    Arrangement(Box<crate::arrangement::ArrangementJob>),
     /// Voice discovery, model loading or synthesis.
     Vocal(Box<VocalJob>),
     /// File encoding, audio export or encoded-file measurement.
@@ -35,12 +31,8 @@ pub enum AgentResult {
     AudioAssets(Box<crate::session::audio_assets::Prepared>),
     /// Sound design measurements awaiting their original document.
     SoundDesign(crate::session::sound_design::Prepared),
-    /// Candidate results awaiting owner validation.
-    Candidates(crate::session::candidates::Prepared),
     /// Generated backing and optional harmony awaiting their original owner.
     Accompaniment(Box<crate::session::accompaniment::Prepared>),
-    /// A complete arrangement candidate awaiting its original owner.
-    Arrangement(Box<crate::arrangement::ArrangementResult>),
     /// A voice worker's result.
     Vocal(VocalResult),
     /// A staged file operation's result.
@@ -67,13 +59,9 @@ impl AgentJob {
                 .run(cancelled)
                 .map(|result| AgentResult::AudioAssets(Box::new(result))),
             Self::SoundDesign(job) => job.run(cancelled).map(AgentResult::SoundDesign),
-            Self::Candidates(job) => job.run(cancelled).map(AgentResult::Candidates),
             Self::Accompaniment(job) => job
                 .run(cancelled)
                 .map(|result| AgentResult::Accompaniment(Box::new(result))),
-            Self::Arrangement(job) => job
-                .run(cancelled)
-                .map(|result| AgentResult::Arrangement(Box::new(result))),
             Self::History(job) => job
                 .run(cancelled)
                 .map(|result| AgentResult::History(Box::new(result))),
@@ -100,9 +88,6 @@ impl Session {
             Command::SoundDesign { operation } => self
                 .begin_sound_design(operation)
                 .map(|job| AgentJob::SoundDesign(Box::new(job))),
-            Command::Candidates { operation } => {
-                self.begin_candidates(operation).map(AgentJob::Candidates)
-            }
             Command::Accompaniment {
                 expected_revision,
                 protected_clips,
@@ -116,22 +101,6 @@ impl Session {
                     operation,
                 )
                 .map(|job| AgentJob::Accompaniment(Box::new(job))),
-            Command::Arrangement {
-                operation:
-                    crate::arrangement::Operation::Validate {
-                        expected_revision,
-                        changes,
-                    },
-            } => {
-                if !crate::arrangement::enabled() {
-                    return Err(
-                        "Arrangement harness is disabled; opt in with AURIS_ARRANGEMENT_HARNESS=1"
-                            .into(),
-                    );
-                }
-                self.begin_arrangement(expected_revision, changes, &settings.plugin_paths)
-                    .map(|job| AgentJob::Arrangement(Box::new(job)))
-            }
             Command::Checkpoints {
                 operation,
                 expected_revision,
@@ -193,14 +162,8 @@ impl Session {
             AgentResult::SoundDesign(result) => {
                 self.continue_sound_design(result).map(AgentStep::Done)
             }
-            AgentResult::Candidates(result) => self
-                .continue_candidates(result, cancelled)
-                .map(AgentStep::Done),
             AgentResult::Accompaniment(result) => self
                 .continue_accompaniment(*result, cancelled)
-                .map(AgentStep::Done),
-            AgentResult::Arrangement(result) => self
-                .continue_arrangement(*result, cancelled)
                 .map(AgentStep::Done),
             AgentResult::History(result) => self
                 .continue_agent_checkpoints(*result, cancelled)

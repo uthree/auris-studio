@@ -30,24 +30,14 @@ use crate::ui::widgets::{
     button, button_enabled, disclosure, menu_picker,
 };
 
-#[cfg(test)]
-mod articulation_eval;
 pub(crate) mod chat_view;
-#[cfg(test)]
-mod composition_eval;
 pub(crate) mod controls;
 mod conversations;
 pub(crate) mod midi;
 mod midi_record;
 pub(super) mod model_search;
 pub(crate) mod music;
-#[cfg(test)]
-mod performance_eval;
 mod queued;
-#[cfg(test)]
-mod tool_surface_eval;
-#[cfg(test)]
-mod transcription_eval;
 
 #[cfg(test)]
 mod issue_reporting_tests {

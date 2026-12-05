@@ -31,11 +31,6 @@ impl ToolHost {
         if !hearing {
             catalog.retain(|tool| tool.name != LISTEN);
         }
-        // Candidate schemas add about 9 KiB. Keep the experimental surface explicit so
-        // existing 32k local-model conversations retain their inspection headroom.
-        if !std::env::var("AURIS_COMPOSITION_CANDIDATES").is_ok_and(|v| v == "1") {
-            catalog.retain(|tool| !matches!(tool.name.as_str(), "candidates" | "phrase_variation"));
-        }
         catalog.push(toolbox::live_agent::Definition {
             name: toolbox::conversation_recall::NAME.into(),
             description: toolbox::conversation_recall::DESCRIPTION.into(),
@@ -318,15 +313,8 @@ impl ToolHost {
             self.bridge.inspected_production_document(&mut value)?;
             reply["text"] = value.to_string().into();
         }
-        if matches!(
-            name,
-            "analyze_lyrics"
-                | "diagnose_song"
-                | "repair_lyrics"
-                | "arrangement"
-                | "candidates"
-                | "phrase_variation"
-        ) && reply["ok"] == true
+        if matches!(name, "analyze_lyrics" | "diagnose_song" | "repair_lyrics")
+            && reply["ok"] == true
             && let Some(text) = reply["text"].as_str()
         {
             reply["text"] = toolbox::present_domain_report(text)?.into();

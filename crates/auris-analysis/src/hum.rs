@@ -238,12 +238,6 @@ impl HumTracker {
         }
     }
 
-    /// Input frames from a sample going in to the frame it is centred in: how long the tracker
-    /// hears before it can measure, not counting the [`CONFIRM`] frames a decision waits for.
-    pub fn frame_frames(&self) -> u64 {
-        ((self.window + self.lags.1) * self.factor) as u64
-    }
-
     /// Feeds the next mono samples, and appends whatever notes they decided to `out`.
     pub fn push(&mut self, samples: &[f32], out: &mut Vec<HumEvent>) {
         for &sample in samples {

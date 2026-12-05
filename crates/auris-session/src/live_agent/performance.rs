@@ -234,25 +234,6 @@ impl ShapeParts {
     }
 }
 
-pub(crate) fn measure_arrangement_performance(
-    clip: &MidiClip,
-    project: &Project,
-    voice: Option<&str>,
-) -> serde_json::Value {
-    let stack = voice
-        .and_then(|voice| {
-            clip.transforms.iter().find_map(|stage| match stage {
-                NoteTransform::ForDrumVoice {
-                    voice: held,
-                    transforms,
-                } if held == voice => Some(transforms.as_slice()),
-                _ => None,
-            })
-        })
-        .unwrap_or(&clip.transforms);
-    effects::measure(clip, stack, voice, project)
-}
-
 impl Session {
     fn performance_scope(
         &self,
