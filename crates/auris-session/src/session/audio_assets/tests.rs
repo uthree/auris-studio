@@ -63,6 +63,12 @@ fn reverse_crops_each_channel_preserves_original_and_round_trips_undo_save() {
             reverse: true,
             start_seconds: Some(0.02),
             end_seconds: Some(0.07),
+            pitch_semitones: None,
+            keep_length: false,
+            stretch: None,
+            fade_in_seconds: None,
+            fade_out_seconds: None,
+            normalize_peak_db: None,
         },
     );
     let changed = session.project.clone();
@@ -104,6 +110,54 @@ fn reverse_crops_each_channel_preserves_original_and_round_trips_undo_save() {
     );
 }
 #[test]
+fn an_octave_down_by_varispeed_doubles_the_clip_and_normalises_its_peak() {
+    let (mut session, _directory, _path, clip) = fixture();
+    let before = session.project.audio_clip(clip).unwrap().length_frames;
+    let revision = session.agent_document_revision().unwrap();
+    run(
+        &mut session,
+        Operation::Process {
+            clip: clip.0,
+            expected_revision: revision,
+            reverse: false,
+            start_seconds: None,
+            end_seconds: None,
+            pitch_semitones: Some(-12.0),
+            keep_length: false,
+            stretch: None,
+            fade_in_seconds: None,
+            fade_out_seconds: Some(0.01),
+            normalize_peak_db: Some(-6.0),
+        },
+    );
+    let processed = session.project.audio_clip(clip).unwrap();
+    let ratio = processed.length_frames as f64 / before as f64;
+    assert!((ratio - 2.0).abs() < 0.01, "length ratio {ratio}");
+    let buffer = session.bank.get(processed.source).unwrap();
+    let peak_db = auris_core::param::gain_to_db(buffer.peak());
+    assert!((peak_db + 6.0).abs() < 0.01, "peak {peak_db} dBFS");
+    let last = buffer.frame_count() - 1;
+    assert_eq!(buffer.channel(0)[last], 0.0, "the fade-out ends in silence");
+    let revision = session.agent_document_revision().unwrap();
+    let refused = session.begin_audio_assets(Operation::Process {
+        clip: clip.0,
+        expected_revision: revision,
+        reverse: false,
+        start_seconds: None,
+        end_seconds: None,
+        pitch_semitones: Some(30.0),
+        keep_length: false,
+        stretch: None,
+        fade_in_seconds: None,
+        fade_out_seconds: None,
+        normalize_peak_db: None,
+    });
+    assert!(
+        refused.is_err(),
+        "beyond two octaves is refused before any work"
+    );
+}
+#[test]
 fn stale_cancelled_and_wrong_owner_results_publish_nothing() {
     let (mut session, _directory, _path, clip) = fixture();
     let command = || Operation::Process {
@@ -112,6 +166,12 @@ fn stale_cancelled_and_wrong_owner_results_publish_nothing() {
         reverse: true,
         start_seconds: None,
         end_seconds: None,
+        pitch_semitones: None,
+        keep_length: false,
+        stretch: None,
+        fade_in_seconds: None,
+        fade_out_seconds: None,
+        normalize_peak_db: None,
     };
     let result = session
         .begin_audio_assets(command())
@@ -137,6 +197,12 @@ fn stale_cancelled_and_wrong_owner_results_publish_nothing() {
         reverse: true,
         start_seconds: None,
         end_seconds: None,
+        pitch_semitones: None,
+        keep_length: false,
+        stretch: None,
+        fade_in_seconds: None,
+        fade_out_seconds: None,
+        normalize_peak_db: None,
     };
     let result = session
         .begin_audio_assets(op)
@@ -168,7 +234,13 @@ fn stale_cancelled_and_wrong_owner_results_publish_nothing() {
                 expected_revision: "stale".into(),
                 reverse: true,
                 start_seconds: None,
-                end_seconds: None
+                end_seconds: None,
+                pitch_semitones: None,
+                keep_length: false,
+                stretch: None,
+                fade_in_seconds: None,
+                fade_out_seconds: None,
+                normalize_peak_db: None,
             })
             .is_err()
     );
@@ -423,6 +495,12 @@ fn old_audio_source_loads_without_provenance_and_bad_crops_do_not_edit() {
                     reverse: true,
                     start_seconds: Some(start),
                     end_seconds: Some(end),
+                    pitch_semitones: None,
+                    keep_length: false,
+                    stretch: None,
+                    fade_in_seconds: None,
+                    fade_out_seconds: None,
+                    normalize_peak_db: None,
                 })
                 .is_err()
         );
@@ -450,6 +528,12 @@ fn old_audio_source_loads_without_provenance_and_bad_crops_do_not_edit() {
             reverse: true,
             start_seconds: None,
             end_seconds: None,
+            pitch_semitones: None,
+            keep_length: false,
+            stretch: None,
+            fade_in_seconds: None,
+            fade_out_seconds: None,
+            normalize_peak_db: None,
         },
     );
     let other = session
@@ -618,6 +702,12 @@ fn online_sfx_smoke() {
             reverse: true,
             start_seconds: None,
             end_seconds: Some(inspection["source_seconds"].as_f64().unwrap().min(3.0)),
+            pitch_semitones: None,
+            keep_length: false,
+            stretch: None,
+            fade_in_seconds: None,
+            fade_out_seconds: None,
+            normalize_peak_db: None,
         },
     );
     session.save_as(&output.join("CommonsSfx.auris")).unwrap();
@@ -697,6 +787,12 @@ fn processed_wav_preserves_nondefault_sample_rate_after_reopening() {
             reverse: true,
             start_seconds: None,
             end_seconds: None,
+            pitch_semitones: None,
+            keep_length: false,
+            stretch: None,
+            fade_in_seconds: None,
+            fade_out_seconds: None,
+            normalize_peak_db: None,
         },
     );
     let source =
