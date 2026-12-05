@@ -96,9 +96,8 @@ pub fn tool_group(name: &str) -> &'static str {
         | "plugin_state"
         | "convert_track_to_audio" => "mix",
         "edit_recipe" | "teach_progression" | "forget_progression" | "list_progressions"
-        | "generate_phrase" | "accompaniment" | "candidates" | "suggest_harmony" | "accompany" => {
-            "composition"
-        }
+        | "generate_phrase" | "accompaniment" | "candidates" | "suggest_harmony" | "accompany"
+        | "compose_cue" => "composition",
         "arrangement"
         | "phrase_variation"
         | "create_project"

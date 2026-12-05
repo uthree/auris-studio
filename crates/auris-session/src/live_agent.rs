@@ -442,6 +442,11 @@ pub enum Command {
         /// generate {category, seed} or mutate {seed, amount}.
         design: crate::session::sfx_design::SfxDesign,
     },
+    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. One Undo step.
+    ComposeCue {
+        /// kind, optional bars or seconds, optional at_bar, the tracks, and a seed.
+        cue: crate::session::cue::CueRequest,
+    },
     /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
     PluginState {
         /// Stable instrument or drum track ID.
@@ -1299,6 +1304,10 @@ impl Session {
                     })
                     .collect();
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
+                    .map_err(|e| e.to_string())
+            }
+            Command::ComposeCue { cue } => {
+                serde_json::to_string(&self.compose_cue(&cue).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())
             }
             Command::DesignSfx { track, design } => {

@@ -291,6 +291,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::SetComment => Key::EditSetComment,
         Edit::MoveComment => Key::EditMoveComment,
         Edit::StampProgression => Key::EditStampProgression,
+        Edit::ComposeCue => Key::EditComposeCue,
         Edit::GenerateClip => Key::EditGenerateClip,
         Edit::FreezeClip => Key::EditFreezeClip,
         Edit::SetClipTransforms(_) => Key::EditSetClipTransforms,

@@ -42,6 +42,7 @@ pub use song_candidates::{
 };
 mod batch_editing;
 pub use batch_editing::{InstrumentParamChange, InstrumentParamEdit};
+pub mod cue;
 mod setup_tracks;
 pub mod sfx_design;
 pub mod sound_design;

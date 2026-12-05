@@ -401,6 +401,10 @@ pub mod tool_help {
                 {"operation":{"kind":"read"}},
                 {"operation":{"kind":"undo","group":1,"expected_revision":12}}
             ]),
+            "compose_cue" => serde_json::json!([
+                {"project":project,"cue":{"kind":"victory","lead":1,"chords":2,"bass":3,"seed":0}},
+                {"project":project,"cue":{"kind":"item","seconds":2.5,"at_bar":9,"lead":1}}
+            ]),
             "design_sfx" => serde_json::json!([
                 {"project":project,"track":1,"design":{"kind":"generate","category":"pickup","seed":7}},
                 {"project":project,"track":1,"design":{"kind":"mutate","seed":8,"amount":0.1}}

@@ -812,6 +812,31 @@ idea, and a stretch called Bメロ writes something else — the same rule that 
 section recognisable, read off the timeline. It is the difference between clips that happen
 to coexist and clips that belong to the same song.
 
+## Game cues
+
+A cue (an ME, in game-audio terms) is a few bars that resolve and stop: a fanfare over a result
+screen, a jingle for an item, a sting between scenes. The agent tool `compose_cue` writes one in
+the document's key and tempo:
+
+| Kind | Cadence | Default length |
+| --- | --- | --- |
+| `victory` | the bVI–bVII–I fanfare | 4 bars |
+| `level_up` | IV–V–I | 2 bars |
+| `item` | V–I | 2 bars |
+| `game_over` | borrowed minor, falling to i | 4 bars |
+| `stinger` | bVI–bVII into the tonic | 2 bars |
+
+It writes the progression into the harmony lane, marks the cue as a section named after its kind,
+and writes one clip on each of the lead, chords, bass and drums tracks it is given. Every part is
+cut at the final downbeat and the chord struck there is held to the end, and the tune lands on
+the tonic. The length is given in bars or in seconds (rounded to bars at the tempo where it
+starts); by default the cue goes one bar after the last clip.
+
+Its clips are frozen: regenerating them would write the phrase again without the ending. Compose
+again with another seed for another take. Since each cue is its own section,
+`auris render --sections` writes a project full of them as one file each (see
+[Delivering game audio](#delivering-game-audio)).
+
 ## Built-in instruments
 
 Deliberately simple chiptune voices, enough to hear the engine working:
@@ -1109,6 +1134,7 @@ play them from the audio sampler, whose envelope is its own.
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
+
 
 Effects can be chained on any track and on the master bus. A chain that looks ahead — the limiter
 does — hands its audio back late, so every other track is held back to match it and the parts stay
