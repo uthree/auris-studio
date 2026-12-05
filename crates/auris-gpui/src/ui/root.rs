@@ -9,7 +9,9 @@ use gpui::{
 };
 
 use crate::actions;
-use crate::app::{AudioExportTarget, AurisApp, Drag, ExportOutcome, OrnamentHandle, Pane};
+use crate::app::{
+    AudioExportTarget, AurisApp, Drag, ExportDialog, ExportOutcome, OrnamentHandle, Pane,
+};
 use crate::dock::{Dock, Panel, PanelLayout, TimelineLane};
 use crate::gestures::past_drag_threshold;
 use crate::menu::MenuRow;
@@ -29,6 +31,17 @@ enum ExportDialogControl {
     Rate(Option<u32>),
     Bitrate(Mp3Bitrate),
     Dither,
+    TrimSilence,
+    Mono,
+    Normalize(auris_session::ExportNormalize),
+}
+
+/// Whether the export dialog offers trimming, the mono fold and normalisation for `target`.
+///
+/// Every target but stems: a stem trimmed or normalised on its own no longer lines up with, or
+/// balances against, the others, which is the whole of what stems are for.
+fn export_dialog_shapes(target: AudioExportTarget) -> bool {
+    !matches!(target, AudioExportTarget::Stems)
 }
 
 /// The MIDI keyboard's octave after moving it by `by`, kept within reach.
@@ -121,14 +134,13 @@ fn export_dialog_rates(settings: ExportPreferences, project_rate: f64) -> Vec<Op
     rates
 }
 
-fn export_dialog_controls(
-    settings: ExportPreferences,
-    project_rate: f64,
-) -> Vec<ExportDialogControl> {
+fn export_dialog_controls(dialog: ExportDialog, project_rate: f64) -> Vec<ExportDialogControl> {
+    let settings = dialog.settings;
     let mut controls = vec![
         ExportDialogControl::Format(AudioExportFormat::Wav),
         ExportDialogControl::Format(AudioExportFormat::Flac),
         ExportDialogControl::Format(AudioExportFormat::Mp3),
+        ExportDialogControl::Format(AudioExportFormat::Ogg),
     ];
     match settings.format {
         AudioExportFormat::Wav => controls.extend([
@@ -140,7 +152,7 @@ fn export_dialog_controls(
             ExportDialogControl::Depth(WavBitDepth::Int16),
             ExportDialogControl::Depth(WavBitDepth::Int24),
         ]),
-        AudioExportFormat::Mp3 => {}
+        AudioExportFormat::Mp3 | AudioExportFormat::Ogg => {}
     }
     controls.extend(
         export_dialog_rates(settings, project_rate)
@@ -156,6 +168,14 @@ fn export_dialog_controls(
         ]);
     } else if settings.dither_applies() {
         controls.push(ExportDialogControl::Dither);
+    }
+    if export_dialog_shapes(dialog.target) {
+        controls.extend([ExportDialogControl::TrimSilence, ExportDialogControl::Mono]);
+        controls.extend(
+            auris_session::ExportNormalize::CHOICES
+                .into_iter()
+                .map(ExportDialogControl::Normalize),
+        );
     }
     controls
 }
@@ -585,6 +605,7 @@ impl AurisApp {
                     .on_action(Self::window_listener(cx, Self::on_export_audio))
                     .on_action(Self::window_listener(cx, Self::on_export_cycle))
                     .on_action(Self::window_listener(cx, Self::on_export_stems))
+                    .on_action(Self::window_listener(cx, Self::on_export_sections))
                     .on_action(Self::window_listener(cx, Self::on_open_recent))
                     .on_action(Self::window_listener(cx, Self::on_show_about))
                     .on_action(Self::window_listener(cx, Self::on_check_for_updates))
@@ -1023,10 +1044,11 @@ impl AurisApp {
             AudioExportTarget::Mix => self.t(Key::DialogExportWav),
             AudioExportTarget::Cycle => self.t(Key::CmdExportCycle),
             AudioExportTarget::Stems => self.t(Key::CmdExportStems),
+            AudioExportTarget::Sections => self.t(Key::CmdExportSections),
         };
         let project_rate = self.project().sample_rate;
-        let controls = export_dialog_controls(dialog.settings, project_rate);
-        debug_assert!(controls.len() <= 16);
+        let controls = export_dialog_controls(dialog, project_rate);
+        debug_assert!(controls.len() <= crate::app::ModalFocus::EXPORT_OPTION_COUNT);
         let focus_for = |control| {
             let index = controls
                 .iter()
@@ -1038,6 +1060,7 @@ impl AurisApp {
             AudioExportFormat::Wav,
             AudioExportFormat::Flac,
             AudioExportFormat::Mp3,
+            AudioExportFormat::Ogg,
         ]
         .into_iter()
         .map(|format| {
@@ -1046,6 +1069,7 @@ impl AurisApp {
                 AudioExportFormat::Wav => "export-format-wav",
                 AudioExportFormat::Flac => "export-format-flac",
                 AudioExportFormat::Mp3 => "export-format-mp3",
+                AudioExportFormat::Ogg => "export-format-ogg",
             };
             button_enabled(
                 id,
@@ -1073,7 +1097,7 @@ impl AurisApp {
                 vec![WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
             }
             AudioExportFormat::Flac => vec![WavBitDepth::Int16, WavBitDepth::Int24],
-            AudioExportFormat::Mp3 => Vec::new(),
+            AudioExportFormat::Mp3 | AudioExportFormat::Ogg => Vec::new(),
         };
         let depths = depth_choices
             .into_iter()
@@ -1200,6 +1224,68 @@ impl AurisApp {
             .into_any_element()
         };
 
+        let toggle = |id: &'static str,
+                      control: ExportDialogControl,
+                      label: Key,
+                      on: bool,
+                      cx: &mut Context<Self>| {
+            button_enabled(
+                id,
+                self.t(label),
+                ButtonStyle::Normal,
+                ButtonState::Enabled(Latch::from(on)),
+                theme.accent,
+                &theme,
+                cx.listener(move |this, _, _, cx| this.apply_export_dialog_control(control, cx)),
+            )
+            .track_focus(&focus_for(control))
+            .into_any_element()
+        };
+        let shaping_toggles = if export_dialog_shapes(dialog.target) {
+            vec![
+                toggle(
+                    "export-trim-silence",
+                    ExportDialogControl::TrimSilence,
+                    Key::ExportTrimSilence,
+                    dialog.settings.trim_silence,
+                    cx,
+                ),
+                toggle(
+                    "export-mono",
+                    ExportDialogControl::Mono,
+                    Key::ExportMono,
+                    dialog.settings.mono,
+                    cx,
+                ),
+            ]
+        } else {
+            Vec::new()
+        };
+        let normalize_choices = if export_dialog_shapes(dialog.target) {
+            auris_session::ExportNormalize::CHOICES
+                .into_iter()
+                .enumerate()
+                .map(|(index, normalize)| {
+                    let control = ExportDialogControl::Normalize(normalize);
+                    button_enabled(
+                        ("export-normalize", index as u64),
+                        self.t(crate::i18n::export_normalize_key(normalize)),
+                        ButtonStyle::Normal,
+                        ButtonState::Enabled(Latch::from(dialog.settings.normalize == normalize)),
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.apply_export_dialog_control(control, cx)
+                        }),
+                    )
+                    .track_focus(&focus_for(control))
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
         Some(
             div()
                 .id("export-dialog-overlay")
@@ -1239,24 +1325,21 @@ impl AurisApp {
                                 )
                                 .child(div().flex().flex_wrap().gap_2().children(formats)),
                         )
-                        .when(
-                            !matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportBitDepth)),
-                                        )
-                                        .child(div().flex().flex_wrap().gap_2().children(depths)),
-                                )
-                            },
-                        )
+                        .when(!dialog.settings.format.is_lossy(), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportBitDepth)),
+                                    )
+                                    .child(div().flex().flex_wrap().gap_2().children(depths)),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -1288,30 +1371,63 @@ impl AurisApp {
                                 )
                             },
                         )
-                        .when(
-                            !matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportDither)),
-                                        )
-                                        .child(dither)
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_faint)
-                                                .child(self.t(Key::ExportDitherNote)),
-                                        ),
-                                )
-                            },
-                        )
+                        .when(!dialog.settings.format.is_lossy(), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportDither)),
+                                    )
+                                    .child(dither)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_faint)
+                                            .child(self.t(Key::ExportDitherNote)),
+                                    ),
+                            )
+                        })
+                        .when(export_dialog_shapes(dialog.target), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportShaping)),
+                                    )
+                                    .child(
+                                        div().flex().flex_wrap().gap_2().children(shaping_toggles),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportNormalize)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap_2()
+                                            .children(normalize_choices),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_faint)
+                                            .child(self.t(Key::ExportShapingNote)),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2340,7 +2456,7 @@ impl AurisApp {
         let Some(dialog) = self.export_dialog else {
             return false;
         };
-        let controls = export_dialog_controls(dialog.settings, self.project().sample_rate);
+        let controls = export_dialog_controls(dialog, self.project().sample_rate);
         match event.keystroke.key.as_str() {
             "escape" => self.export_dialog = None,
             "tab" => {
@@ -2376,7 +2492,7 @@ impl AurisApp {
         let Some(dialog) = self.export_dialog else {
             return;
         };
-        let controls = export_dialog_controls(dialog.settings, self.project().sample_rate);
+        let controls = export_dialog_controls(dialog, self.project().sample_rate);
         let selected = controls.iter().enumerate().find_map(|(index, control)| {
             self.modal_focus
                 .export_option(index)
@@ -2413,6 +2529,11 @@ impl AurisApp {
                 dialog.settings.dither = !dialog.settings.dither;
             }
             ExportDialogControl::Dither => {}
+            ExportDialogControl::TrimSilence => {
+                dialog.settings.trim_silence = !dialog.settings.trim_silence;
+            }
+            ExportDialogControl::Mono => dialog.settings.mono = !dialog.settings.mono,
+            ExportDialogControl::Normalize(normalize) => dialog.settings.normalize = normalize,
         }
         cx.notify();
     }
@@ -3049,6 +3170,15 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) {
         self.start_export_stems(window, cx);
+    }
+
+    fn on_export_sections(
+        &mut self,
+        _: &actions::ExportSections,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_export_sections(window, cx);
     }
 
     fn on_open_recent(
@@ -4271,6 +4401,127 @@ mod window_tests {
                 Some(AudioExportTarget::Stems)
             );
         });
+    }
+
+    #[test]
+    fn shaping_is_offered_for_everything_but_stems_and_fits_the_focus_ring() {
+        use super::{ExportDialogControl, export_dialog_controls};
+        use crate::app::{ExportDialog, ModalFocus};
+        let settings = auris_session::ExportPreferences {
+            // A custom rate is the one choice that adds a button of its own.
+            sample_rate: Some(22_050),
+            ..Default::default()
+        };
+        for target in [
+            AudioExportTarget::Mix,
+            AudioExportTarget::Cycle,
+            AudioExportTarget::Stems,
+            AudioExportTarget::Sections,
+        ] {
+            let controls = export_dialog_controls(ExportDialog { target, settings }, 48_000.0);
+            assert!(
+                controls.len() <= ModalFocus::EXPORT_OPTION_COUNT,
+                "{target:?}"
+            );
+            assert_eq!(
+                controls.contains(&ExportDialogControl::TrimSilence),
+                target != AudioExportTarget::Stems,
+                "{target:?}"
+            );
+        }
+    }
+
+    /// A window with one lead part and two sections, a struck note in each.
+    fn with_two_sections(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<crate::app::AurisApp>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let (app, cx) = open(cx);
+        app.update(cx, |this, _| {
+            let track = this
+                .session
+                .add_instrument_track("Lead", "auris.synth.lead")
+                .unwrap();
+            let clip = this
+                .session
+                .add_midi_clip(track, "Cues", Ticks::ZERO, Ticks::QUARTER * 16)
+                .unwrap();
+            for at in [Ticks::ZERO, Ticks::QUARTER * 8] {
+                this.session
+                    .add_note(
+                        clip,
+                        auris_session::prelude::Note::new(72, at, Ticks::QUARTER),
+                    )
+                    .unwrap();
+            }
+            this.session.set_section(Ticks::ZERO, Some("Coin".into()));
+            this.session
+                .set_section(Ticks::QUARTER * 8, Some("Jump".into()));
+        });
+        paint(&app, cx);
+        (app, cx)
+    }
+
+    #[gpui::test]
+    fn sections_are_exported_as_trimmed_normalised_files(cx: &mut TestAppContext) {
+        let (app, cx) = with_two_sections(cx);
+        let folder = tempfile::tempdir().unwrap();
+        cx.dispatch_action(actions::ExportSections);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.export_dialog.map(|dialog| dialog.target),
+                Some(AudioExportTarget::Sections)
+            );
+        });
+        click("export-format-ogg", cx);
+        paint(&app, cx);
+        click("export-trim-silence", cx);
+        paint(&app, cx);
+        click("export-mono", cx);
+        paint(&app, cx);
+        click("export-normalize-1", cx);
+        paint(&app, cx);
+        let folder_path = folder.path().to_path_buf();
+        app.update(cx, |this, _| {
+            this.scripted_export_destination = Some(folder_path);
+        });
+        click("export-dialog-confirm", cx);
+        paint(&app, cx);
+        cx.run_until_parked();
+        app.read_with(cx, |this, _| {
+            let export = this.export.as_ref().expect("the export ran");
+            assert!(matches!(export.result, Some(Ok(_))), "{:?}", export.result);
+            let saved = this.settings.export;
+            assert!(saved.trim_silence && saved.mono, "the choices are kept");
+            assert_eq!(saved.normalize, auris_session::ExportNormalize::PeakMinus1);
+        });
+        for name in ["Coin.ogg", "Jump.ogg"] {
+            let path = folder.path().join(name);
+            let decoded = auris_session::decode_audio(&path, 48_000.0).unwrap();
+            assert_eq!(decoded.channel_count(), 1, "{name}");
+            let seconds = decoded.frame_count() as f64 / decoded.sample_rate();
+            assert!(
+                seconds < 3.0,
+                "{name} was trimmed to its sound: {seconds} s"
+            );
+            let peak = auris_core_peak_db(&decoded);
+            assert!((-2.5..=0.0).contains(&peak), "{name} peaks at {peak} dBFS");
+        }
+    }
+
+    fn auris_core_peak_db(buffer: &auris_session::prelude::AudioBuffer) -> f32 {
+        20.0 * buffer.peak().log10()
+    }
+
+    #[gpui::test]
+    fn a_song_without_sections_is_refused_before_the_dialog(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        cx.dispatch_action(actions::ExportSections);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| assert!(this.export_dialog.is_none()));
     }
 
     #[gpui::test]

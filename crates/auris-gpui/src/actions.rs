@@ -53,6 +53,8 @@ actions!(
         ExportCycle,
         /// Render one WAV file per track into a folder.
         ExportStems,
+        /// Render one file per section of the structure lane into a folder.
+        ExportSections,
         /// Write the selected singer track's frame features to a JSON file.
         ExportSingerFrames,
         /// Open the window that previews and exports a note-roll video.
@@ -514,6 +516,8 @@ bindable! {
         "file.export",          GroupFile,      CmdExportWav,          "secondary-e" => ExportAudio;
         "file.export_cycle",    GroupFile,      CmdExportCycle,        "secondary-shift-e" => ExportCycle;
         "file.export_stems",    GroupFile,      CmdExportStems,        "secondary-alt-e" => ExportStems;
+        // No keystroke: a delivery of sound effects, run once a batch is ready.
+        "file.export_sections", GroupFile,      CmdExportSections,     ""            => ExportSections;
         // No keystroke: an export somebody runs a handful of times per song, from the menu.
         "file.export_frames",   GroupFile,      CmdExportSingerFrames, ""            => ExportSingerFrames;
         // No keystroke, for the reason the frames export has none: it opens a window of choices.

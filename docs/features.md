@@ -812,6 +812,31 @@ idea, and a stretch called Bメロ writes something else — the same rule that 
 section recognisable, read off the timeline. It is the difference between clips that happen
 to coexist and clips that belong to the same song.
 
+## Game cues
+
+A cue (an ME, in game-audio terms) is a few bars that resolve and stop: a fanfare over a result
+screen, a jingle for an item, a sting between scenes. The agent tool `compose_cue` writes one in
+the document's key and tempo:
+
+| Kind | Cadence | Default length |
+| --- | --- | --- |
+| `victory` | the bVI–bVII–I fanfare | 4 bars |
+| `level_up` | IV–V–I | 2 bars |
+| `item` | V–I | 2 bars |
+| `game_over` | borrowed minor, falling to i | 4 bars |
+| `stinger` | bVI–bVII into the tonic | 2 bars |
+
+It writes the progression into the harmony lane, marks the cue as a section named after its kind,
+and writes one clip on each of the lead, chords, bass and drums tracks it is given. Every part is
+cut at the final downbeat and the chord struck there is held to the end, and the tune lands on
+the tonic. The length is given in bars or in seconds (rounded to bars at the tempo where it
+starts); by default the cue goes one bar after the last clip.
+
+Its clips are frozen: regenerating them would write the phrase again without the ending. Compose
+again with another seed for another take. Since each cue is its own section,
+`auris render --sections` writes a project full of them as one file each (see
+[Delivering game audio](#delivering-game-audio)).
+
 ## Built-in instruments
 
 Deliberately simple chiptune voices, enough to hear the engine working:
@@ -821,6 +846,7 @@ Deliberately simple chiptune voices, enough to hear the engine working:
 | `auris.synth.chiptune` | Chiptune | Sine / square / saw / triangle / LFSR noise with pulse width, ADSR, glide, vibrato, unison and bit-crush |
 | `auris.synth.fm2` | FM 2-Op | A two-operator FM voice, included to show a different synthesis method dropping in unchanged |
 | `auris.synth.noisedrum` | Noise Drum | Pitch-swept noise through a band-pass, for percussion |
+| `auris.synth.sfx` | Sound Effects | One oscillator under a pitch program, sweeps and a crusher, for game sound effects |
 | `auris.synth.drumkit` | Drum Kit | One polyphonic kit with kicks, snares, hats, cymbals and toms; shared hat choking |
 
 Square and saw are PolyBLEP band-limited, so high notes stay clean instead of aliasing.
@@ -875,6 +901,33 @@ cents and its level — beside the **filter**: its response over multiples of th
 cutoff that is set and coloured where the loudest voice's envelope has it now, with the note's
 harmonics standing under it. The waveform lanes show each voice's cycle as it leaves the filter,
 so a pluck is seen closing from a saw to a sine.
+
+### Sound effects
+
+**Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
+explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
+register — under a small program that moves after the key is struck:
+
+* **Pitch Slide** moves the pitch at a constant rate in semitones per second, with **Slide
+  Acceleration** on top; **Pitch Jump** steps it once by an interval after **Jump Time**, which
+  is the second note of a coin; **Retrigger Rate** restarts the slide and the jump, so a rising
+  slide becomes a stepped power-up.
+* **Pulse Sweep** narrows or widens a square, **Cutoff Sweep** and **High-pass Sweep** move the
+  filters in octaves per second, and **Flange** with **Flange Sweep** combs the sound with a
+  moving delay.
+* The envelope is **Attack**, **Hold** and **Decay**, with **Punch** starting the hold louder. A
+  **One Shot** effect plays its whole envelope however briefly the key is held, because an effect
+  is triggered rather than performed; switched off, the hold lasts as long as the key, for alarms
+  and engines.
+* **Crush Rate** holds samples at a lower rate and **Bit Depth** quantises them.
+
+The noise starts from **Seed** on every note, so a noise effect sounds the same each time it is
+played. Above the knobs, **Generate** writes a whole patch for a kind of effect — pickup, laser,
+explosion, power-up, hit, jump or blip — and **Mutate** nudges about half the controls of the one
+there is. A generated effect is meant to be played from middle C; its pitch is in **Transpose**.
+Each press is one undo step, and what the project keeps is the knob values, not the draw, so the
+effect still sounds the same after the recipes change. Agents reach the same buttons through the
+`design_sfx` tool, which takes the category and the seed.
 
 ### Electronic drums and kick basses
 
@@ -1081,6 +1134,14 @@ play them from the audio sampler, whose envelope is its own.
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
+| `auris.fx.filter` | Filter | One resonant low-pass, high-pass, band-pass or notch whose cutoff glides, for automated sweeps |
+| `auris.fx.ring_mod` | Ring Modulator | Multiplies by a sine carrier: every partial becomes a pair either side of it |
+| `auris.fx.pitch_shift` | Pitch Shifter | Two crossfaded delay taps; ±24 semitones and cents, automatable, faintly grainy on sustained tones |
+| `auris.fx.transient` | Transient Shaper | Attack and sustain gains from how fast the level changes, not how loud it is |
+| `auris.fx.gate` | Gate | Threshold, attack, hold, release and a floor; every channel shares one gain |
+
+There is no convolution reverb: an impulse response is a recording, and an effect's settings are
+a list of numbers, so it would need a sample bank of its own the way the sampler has one.
 
 Effects can be chained on any track and on the master bus. A chain that looks ahead — the limiter
 does — hands its audio back late, so every other track is held back to match it and the parts stay
@@ -1488,8 +1549,8 @@ files are copied across on the first run, never over a file already in the new p
 
 ## Export
 
-Render the whole project to a WAV file at 16-bit, 24-bit or 32-bit float, faster than
-realtime. The renderer keeps going past the last clip for as long as the effects take to fall
+Render the whole project to WAV (16-bit, 24-bit or 32-bit float), FLAC, MP3 or Ogg Vorbis,
+faster than realtime. The renderer keeps going past the last clip for as long as the effects take to fall
 silent — the tails along a chain add up rather than overlap, because a delay feeding a reverb
 keeps feeding it for the whole of its own decay — so nothing is cut off.
 
@@ -1532,6 +1593,46 @@ Everything is rendered from one graph rather than one per track, so the hosted p
 instantiated once — but the rendering itself happens once per track, and a twenty-track project
 takes twenty times as long as its mixdown. There is a progress bar and a Cancel; whatever was
 finished before you press it stays on disk.
+
+### Delivering game audio
+
+A sound effect or a jingle handed to a game engine has to start on its first sound, sit at the
+level the rest of the game was set to, and — for music — say where it loops. `auris render` does
+all three:
+
+| Option | What it does |
+| --- | --- |
+| `--format ogg` (or `-o name.ogg`) | Ogg Vorbis at quality 6, the format engines take for both music and effects |
+| `--sections <folder>` | One file per section of the [structure lane](#the-structure-lane), named after its label (numbered when a label repeats) |
+| `--intro-loop` | The lead-in before the cycle region and exactly one warm cycle, with the loop points written in |
+| `--trim-silence` | Cut what lies under -60 dBFS before the first sound and after the last, keeping 1 ms before the attack |
+| `--mono` | Fold to one channel |
+| `--normalize-peak <dBFS>` | Set the sample peak |
+| `--normalize-lufs <LUFS>` | Set the integrated loudness, holding the true peak under -1 dBTP |
+
+Laying effects out one per section, each followed by a gap, and exporting with `--sections
+cues/ --trim-silence --format ogg` turns a project into a folder of finished effects. Each section
+is rendered without the tail that would run into the next one; the last keeps its tail.
+
+Loop points are written as the `LOOPSTART` and `LOOPLENGTH` comments in Ogg and as a `smpl` chunk
+in WAV, both in frames; FLAC and MP3 have no convention engines agree on and carry none. A looping
+file is never trimmed, since that would move the loop. `--intro-loop` needs looping on and a cycle
+region that holds the music, and is refused otherwise rather than writing a file that claims to
+loop and does not.
+
+Loudness needs at least 0.4 s of sound to measure (ITU-R BS.1770 measures whole 400 ms blocks), so
+a short blip is refused with a pointer to `--normalize-peak`. When reaching the loudness target
+would push the true peak past -1 dBTP, the gain stops there and the report says so.
+
+In the window, *File → Export Sections…* writes one file per section into a folder, and the
+export dialog of every audio export but stems offers the shaping: *Trim Silence*, *Mono*, and a
+*Normalize* preset (peak at -1 or -3 dBFS, or -16 or -23 LUFS). The choices are kept for the
+next export, like the format. Stems leave them out, since a stem trimmed or normalised on its
+own no longer lines up with the others.
+
+Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
+destination, the shaping fields and `intro_loop` (see
+[delivering audio from an agent](agent-audio-delivery.md#game-audio)).
 
 ## GPU acceleration
 

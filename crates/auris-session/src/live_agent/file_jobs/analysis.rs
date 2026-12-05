@@ -267,6 +267,9 @@ pub(super) fn stage(
             inspection,
             attenuation_db: 0.0,
             ceiling_db: 0.0,
+            section: None,
+            shaping: None,
+            loop_start_frames: None,
         });
     }
     Ok(staged)

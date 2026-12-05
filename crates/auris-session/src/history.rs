@@ -301,6 +301,8 @@ pub enum Edit {
     StampProgression,
     /// A clip was written from the harmony under it.
     GenerateClip,
+    /// A short cue was composed: its progression, its section and its clips.
+    ComposeCue,
     /// A generated clip stopped being generated.
     FreezeClip,
     /// How a clip's notes are performed changed, without the notes changing.

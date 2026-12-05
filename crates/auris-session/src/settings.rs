@@ -357,6 +357,54 @@ pub struct ExportPreferences {
     pub sample_rate: Option<u32>,
     /// Constant bitrate used for MP3 output.
     pub mp3_bitrate: Mp3Bitrate,
+    /// Cut the silence before the first sound and after the last.
+    pub trim_silence: bool,
+    /// Fold the file to one channel.
+    pub mono: bool,
+    /// The level each file is brought to.
+    pub normalize: ExportNormalize,
+}
+
+/// The levels the export dialog offers to normalise a delivery to.
+///
+/// A short list of presets rather than a free number: a sound effect wants its peak set, a
+/// piece of music its loudness, and the values here are the ones those are delivered at.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportNormalize {
+    /// Leave the level where the mix put it.
+    #[default]
+    Off,
+    /// Sample peak at -1 dBFS.
+    PeakMinus1,
+    /// Sample peak at -3 dBFS.
+    PeakMinus3,
+    /// Integrated loudness of -16 LUFS, the usual target for game music and streaming.
+    Lufs16,
+    /// Integrated loudness of -23 LUFS (EBU R 128, broadcast).
+    Lufs23,
+}
+
+impl ExportNormalize {
+    /// Every preset, in the order the dialog shows them.
+    pub const CHOICES: [Self; 5] = [
+        Self::Off,
+        Self::PeakMinus1,
+        Self::PeakMinus3,
+        Self::Lufs16,
+        Self::Lufs23,
+    ];
+
+    /// The normalisation this preset asks for, if any.
+    pub fn normalize(self) -> Option<crate::Normalize> {
+        match self {
+            Self::Off => None,
+            Self::PeakMinus1 => Some(crate::Normalize::Peak { dbfs: -1.0 }),
+            Self::PeakMinus3 => Some(crate::Normalize::Peak { dbfs: -3.0 }),
+            Self::Lufs16 => Some(crate::Normalize::Loudness { lufs: -16.0 }),
+            Self::Lufs23 => Some(crate::Normalize::Loudness { lufs: -23.0 }),
+        }
+    }
 }
 
 impl ExportPreferences {
@@ -369,7 +417,7 @@ impl ExportPreferences {
     /// switch is shown greyed rather than hidden, because a control that disappears when a
     /// neighbour moves reads as a bug in the window.
     pub fn dither_applies(&self) -> bool {
-        !matches!(self.format, AudioExportFormat::Mp3) && self.bit_depth.is_integer()
+        !self.format.is_lossy() && self.bit_depth.is_integer()
     }
 
     /// Makes dependent choices valid after changing the output format.
@@ -387,6 +435,15 @@ impl ExportPreferences {
         }
     }
 
+    /// What the chosen trimming, mono fold and normalisation do to each file.
+    pub fn shaping(&self) -> crate::DeliveryShaping {
+        crate::DeliveryShaping {
+            trim_silence: self.trim_silence,
+            mono: self.mono,
+            normalize: self.normalize.normalize(),
+        }
+    }
+
     /// Settings for the selected encoder, at the rate the render actually ran at.
     pub fn audio_settings(&self, rendered_rate: f64) -> AudioExportSettings {
         AudioExportSettings {
@@ -395,6 +452,7 @@ impl ExportPreferences {
             sample_rate: rendered_rate.round().max(1.0) as u32,
             dither: self.dither && self.dither_applies(),
             mp3_bitrate: self.mp3_bitrate,
+            loop_points: None,
         }
     }
 

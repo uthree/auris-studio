@@ -87,6 +87,22 @@ review them after trimming. One Undo restores the original source. Later process
 records a parent hash and operation metadata. Work is cancelled/discarded if its document
 changes before publication.
 
+The same operation transforms the samples, in a fixed order after the crop and the reverse:
+
+| Field | What it does |
+| --- | --- |
+| `pitch_semitones` | Transposes by up to ±24 semitones. By itself it is varispeed: an octave up plays twice as fast and lasts half as long, as a tape or a sampler does. |
+| `keep_length` | With `pitch_semitones`, keeps the duration: a pitch shift (time stretch, then varispeed). |
+| `stretch` | Makes it this many times as long without moving the pitch (WSOLA), 0.25 to 4. |
+| `fade_in_seconds`, `fade_out_seconds` | Linear fades written into the file, unlike the clip's own fades. |
+| `normalize_peak_db` | Scales so the loudest sample reaches this level, at most 0 dBFS. |
+
+```json
+{"operation":{"kind":"process","clip":7,"expected_revision":"COPY_RETURNED_REVISION","pitch_semitones":-12,"keep_length":true,"fade_out_seconds":0.3,"normalize_peak_db":-1}}
+```
+
+A process that changes the length changes the clip's length with it.
+
 Use `edit_clip` for placement, copying and fades, for example:
 
 ```json

@@ -24,14 +24,14 @@ target was met.
 
 ## Check the encoded file
 
-`render` decodes each WAV it wrote and reports its measured loudness, sample peak, estimated
+`render` decodes each file it wrote and reports its measured loudness, sample peak, estimated
 true peak, full-scale sample count, final half-second RMS, and SHA-256. Its earlier render
 peak is measured before encoding; the encoded inspection is the result to use for delivery.
 Run `verify_render` with the absolute output path and the chosen target to get a delivery
 PASS or FAIL. For a fade ending, supply `ending_rms_max_db`, such as -60 dBFS. Omit that
 limit for an intentional loop or hard cut. A full-scale sample count above zero indicates
 possible integer saturation; inspect and adjust before delivering the file. `verify_render`
-never changes the WAV.
+never changes the file.
 
 ## Export the unsaved document
 
@@ -44,6 +44,8 @@ The built-in Claude, Codex and native API agents share `render`, `preview`,
 ```
 
 Use destination `{"kind":"stems","folder":"/absolute/new-stems"}` for stems.
+The mix path's extension names the format (`.wav`, `.flac`, `.mp3`, `.ogg`); `format` names it
+for a folder, and `bit_depth` applies to WAV and FLAC only.
 An optional `range` is `{"start_bar":1,"bars":4}`; omit it for the whole arrangement.
 `include_tail` defaults to false. `preview` requires a range of at most 120 seconds
 and creates a protected 24 kHz WAV under the document's preview folder.
@@ -58,8 +60,44 @@ operation drops its stages and leaves existing files untouched. Export does not
 save or change the score. Results identify published files and exact byte hashes;
 a multi-stem publication failure reports any files already published.
 
+### Game audio
+
+Lay sound effects or cues out one per section on the structure lane and render them with
+destination `{"kind":"sections","folder":"sfx/v1"}`: one file per section, named by its label
+and numbered when a label repeats. Each section runs to the next one without the tail that
+would run into it, and the last keeps its tail. Each file can then be shaped:
+
+| Field | What it does |
+| --- | --- |
+| `trim_silence` | Cuts silence under -60 dBFS from both ends, keeping 1 ms before the sound. |
+| `mono` | Folds to one channel, the mean of the channels. |
+| `normalize_peak_db` | Scales each file so its sample peak reaches this level, -40..0 dBFS. |
+| `normalize_lufs` | Scales each file to this integrated loudness, -40..-6 LUFS, holding the true peak under -1 dBTP. A file needs 0.4 s of sound to have one; use the peak for short effects. |
+
+```json
+{"destination":{"kind":"sections","folder":"sfx/v1"},"format":"ogg","trim_silence":true,"mono":true,"normalize_peak_db":-1}
+```
+
+Trimming and normalisation apply to a mix or to sections, never to stems, which must stay
+aligned and balanced. Without normalisation the files share one attenuation, so their levels
+stay where the mix put them; with it each file is held to `ceiling_db` on its own. Every
+result names its `section` and reports what `shaping` did. The ceiling is checked on the
+decoded file, so a lossy file whose codec overshoots is encoded again a little quieter.
+
+Music that loops in a game takes `"intro_loop":true` on a mix: the file is the lead-in before
+the cycle region, then exactly one cycle rendered warm, so the reverb and the releases ringing
+over the loop's end are already sounding at its start. The loop points are written in, as Ogg
+`LOOPSTART` and `LOOPLENGTH` or a WAV `smpl` chunk, and the result reports `loop_start_frames`.
+It needs looping on and a cycle region holding all the music, and a `.wav` or `.ogg` mix; it
+refuses stems, sections, `trim_silence` (which would move the loop), `range`, `include_tail`
+and `analysis`. Normalisation and `mono` still apply.
+
+```json
+{"destination":{"kind":"mix","path":"bgm/field.ogg"},"intro_loop":true,"normalize_lufs":-16}
+```
+
 `verify_render` takes `path`, optional `target_lufs`, `ceiling_db` (default -1),
-`tolerance_lu` (default 1) and `ending_rms_max_db`. It measures the encoded WAV
+`tolerance_lu` (default 1) and `ending_rms_max_db`. It measures the encoded file
 without rendering the project again. Its PASS/FAIL verdict is separate from listening.
 
 ## Inspection and audition

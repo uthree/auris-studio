@@ -820,7 +820,11 @@ pub fn stem_tracks(project: &Project) -> Vec<(TrackId, String)> {
 /// Two tracks may have the same name — nothing stops it and duplicating a track is how it usually
 /// happens — and two stems that agreed on a file name would leave one of them holding the other's
 /// audio. The second is numbered.
-fn stem_file_name(name: &str, format: AudioExportFormat, taken: &mut HashSet<String>) -> String {
+pub(crate) fn stem_file_name(
+    name: &str,
+    format: AudioExportFormat,
+    taken: &mut HashSet<String>,
+) -> String {
     let base = sanitised_name(name);
     let extension = format.extension();
     let mut candidate = format!("{base}.{extension}");

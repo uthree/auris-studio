@@ -14,20 +14,161 @@ use std::{
     },
 };
 
-/// A complete mix or independently rendered source stems.
+/// A complete mix, independently rendered source stems, or one file per section.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AudioDestination {
-    /// One encoded WAV mix at a new path.
+    /// One encoded mix at a new path; its extension (.wav, .flac, .mp3, .ogg) names the format.
     Mix {
-        /// New WAV file path, relative to the project workspace (renders/mix.wav) or absolute.
+        /// New file path, relative to the project workspace (renders/mix.wav) or absolute.
         path: String,
     },
-    /// One WAV per source track; existing stem files are refused.
+    /// One file per source track; existing stem files are refused.
     Stems {
         /// Destination folder, relative to the project workspace (stems/v1) or absolute.
         folder: String,
     },
+    /// One file per section of the structure lane, named by its label (numbered when a label
+    /// repeats). Each section runs to the next one without the tail that would run into it; the
+    /// last keeps its tail. Lay sound effects out one per section to deliver them as files.
+    Sections {
+        /// Destination folder, relative to the project workspace (sfx/v1) or absolute.
+        folder: String,
+    },
+}
+
+impl AudioDestination {
+    /// The path or folder the files are written to.
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Mix { path } => path,
+            Self::Stems { folder } | Self::Sections { folder } => folder,
+        }
+    }
+}
+
+/// The encoding a render is delivered in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderFormat {
+    /// PCM WAV at bit_depth (the default).
+    Wav,
+    /// Lossless FLAC at 16 or 24 bits.
+    Flac,
+    /// MP3 at 320 kbps.
+    Mp3,
+    /// Ogg Vorbis, the compressed format game engines read.
+    Ogg,
+}
+
+impl RenderFormat {
+    /// The export format this names.
+    pub fn export_format(self) -> auris_io::AudioExportFormat {
+        match self {
+            Self::Wav => auris_io::AudioExportFormat::Wav,
+            Self::Flac => auris_io::AudioExportFormat::Flac,
+            Self::Mp3 => auris_io::AudioExportFormat::Mp3,
+            Self::Ogg => auris_io::AudioExportFormat::Ogg,
+        }
+    }
+}
+
+/// The format a render is written in: the one named, else a mix path's extension, else WAV.
+/// A named format a mix path's extension contradicts is refused rather than guessed between.
+pub fn render_format(
+    named: Option<RenderFormat>,
+    destination: &AudioDestination,
+) -> Result<auris_io::AudioExportFormat, String> {
+    let from_path = match destination {
+        AudioDestination::Mix { path } => {
+            let extension = std::path::Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default();
+            Some(auris_io::AudioExportFormat::from_extension(extension).ok_or_else(|| {
+                format!(
+                    "The mix path {path:?} must end in .wav, .flac, .mp3 or .ogg, which names its format"
+                )
+            })?)
+        }
+        _ => None,
+    };
+    match (named.map(RenderFormat::export_format), from_path) {
+        (Some(named), Some(path)) if named != path => Err(format!(
+            "format {} contradicts the mix path's .{} extension",
+            named.extension(),
+            path.extension()
+        )),
+        (Some(format), _) | (None, Some(format)) => Ok(format),
+        (None, None) => Ok(auris_io::AudioExportFormat::Wav),
+    }
+}
+
+/// Refuses an intro-and-loop render that could not be one: anything but one WAV or Ogg mix
+/// (the formats that carry loop points), trimmed (which would move the loop), or given a range,
+/// a tail or an analysis, all of which the loop sets for itself.
+pub fn check_intro_loop(
+    destination: &AudioDestination,
+    format: auris_io::AudioExportFormat,
+    shaping: &crate::DeliveryShaping,
+    range: bool,
+    include_tail: bool,
+    analysis: bool,
+) -> Result<(), String> {
+    if !matches!(destination, AudioDestination::Mix { .. }) {
+        return Err("intro_loop writes one mix file; use a mix destination".into());
+    }
+    if !format.carries_loop_points() {
+        return Err(format!(
+            "intro_loop needs a format that carries loop points (wav or ogg), not {}",
+            format.extension()
+        ));
+    }
+    if shaping.trim_silence {
+        return Err("intro_loop files are never trimmed: trimming would move the loop".into());
+    }
+    if range || include_tail || analysis {
+        return Err(
+            "intro_loop sets its own range and has no tail; omit range, include_tail and analysis"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The shaping a render asks for, checked against where it is going: a stem trimmed or
+/// normalised on its own would no longer line up with, or balance against, the others.
+pub fn render_shaping(
+    destination: &AudioDestination,
+    trim_silence: bool,
+    mono: bool,
+    normalize_peak_db: Option<f32>,
+    normalize_lufs: Option<f32>,
+) -> Result<crate::DeliveryShaping, String> {
+    let normalize = match (normalize_peak_db, normalize_lufs) {
+        (Some(_), Some(_)) => {
+            return Err("Name normalize_peak_db or normalize_lufs, not both".into());
+        }
+        (Some(dbfs), None) if !dbfs.is_finite() || !(-40.0..=0.0).contains(&dbfs) => {
+            return Err("normalize_peak_db must be within -40..0 dBFS".into());
+        }
+        (None, Some(lufs)) if !lufs.is_finite() || !(-40.0..=-6.0).contains(&lufs) => {
+            return Err("normalize_lufs must be within -40..-6 LUFS".into());
+        }
+        (Some(dbfs), None) => Some(crate::Normalize::Peak { dbfs }),
+        (None, Some(lufs)) => Some(crate::Normalize::Loudness { lufs }),
+        (None, None) => None,
+    };
+    if matches!(destination, AudioDestination::Stems { .. })
+        && (trim_silence || normalize.is_some())
+    {
+        return Err("Stems must stay aligned and balanced: trim_silence and normalisation apply to a mix or to sections, not to stems".into());
+    }
+    Ok(crate::DeliveryShaping {
+        trim_silence,
+        mono,
+        normalize,
+    })
 }
 
 /// An explicit contiguous arrangement range.
@@ -71,12 +212,18 @@ enum Work {
         at: Ticks,
     },
     Audio {
-        job: crate::RenderJob,
+        job: Box<crate::RenderJob>,
         guard: crate::render::ExportGuard,
         targets: Vec<(PathBuf, Option<TrackId>)>,
         folder: Option<PathBuf>,
         options: OfflineOptions,
-        settings: WavExportSettings,
+        settings: auris_io::AudioExportSettings,
+        /// What each file gets after the render: trimming, a mono fold, normalisation.
+        shaping: crate::DeliveryShaping,
+        /// One section per target, for a section export.
+        cuts: Option<Vec<crate::SectionCut>>,
+        /// Whether the one file is the lead-in and one warm cycle, with its loop points.
+        intro_loop: bool,
         audition_root: Option<PathBuf>,
         ceiling_db: f32,
         manifest: Option<Box<analysis::Manifest>>,
@@ -85,7 +232,7 @@ enum Work {
         whole_mix: bool,
     },
     Midi {
-        job: crate::MidiExportJob,
+        job: Box<crate::MidiExportJob>,
         guard: crate::render::ExportGuard,
         path: PathBuf,
     },
@@ -154,6 +301,12 @@ struct StagedAudio {
     attenuation_db: f32,
     ceiling_db: f32,
     source_inspection: Option<crate::ExportInspection>,
+    /// The section the file holds, for a section export.
+    section: Option<String>,
+    /// What shaping did to the file, when any was asked for.
+    shaping: Option<crate::ShapingReport>,
+    /// The frame the file loops back to, for an intro-and-loop file.
+    loop_start_frames: Option<u64>,
 }
 
 /// An audio file copied into the project's audio folder and decoded, not yet in the document.
@@ -352,6 +505,9 @@ impl FileJob {
                 folder,
                 options,
                 settings,
+                shaping,
+                cuts,
+                intro_loop,
                 audition_root,
                 ceiling_db,
                 mut manifest,
@@ -405,7 +561,17 @@ impl FileJob {
                     )?
                 } else {
                     peak_export::stage(
-                        &mut job, targets, &options, settings, ceiling_db, cancelled,
+                        &mut job,
+                        targets,
+                        &options,
+                        peak_export::Delivery {
+                            settings,
+                            shaping: &shaping,
+                            cuts: cuts.as_deref(),
+                            intro_loop,
+                        },
+                        ceiling_db,
+                        cancelled,
                     )?
                 };
                 Outcome::Audio(staged, manifest, whole_mix)
@@ -561,7 +727,45 @@ impl Session {
                 include_tail,
                 ceiling_db,
                 analysis,
+                format,
+                trim_silence,
+                mono,
+                normalize_peak_db,
+                normalize_lufs,
+                intro_loop,
             } => {
+                let export_format = render_format(format, &destination)?;
+                let shaping = render_shaping(
+                    &destination,
+                    trim_silence,
+                    mono,
+                    normalize_peak_db,
+                    normalize_lufs,
+                )?;
+                let sections = matches!(destination, AudioDestination::Sections { .. });
+                if analysis.is_some()
+                    && (export_format != auris_io::AudioExportFormat::Wav
+                        || shaping != crate::DeliveryShaping::default()
+                        || sections)
+                {
+                    return Err("Analysis writes one float32 WAV mix as rendered; omit format, shaping and sections".into());
+                }
+                if intro_loop {
+                    check_intro_loop(
+                        &destination,
+                        export_format,
+                        &shaping,
+                        range.is_some(),
+                        include_tail,
+                        analysis.is_some(),
+                    )?;
+                }
+                if sections && (range.is_some() || include_tail) {
+                    return Err(
+                        "Sections set their own ranges and tails; omit range and include_tail"
+                            .into(),
+                    );
+                }
                 let explicit_ceiling = ceiling_db.is_some();
                 let ceiling_db = ceiling_db.unwrap_or(-1.0);
                 let whole_song = range.is_none() && analysis.is_none();
@@ -606,25 +810,45 @@ impl Session {
                 if let Some(manifest) = &mut manifest {
                     manifest.value["source_snapshot_sha256"] = source_snapshot_sha256.into();
                 }
-                let settings = WavExportSettings {
-                    bit_depth: match bit_depth.unwrap_or(24) {
-                        16 => WavBitDepth::Int16,
-                        24 => WavBitDepth::Int24,
-                        32 => WavBitDepth::Float32,
+                if export_format.is_lossy() && bit_depth.is_some() {
+                    return Err("bit_depth applies to wav and flac; omit it for mp3 and ogg".into());
+                }
+                let settings = auris_io::AudioExportSettings {
+                    format: export_format,
+                    bit_depth: match (bit_depth.unwrap_or(24), export_format) {
+                        (16, _) => WavBitDepth::Int16,
+                        (24, _) => WavBitDepth::Int24,
+                        (32, auris_io::AudioExportFormat::Wav) => WavBitDepth::Float32,
+                        (32, _) => {
+                            return Err("32-bit float is WAV only; flac takes 16 or 24".into());
+                        }
                         _ => return Err("bit_depth must be 16,24 or 32".into()),
                     },
                     ..Default::default()
                 };
                 let job = self.job_for_at(render_project, options.sample_rate);
+                let mut cuts = None;
                 let (mut targets, folder) = match destination {
                     AudioDestination::Mix { path } => (vec![(self.agent_path(&path)?, None)], None),
+                    AudioDestination::Sections { folder } => {
+                        let folder = self.agent_path(&folder)?;
+                        let sections = job
+                            .section_cuts(&options, export_format)
+                            .map_err(|e| e.to_string())?;
+                        let targets = sections
+                            .iter()
+                            .map(|cut| (folder.join(&cut.file_name), None))
+                            .collect();
+                        cuts = Some(sections);
+                        (targets, Some(folder))
+                    }
                     AudioDestination::Stems { folder } => {
                         let folder = self.agent_path(&folder)?;
                         let tracks = job.stem_tracks();
                         if tracks.is_empty() {
                             return Err("No source tracks to export".into());
                         }
-                        let paths = job.stem_paths(&folder, auris_io::AudioExportFormat::Wav);
+                        let paths = job.stem_paths(&folder, export_format);
                         (
                             paths
                                 .into_iter()
@@ -653,13 +877,16 @@ impl Session {
                     }
                 }
                 Work::Audio {
-                    job,
+                    job: Box::new(job),
                     guard: self.export_guard(),
                     targets,
                     whole_mix: whole_song && folder.is_none(),
                     folder,
                     options,
                     settings,
+                    shaping,
+                    cuts,
+                    intro_loop,
                     audition_root: None,
                     ceiling_db,
                     manifest,
@@ -693,7 +920,7 @@ impl Session {
                         NEXT.fetch_add(1, Ordering::Relaxed)
                     ));
                 Work::Audio {
-                    job: self.render_job_at(options.sample_rate),
+                    job: Box::new(self.render_job_at(options.sample_rate)),
                     guard: self.export_guard(),
                     targets: vec![(path, None)],
                     folder: None,
@@ -702,7 +929,11 @@ impl Session {
                         sample_rate: 24_000,
                         bit_depth: WavBitDepth::Int16,
                         ..Default::default()
-                    },
+                    }
+                    .into(),
+                    shaping: crate::DeliveryShaping::default(),
+                    cuts: None,
+                    intro_loop: false,
                     audition_root: self.project_folder().map(std::path::Path::to_owned),
                     ceiling_db: -1.0,
                     manifest: None,
@@ -712,7 +943,7 @@ impl Session {
             Command::ExportMidi { output } => {
                 let path = self.agent_path(&output)?;
                 Work::Midi {
-                    job: self.begin_midi_export(&path),
+                    job: Box::new(self.begin_midi_export(&path)),
                     guard: self.export_guard(),
                     path,
                 }
@@ -955,12 +1186,15 @@ impl Session {
                     attenuation_db,
                     ceiling_db,
                     source_inspection,
+                    section,
+                    shaping,
+                    loop_start_frames,
                 } in staged
                 {
                     encoded.publish_noclobber().map_err(|e| {
                         format!("Publication failed: {e}; already published: {files:?}")
                     })?;
-                    files.push(serde_json::json!({"path":path,"workspace_path":self.workspace_path_of(&path),"encoded":inspection,"attenuation_db":attenuation_db,"source_true_peak_db":source_true_peak_db,"ceiling_db":if manifest.is_some(){None}else{Some(ceiling_db)},"source":source_inspection}));
+                    files.push(serde_json::json!({"path":path,"workspace_path":self.workspace_path_of(&path),"encoded":inspection,"attenuation_db":attenuation_db,"source_true_peak_db":source_true_peak_db,"ceiling_db":if manifest.is_some(){None}else{Some(ceiling_db)},"source":source_inspection,"section":section,"shaping":shaping,"loop_start_frames":loop_start_frames}));
                     // A path is whatever was last written to it: the whole mix rendered over an
                     // excerpt is the whole mix.
                     if whole_mix {
@@ -1108,6 +1342,12 @@ mod tests {
                 include_tail: false,
                 ceiling_db: Some(-3.0),
                 analysis: None,
+                format: None,
+                trim_silence: false,
+                mono: false,
+                normalize_peak_db: None,
+                normalize_lufs: None,
+                intro_loop: false,
             })
             .unwrap()
             .run(&cancelled)
@@ -1300,7 +1540,217 @@ mod tests {
             include_tail: false,
             ceiling_db: None,
             analysis: None,
+            format: None,
+            trim_silence: false,
+            mono: false,
+            normalize_peak_db: None,
+            normalize_lufs: None,
+            intro_loop: false,
         }
+    }
+
+    #[test]
+    fn sections_render_one_trimmed_mono_ogg_each_at_the_peak_asked_for() {
+        let mut session = fixture();
+        let track = session.project().tracks[0].id;
+        let second = session
+            .add_midi_clip(track, "Second", Ticks::QUARTER * 8, Ticks::QUARTER * 4)
+            .unwrap();
+        session
+            .replace_notes(second, vec![Note::new(72, Ticks::ZERO, Ticks::QUARTER)])
+            .unwrap();
+        session.set_section(Ticks::ZERO, Some("Coin".into()));
+        session.set_section(Ticks::QUARTER * 8, Some("Jump".into()));
+        let cancelled = AtomicBool::new(false);
+        let command = Command::Render {
+            destination: AudioDestination::Sections {
+                folder: "sfx/v1".into(),
+            },
+            range: None,
+            bit_depth: None,
+            include_tail: false,
+            ceiling_db: None,
+            analysis: None,
+            format: Some(RenderFormat::Ogg),
+            trim_silence: true,
+            mono: true,
+            normalize_peak_db: Some(-3.0),
+            normalize_lufs: None,
+            intro_loop: false,
+        };
+        let result = session
+            .begin_agent_file_job(command)
+            .unwrap()
+            .run(&cancelled)
+            .unwrap();
+        let response: serde_json::Value =
+            serde_json::from_str(&session.continue_agent_file_job(result, &cancelled).unwrap())
+                .unwrap();
+        let files = response["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        for (file, (name, section)) in files
+            .iter()
+            .zip([("Coin.ogg", "Coin"), ("Jump.ogg", "Jump")])
+        {
+            assert_eq!(file["workspace_path"], format!("sfx/v1/{name}"));
+            assert_eq!(file["section"], section);
+            let path = session.workspace_folder().join("sfx").join("v1").join(name);
+            assert_eq!(&std::fs::read(&path).unwrap()[..4], b"OggS", "{name}");
+            let decoded = auris_io::decode_audio_file(&path).unwrap().buffer;
+            assert_eq!(decoded.channel_count(), 1, "{name} is folded to mono");
+            // The gap before the next section is trimmed off: well under the 8 beats laid out.
+            let seconds = decoded.frame_count() as f64 / decoded.sample_rate();
+            assert!(seconds < 2.5, "{name} lasts {seconds} s");
+            let peak = auris_core::param::gain_to_db(decoded.peak());
+            assert!((-4.5..=-1.0).contains(&peak), "{name} peaks at {peak} dBFS");
+            assert!(file["encoded"]["true_peak_db"].as_f64().unwrap() <= -1.0);
+        }
+    }
+
+    #[test]
+    fn an_intro_loop_ogg_is_the_lead_in_and_one_cycle_with_its_loop_tags() {
+        let mut session = fixture();
+        let intro_loop = |path: &str| Command::Render {
+            destination: AudioDestination::Mix { path: path.into() },
+            range: None,
+            bit_depth: None,
+            include_tail: false,
+            ceiling_db: None,
+            analysis: None,
+            format: None,
+            trim_silence: false,
+            mono: false,
+            normalize_peak_db: Some(-1.0),
+            normalize_lufs: None,
+            intro_loop: true,
+        };
+        let cancelled = AtomicBool::new(false);
+        // Looping off: nothing says where the loop is, so nothing is written.
+        let job = session
+            .begin_agent_file_job(intro_loop("bgm/plain.ogg"))
+            .unwrap();
+        assert!(job.run(&cancelled).is_err());
+        assert!(
+            !session
+                .workspace_folder()
+                .join("bgm")
+                .join("plain.ogg")
+                .exists()
+        );
+
+        // One beat of lead-in at 120 BPM, then the cycle up to beat four.
+        session.set_loop_region(Ticks::QUARTER, Ticks::QUARTER * 4);
+        session.set_loop_enabled(true);
+        let result = session
+            .begin_agent_file_job(intro_loop("bgm/theme.ogg"))
+            .unwrap()
+            .run(&cancelled)
+            .unwrap();
+        let response: serde_json::Value =
+            serde_json::from_str(&session.continue_agent_file_job(result, &cancelled).unwrap())
+                .unwrap();
+        let rate = session.project().sample_rate;
+        let lead = (0.5 * rate).round() as u64;
+        let file = &response["files"][0];
+        assert_eq!(file["loop_start_frames"], lead);
+        let path = session.workspace_folder().join("bgm").join("theme.ogg");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"OggS");
+        let tag = format!("LOOPSTART={lead}");
+        assert!(
+            bytes
+                .windows(tag.len())
+                .any(|window| window == tag.as_bytes()),
+            "the loop start is tagged"
+        );
+        let decoded = auris_io::decode_audio_file(&path).unwrap().buffer;
+        // Lead-in plus one cycle of three beats: two seconds, with no tail after it.
+        let seconds = decoded.frame_count() as f64 / decoded.sample_rate();
+        assert!((seconds - 2.0).abs() < 0.01, "{seconds} s");
+        assert!(file["encoded"]["true_peak_db"].as_f64().unwrap() <= -1.0);
+    }
+
+    #[test]
+    fn an_intro_loop_is_refused_where_it_could_not_keep_its_loop() {
+        let mix = AudioDestination::Mix {
+            path: "bgm/theme.ogg".into(),
+        };
+        let plain = crate::DeliveryShaping::default();
+        let ogg = auris_io::AudioExportFormat::Ogg;
+        assert!(check_intro_loop(&mix, ogg, &plain, false, false, false).is_ok());
+        assert!(
+            check_intro_loop(
+                &mix,
+                auris_io::AudioExportFormat::Wav,
+                &plain,
+                false,
+                false,
+                false
+            )
+            .is_ok()
+        );
+        for format in [
+            auris_io::AudioExportFormat::Flac,
+            auris_io::AudioExportFormat::Mp3,
+        ] {
+            assert!(check_intro_loop(&mix, format, &plain, false, false, false).is_err());
+        }
+        let stems = AudioDestination::Stems {
+            folder: "stems".into(),
+        };
+        let sections = AudioDestination::Sections {
+            folder: "sfx".into(),
+        };
+        assert!(check_intro_loop(&stems, ogg, &plain, false, false, false).is_err());
+        assert!(check_intro_loop(&sections, ogg, &plain, false, false, false).is_err());
+        let trimmed = crate::DeliveryShaping {
+            trim_silence: true,
+            ..Default::default()
+        };
+        assert!(check_intro_loop(&mix, ogg, &trimmed, false, false, false).is_err());
+        assert!(check_intro_loop(&mix, ogg, &plain, true, false, false).is_err());
+        assert!(check_intro_loop(&mix, ogg, &plain, false, true, false).is_err());
+        assert!(check_intro_loop(&mix, ogg, &plain, false, false, true).is_err());
+    }
+
+    #[test]
+    fn a_render_format_comes_from_the_mix_extension_and_shaping_is_kept_off_stems() {
+        let mix = |path: &str| AudioDestination::Mix { path: path.into() };
+        assert_eq!(
+            render_format(None, &mix("renders/theme.ogg")),
+            Ok(auris_io::AudioExportFormat::Ogg)
+        );
+        assert_eq!(
+            render_format(Some(RenderFormat::Flac), &mix("renders/theme.flac")),
+            Ok(auris_io::AudioExportFormat::Flac)
+        );
+        assert!(render_format(Some(RenderFormat::Mp3), &mix("renders/theme.wav")).is_err());
+        assert!(render_format(None, &mix("renders/theme")).is_err());
+        let stems = AudioDestination::Stems {
+            folder: "stems".into(),
+        };
+        assert_eq!(
+            render_format(Some(RenderFormat::Ogg), &stems),
+            Ok(auris_io::AudioExportFormat::Ogg)
+        );
+        assert_eq!(
+            render_format(None, &stems),
+            Ok(auris_io::AudioExportFormat::Wav)
+        );
+        assert!(render_shaping(&stems, true, false, None, None).is_err());
+        assert!(render_shaping(&stems, false, false, Some(-1.0), None).is_err());
+        assert!(render_shaping(&stems, false, true, None, None).is_ok());
+        let sections = AudioDestination::Sections {
+            folder: "sfx".into(),
+        };
+        assert!(render_shaping(&sections, true, true, Some(-1.0), Some(-16.0)).is_err());
+        assert!(render_shaping(&sections, false, false, Some(3.0), None).is_err());
+        assert_eq!(
+            render_shaping(&sections, false, false, None, Some(-16.0))
+                .unwrap()
+                .normalize,
+            Some(crate::Normalize::Loudness { lufs: -16.0 })
+        );
     }
 
     #[test]
@@ -1398,6 +1848,12 @@ mod tests {
             include_tail: false,
             ceiling_db: None,
             analysis: None,
+            format: None,
+            trim_silence: false,
+            mono: false,
+            normalize_peak_db: None,
+            normalize_lufs: None,
+            intro_loop: false,
         });
         let stem = stems["files"][0]["path"].as_str().unwrap().to_owned();
 
@@ -1587,6 +2043,12 @@ mod tests {
                 include_tail: false,
                 ceiling_db: None,
                 analysis: None,
+                format: None,
+                trim_silence: false,
+                mono: false,
+                normalize_peak_db: None,
+                normalize_lufs: None,
+                intro_loop: false,
             })
             .unwrap()
             .run(&cancelled)

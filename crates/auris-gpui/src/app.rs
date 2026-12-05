@@ -265,7 +265,7 @@ pub(crate) struct ModalFocus {
 }
 
 impl ModalFocus {
-    const EXPORT_OPTION_COUNT: usize = 16;
+    pub(crate) const EXPORT_OPTION_COUNT: usize = 24;
 
     fn new(cx: &mut App) -> Self {
         let stop = |cx: &mut App| cx.focus_handle().tab_stop(true);
@@ -1212,6 +1212,8 @@ pub(crate) enum AudioExportTarget {
     Cycle,
     /// Each audible non-bus track as a separate WAV file.
     Stems,
+    /// Each section of the structure lane as a separate file, for delivering sound effects.
+    Sections,
 }
 
 /// Choices being edited before an audio export starts.

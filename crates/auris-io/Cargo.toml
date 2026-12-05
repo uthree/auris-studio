@@ -16,6 +16,7 @@ midly.workspace = true
 rubato.workspace = true
 rustysynth.workspace = true
 rusty_mp3.workspace = true
+vorbis_rs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 symphonia.workspace = true

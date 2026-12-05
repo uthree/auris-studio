@@ -324,7 +324,7 @@ pub enum Command {
         #[serde(default)]
         remap_clips: bool,
     },
-    /// Render an immutable snapshot to a new WAV mix or stems, then measure the encoded files. Default delivery mode attenuates only when needed for ceiling_db (default -1 dBTP) before encoding; stems share one gain. Read attenuation_db, source and encoded measurements. Opt into analysis for an exact 1-frame..300-second range at an explicit rate, stereo float32 with zero protective gain, source/state/environment identities and a persistent manifest. Analysis has its own seconds/frame range and optional source/bus, dry routing, causal context or cycle warmup. Destinations relative to the project workspace (renders/mix.wav, stems/v1) need no permission prompt and report workspace_path; absolute paths ask first and must not be in the Audio folder. Existing outputs are never replaced. No save or document edit; cancellation/stale documents discard private stages.
+    /// Render an immutable snapshot to a new mix, stems or one file per section, as WAV, FLAC, MP3 or Ogg Vorbis, then measure the encoded files. For game audio, lay sound effects or cues out one per section (structure lane) and render sections with trim_silence, mono and a normalisation. Default delivery mode attenuates only when needed for ceiling_db (default -1 dBTP) before encoding; stems share one gain. Read attenuation_db, source and encoded measurements. Opt into analysis for an exact 1-frame..300-second range at an explicit rate, stereo float32 with zero protective gain, source/state/environment identities and a persistent manifest. Analysis has its own seconds/frame range and optional source/bus, dry routing, causal context or cycle warmup. Destinations relative to the project workspace (renders/mix.wav, stems/v1) need no permission prompt and report workspace_path; absolute paths ask first and must not be in the Audio folder. Existing outputs are never replaced. No save or document edit; cancellation/stale documents discard private stages.
     Render {
         /// Explicit mix file or stem folder destination.
         destination: file_jobs::AudioDestination,
@@ -340,6 +340,21 @@ pub enum Command {
         ceiling_db: Option<f32>,
         /// Opt into immutable training output, precise timing and a persistent provenance manifest.
         analysis: Option<file_jobs::AnalysisRender>,
+        /// wav, flac, mp3 or ogg. Omit to take a mix path's extension, or wav for a folder.
+        format: Option<file_jobs::RenderFormat>,
+        /// Cut silence under -60 dBFS from both ends of each file, keeping 1 ms before the sound. Mix or sections only.
+        #[serde(default)]
+        trim_silence: bool,
+        /// Fold each file to one channel (the mean of the channels).
+        #[serde(default)]
+        mono: bool,
+        /// Scale each file so its sample peak reaches this level, -40..0 dBFS. Mix or sections only; the true-peak ceiling still applies after it.
+        normalize_peak_db: Option<f32>,
+        /// Scale each file to this integrated loudness, -40..-6 LUFS, holding its true peak under -1 dBTP. Needs 0.4 s of sound; use normalize_peak_db for short effects. Mix or sections only.
+        normalize_lufs: Option<f32>,
+        /// Write game music that loops: the lead-in before the cycle region, then exactly one cycle rendered warm (reverb and releases already ringing), with loop points in the file (Ogg LOOPSTART/LOOPLENGTH, WAV smpl). Needs looping on and a cycle region holding the music; a wav or ogg mix only; never trimmed.
+        #[serde(default)]
+        intro_loop: bool,
     },
     /// Create a protected 24 kHz WAV audition of 1..120 seconds from the current snapshot. Returns a playable file under the document's preview folder. Does not imply listening.
     Preview {
@@ -416,6 +431,18 @@ pub enum Command {
         edits: Vec<InstrumentControl>,
         /// Use the revision returned by sound_design preview_instrument to apply a measured candidate.
         expected_revision: Option<String>,
+    },
+    /// Write a whole game sound-effect patch into a track playing auris.synth.sfx (add or set_instrument it first). generate replaces every control with a draw for a category (pickup, laser, explosion, powerup, hit, jump, blip) from a seed; play the result from middle C (60), since the category's pitch goes into transpose. mutate nudges about half the continuous controls of the current patch by up to amount of their range, keeping waveform, one_shot, seed and level. The values are stored like any knob turn, so the effect survives builds whose recipes change; keep the seed to ask for the same draw again. Returns every control's previous and new value. One Undo step.
+    DesignSfx {
+        /// Stable track ID of an auris.synth.sfx track.
+        track: u64,
+        /// generate {category, seed} or mutate {seed, amount}.
+        design: crate::session::sfx_design::SfxDesign,
+    },
+    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. One Undo step.
+    ComposeCue {
+        /// kind, optional bars or seconds, optional at_bar, the tracks, and a seed.
+        cue: crate::session::cue::CueRequest,
     },
     /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
     PluginState {
@@ -800,11 +827,7 @@ impl Command {
                 analysis,
                 ..
             } => {
-                let destination = match destination {
-                    file_jobs::AudioDestination::Mix { path } => path,
-                    file_jobs::AudioDestination::Stems { folder } => folder,
-                };
-                inside(destination)
+                inside(destination.target())
                     && analysis
                         .as_ref()
                         .is_none_or(|request| inside(&request.manifest_path))
@@ -1245,6 +1268,14 @@ impl Session {
                     })
                     .collect();
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
+                    .map_err(|e| e.to_string())
+            }
+            Command::ComposeCue { cue } => {
+                serde_json::to_string(&self.compose_cue(&cue).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())
+            }
+            Command::DesignSfx { track, design } => {
+                serde_json::to_string(&self.design_sfx(TrackId(track), &design)?)
                     .map_err(|e| e.to_string())
             }
             Command::PluginState { track, operation } => {

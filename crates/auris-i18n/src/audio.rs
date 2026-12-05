@@ -150,6 +150,7 @@ fn lookup<'a>(
 
 /// Japanese names for the built-in plugins.
 const PLUGIN_NAMES: &[(&str, &str)] = &[
+    ("Sound Effects", "効果音"),
     ("Physical Piano", "ピアノ"),
     ("Physical Guitar", "ギター"),
     ("Electric Guitar", "エレキギター"),
@@ -279,6 +280,11 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Equalizer", "イコライザー"),
     ("Gain & Pan", "ゲイン & パン"),
     ("Limiter", "リミッター"),
+    ("Filter", "フィルター"),
+    ("Ring Modulator", "リングモジュレーター"),
+    ("Pitch Shifter", "ピッチシフター"),
+    ("Transient Shaper", "トランジェントシェイパー"),
+    ("Gate", "ゲート"),
     ("Reverb", "リバーブ"),
     ("SoundFont", "サウンドフォント"),
     ("Sampler", "サンプラー"),
@@ -287,6 +293,30 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.
 const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "A resonant low-pass, high-pass, band-pass or notch filter with a gliding cutoff",
+        "カットオフが滑らかに動く、レゾナンス付きのローパス、ハイパス、バンドパス、ノッチのフィルター",
+    ),
+    (
+        "Silences the signal below a threshold, with hold, release and a floor",
+        "スレッショルドを下回った音を消す。ホールド、リリース、下限を設定できる",
+    ),
+    (
+        "Multiplies the signal by a sine carrier, for metallic and robotic tones",
+        "信号にサイン波のキャリアを掛け合わせ、金属的な音やロボットのような声を作る",
+    ),
+    (
+        "Moves the pitch without changing the timing, with two crossfaded delay taps",
+        "2つの遅延タップをクロスフェードして、タイミングを変えずに音程を動かす",
+    ),
+    (
+        "Turns the attack and the sustain of each hit up or down, whatever its level",
+        "音量にかかわらず、一打ごとのアタックとサステインを上げ下げする",
+    ),
+    (
+        "One oscillator under a pitch program, sweeps and a crusher, for game sound effects",
+        "ピッチの動き、スイープ、クラッシャーを1つの発振器にかけるゲーム用の効果音",
+    ),
     (
         "A steel sheet in a frame: a splash of bending waves, top first, then a bright field",
         "枠に吊った鋼板。曲げ波が高い音から先に届くしぶきの後、明るい残響が続きます",
@@ -547,6 +577,27 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
 
 /// Japanese names for parameters. Shared across plugins on purpose — see the module note.
 const PARAMETERS: &[(&str, &str)] = &[
+    ("Transpose", "移調"),
+    ("Pulse Sweep", "パルス幅の変化"),
+    ("Pitch Slide", "ピッチスライド"),
+    ("Slide Acceleration", "スライドの加速"),
+    ("Pitch Jump", "ピッチジャンプ"),
+    ("Jump Time", "ジャンプの時刻"),
+    ("Retrigger Rate", "リトリガーの速さ"),
+    ("Hold", "ホールド"),
+    ("Frequency", "周波数"),
+    ("Semitones", "半音"),
+    ("Cents", "セント"),
+    ("Window", "窓の長さ"),
+    ("Range", "レンジ"),
+    ("One Shot", "ワンショット"),
+    ("Cutoff Sweep", "カットオフのスイープ"),
+    ("High-pass", "ハイパス"),
+    ("High-pass Sweep", "ハイパスのスイープ"),
+    ("Flange", "フランジ"),
+    ("Flange Sweep", "フランジのスイープ"),
+    ("Crush Rate", "クラッシュのレート"),
+    ("Seed", "シード"),
     ("Body", "胴"),
     ("Size", "大きさ"),
     ("Tuning", "調弦"),
@@ -905,6 +956,10 @@ const CATEGORIES: &[(&str, &str)] = &[
 
 /// Japanese labels for the options of choice parameters.
 const CHOICES: &[(&str, &str)] = &[
+    ("Low-pass", "ローパス"),
+    ("High-pass", "ハイパス"),
+    ("Band-pass", "バンドパス"),
+    ("Notch", "ノッチ"),
     ("Sine", "サイン波"),
     ("Square", "矩形波"),
     ("Saw", "ノコギリ波"),

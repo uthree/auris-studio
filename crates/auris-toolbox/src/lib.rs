@@ -181,7 +181,7 @@ Unless the user names other limits, deliver at the song's style level (-14 LUFS 
 under a -1 dBTP ceiling: after the last sound, note or fader change, call normalize_mix (its defaults are those)
 and read what it measured; it can stop
 short at fader/peak limits. New projects end the master in auris.fx.limiter; keep it last. render exports encoded
-WAV or stems (into the workspace unless the user names a place); verify_render checks the actual file against requested loudness, peak and optional ending limits.
+WAV, FLAC, MP3 or Ogg as a mix, stems or one file per section (into the workspace unless the user names a place); verify_render checks the actual file against requested loudness, peak and optional ending limits.
 Treat FAIL as unfinished. Use read_report to page an immutable large report instead of repeating an edit.
 Search documentation for application questions. Preserve unrelated score data and report incomplete work honestly.";
 

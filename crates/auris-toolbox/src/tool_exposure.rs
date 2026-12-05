@@ -92,10 +92,13 @@ pub fn tool_group(name: &str) -> &'static str {
         | "plugin_state"
         | "convert_track_to_audio" => "mix",
         "edit_recipe" | "teach_progression" | "forget_progression" | "list_progressions"
-        | "generate_phrase" | "accompaniment" | "suggest_harmony" | "accompany" => "composition",
+        | "generate_phrase" | "accompaniment" | "suggest_harmony" | "accompany" | "compose_cue" => {
+            "composition"
+        }
         "create_project"
         | "audio_assets"
         | "sound_design"
+        | "design_sfx"
         | "import_audio"
         | "load_sample"
         | "edit_sample_map"

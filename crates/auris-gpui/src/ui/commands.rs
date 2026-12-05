@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use auris_i18n::{Key, messages};
 use auris_session::prelude::*;
 use auris_session::session::{MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT};
-use auris_session::{RecoverySnapshot, SingerTakeState};
+use auris_session::{DeliveryShaping, RecoverySnapshot, SingerTakeState};
 
 use crate::ui::missing_assets::{MissingStatus, missing_status, notice_lines, wants_notice};
 use crate::ui::silent_export::PendingExport;
@@ -3731,6 +3731,11 @@ impl AurisApp {
         self.open_export_dialog(AudioExportTarget::Stems, cx);
     }
 
+    /// Opens the choices for one file per section of the structure lane.
+    pub(crate) fn start_export_sections(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_export_dialog(AudioExportTarget::Sections, cx);
+    }
+
     /// Opens the short audio-export form after refusing targets that cannot be written.
     fn open_export_dialog(&mut self, target: AudioExportTarget, cx: &mut Context<Self>) {
         if self.export_dialog.is_some()
@@ -3754,6 +3759,16 @@ impl AurisApp {
             && auris_session::stem_tracks(self.project()).is_empty()
         {
             self.set_failed_status(self.t(Key::ErrorNothingToStem));
+            return;
+        }
+        if matches!(target, AudioExportTarget::Sections)
+            && self
+                .project()
+                .sections
+                .spans_in(Ticks::ZERO, self.project().end_tick())
+                .is_empty()
+        {
+            self.set_failed_status(self.t(Key::NoSectionsToExport));
             return;
         }
         // A completed result is no longer the topmost decision once a new export is requested.
@@ -3788,6 +3803,7 @@ impl AurisApp {
             AudioExportTarget::Mix => self.choose_export_destination(false, dialog.settings, cx),
             AudioExportTarget::Cycle => self.choose_export_destination(true, dialog.settings, cx),
             AudioExportTarget::Stems => self.choose_stems_destination(dialog.settings, cx),
+            AudioExportTarget::Sections => self.choose_sections_destination(dialog.settings, cx),
         }
     }
 
@@ -3932,6 +3948,131 @@ impl AurisApp {
         .detach();
     }
 
+    /// Prompts for a folder and renders one file per section of the structure lane into it,
+    /// each trimmed, folded and normalised as the dialog asked.
+    ///
+    /// The stems flow with sections in place of tracks: a folder of sound effects or cues laid
+    /// out one per section, ready for a game engine.
+    fn choose_sections_destination(&mut self, export: ExportPreferences, cx: &mut Context<Self>) {
+        if self.choosing_export || self.export.as_ref().is_some_and(|e| e.result.is_none()) {
+            self.set_status(self.t(Key::ExportAlreadyRunning));
+            return;
+        }
+        let mut job = self
+            .session
+            .render_job_at(export.sample_rate.map(f64::from));
+        let guard = self.session.export_guard();
+        let options = OfflineOptions {
+            sample_rate: export.sample_rate.map(f64::from),
+            ..OfflineOptions::whole_project()
+        };
+        let settings =
+            export.audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
+        let shaping = export.shaping();
+        let cuts = match job.section_cuts(&options, settings.format) {
+            Ok(cuts) => cuts,
+            Err(_) => {
+                self.set_failed_status(self.t(Key::NoSectionsToExport));
+                return;
+            }
+        };
+        self.choosing_export = true;
+        let language = self.language();
+
+        let destination = self.export_destination(move || {
+            rfd::AsyncFileDialog::new()
+                .set_title(Key::DialogExportSections.get(language))
+                .pick_folder()
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = destination.await else {
+                let _ = this.update(cx, |this, _| this.choosing_export = false);
+                return;
+            };
+
+            let progress = Arc::new(AtomicU32::new(0));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let _ = this.update(cx, |this, cx| {
+                this.choosing_export = false;
+                this.export = Some(ExportState {
+                    path: folder.clone(),
+                    progress: Arc::clone(&progress),
+                    result: None,
+                    cancel: Arc::clone(&cancel),
+                    window: None,
+                });
+                cx.notify();
+            });
+
+            let render_folder = folder.clone();
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut report = |fraction: f32| {
+                        progress.store(fraction.to_bits(), Ordering::Relaxed);
+                    };
+                    let planned: Vec<_> = cuts
+                        .iter()
+                        .map(|cut| render_folder.join(&cut.file_name))
+                        .collect();
+                    guard
+                        .check_stems(&render_folder, &planned)
+                        .and_then(|()| {
+                            job.render_sections(
+                                &render_folder,
+                                &settings,
+                                &options,
+                                &shaping,
+                                &mut RenderProgress::reporting(&mut report).cancelled_by(&cancel),
+                            )
+                        })
+                        .map(|files| files.len())
+                        .map_err(|error| {
+                            (
+                                error.is_cancellation(),
+                                crate::i18n::error_text(&error, language),
+                            )
+                        })
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let language = this.language();
+                let message = match rendered {
+                    Ok(written) => {
+                        let text = messages::exported_sections(
+                            language,
+                            written,
+                            folder.display().to_string(),
+                        );
+                        this.set_status(text.clone());
+                        Ok(text)
+                    }
+                    Err((true, _)) => {
+                        let text = Key::ExportCancelled.get(language).to_string();
+                        this.set_status(text.clone());
+                        Ok(text)
+                    }
+                    Err((false, error)) => {
+                        let text = messages::failed(
+                            language,
+                            Key::CmdExportSections.get(language),
+                            &error,
+                        );
+                        this.set_failed_status(text.clone());
+                        Err(text)
+                    }
+                };
+                if let Some(export) = this.export.as_mut() {
+                    export.result = Some(message);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The export flow behind both commands: the whole arrangement, or the cycle region.
     fn choose_export_destination(
         &mut self,
@@ -3975,6 +4116,7 @@ impl AurisApp {
         // to run at another rate.
         let settings =
             export.audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
+        let shaping = export.shaping();
         // Which command failed, when one does — and a different suggested name, so a cycle
         // bounced next to a full export does not offer to overwrite it.
         let command = if cycle {
@@ -3995,6 +4137,7 @@ impl AurisApp {
             AudioExportFormat::Wav => Key::FilterWav,
             AudioExportFormat::Flac => Key::FilterFlac,
             AudioExportFormat::Mp3 => Key::FilterMp3,
+            AudioExportFormat::Ogg => Key::FilterOgg,
         };
 
         let destination = self.export_destination(move || {
@@ -4032,15 +4175,31 @@ impl AurisApp {
                     let mut report = |fraction: f32| {
                         progress.store(fraction.to_bits(), Ordering::Relaxed);
                     };
+                    let mut progress = RenderProgress::reporting(&mut report).cancelled_by(&cancel);
                     guard
                         .check_file(&render_path)
                         .and_then(|()| {
-                            job.render_to_audio(
-                                &render_path,
-                                &settings,
-                                &options,
-                                &mut RenderProgress::reporting(&mut report).cancelled_by(&cancel),
-                            )
+                            // A shaped file is rendered whole, shaped, then written; a plain one
+                            // streams straight to disk.
+                            if shaping == DeliveryShaping::default() {
+                                job.render_to_audio(
+                                    &render_path,
+                                    &settings,
+                                    &options,
+                                    &mut progress,
+                                )
+                                .map(|summary| (summary.seconds, summary.peak_db))
+                            } else {
+                                job.render_delivery(
+                                    &render_path,
+                                    &settings,
+                                    &options,
+                                    &shaping,
+                                    false,
+                                    &mut progress,
+                                )
+                                .map(|file| (file.seconds, file.shaping.peak_db))
+                            }
                         })
                         // Stringified here so nothing that is not `Send` has to cross back, but the
                         // one distinction that matters is kept: a cancellation is not a failure.
@@ -4056,12 +4215,12 @@ impl AurisApp {
             let _ = this.update(cx, |this, cx| {
                 let language = this.language();
                 let message = match rendered {
-                    Ok(summary) => {
+                    Ok((seconds, peak_db)) => {
                         let text = messages::exported(
                             language,
                             path.display().to_string(),
-                            Seconds(summary.seconds).format_clock(),
-                            summary.peak_db,
+                            Seconds(seconds).format_clock(),
+                            peak_db,
                         );
                         this.set_status(text.clone());
                         Ok(text)

@@ -161,12 +161,25 @@ pub fn wav_bit_depth_key(depth: WavBitDepth) -> Key {
     }
 }
 
+/// The localized label for one normalisation preset of the export dialog.
+pub fn export_normalize_key(normalize: auris_session::ExportNormalize) -> Key {
+    use auris_session::ExportNormalize;
+    match normalize {
+        ExportNormalize::Off => Key::ValueOff,
+        ExportNormalize::PeakMinus1 => Key::NormalizePeak1,
+        ExportNormalize::PeakMinus3 => Key::NormalizePeak3,
+        ExportNormalize::Lufs16 => Key::NormalizeLufs16,
+        ExportNormalize::Lufs23 => Key::NormalizeLufs23,
+    }
+}
+
 /// The localized label for one audio export format.
 pub fn audio_export_format_key(format: AudioExportFormat) -> Key {
     match format {
         AudioExportFormat::Wav => Key::FormatWav,
         AudioExportFormat::Flac => Key::FormatFlac,
         AudioExportFormat::Mp3 => Key::FormatMp3,
+        AudioExportFormat::Ogg => Key::FormatOgg,
     }
 }
 
@@ -290,6 +303,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::SetComment => Key::EditSetComment,
         Edit::MoveComment => Key::EditMoveComment,
         Edit::StampProgression => Key::EditStampProgression,
+        Edit::ComposeCue => Key::EditComposeCue,
         Edit::GenerateClip => Key::EditGenerateClip,
         Edit::FreezeClip => Key::EditFreezeClip,
         Edit::SetClipTransforms(_) => Key::EditSetClipTransforms,
@@ -820,6 +834,10 @@ fn io_error_text(error: &IoError, language: Language) -> String {
         IoError::Mp3Write(detail) => (
             format!("failed to write MP3 file: {detail}"),
             format!("MP3ファイルを書き込めませんでした: {detail}"),
+        ),
+        IoError::OggWrite(detail) => (
+            format!("failed to write Ogg Vorbis file: {detail}"),
+            format!("Ogg Vorbisファイルを書き込めませんでした: {detail}"),
         ),
         IoError::ExportCancelled => (
             "audio export cancelled".to_string(),

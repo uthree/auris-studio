@@ -1,17 +1,19 @@
-//! Writing rendered audio out as WAV, FLAC or MP3.
+//! Writing rendered audio out as WAV, FLAC, MP3 or Ogg Vorbis.
 //!
 //! [`AudioExportWriter`] accepts bounded render blocks and keeps the destination private until
 //! the codec is finalised. The buffer convenience functions use the same incremental encoder, so
 //! progress and cancellation stay responsive without maintaining a second implementation.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::num::{NonZeroU8, NonZeroU32};
 use std::path::{Path, PathBuf};
 
 use auris_core::AudioBuffer;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use rusty_mp3::{Mp3Encode, header::FrameHeader};
 use tempfile::NamedTempFile;
+use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoder, VorbisEncoderBuilder};
 
 use crate::error::{IoError, Result};
 
@@ -27,6 +29,8 @@ pub enum AudioExportFormat {
     Flac,
     /// Lossy MPEG-1 Audio Layer III.
     Mp3,
+    /// Lossy Vorbis in an Ogg container, the compressed format game engines read.
+    Ogg,
 }
 
 impl AudioExportFormat {
@@ -36,6 +40,7 @@ impl AudioExportFormat {
             Self::Wav => "wav",
             Self::Flac => "flac",
             Self::Mp3 => "mp3",
+            Self::Ogg => "ogg",
         }
     }
 
@@ -44,9 +49,47 @@ impl AudioExportFormat {
         match self {
             Self::Wav | Self::Flac => sample_rate > 0,
             Self::Mp3 => matches!(sample_rate, 32_000 | 44_100 | 48_000),
+            Self::Ogg => (8_000..=192_000).contains(&sample_rate),
         }
     }
+
+    /// The format a file name's extension names, ignoring case.
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        [Self::Wav, Self::Flac, Self::Mp3, Self::Ogg]
+            .into_iter()
+            .find(|format| format.extension().eq_ignore_ascii_case(extension))
+    }
+
+    /// Whether the codec is lossy, and so has no bit depth to choose and nothing to dither.
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::Ogg)
+    }
+
+    /// Whether the file carries [`LoopPoints`]: as a WAV `smpl` chunk or as Ogg `LOOPSTART` and
+    /// `LOOPLENGTH` comments. FLAC and MP3 have no convention game engines agree on.
+    pub fn carries_loop_points(self) -> bool {
+        matches!(self, Self::Wav | Self::Ogg)
+    }
 }
+
+/// Where a file loops: the frame playback jumps back to, and the frame it jumps from.
+///
+/// Written for an engine to read, so a piece with an intro can loop the part after it without a
+/// second file. `end` is exclusive — the frame after the last one that plays — which is what the
+/// Ogg convention's length and the WAV chunk's inclusive last frame are both derived from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LoopPoints {
+    /// First frame of the looped part.
+    pub start: u64,
+    /// One past its last frame.
+    pub end: u64,
+}
+
+/// Vorbis quality used for Ogg export, on libvorbis's -0.2..1 scale.
+///
+/// 0.6 is the encoder's "q6", around 190 kbit/s for stereo music: past the point where short
+/// transient effects smear, and still a fifth the size of the 16-bit WAV.
+const OGG_QUALITY: f32 = 0.6;
 
 /// Constant bitrate used by the MP3 encoder.
 #[derive(
@@ -174,6 +217,9 @@ pub struct AudioExportSettings {
     pub dither: bool,
     /// Constant bitrate for MP3 output.
     pub mp3_bitrate: Mp3Bitrate,
+    /// Loop points to write into the file, for the formats that
+    /// [carry them](AudioExportFormat::carries_loop_points); the others ignore them.
+    pub loop_points: Option<LoopPoints>,
 }
 
 impl Default for AudioExportSettings {
@@ -184,6 +230,7 @@ impl Default for AudioExportSettings {
             sample_rate: 48_000,
             dither: false,
             mp3_bitrate: Mp3Bitrate::default(),
+            loop_points: None,
         }
     }
 }
@@ -316,7 +363,7 @@ pub fn write_audio_with_progress(
         writer.write_range(buffer, start, end)?;
         match settings.format {
             AudioExportFormat::Wav if end < frames => report_progress(progress, end, frames)?,
-            AudioExportFormat::Flac | AudioExportFormat::Mp3 => {
+            AudioExportFormat::Flac | AudioExportFormat::Mp3 | AudioExportFormat::Ogg => {
                 report_fraction(progress, end as f32 / frames as f32 * 0.9)?;
             }
             AudioExportFormat::Wav => {}
@@ -385,6 +432,11 @@ enum AudioEncoder {
         header: FrameHeader,
         output: BufWriter<File>,
         pending: Vec<Vec<f32>>,
+    },
+    Ogg {
+        encoder: Box<VorbisEncoder<BufWriter<File>>>,
+        /// Planar scratch for one chunk, where non-finite samples become silence.
+        scratch: Vec<Vec<f32>>,
     },
 }
 
@@ -483,6 +535,42 @@ impl AudioExportWriter {
                         .collect(),
                     header,
                     output,
+                }
+            }
+            AudioExportFormat::Ogg => {
+                let rate = NonZeroU32::new(settings.sample_rate)
+                    .ok_or_else(|| IoError::OggWrite("sample rate must not be zero".into()))?;
+                let channel_count = u8::try_from(channels)
+                    .ok()
+                    .and_then(NonZeroU8::new)
+                    .ok_or_else(|| IoError::OggWrite(format!("{channels} channels")))?;
+                // A fixed serial: the bytes of an export depend on the audio and nothing else.
+                let mut builder = VorbisEncoderBuilder::new_with_serial(
+                    rate,
+                    channel_count,
+                    BufWriter::new(file),
+                    0x4155_5249,
+                );
+                builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr {
+                    target_quality: OGG_QUALITY,
+                });
+                if let Some(points) = settings.loop_points {
+                    builder
+                        .comment_tag("LOOPSTART", points.start.to_string())
+                        .map_err(|error| ogg_error(path, error))?;
+                    builder
+                        .comment_tag(
+                            "LOOPLENGTH",
+                            points.end.saturating_sub(points.start).to_string(),
+                        )
+                        .map_err(|error| ogg_error(path, error))?;
+                }
+                let encoder = builder.build().map_err(|error| ogg_error(path, error))?;
+                AudioEncoder::Ogg {
+                    encoder: Box::new(encoder),
+                    scratch: (0..channels)
+                        .map(|_| Vec::with_capacity(EXPORT_CHUNK_FRAMES))
+                        .collect(),
                 }
             }
         };
@@ -623,6 +711,23 @@ impl AudioExportWriter {
                 }
                 write_complete_mp3_frames(encoder, header, pending, output, &self.path)?;
             }
+            Some(AudioEncoder::Ogg { encoder, scratch }) => {
+                for (channel, plane) in scratch.iter_mut().zip(planes) {
+                    channel.clear();
+                    channel.extend(plane[start..end].iter().map(|sample| {
+                        if sample.is_finite() {
+                            sample.clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        }
+                    }));
+                }
+                if frames > 0 {
+                    encoder
+                        .encode_audio_block(&*scratch)
+                        .map_err(|error| ogg_error(&self.path, error))?;
+                }
+            }
             None => {
                 return Err(export_error(
                     self.settings.format,
@@ -705,9 +810,31 @@ impl AudioExportWriter {
             ));
         };
         match encoder {
-            AudioEncoder::Wav(writer) => writer
-                .finalize()
-                .map_err(|error| wav_error(&self.path, error))?,
+            AudioEncoder::Wav(writer) => {
+                writer
+                    .finalize()
+                    .map_err(|error| wav_error(&self.path, error))?;
+                if let Some(points) = self.settings.loop_points {
+                    let staged = self.staged.as_ref().ok_or_else(|| {
+                        IoError::WavWrite("audio export scratch file was already published".into())
+                    })?;
+                    append_wav_loop(
+                        staged.as_file(),
+                        points,
+                        self.settings.sample_rate,
+                        self.expected_frames as u64,
+                    )
+                    .map_err(|error| IoError::from_fs(&self.path, error))?;
+                }
+            }
+            AudioEncoder::Ogg { encoder, .. } => {
+                let mut output = encoder
+                    .finish()
+                    .map_err(|error| ogg_error(&self.path, error))?;
+                output
+                    .flush()
+                    .map_err(|error| IoError::from_fs(&self.path, error))?;
+            }
             AudioEncoder::Flac { writer, .. } => writer
                 .finalize()
                 .map_err(|error| flac_error(&self.path, error))?,
@@ -800,6 +927,19 @@ fn validate_export_geometry(
                 )));
             }
         }
+        AudioExportFormat::Ogg => {
+            if !(1..=8).contains(&channels) {
+                return Err(IoError::OggWrite(format!(
+                    "Ogg Vorbis export needs between 1 and 8 channels, got {channels} channels"
+                )));
+            }
+            if !AudioExportFormat::Ogg.supports_sample_rate(settings.sample_rate) {
+                return Err(IoError::OggWrite(format!(
+                    "{} Hz is outside the 8000..192000 Hz Ogg Vorbis export supports",
+                    settings.sample_rate
+                )));
+            }
+        }
         AudioExportFormat::Mp3 => {
             if !(1..=2).contains(&channels) {
                 return Err(IoError::Mp3Write(format!(
@@ -827,7 +967,48 @@ fn export_error(format: AudioExportFormat, message: String) -> IoError {
         AudioExportFormat::Wav => IoError::WavWrite(message),
         AudioExportFormat::Flac => IoError::FlacWrite(message),
         AudioExportFormat::Mp3 => IoError::Mp3Write(message),
+        AudioExportFormat::Ogg => IoError::OggWrite(message),
     }
+}
+
+/// Appends a `smpl` chunk holding one forward loop to a finished WAV file, and grows the RIFF
+/// size to cover it.
+///
+/// The chunk is the sampler chunk every engine and sampler that loops a WAV reads. Its end is
+/// the *last* frame that plays, inclusive, so `points.end` (exclusive) is written less one; a
+/// loop that would end past the file is clamped to it.
+fn append_wav_loop(
+    file: &File,
+    points: LoopPoints,
+    sample_rate: u32,
+    frames: u64,
+) -> std::io::Result<()> {
+    let last = points.end.min(frames).saturating_sub(1);
+    let start = points.start.min(last);
+    let clamp = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+    let mut chunk = Vec::with_capacity(68);
+    chunk.extend_from_slice(b"smpl");
+    chunk.extend_from_slice(&60u32.to_le_bytes());
+    let period_ns = (1_000_000_000u64 / u64::from(sample_rate.max(1))) as u32;
+    for value in [0u32, 0, period_ns, 60, 0, 0, 0, 1, 0] {
+        chunk.extend_from_slice(&value.to_le_bytes());
+    }
+    // One loop: cue id, forward, start, inclusive end, no fraction, repeat for ever.
+    for value in [0u32, 0, clamp(start), clamp(last), 0, 0] {
+        chunk.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut file = file;
+    let length = file.seek(SeekFrom::End(0))?;
+    file.write_all(&chunk)?;
+    let riff = u32::try_from(length + chunk.len() as u64 - 8)
+        .map_err(|_| std::io::Error::other("WAV file too long for a loop chunk"))?;
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&riff.to_le_bytes())?;
+    file.flush()
+}
+
+fn ogg_error(path: &Path, error: vorbis_rs::VorbisError) -> IoError {
+    IoError::OggWrite(format!("{}: {error}", path.display()))
 }
 
 /// PCM frames converted between progress checks.
@@ -1390,6 +1571,78 @@ mod tests {
         assert_eq!(decoded.channel_count, 2);
         assert!(decoded.buffer.frame_count() >= buffer.frame_count());
         assert!(decoded.buffer.peak() > 0.1, "the decoded MP3 is not silent");
+    }
+
+    #[test]
+    fn ogg_export_decodes_and_carries_its_loop_tags() {
+        let file = TempFile::new("export.ogg");
+        let buffer = tone_buffer(24_000);
+        write_audio(
+            file.path(),
+            &buffer,
+            &AudioExportSettings {
+                format: AudioExportFormat::Ogg,
+                loop_points: Some(LoopPoints {
+                    start: 4_800,
+                    end: 24_000,
+                }),
+                ..AudioExportSettings::default()
+            },
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(file.path()).unwrap();
+        assert_eq!(&bytes[..4], b"OggS");
+        let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"LOOPSTART=4800"), "the loop start tag is written");
+        assert!(
+            contains(b"LOOPLENGTH=19200"),
+            "the loop length tag is written"
+        );
+        let decoded = crate::decode_audio_file(file.path()).unwrap();
+        assert_eq!(decoded.source_sample_rate, 48_000.0);
+        assert_eq!(decoded.channel_count, 2);
+        assert_eq!(decoded.buffer.frame_count(), buffer.frame_count());
+        assert!(decoded.buffer.peak() > 0.3, "the decoded Ogg is not silent");
+    }
+
+    #[test]
+    fn wav_loop_points_are_written_as_an_inclusive_smpl_loop() {
+        let file = TempFile::new("export-loop.wav");
+        write_audio(
+            file.path(),
+            &tone_buffer(4_800),
+            &AudioExportSettings {
+                loop_points: Some(LoopPoints {
+                    start: 480,
+                    end: 4_800,
+                }),
+                ..AudioExportSettings::default()
+            },
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(file.path()).unwrap();
+        let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert_eq!(
+            riff_size + 8,
+            bytes.len(),
+            "the RIFF size covers the new chunk"
+        );
+        let at = bytes
+            .windows(4)
+            .position(|w| w == b"smpl")
+            .expect("a smpl chunk");
+        let word = |offset: usize| {
+            u32::from_le_bytes(bytes[at + 8 + offset..at + 12 + offset].try_into().unwrap())
+        };
+        assert_eq!(word(28), 1, "one loop");
+        assert_eq!(word(44), 480, "loop start");
+        assert_eq!(word(48), 4_799, "loop end is the last frame played");
+        // The audio itself still reads back unchanged.
+        let (spec, samples) = read_int_samples(file.path());
+        assert_eq!(spec.channels, 2);
+        assert_eq!(samples.len(), 4_800 * 2);
     }
 
     #[test]
