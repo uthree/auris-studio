@@ -221,11 +221,11 @@ pub enum Command {
         /// Read, undo or redo; reversal requires the exact group and revision.
         operation: HistoryOperation,
     },
-    /// List/create named snapshots, or explicitly restore one as a single Undo edit. Read inspect_project and pass expected_revision for restoration; concurrent edits invalidate worker results. Keeps the current project path. Checkpoints retain asset references, not independent audio copies.
+    /// List/create named snapshots, compare one with another or the current song, or restore one as a single Undo edit. Restore needs expected_revision from inspect_project and keeps the project path; concurrent edits invalidate worker results. Snapshots hold asset references, not audio copies.
     Checkpoints {
-        /// Bounded listing, new snapshot or restoration.
+        /// Listing, new snapshot, comparison or restoration.
         operation: crate::CheckpointOperation,
-        /// Current revision required for restore; omitted for list/create.
+        /// Current revision, required for restore only.
         expected_revision: Option<String>,
     },
     /// Find local or online audio, inspect web pages for direct audio links, measure URLs before importing, and trim or reverse clips. Use inspect_page on a search result, then preview_url and import_url on the selected audio link. import_url can verify the preview's SHA-256 and store source credits. Processing preserves original files, uses one Undo and checks the revision. Use mixer_graph for track EQ.

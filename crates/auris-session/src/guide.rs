@@ -2607,6 +2607,12 @@ pub mod documents {
     //! `.auris-history/` in the same project folder, so relative asset references keep their
     //! meaning. Named checkpoints support comparisons across calls; restoring one is an
     //! undoable document replacement. Snapshots contain no audio and do not collect assets.
+    //!
+    //! A comparison is [`diff_projects`](crate::diff::diff_projects), not a text diff of the two
+    //! files. A note is several lines of JSON and a moved clip rewrites one number, so a line
+    //! diff is noise to a person and wasted context to a model; the report is in tracks and
+    //! clips by id, note counts, bars and the names of the fields that differ. It is data with no
+    //! words in it, so the agents read it as JSON and a frontend can say it in its own language.
     //! In-place writers hold `.auris-write.lock` while comparing the disk document with their
     //! saved base and replacing it, preventing two cooperating writers from losing an edit.
     //!

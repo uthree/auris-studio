@@ -75,6 +75,7 @@ pub use plugin_worker::{
     handle_plugin_discovery_worker,
 };
 pub mod delivery;
+pub mod diff;
 pub mod guide;
 pub mod history;
 pub mod library;

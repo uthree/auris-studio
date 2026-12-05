@@ -28,10 +28,18 @@ pub enum CheckpointOperation {
         /// spaces and punctuation, including ：and ・, do not, because the name becomes a file name.
         name: String,
     },
-    /// Restore one snapshot as an undoable edit; requires the current document revision.
+    /// Restore one snapshot as an undoable edit.
     Restore {
         /// Exact name returned by list or create.
         name: String,
+    },
+    /// Report tracks, clips, notes and bars that differ. Changes nothing.
+    Compare {
+        /// Earlier snapshot name.
+        from: String,
+        /// Later snapshot; default: the current song.
+        #[serde(default)]
+        to: Option<String>,
     },
 }
 
@@ -63,7 +71,7 @@ pub struct CheckpointResult {
 }
 
 enum CheckpointOutcome {
-    Listed(serde_json::Value),
+    Report(serde_json::Value),
     Created {
         name: String,
         staged: StagedProject,
@@ -116,7 +124,7 @@ impl CheckpointJob {
                     return Err("offset exceeds checkpoint count".into());
                 }
                 let next = (offset + 128).min(names.len());
-                CheckpointOutcome::Listed(
+                CheckpointOutcome::Report(
                     serde_json::json!({"names":&names[offset..next],"total":names.len(),"next_offset":(next<names.len()).then_some(next)}),
                 )
             }
@@ -131,15 +139,7 @@ impl CheckpointJob {
                 CheckpointOutcome::Created { name, staged }
             }
             CheckpointOperation::Restore { name } => {
-                let path =
-                    checkpoint_path_in_folder(&self.folder, &name).map_err(|e| e.to_string())?;
-                let resolved = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-                let directory = std::fs::canonicalize(path.parent().expect("history folder"))
-                    .map_err(|e| e.to_string())?;
-                if !resolved.starts_with(directory) {
-                    return Err("Checkpoint escapes its history folder".into());
-                }
-                let project = load_project(&path).map_err(|e| e.to_string())?;
+                let project = load_checkpoint_in_folder(&self.folder, &name)?;
                 let assets = super::assets::prepare_project_assets(
                     &project,
                     Some(&self.folder),
@@ -152,6 +152,21 @@ impl CheckpointJob {
                     project: Box::new(project),
                     assets,
                 }
+            }
+            CheckpointOperation::Compare { from, to } => {
+                let before = load_checkpoint_in_folder(&self.folder, &from)?;
+                check()?;
+                let after = match &to {
+                    Some(name) => load_checkpoint_in_folder(&self.folder, name)?,
+                    None => self.project,
+                };
+                let diff = crate::diff::diff_projects(&before, &after);
+                CheckpointOutcome::Report(serde_json::json!({
+                    "from": from,
+                    "to": to.as_deref().unwrap_or("current"),
+                    "identical": diff.is_empty(),
+                    "changes": diff,
+                }))
             }
         };
         check()?;
@@ -207,7 +222,7 @@ impl Session {
             return Err("Document changed or history operation cancelled; nothing applied".into());
         }
         let mut response = match result.outcome {
-            CheckpointOutcome::Listed(response) => response,
+            CheckpointOutcome::Report(response) => response,
             CheckpointOutcome::Created { name, staged } => {
                 staged.publish_noclobber().map_err(|e| e.to_string())?;
                 serde_json::json!({"created":name})
@@ -345,6 +360,18 @@ fn checkpoint_path_in_folder(folder: &Path, name: &str) -> Result<PathBuf, Sessi
     Ok(directory.join(format!("checkpoint-{name}.json")))
 }
 
+/// Opens one named snapshot, refusing a name that leads out of the history folder.
+fn load_checkpoint_in_folder(folder: &Path, name: &str) -> Result<Project, String> {
+    let path = checkpoint_path_in_folder(folder, name).map_err(|e| e.to_string())?;
+    let resolved = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+    let directory =
+        std::fs::canonicalize(path.parent().expect("history folder")).map_err(|e| e.to_string())?;
+    if !resolved.starts_with(directory) {
+        return Err("Checkpoint escapes its history folder".into());
+    }
+    load_project(&path).map_err(|e| e.to_string())
+}
+
 /// Preserves a document in a known project folder without borrowing the live session.
 pub(super) fn preserve_document_in_folder(
     folder: &Path,
@@ -462,5 +489,41 @@ mod tests {
         for name in ["../escape", "", "a/b", "a\\b", "."] {
             assert!(second.create_checkpoint(name).is_err());
         }
+    }
+
+    #[test]
+    fn compare_names_the_track_an_edit_added_and_refuses_unknown_snapshots() {
+        use super::*;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let mut live = session();
+        live.add_bus_track("Original");
+        let run = |live: &mut Session, operation| -> Result<serde_json::Value, String> {
+            let job = live.begin_agent_checkpoints(operation, None)?;
+            let reply = live.continue_agent_checkpoints(job.run(&cancelled)?, &cancelled)?;
+            Ok(serde_json::from_str(&reply).unwrap())
+        };
+        for name in ["Before", "Same"] {
+            run(&mut live, CheckpointOperation::Create { name: name.into() }).unwrap();
+        }
+        let compare = |from: &str, to: Option<&str>| CheckpointOperation::Compare {
+            from: from.into(),
+            to: to.map(str::to_owned),
+        };
+        let same = run(&mut live, compare("Before", Some("Same"))).unwrap();
+        assert_eq!(same["identical"], true);
+        assert_eq!(same["changes"], serde_json::json!({}));
+        live.add_bus_track("Strings");
+        let project = live.project().clone();
+        let report = run(&mut live, compare("Before", None)).unwrap();
+        assert_eq!(report["to"], "current");
+        assert_eq!(report["identical"], false);
+        let tracks = report["changes"]["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1, "{report}");
+        assert_eq!(tracks[0]["name"], "Strings");
+        assert_eq!(tracks[0]["change"], "added");
+        // Comparing only reads.
+        assert_eq!(live.project(), &project);
+        assert!(run(&mut live, compare("Missing", None)).is_err());
+        assert!(run(&mut live, compare("../escape", None)).is_err());
     }
 }
