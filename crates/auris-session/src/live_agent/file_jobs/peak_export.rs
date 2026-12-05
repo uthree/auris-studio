@@ -14,6 +14,8 @@ pub(super) struct Delivery<'a> {
     pub(super) settings: auris_io::AudioExportSettings,
     pub(super) shaping: &'a crate::DeliveryShaping,
     pub(super) cuts: Option<&'a [crate::SectionCut]>,
+    /// Render the one target as the lead-in and one warm cycle, and write its loop points.
+    pub(super) intro_loop: bool,
 }
 
 /// Render each source once, shape it, then encode all files under the ceiling.
@@ -42,13 +44,22 @@ pub(super) fn stage(
         check()?;
         let cut = delivery.cuts.map(|cuts| &cuts[index]);
         let mut progress = RenderProgress::default().cancelled_by(cancelled);
-        let audio = job
-            .render_target(
-                track,
-                cut.map_or(options, |cut| &cut.options),
-                &mut progress,
-            )
-            .map_err(|e| e.to_string())?;
+        let (audio, loop_start) = if delivery.intro_loop {
+            let rate = options.sample_rate.unwrap_or(job.project().sample_rate);
+            let (audio, start) = job
+                .render_intro_loop(rate, &mut progress)
+                .map_err(|e| e.to_string())?;
+            (audio, Some(start))
+        } else {
+            let audio = job
+                .render_target(
+                    track,
+                    cut.map_or(options, |cut| &cut.options),
+                    &mut progress,
+                )
+                .map_err(|e| e.to_string())?;
+            (audio, None)
+        };
         check()?;
         if audio
             .iter_channels()
@@ -59,8 +70,9 @@ pub(super) fn stage(
         }
         let source_true_peak_db = analyze_loudness_cpu(&audio).true_peak_db();
         let (audio, report) = if shaped {
-            let (audio, report) = crate::delivery::shape_delivery(audio, delivery.shaping, None)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let (audio, report) =
+                crate::delivery::shape_delivery(audio, delivery.shaping, loop_start)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
             (audio, Some(report))
         } else {
             (audio, None)
@@ -90,6 +102,7 @@ pub(super) fn stage(
             peak,
             section: cut.map(|cut| cut.label.clone()),
             shaping: report,
+            loop_start,
         });
     }
     let settings = delivery.settings;
@@ -123,6 +136,10 @@ pub(super) fn stage(
             audio.apply_gain(gain);
             let settings = auris_io::AudioExportSettings {
                 sample_rate: audio.sample_rate().round() as u32,
+                loop_points: capture.loop_start.map(|start| auris_io::LoopPoints {
+                    start,
+                    end: audio.frame_count() as u64,
+                }),
                 ..settings
             };
             let mut writer = auris_io::AudioExportWriter::create(
@@ -161,6 +178,7 @@ pub(super) fn stage(
             source_inspection,
             section: capture.section,
             shaping: capture.shaping,
+            loop_start_frames: capture.loop_start,
         });
     }
     Ok(staged)
@@ -175,4 +193,6 @@ struct Capture {
     peak: f32,
     section: Option<String>,
     shaping: Option<crate::ShapingReport>,
+    /// The frame the file loops back to, for an intro-and-loop file.
+    loop_start: Option<u64>,
 }

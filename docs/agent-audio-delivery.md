@@ -84,6 +84,18 @@ stay where the mix put them; with it each file is held to `ceiling_db` on its ow
 result names its `section` and reports what `shaping` did. The ceiling is checked on the
 decoded file, so a lossy file whose codec overshoots is encoded again a little quieter.
 
+Music that loops in a game takes `"intro_loop":true` on a mix: the file is the lead-in before
+the cycle region, then exactly one cycle rendered warm, so the reverb and the releases ringing
+over the loop's end are already sounding at its start. The loop points are written in, as Ogg
+`LOOPSTART` and `LOOPLENGTH` or a WAV `smpl` chunk, and the result reports `loop_start_frames`.
+It needs looping on and a cycle region holding all the music, and a `.wav` or `.ogg` mix; it
+refuses stems, sections, `trim_silence` (which would move the loop), `range`, `include_tail`
+and `analysis`. Normalisation and `mono` still apply.
+
+```json
+{"destination":{"kind":"mix","path":"bgm/field.ogg"},"intro_loop":true,"normalize_lufs":-16}
+```
+
 `verify_render` takes `path`, optional `target_lufs`, `ceiling_db` (default -1),
 `tolerance_lu` (default 1) and `ending_rms_max_db`. It measures the encoded file
 without rendering the project again. Its PASS/FAIL verdict is separate from listening.

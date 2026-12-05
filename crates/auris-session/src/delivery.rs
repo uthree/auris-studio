@@ -231,17 +231,8 @@ impl RenderJob {
         let rate = options.sample_rate.unwrap_or(self.project().sample_rate);
         let (audio, loop_start) = progress.within(0.0, 0.9, |progress| {
             if intro_loop {
-                match self.render_audition(rate, false, progress)? {
-                    (audio, Some(start)) => {
-                        let start = (start * rate).round() as u64;
-                        Ok::<_, SessionError>((audio, Some(start)))
-                    }
-                    (_, None) => Err(SessionError::RenderSource(
-                        "an intro-and-loop export needs looping on and a cycle region \
-                         that holds the music"
-                            .into(),
-                    )),
-                }
+                let (audio, start) = self.render_intro_loop(rate, progress)?;
+                Ok::<_, SessionError>((audio, Some(start)))
             } else {
                 Ok((self.render(options, progress)?, None))
             }
@@ -249,6 +240,25 @@ impl RenderJob {
         let file = self.write_delivered(path, audio, settings, shaping, loop_start, None)?;
         progress.report(1.0);
         Ok(file)
+    }
+
+    /// The lead-in before the cycle region followed by exactly one warm cycle of it, at `rate`,
+    /// and the frame the loop starts at (see [`RenderJob::render_audition`]).
+    ///
+    /// A project with no loop region holding its music is refused rather than rendered as a file
+    /// that claims to loop and does not.
+    pub fn render_intro_loop(
+        &mut self,
+        rate: f64,
+        progress: &mut RenderProgress<'_>,
+    ) -> Result<(AudioBuffer, u64), SessionError> {
+        match self.render_audition(rate, false, progress)? {
+            (audio, Some(start)) => Ok((audio, (start * rate).round() as u64)),
+            (_, None) => Err(SessionError::RenderSource(
+                "an intro-and-loop export needs looping on and a cycle region that holds the music"
+                    .into(),
+            )),
+        }
     }
 
     /// The sections of the structure lane as files to render: each section's label, the file

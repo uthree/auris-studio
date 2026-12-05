@@ -1631,9 +1631,8 @@ next export, like the format. Stems leave them out, since a stem trimmed or norm
 own no longer lines up with the others.
 
 Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
-destination, and the shaping fields (see
-[delivering audio from an agent](agent-audio-delivery.md#game-audio)). `--intro-loop` is the
-command line's alone.
+destination, the shaping fields and `intro_loop` (see
+[delivering audio from an agent](agent-audio-delivery.md#game-audio)).
 
 ## GPU acceleration
 

@@ -352,6 +352,9 @@ pub enum Command {
         normalize_peak_db: Option<f32>,
         /// Scale each file to this integrated loudness, -40..-6 LUFS, holding its true peak under -1 dBTP. Needs 0.4 s of sound; use normalize_peak_db for short effects. Mix or sections only.
         normalize_lufs: Option<f32>,
+        /// Write game music that loops: the lead-in before the cycle region, then exactly one cycle rendered warm (reverb and releases already ringing), with loop points in the file (Ogg LOOPSTART/LOOPLENGTH, WAV smpl). Needs looping on and a cycle region holding the music; a wav or ogg mix only; never trimmed.
+        #[serde(default)]
+        intro_loop: bool,
     },
     /// Create a protected 24 kHz WAV audition of 1..120 seconds from the current snapshot. Returns a playable file under the document's preview folder. Does not imply listening.
     Preview {

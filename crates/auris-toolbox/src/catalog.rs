@@ -400,7 +400,8 @@ pub mod tool_help {
             ]),
             "render" => serde_json::json!([
                 {"project":project,"destination":{"kind":"mix","path":"renders/theme.ogg"}},
-                {"project":project,"destination":{"kind":"sections","folder":"sfx/v1"},"format":"ogg","trim_silence":true,"mono":true,"normalize_peak_db":-1}
+                {"project":project,"destination":{"kind":"sections","folder":"sfx/v1"},"format":"ogg","trim_silence":true,"mono":true,"normalize_peak_db":-1},
+                {"project":project,"destination":{"kind":"mix","path":"bgm/field.ogg"},"intro_loop":true,"normalize_lufs":-16}
             ]),
             "design_sfx" => serde_json::json!([
                 {"project":project,"track":1,"design":{"kind":"generate","category":"pickup","seed":7}},
