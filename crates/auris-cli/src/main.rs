@@ -153,7 +153,7 @@ fn convert_track_to_audio(args: &[String]) -> Result<(), String> {
         .convert_track_to_audio(*track)
         .map_err(|error| error.to_string())?;
     session
-        .save_with_checkpoint()
+        .save_from_tool()
         .map_err(|error| error.to_string())?;
     printed(writeln!(
         std::io::stdout(),
@@ -406,7 +406,7 @@ fn analyze_drums(args: &[String]) -> Result<(), String> {
             .apply_drum_map(&report, remap)
             .map_err(|error| error.to_string())?;
         session
-            .save_with_checkpoint()
+            .save_from_tool()
             .map_err(|error| error.to_string())?;
     }
     let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;

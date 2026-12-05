@@ -53,7 +53,7 @@ export default function (auris, { track, pitch }) {
 text response. Return a JSON-serializable result. The host stops the script when a nested call
 fails. It accepts up to 64 nested calls and checks for cancellation or a 120-second deadline between
 calls and while the interpreter is running. A completed nested edit keeps its own Undo step or
-saved checkpoint if a later call fails. Use existing batch tools for edits that need to be atomic.
+saved version if a later call fails. Use existing batch tools for edits that need to be atomic.
 
 ## Runtime and permissions
 

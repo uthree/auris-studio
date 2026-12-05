@@ -341,7 +341,7 @@ mod tests {
         session.add_default_instrument_track("Cancelled").unwrap();
         let control = Arc::new(Cancellation::new());
         assert!(control.cancel());
-        let result = with_cancellation(control, || crate::save_checkpointed(&mut session));
+        let result = with_cancellation(control, || crate::save_from_tool(&mut session));
 
         assert!(result.unwrap_err().contains("cancelled"));
         assert_eq!(std::fs::read(&path).unwrap(), before);

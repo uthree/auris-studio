@@ -243,7 +243,7 @@
 //! a refusal names the clip that changed. An update may name only a bar or only a beat and keeps
 //! the other. Patches and replacements share an atomic batch across up to sixteen clips. Large batches can be read
 //! once from bounded JSON input before authorizing the exact draft. The source is not an asset.
-//! Saved MCP checkpoints changed documents; live execution creates one unsaved Undo step.
+//! Saved MCP keeps a version of changed documents; live execution creates one unsaved Undo step.
 //!
 //! # Reusable sounds
 //!
@@ -701,7 +701,8 @@ pub mod architecture {
     //! An agent's `set_loop` records both the region and its enabled state in that request's
     //! Undo group. Human transport toggles remain unrecorded listening choices; the agent must
     //! not use that toggle path, which synchronizes the switch across earlier history snapshots.
-    //! The host brackets each user request with `begin_agent_request`/`end_agent_request`.
+    //! The host brackets each user request with `begin_agent_request`/`end_agent_request`,
+    //! passing the user's words so the versions on either side of the request carry them.
     //! Synchronous commands and worker publication tag the ordinary history while they execute;
     //! adjacent edits with that tag share one snapshot. No gesture stays open while the model
     //! thinks. Human edits remain separate and interrupt a request's ownership. Live `history`
@@ -749,7 +750,7 @@ pub mod architecture {
     //! [`Session::set_instrument_params`](crate::Session::set_instrument_params) and
     //! [`Session::replace_notes_batch`](crate::Session::replace_notes_batch) group bounded
     //! control or score edits into one undo step. Failed batches leave the document intact;
-    //! unchanged retries create no history. Their saved-file tools checkpoint and save once.
+    //! unchanged retries create no history. Their saved-file tools save once and keep one version.
     //! Conversation compaction is presentation work in `auris-agent`: a tool-less model
     //! summarizes older exchanges while the latest two completed exchanges remain verbatim.
     //! Summary failures leave history intact, and summaries never grant tool permissions.
@@ -767,7 +768,7 @@ pub mod architecture {
     //! plays at a fixed audio speed. A cancelled render or an edited document cannot replace a score.
     //! The desktop track menu, `auris convert-track-to-audio <project.auris> --track <name|id:number>`,
     //! and the toolbox's `convert_track_to_audio` command share this operation. File-based frontends
-    //! checkpoint the saved score before saving the converted project.
+    //! keep the saved score as a version before saving the converted project.
     //!
     //! [`Session::offset_gain_range`](crate::Session::offset_gain_range) shifts an existing
     //! envelope, preserving its shape and the values outside the requested range.
@@ -1185,7 +1186,7 @@ pub mod architecture {
     //! outgoing edges. All agent transports expose `mixer_graph` with the same tagged operation
     //! schema. The live permission policy classifies graph reads separately
     //! from edits and connection/effect removal. Persistence stays with the caller: live edits
-    //! are undoable and unsaved, while MCP checkpoints actual changes once.
+    //! are undoable and unsaved, while MCP keeps a version of actual changes once.
     //!
     //! A track's audio does not necessarily go to the master. It carries any number of
     //! [`Output`](auris_core::Output)s, each landing on the master or a **bus** at a level of its
@@ -2602,11 +2603,18 @@ pub mod documents {
     //! the disk version as one undoable edit, retaining the window's previous edits. The agent
     //! panel applies commands directly to the live session through its normal undoable API.
     //!
-    //! Headless editing tools call [`Session::save_with_checkpoint`](crate::Session::save_with_checkpoint)
-    //! because their undo stack ends with the process. The preceding document is stored under
-    //! `.auris-history/` in the same project folder, so relative asset references keep their
-    //! meaning. Named checkpoints support comparisons across calls; restoring one is an
-    //! undoable document replacement. Snapshots contain no audio and do not collect assets.
+    //! Undo ends with the session; the project's [`versions`](crate::versions) do not. A
+    //! version is kept at every save, on either side of every agent request (carrying what the
+    //! user asked), and wherever somebody names one, in `.auris-history/` inside the project
+    //! folder, so relative asset references keep their meaning and the history travels with the
+    //! folder; Save As carries it to the new one. Each track is stored once under the hash of its
+    //! JSON, so a version costs what changed. A document about to be overwritten that no version
+    //! holds — one saved by an older build, or the project a Save As replaces — is kept first as
+    //! a baseline. Writing happens on a thread of the session's own, in order, and a version that
+    //! cannot be written is a warning, never a failed save. Headless editing tools call
+    //! [`Session::save_from_tool`](crate::Session::save_from_tool), which credits the version to
+    //! the tool and waits for it, because their process ends with the call. Restoring a version
+    //! is an undoable document replacement. Versions contain no audio and do not collect assets.
     //!
     //! A comparison is [`diff_projects`](crate::diff::diff_projects), not a text diff of the two
     //! files. A note is several lines of JSON and a moved clip rewrites one number, so a line

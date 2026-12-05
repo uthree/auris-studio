@@ -228,9 +228,9 @@ pub enum Command {
         /// Read, undo or redo; reversal requires the exact group and revision.
         operation: HistoryOperation,
     },
-    /// List/create named snapshots, compare one with another or the current song, or restore one as a single Undo edit. Restore needs expected_revision from inspect_project and keeps the project path; concurrent edits invalidate worker results. Snapshots hold asset references, not audio copies.
+    /// List the saved project's versions (each save, each agent request before and after, named ones), name the current song, compare two or one with the current song, or restore one as a single Undo edit. Restore needs expected_revision from inspect_project and keeps the project path; concurrent edits invalidate worker results. Versions hold asset references, not audio copies.
     Checkpoints {
-        /// Listing, new snapshot, comparison or restoration.
+        /// Listing, naming, comparison or restoration.
         operation: crate::CheckpointOperation,
         /// Current revision, required for restore only.
         expected_revision: Option<String>,
@@ -2654,7 +2654,7 @@ mod tests {
         let empty = session.project().clone();
         let track = session.add_default_instrument_track("Lead").unwrap();
         let before = session.project().clone();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         session
             .agent_command(Command::RenameTrack {
                 track: track.0,

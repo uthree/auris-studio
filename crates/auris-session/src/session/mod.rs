@@ -496,6 +496,8 @@ pub struct Session {
     history: History,
     agent_request: Option<agent_history::AgentRequest>,
     agent_request_serial: u64,
+    /// Keeps versions in the project's history off this thread; see [`crate::versions`].
+    versions: crate::versions::Writer,
     transaction: Option<Transaction>,
     /// Counts every change to the document: edits, undo, redo, another document entirely.
     ///
@@ -851,6 +853,7 @@ impl Session {
             history: History::default(),
             agent_request: None,
             agent_request_serial: 0,
+            versions: Default::default(),
             transaction: None,
             revision: 0,
             lint_audio: None,

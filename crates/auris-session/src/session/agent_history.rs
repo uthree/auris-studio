@@ -7,24 +7,48 @@ pub(super) struct AgentRequest {
     id: u64,
     revision: u64,
     interrupted: bool,
+    /// What the user asked for, kept with the versions on either side of the request.
+    note: String,
 }
 
 impl Session {
     /// Starts one user request's edit group; the host must finish it on completion or stop.
     /// Playback and ordinary human gestures remain immediate between agent tool calls.
-    pub fn begin_agent_request(&mut self) {
+    ///
+    /// `request` is what the user asked for, in their words; empty when there are none. A saved
+    /// project keeps a version of the song as the request found it, and another as
+    /// [`Self::end_agent_request`] leaves it, both carrying the request, so "before the agent
+    /// touched it" is always there to compare with or go back to, after the session is gone.
+    pub fn begin_agent_request(&mut self, request: &str) {
         self.last_record = None;
         self.agent_request_serial = self.agent_request_serial.wrapping_add(1);
-        self.agent_request = Some(AgentRequest {
+        let request = AgentRequest {
             id: self.agent_request_serial,
             revision: self.revision,
             interrupted: false,
-        });
+            note: request.trim().to_owned(),
+        };
+        self.keep_version(
+            crate::versions::Author::Person,
+            crate::versions::Reason::BeforeAgent,
+            &request.note,
+        );
+        self.agent_request = Some(request);
     }
 
     /// Finishes the current agent request without recording an empty undo entry.
+    ///
+    /// A request that changed the song leaves a version of what it made.
     pub fn end_agent_request(&mut self) {
-        self.agent_request = None;
+        if let Some(request) = self.agent_request.take()
+            && request.revision != self.revision
+        {
+            self.keep_version(
+                crate::versions::Author::Agent,
+                crate::versions::Reason::Agent,
+                &request.note,
+            );
+        }
         self.last_record = None;
     }
 
@@ -256,7 +280,7 @@ mod tests {
             expected_revision: revision + 1,
         };
         assert!(session.agent_history(stale).is_err());
-        session.begin_agent_request();
+        session.begin_agent_request("");
         session
             .agent_command(Command::History {
                 operation: HistoryOperation::Branch {
@@ -273,7 +297,7 @@ mod tests {
     fn a_request_is_one_ordinary_undo_step_and_redo_restores_every_edit() {
         let (mut session, track) = session();
         let before = session.project().clone();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         rename(&mut session, track, "First edit");
         session
             .agent_command(Command::AddTrack {
@@ -293,18 +317,18 @@ mod tests {
     #[test]
     fn history_reverses_only_the_latest_request_and_does_not_add_its_own_step() {
         let (mut session, track) = session();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         rename(&mut session, track, "First request");
         session.end_agent_request();
         let first = session.project().clone();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         rename(&mut session, track, "Second request");
         rename(&mut session, track, "More of second");
         session.end_agent_request();
         let second = session.project().clone();
         let history = read(&mut session);
         let group = history["undo"]["available_group"].as_u64().unwrap();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         session
             .agent_command(Command::History {
                 operation: HistoryOperation::Undo {
@@ -329,7 +353,7 @@ mod tests {
     #[test]
     fn stale_reversal_and_intervening_human_edits_preserve_the_document() {
         let (mut session, track) = session();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         rename(&mut session, track, "Agent");
         session.end_agent_request();
         let history = read(&mut session);
@@ -360,7 +384,7 @@ mod tests {
     #[test]
     fn human_edits_between_tools_make_the_entire_request_unavailable_to_the_agent() {
         let (mut session, track) = session();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         rename(&mut session, track, "Agent before");
         session
             .add_default_instrument_track("Human interruption")
@@ -375,12 +399,12 @@ mod tests {
     #[test]
     fn empty_or_cancelled_requests_create_no_step_and_open_gestures_cannot_be_joined() {
         let (mut session, track) = session();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         read(&mut session);
         session.end_agent_request();
         assert!(!session.can_undo());
         session.begin_transaction(Edit::ExternalChanges);
-        session.begin_agent_request();
+        session.begin_agent_request("");
         assert!(
             session
                 .agent_command(Command::RenameTrack {

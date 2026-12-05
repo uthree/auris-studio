@@ -1,43 +1,50 @@
-//! Named document snapshots for comparisons and recovery across headless tool calls.
+//! The project's versions as commands: list, name, compare and restore.
 //!
-//! Snapshots stay in the project's folder; asset references keep their original origin.
-//! Audio files are not duplicated, so collecting assets remains a separate command.
+//! The store is [`crate::versions`]; this is the session's side of it — which document a version
+//! is taken of, who it is credited to, and how a restored one becomes an edit. Versions name
+//! asset files as the document did and copy none of them, so collecting assets stays a command of
+//! its own.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use auris_core::Project;
-use auris_io::{IoError, StagedProject, load_project, save_project, stage_project};
+use auris_io::load_project;
 
 use super::{MissingAsset, Session};
 use crate::SessionError;
+use crate::diff::{ProjectDiff, diff_projects};
+use crate::versions::{self, Author, Entry, Reason, Version};
+
+/// Versions a listing returns at once.
+const LIST_PAGE: usize = 50;
 
 /// Explicit document-history operation, shared by saved and live agents.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckpointOperation {
-    /// Page at most 128 retained checkpoint names.
+    /// Page versions newest first: saves, agent requests and named ones.
     List {
-        /// Zero-based sorted name offset.
+        /// Zero-based offset, newest first.
         #[serde(default)]
         offset: usize,
     },
-    /// Preserve the current document under a new name; existing names are refused.
+    /// Keep the current song under a new name; existing names are refused.
     Create {
         /// 1..80 bytes of letters, digits, hyphens or underscores. Letters of any script count;
-        /// spaces and punctuation, including ：and ・, do not, because the name becomes a file name.
+        /// spaces and punctuation, including ：and ・, do not.
         name: String,
     },
-    /// Restore one snapshot as an undoable edit.
+    /// Restore one version as an undoable edit.
     Restore {
-        /// Exact name returned by list or create.
-        name: String,
+        /// Name or #number from list.
+        version: String,
     },
     /// Report tracks, clips, notes and bars that differ. Changes nothing.
     Compare {
-        /// Earlier snapshot name.
+        /// Earlier version: name or #number.
         from: String,
-        /// Later snapshot; default: the current song.
+        /// Later version; default: the current song.
         #[serde(default)]
         to: Option<String>,
     },
@@ -57,11 +64,12 @@ pub struct CheckpointJob {
     content_revision: String,
     folder: PathBuf,
     project: Project,
+    author: Author,
     render_rate: f64,
     operation: CheckpointOperation,
 }
 
-/// A private staged checkpoint or prepared restoration awaiting owner validation.
+/// A checked name or a prepared restoration awaiting owner validation.
 pub struct CheckpointResult {
     owner: std::sync::Arc<auris_core::PluginRegistry>,
     revision: u64,
@@ -72,19 +80,37 @@ pub struct CheckpointResult {
 
 enum CheckpointOutcome {
     Report(serde_json::Value),
-    Created {
+    Create {
         name: String,
-        staged: StagedProject,
+        project: Box<Project>,
+        author: Author,
     },
     Restored {
-        name: String,
+        version: String,
         project: Box<Project>,
         assets: super::assets::PreparedAssets,
     },
 }
 
+/// How a version reads in a listing.
+fn listed(version: &Version) -> serde_json::Value {
+    serde_json::json!({
+        "version": version.reference(),
+        "time": version.time,
+        "author": version.author,
+        "reason": version.reason,
+        "note": version.note,
+        "summary": version.summary,
+    })
+}
+
+/// The document `reference` names in `folder`'s history.
+fn load_version(folder: &std::path::Path, reference: &str) -> Result<Project, SessionError> {
+    versions::load(folder, &versions::find(folder, reference)?)
+}
+
 impl CheckpointJob {
-    /// Read, serialize or prepare assets on a worker, without publishing or editing.
+    /// Read, compare or prepare assets on a worker, without keeping or editing anything.
     pub fn run(
         self,
         cancelled: &std::sync::atomic::AtomicBool,
@@ -99,47 +125,38 @@ impl CheckpointJob {
         check()?;
         let outcome = match self.operation {
             CheckpointOperation::List { offset } => {
-                let path = checkpoint_path_in_folder(&self.folder, "listing")
-                    .map_err(|e| e.to_string())?;
-                let mut names = Vec::new();
-                for entry in std::fs::read_dir(path.parent().expect("history folder"))
-                    .map_err(|e| e.to_string())?
-                {
-                    check()?;
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    if let Some(name) = entry
-                        .file_name()
-                        .to_str()
-                        .and_then(|name| name.strip_prefix("checkpoint-"))
-                        .and_then(|name| name.strip_suffix(".json"))
-                    {
-                        if names.len() >= 10000 {
-                            return Err("History exceeds the 10000-checkpoint listing limit".into());
-                        }
-                        names.push(name.to_owned());
-                    }
+                let mut kept = versions::list(&self.folder).map_err(|e| e.to_string())?;
+                kept.reverse();
+                if offset > kept.len() {
+                    return Err("offset exceeds the number of versions".into());
                 }
-                names.sort();
-                if offset > names.len() {
-                    return Err("offset exceeds checkpoint count".into());
-                }
-                let next = (offset + 128).min(names.len());
-                CheckpointOutcome::Report(
-                    serde_json::json!({"names":&names[offset..next],"total":names.len(),"next_offset":(next<names.len()).then_some(next)}),
-                )
+                let next = (offset + LIST_PAGE).min(kept.len());
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_secs())
+                    .unwrap_or_default();
+                CheckpointOutcome::Report(serde_json::json!({
+                    "versions": kept[offset..next].iter().map(listed).collect::<Vec<_>>(),
+                    "total": kept.len(),
+                    "next_offset": (next < kept.len()).then_some(next),
+                    "now": now,
+                }))
             }
             CheckpointOperation::Create { name } => {
-                let path =
-                    checkpoint_path_in_folder(&self.folder, &name).map_err(|e| e.to_string())?;
-                if path.exists() {
-                    return Err("Checkpoint name already exists".into());
+                if !versions::valid_name(&name) {
+                    return Err(SessionError::InvalidVersionName.to_string());
                 }
-                let staged =
-                    stage_project(&path, &mut self.project.clone()).map_err(|e| e.to_string())?;
-                CheckpointOutcome::Created { name, staged }
+                if versions::find(&self.folder, &name).is_ok() {
+                    return Err(SessionError::VersionNameTaken(name).to_string());
+                }
+                CheckpointOutcome::Create {
+                    name,
+                    project: Box::new(self.project),
+                    author: self.author,
+                }
             }
-            CheckpointOperation::Restore { name } => {
-                let project = load_checkpoint_in_folder(&self.folder, &name)?;
+            CheckpointOperation::Restore { version } => {
+                let project = load_version(&self.folder, &version).map_err(|e| e.to_string())?;
                 let assets = super::assets::prepare_project_assets(
                     &project,
                     Some(&self.folder),
@@ -148,19 +165,21 @@ impl CheckpointJob {
                 )
                 .ok_or("History operation cancelled")?;
                 CheckpointOutcome::Restored {
-                    name,
+                    version,
                     project: Box::new(project),
                     assets,
                 }
             }
             CheckpointOperation::Compare { from, to } => {
-                let before = load_checkpoint_in_folder(&self.folder, &from)?;
+                let before = load_version(&self.folder, &from).map_err(|e| e.to_string())?;
                 check()?;
                 let after = match &to {
-                    Some(name) => load_checkpoint_in_folder(&self.folder, name)?,
+                    Some(reference) => {
+                        load_version(&self.folder, reference).map_err(|e| e.to_string())?
+                    }
                     None => self.project,
                 };
-                let diff = crate::diff::diff_projects(&before, &after);
+                let diff = diff_projects(&before, &after);
                 CheckpointOutcome::Report(serde_json::json!({
                     "from": from,
                     "to": to.as_deref().unwrap_or("current"),
@@ -182,6 +201,8 @@ impl CheckpointJob {
 
 impl Session {
     /// Capture history work and reject a restore aimed at an obsolete document revision.
+    ///
+    /// Versions still queued for writing are written first, so the job reads them.
     pub fn begin_agent_checkpoints(
         &self,
         operation: CheckpointOperation,
@@ -192,17 +213,20 @@ impl Session {
         }
         let content_revision = self.agent_document_revision()?;
         if operation.is_mutating() && expected_revision.as_deref() != Some(&content_revision) {
-            return Err("Document changed; inspect_project before restoring a checkpoint".into());
+            return Err("Document changed; inspect_project before restoring a version".into());
         }
+        let folder = self
+            .project_folder()
+            .ok_or("The project has not been saved, so it has no versions")?
+            .to_owned();
+        self.versions.flush();
         Ok(CheckpointJob {
             owner: std::sync::Arc::clone(&self.registry),
             revision: self.revision,
             content_revision,
-            folder: self
-                .project_folder()
-                .ok_or("Missing project folder")?
-                .to_owned(),
+            folder,
             project: self.project.clone(),
+            author: self.version_author(),
             render_rate: self.engine.sample_rate(),
             operation,
         })
@@ -223,22 +247,34 @@ impl Session {
         }
         let mut response = match result.outcome {
             CheckpointOutcome::Report(response) => response,
-            CheckpointOutcome::Created { name, staged } => {
-                staged.publish_noclobber().map_err(|e| e.to_string())?;
-                serde_json::json!({"created":name})
+            CheckpointOutcome::Create {
+                name,
+                project,
+                author,
+            } => {
+                self.versions.flush();
+                let entry = Entry {
+                    name: Some(name),
+                    ..Entry::new(author, Reason::Named)
+                };
+                let version = versions::record(&result.folder, &project, entry)
+                    .map_err(|e| e.to_string())?
+                    .expect("a named version is always written");
+                self.versions.touch();
+                serde_json::json!({"created": version.reference()})
             }
             CheckpointOutcome::Restored {
-                name,
+                version,
                 mut project,
                 assets,
             } => {
                 if self.engine.sample_rate() != assets.render_rate {
-                    return Err("Audio device rate changed during checkpoint preparation".into());
+                    return Err("Audio device rate changed during version preparation".into());
                 }
                 // The open document keeps its file's build provenance until the next save.
                 project.saved_by.clone_from(&self.project.saved_by);
                 if self.project == *project {
-                    serde_json::json!({"restored":name,"changed":false})
+                    serde_json::json!({"restored":version,"changed":false})
                 } else {
                     self.record(crate::Edit::ExternalChanges);
                     self.hosted.clear();
@@ -248,7 +284,7 @@ impl Session {
                     let missing = self.missing_assets(missing);
                     self.invalidate_graph();
                     self.publish_loop();
-                    serde_json::json!({"restored":name,"changed":true,"missing_assets":missing})
+                    serde_json::json!({"restored":version,"changed":true,"missing_assets":missing})
                 }
             }
         };
@@ -256,155 +292,123 @@ impl Session {
         response["captured_revision"] = result.content_revision.into();
         Ok(response.to_string())
     }
-    fn checkpoint_path(&self, name: &str) -> Result<PathBuf, SessionError> {
-        let folder = self.project_folder().ok_or(SessionError::NoPath)?;
-        checkpoint_path_in_folder(folder, name)
-    }
 
-    fn checkpoint_document(&self, name: &str, project: &Project) -> Result<PathBuf, SessionError> {
-        let path = self.checkpoint_path(name)?;
-        if path.exists() {
-            return Err(SessionError::WouldReplace(path));
+    /// Who a version taken now is credited to: the agent during one of its requests.
+    pub(super) fn version_author(&self) -> Author {
+        if self.agent_request.is_some() {
+            Author::Agent
+        } else {
+            Author::Person
         }
-        save_project(&path, &mut project.clone())?;
-        Ok(path)
     }
 
-    /// Saves the current document under a new name for a later comparison or restoration.
+    /// Queues the current document as a version, when the project has a folder to keep it in.
+    pub(super) fn keep_version(&mut self, author: Author, reason: Reason, note: &str) {
+        let Some(folder) = self.project_folder().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let entry = Entry {
+            note: (!note.is_empty()).then(|| note.to_owned()),
+            ..Entry::new(author, reason)
+        };
+        self.versions.record(&folder, &self.project, entry);
+    }
+
+    /// Blocks until every version queued so far is on disk.
     ///
-    /// Names contain letters, digits, hyphens or underscores, up to 80 UTF-8 bytes. Existing
-    /// snapshots are never replaced. Audio and SoundFont files remain in their original places.
-    pub fn create_checkpoint(&self, name: &str) -> Result<PathBuf, SessionError> {
-        self.checkpoint_document(name, &self.project)
+    /// A host about to read the history with [`crate::versions`] directly, or a command line
+    /// about to exit, calls this first; the session's own readers already do.
+    pub fn wait_for_versions(&self) {
+        self.versions.flush();
     }
 
-    /// Lists checkpoint names in alphabetical order, without opening their documents.
-    pub fn checkpoints(&self) -> Result<Vec<String>, SessionError> {
-        let directory = self
-            .checkpoint_path("listing")?
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(&directory).map_err(|e| IoError::from_fs(&directory, e))? {
-            let entry = entry.map_err(|e| IoError::from_fs(&directory, e))?;
-            if let Some(name) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix("checkpoint-"))
-                .and_then(|name| name.strip_suffix(".json"))
-            {
-                names.push(name.to_string());
-            }
-        }
-        names.sort();
-        Ok(names)
+    /// A number that changes whenever a version is kept or the history is carried, so a window
+    /// can tell when to read [`Session::versions`] again without reading the disk to find out.
+    pub fn versions_generation(&self) -> u64 {
+        self.versions.generation()
     }
 
-    /// Restores a checkpoint into the current document as an undoable edit; does not save.
-    pub fn restore_checkpoint(&mut self, name: &str) -> Result<Vec<MissingAsset>, SessionError> {
+    /// Every version of the saved project, oldest first; none for one never saved.
+    pub fn versions(&self) -> Result<Vec<Version>, SessionError> {
+        let folder = self.project_folder().ok_or(SessionError::NoPath)?;
+        self.versions.flush();
+        versions::list(folder)
+    }
+
+    /// Keeps the current document as a version under `name`, for a later comparison or
+    /// restoration.
+    ///
+    /// Names hold letters, digits, hyphens or underscores, up to 80 UTF-8 bytes, and one name
+    /// is never given to a second version. Audio and SoundFont files stay where they are.
+    pub fn name_version(&self, name: &str) -> Result<Version, SessionError> {
+        let folder = self.project_folder().ok_or(SessionError::NoPath)?;
+        self.versions.flush();
+        let entry = Entry {
+            name: Some(name.to_owned()),
+            ..Entry::new(self.version_author(), Reason::Named)
+        };
+        let version = versions::record(folder, &self.project, entry)?;
+        self.versions.touch();
+        Ok(version.expect("a named version is always written"))
+    }
+
+    /// What differs between two versions, or between one and the current document.
+    ///
+    /// `from` and `to` are names or `#` and an id, as [`Version::reference`] gives them.
+    pub fn compare_versions(
+        &self,
+        from: &str,
+        to: Option<&str>,
+    ) -> Result<ProjectDiff, SessionError> {
+        let folder = self.project_folder().ok_or(SessionError::NoPath)?;
+        self.versions.flush();
+        let before = load_version(folder, from)?;
+        Ok(match to {
+            Some(to) => diff_projects(&before, &load_version(folder, to)?),
+            None => diff_projects(&before, &self.project),
+        })
+    }
+
+    /// Restores a version into the current document as an undoable edit; does not save.
+    pub fn restore_version(&mut self, reference: &str) -> Result<Vec<MissingAsset>, SessionError> {
         if self.transaction.is_some() {
             return Err(SessionError::EditInProgress);
         }
-        let path = self.checkpoint_path(name)?;
-        let resolved = std::fs::canonicalize(&path).map_err(|e| IoError::from_fs(&path, e))?;
-        let directory = std::fs::canonicalize(path.parent().unwrap())
-            .map_err(|e| IoError::from_fs(&path, e))?;
-        if !resolved.starts_with(directory) {
-            return Err(SessionError::InvalidCheckpointName);
-        }
-        let project = load_project(&path)?;
+        let folder = self.project_folder().ok_or(SessionError::NoPath)?;
+        self.versions.flush();
+        let mut project = load_version(folder, reference)?;
+        project.saved_by.clone_from(&self.project.saved_by);
         self.record(crate::Edit::ExternalChanges);
         Ok(self.replace_external_project(project))
     }
 
-    /// Saves an edited document after preserving the disk version in an automatic checkpoint.
+    /// Saves for a headless tool: the document must be the one on disk, and both the disk
+    /// version and the new one end up in the project's history.
     ///
     /// Headless tools use this because their in-memory undo history ends with the call. A
-    /// stale session refuses before making a snapshot or changing the project file.
-    pub fn save_with_checkpoint(&mut self) -> Result<(), SessionError> {
+    /// stale session refuses before keeping a version or changing the project file. The versions
+    /// are on disk when this returns, since a command line exits straight after.
+    pub fn save_from_tool(&mut self) -> Result<(), SessionError> {
         let path = self.path.clone().ok_or(SessionError::NoPath)?;
         if load_project(&path)? != self.saved_project {
             return Err(SessionError::ExternalChanges(path));
         }
-        if self.project != self.saved_project {
-            self.preserve_document(&self.saved_project)?;
-        }
-        self.save_in_place()
+        let mut job = self.begin_save_in_place()?;
+        job.author = Author::Tool;
+        let result = job
+            .run(&std::sync::atomic::AtomicBool::new(false))?
+            .expect("a local save is not cancelled");
+        self.continue_save(result)
+            .expect("a local save keeps the same session identity and revision")?;
+        self.versions.flush();
+        Ok(())
     }
-
-    /// Preserves a document before an explicit replacement or a headless edit.
-    pub(super) fn preserve_document(&self, project: &Project) -> Result<PathBuf, SessionError> {
-        let folder = self.project_folder().ok_or(SessionError::NoPath)?;
-        preserve_document_in_folder(folder, project)
-    }
-}
-
-fn checkpoint_path_in_folder(folder: &Path, name: &str) -> Result<PathBuf, SessionError> {
-    if name.is_empty()
-        || name.len() > 80
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(SessionError::InvalidCheckpointName);
-    }
-    let directory = folder.join(".auris-history");
-    std::fs::create_dir_all(&directory).map_err(|e| IoError::from_fs(&directory, e))?;
-    let canonical =
-        std::fs::canonicalize(&directory).map_err(|e| IoError::from_fs(&directory, e))?;
-    let parent = std::fs::canonicalize(folder).map_err(|e| IoError::from_fs(folder, e))?;
-    if !canonical.starts_with(&parent) {
-        return Err(SessionError::InvalidCheckpointName);
-    }
-    Ok(directory.join(format!("checkpoint-{name}.json")))
-}
-
-/// Opens one named snapshot, refusing a name that leads out of the history folder.
-fn load_checkpoint_in_folder(folder: &Path, name: &str) -> Result<Project, String> {
-    let path = checkpoint_path_in_folder(folder, name).map_err(|e| e.to_string())?;
-    let resolved = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-    let directory =
-        std::fs::canonicalize(path.parent().expect("history folder")).map_err(|e| e.to_string())?;
-    if !resolved.starts_with(directory) {
-        return Err("Checkpoint escapes its history folder".into());
-    }
-    load_project(&path).map_err(|e| e.to_string())
-}
-
-/// Preserves a document in a known project folder without borrowing the live session.
-pub(super) fn preserve_document_in_folder(
-    folder: &Path,
-    project: &Project,
-) -> Result<PathBuf, SessionError> {
-    let (path, staged) = stage_preserved_document_in_folder(folder, project)?;
-    staged.publish()?;
-    Ok(path)
-}
-
-/// Stages an automatic checkpoint without making it visible until the caller commits.
-pub(super) fn stage_preserved_document_in_folder(
-    folder: &Path,
-    project: &Project,
-) -> Result<(PathBuf, StagedProject), SessionError> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let name = format!(
-        "auto-{timestamp}-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    let path = checkpoint_path_in_folder(folder, &name)?;
-    let staged = stage_project(&path, &mut project.clone())?;
-    Ok((path, staged))
 }
 
 #[cfg(test)]
 mod tests {
     use crate::session::fixtures::{Scratch, session};
+    use crate::versions::{Author, Reason};
 
     #[test]
     fn agent_history_restores_one_undo_and_rejects_concurrent_edits_and_name_races() {
@@ -412,7 +416,7 @@ mod tests {
         let mut live = session();
         live.add_bus_track("Original");
         let cancelled = std::sync::atomic::AtomicBool::new(false);
-        let saved_path = live.path().map(Path::to_owned);
+        let saved_path = live.path().map(std::path::Path::to_owned);
         let snapshot = live.project().clone();
         let capture = || CheckpointOperation::Create {
             name: "TakeA".into(),
@@ -429,11 +433,17 @@ mod tests {
             .unwrap();
         live.continue_agent_checkpoints(first, &cancelled).unwrap();
         assert!(live.continue_agent_checkpoints(raced, &cancelled).is_err());
+        assert!(
+            live.begin_agent_checkpoints(capture(), None)
+                .unwrap()
+                .run(&cancelled)
+                .is_err()
+        );
         assert_eq!(live.project(), &snapshot);
         live.add_bus_track("Other take");
         let other = live.project().clone();
         let restore = || CheckpointOperation::Restore {
-            name: "TakeA".into(),
+            version: "TakeA".into(),
         };
         assert!(live.begin_agent_checkpoints(restore(), None).is_err());
         let result = live
@@ -463,36 +473,125 @@ mod tests {
         let listed: serde_json::Value =
             serde_json::from_str(&live.continue_agent_checkpoints(listed, &cancelled).unwrap())
                 .unwrap();
-        assert_eq!(listed["names"], serde_json::json!(["TakeA"]));
+        assert_eq!(listed["total"], 1, "{listed}");
+        assert_eq!(listed["versions"][0]["version"], "TakeA");
+        assert_eq!(listed["versions"][0]["reason"], "named");
     }
 
     #[test]
-    fn snapshots_survive_fresh_sessions_and_restore_without_losing_the_other_take() {
+    fn versions_survive_fresh_sessions_and_restore_without_losing_the_other_take() {
         let scratch = Scratch::new("checkpoints");
         let path = scratch.join("Song.auris");
         let mut first = session();
         first.add_default_instrument_track("Original").unwrap();
         first.save(&path).unwrap();
-        first.create_checkpoint("案A").unwrap();
-        assert!(first.create_checkpoint("案A").is_err());
+        first.name_version("案A").unwrap();
+        assert!(matches!(
+            first.name_version("案A"),
+            Err(crate::SessionError::VersionNameTaken(_))
+        ));
         first.add_default_instrument_track("Second take").unwrap();
-        first.save_with_checkpoint().unwrap();
+        first.save_from_tool().unwrap();
         let mut second = session();
         second.open(&path).unwrap();
-        assert_eq!(second.checkpoints().unwrap().len(), 2);
-        second.restore_checkpoint("案A").unwrap();
-        second.save_with_checkpoint().unwrap();
+        let kept = second.versions().unwrap();
+        let reasons: Vec<_> = kept.iter().map(|version| version.reason).collect();
+        assert_eq!(reasons, [Reason::Save, Reason::Named, Reason::Save]);
+        assert_eq!(kept[2].author, Author::Tool);
+        assert_eq!(kept[2].summary.tracks.added, 1);
+        // The first save and the named version hold the same song.
+        assert!(
+            second
+                .compare_versions("#0", Some("案A"))
+                .unwrap()
+                .is_empty()
+        );
+        second.restore_version("案A").unwrap();
+        second.save_from_tool().unwrap();
         assert_eq!(second.project().tracks.len(), 1);
-        assert_eq!(second.checkpoints().unwrap().len(), 3);
+        assert_eq!(second.versions().unwrap().len(), 4);
         assert_eq!(second.undo(), Some(crate::Edit::ExternalChanges));
         assert_eq!(second.project().tracks.len(), 2);
-        for name in ["../escape", "", "a/b", "a\\b", "."] {
-            assert!(second.create_checkpoint(name).is_err());
+        assert!(matches!(
+            second.restore_version("#9"),
+            Err(crate::SessionError::UnknownVersion(_))
+        ));
+        for name in ["../escape", "", "a/b", "a\\b", ".", "#1"] {
+            assert!(second.name_version(name).is_err(), "{name}");
         }
     }
 
     #[test]
-    fn compare_names_the_track_an_edit_added_and_refuses_unknown_snapshots() {
+    fn an_agent_request_leaves_the_song_before_and_after_with_the_request() {
+        let scratch = Scratch::new("agent-versions");
+        let path = scratch.join("Song.auris");
+        let mut live = session();
+        live.save(&path).unwrap();
+        live.add_bus_track("Before");
+        live.begin_agent_request("  Add strings  ");
+        live.add_bus_track("Strings");
+        live.end_agent_request();
+        // A request that changed nothing leaves no second version.
+        live.begin_agent_request("Just look");
+        live.end_agent_request();
+        let kept = live.versions().unwrap();
+        let described: Vec<_> = kept
+            .iter()
+            .map(|version| (version.reason, version.author.clone(), version.note.clone()))
+            .collect();
+        let request = Some("Add strings".to_owned());
+        assert_eq!(
+            described,
+            [
+                (Reason::Save, Author::Person, None),
+                (Reason::BeforeAgent, Author::Person, request.clone()),
+                (Reason::Agent, Author::Agent, request),
+            ]
+        );
+        assert_eq!(kept[2].summary.tracks.added, 1);
+        assert_eq!(kept[2].parent, Some(kept[1].id));
+    }
+
+    #[test]
+    fn save_as_carries_the_history_and_keeps_a_replaced_project_as_a_baseline() {
+        let scratch = Scratch::new("save-as-versions");
+        let mut first = session();
+        first.add_bus_track("Mine");
+        first.save_as(&scratch.join("Mine.auris")).unwrap();
+        first.name_version("Draft").unwrap();
+        let mut other = session();
+        other.add_bus_track("Theirs");
+        let theirs = other
+            .save_as(&scratch.join("Theirs.auris"))
+            .unwrap()
+            .document;
+        other.wait_for_versions();
+        std::fs::remove_dir_all(theirs.parent().unwrap().join(crate::versions::DIRECTORY)).unwrap();
+
+        let copy = first.save_as(&scratch.join("Copy.auris")).unwrap().document;
+        let carried = first.versions().unwrap();
+        assert_eq!(first.path(), Some(copy.as_path()));
+        // The copy is the song the draft already holds, so its save adds nothing.
+        let references: Vec<_> = carried.iter().map(|version| version.reference()).collect();
+        assert_eq!(references, ["#0", "Draft"]);
+
+        // The project replaced had lost its history; no version held it, so it becomes one.
+        first
+            .save_as_replacing(&scratch.join("Theirs.auris"))
+            .unwrap();
+        let replaced = first.versions().unwrap();
+        let reasons: Vec<_> = replaced.iter().map(|version| version.reason).collect();
+        assert_eq!(
+            reasons,
+            [Reason::Save, Reason::Named, Reason::Baseline, Reason::Save]
+        );
+        let folder = theirs.parent().unwrap();
+        let baseline = crate::versions::load(folder, &replaced[2]).unwrap();
+        assert_eq!(baseline.tracks[0].name, "Theirs");
+    }
+
+    #[test]
+    fn compare_names_the_track_an_edit_added_and_refuses_unknown_versions() {
         use super::*;
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let mut live = session();
@@ -514,7 +613,7 @@ mod tests {
         assert_eq!(same["changes"], serde_json::json!({}));
         live.add_bus_track("Strings");
         let project = live.project().clone();
-        let report = run(&mut live, compare("Before", None)).unwrap();
+        let report = run(&mut live, compare("#0", None)).unwrap();
         assert_eq!(report["to"], "current");
         assert_eq!(report["identical"], false);
         let tracks = report["changes"]["tracks"].as_array().unwrap();

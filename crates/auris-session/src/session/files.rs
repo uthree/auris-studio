@@ -32,6 +32,7 @@ use auris_io::{
 
 use crate::error::SessionError;
 use crate::history::Edit;
+use crate::versions::{Author, Entry, Reason};
 
 use super::assets::{MissingAsset, PreparedAssets, prepare_project_assets};
 use super::physical_sounds::{GM_PROGRAMS, native_sound};
@@ -201,6 +202,8 @@ pub struct SaveJob {
     voices: Vec<VoiceConnectionCopy>,
     /// The folder the document lived in, whose workspace Save As carries to the new one.
     workspace_from: Option<PathBuf>,
+    /// Who the version this save keeps is credited to.
+    pub(super) author: crate::versions::Author,
 }
 
 struct VoiceConnectionCopy {
@@ -217,7 +220,11 @@ pub struct SaveResult {
     document: PathBuf,
     project: Project,
     uncollected: Vec<PathBuf>,
-    staged_checkpoint: Option<auris_io::StagedProject>,
+    /// The document this save replaces, kept as a baseline version should no version hold it.
+    replaced: Option<Project>,
+    /// The folder whose history a Save As carries to the new one.
+    history_from: Option<PathBuf>,
+    author: crate::versions::Author,
     staged_document: auris_io::StagedProject,
     _lock: std::fs::File,
     disk_stamp: Option<std::time::SystemTime>,
@@ -464,12 +471,19 @@ impl SaveJob {
             return Err(SessionError::ExternalChanges(self.document));
         }
 
-        let staged_checkpoint = if self.collect_assets && self.document.is_file() {
-            let previous = load_project(&self.document)?;
-            Some(super::checkpoints::stage_preserved_document_in_folder(&folder, &previous)?.1)
-        } else {
+        // The document about to be replaced. In place it is the one this session saved last,
+        // as the check above has just confirmed; Save As over another project reads it.
+        let replaced = if !self.document.is_file() {
             None
+        } else if self.collect_assets {
+            Some(load_project(&self.document)?)
+        } else {
+            Some(self.saved_project.clone())
         };
+        let history_from = self
+            .workspace_from
+            .clone()
+            .filter(|from| self.collect_assets && *from != folder);
 
         let destination = folder.join(auris_io::AUDIO_DIR);
         let mut uncollected = Vec::new();
@@ -589,7 +603,9 @@ impl SaveJob {
             document: self.document,
             project: self.project,
             uncollected,
-            staged_checkpoint,
+            replaced,
+            history_from,
+            author: self.author,
             staged_document,
             _lock: lock,
             disk_stamp,
@@ -1046,6 +1062,11 @@ impl Session {
         self.remember_sound_scope_before_saving_to(path);
         self.path = Some(path.to_path_buf());
         self.dirty = false;
+        let author = self.version_author();
+        self.keep_version(author, Reason::Save, "");
+        // A blocking save returns with its version on disk, so the caller may move or remove the
+        // folder at once. The window saves through `continue_save`, which does not wait.
+        self.versions.flush();
         // Every write restarts the autosave clock, so saving by hand postpones the next automatic
         // one rather than being followed by a second write a moment later.
         self.mark_saved();
@@ -1070,8 +1091,11 @@ impl Session {
             .begin_save_as(chosen)?
             .run(&AtomicBool::new(false))?
             .expect("a local save is not cancelled");
-        self.continue_save(result)
-            .expect("a local save keeps the same session identity and revision")
+        let report = self
+            .continue_save(result)
+            .expect("a local save keeps the same session identity and revision");
+        self.versions.flush();
+        report
     }
 
     /// [`Self::save_as`] with the replacement already agreed to.
@@ -1083,8 +1107,11 @@ impl Session {
             .begin_save_as_replacing(chosen)?
             .run(&AtomicBool::new(false))?
             .expect("a local save is not cancelled");
-        self.continue_save(result)
-            .expect("a local save keeps the same session identity and revision")
+        let report = self
+            .continue_save(result)
+            .expect("a local save keeps the same session identity and revision");
+        self.versions.flush();
+        report
     }
 
     /// Captures a Save As request without touching its destination.
@@ -1169,6 +1196,7 @@ impl Session {
             fonts,
             voices,
             workspace_from: self.project_folder().map(Path::to_path_buf),
+            author: self.version_author(),
         })
     }
 
@@ -1178,9 +1206,11 @@ impl Session {
             .begin_save_in_place()?
             .run(&AtomicBool::new(false))?
             .expect("a local save is not cancelled");
-        self.continue_save(result)
-            .expect("a local save keeps the same session identity and revision")
-            .map(drop)
+        let report = self
+            .continue_save(result)
+            .expect("a local save keeps the same session identity and revision");
+        self.versions.flush();
+        report.map(drop)
     }
 
     /// Captures an in-place Save without reading or writing its document.
@@ -1201,6 +1231,7 @@ impl Session {
             fonts: Vec::new(),
             voices: Vec::new(),
             workspace_from: None,
+            author: self.version_author(),
         })
     }
 
@@ -1222,22 +1253,32 @@ impl Session {
             document,
             project,
             uncollected,
-            staged_checkpoint,
+            replaced,
+            history_from,
+            author,
             staged_document,
             _lock,
             disk_stamp,
             disk_fingerprint,
             ..
         } = result;
-        if let Some(checkpoint) = staged_checkpoint
-            && let Err(error) = checkpoint.publish()
-        {
-            return Some(Err(error.into()));
-        }
         if let Err(error) = staged_document.publish() {
             return Some(Err(error.into()));
         }
         drop(_lock);
+        // The history follows the document: carried to a new folder first, then the document
+        // replaced if no version held it, then the one just written.
+        if let Some(folder) = auris_io::project_folder(&document) {
+            if let Some(from) = history_from {
+                self.versions.carry(&from, folder);
+            }
+            if let Some(replaced) = replaced {
+                let entry = Entry::new(Author::Person, Reason::Baseline);
+                self.versions.record(folder, &replaced, entry);
+            }
+            self.versions
+                .record(folder, &project, Entry::new(author, Reason::Save));
+        }
 
         self.project = project;
         self.remember_sound_scope_before_saving_to(&document);

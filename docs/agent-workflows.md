@@ -11,7 +11,7 @@ Saved-project MCP, the built-in Claude/Codex backends and native API agents shar
 canonical session commands, schemas and validation. Saved calls add `project`
 (an absolute path or project_id from open_project/create_project). Live calls act
 on the open document, remain unsaved and use one Undo step. Changed saved calls
-create one checkpoint; reads and unchanged setters do not save.
+keep one version; reads and unchanged setters do not save.
 
 Call `inspect_project` first for stable numeric track/clip IDs. `discover_tools`
 and `tool_help` describe only enabled tools in the current runtime. Saved MCP
@@ -101,7 +101,8 @@ without keeping a gesture open or delaying playback. `history` is live-only:
 group with `{"operation":{"kind":"undo","group":2,"expected_revision":123}}`;
 `redo` has the same fields. Use this instead of reconstructing earlier note arrays.
 Human edits and open gestures are boundaries; stale or interrupted groups are
-refused. Empty requests add no step. Checkpoints serve separately named milestones.
+refused. Empty requests add no step. Versions outlast the session and serve named
+milestones.
 
 ## Arrangement, curves and timeline
 
@@ -201,12 +202,16 @@ steps and all points validate before mutation. Static controls remain unchanged.
 
 ## Audio and MIDI delivery
 
-`checkpoints` lists named snapshots, creates a new named snapshot or restores one.
-Use operation kind `list`, `create` or `restore`. Restoration requires
-`expected_revision` from `inspect_project`, retains the current file path and is
-one Undo step. Both the supplied revision and worker ownership are checked, so
-unrelated edits made while loading are protected. Existing checkpoint names are
-never replaced. Snapshots retain asset references; audio files are not duplicated.
+`checkpoints` reads and uses the saved project's versions: one per save, one on either
+side of each agent request with the user's words as its note, and named ones. Use
+operation kind `list` (newest first, with author, reason and change counts), `create`
+(name the current song), `compare` (tracks, clips, notes and bars between two versions,
+or one and the current song) or `restore`. A version is addressed by its name or by `#`
+and its number. Restoration requires `expected_revision` from `inspect_project`, retains
+the current file path and is one Undo step. Both the supplied revision and worker
+ownership are checked, so unrelated edits made while loading are protected. A name is
+never given to a second version. Versions retain asset references; audio files are not
+duplicated.
 
 `import_audio` and `import_midi` append to the existing document at `at_tick`.
 Both take an absolute local `path`, preserve the current tempo/meter maps and run

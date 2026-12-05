@@ -97,6 +97,7 @@ pub use sounds::{
 };
 pub mod singer_portrait;
 pub mod transient_id;
+pub mod versions;
 pub mod video;
 pub use video::{
     BackgroundImage, Ffmpeg, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, VideoCodec,

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use auris_core::Project;
 use auris_core::project::{AudioClip, ClipId, MidiClip, Note, Track, TrackId};
 use auris_core::time::{SignatureMap, TICKS_PER_QUARTER, Ticks};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Everything that differs between two documents, grouped the way a song is read.
@@ -72,7 +72,7 @@ pub enum TimelineMap {
 }
 
 /// How many items appeared, disappeared or changed in place.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     /// Items only the later document has.
     pub added: usize,

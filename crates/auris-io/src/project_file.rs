@@ -358,8 +358,17 @@ const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=38;
 /// in a circle has no order it can be rendered in, and repairing it beats refusing to open it.
 pub fn load_project(path: &Path) -> Result<Project> {
     let bytes = read_project_source(path, MAX_PROJECT_FILE_BYTES)?;
+    parse_project(&bytes, path)
+}
 
-    let probe: FormatVersionProbe = serde_json::from_slice(&bytes)?;
+/// Reads a project from the bytes of a project file, as [`load_project`] does from a path.
+///
+/// `source` names where the bytes came from in the warnings a repair writes; nothing is read
+/// from it. A project's history keeps documents in pieces and rebuilds them before reading, and
+/// this is what it reads them with, so a version passes the same checks and repairs as a file.
+pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
+    let path = source;
+    let probe: FormatVersionProbe = serde_json::from_slice(bytes)?;
     if probe.format_version != Project::FORMAT_VERSION
         && !READABLE_OLDER.contains(&probe.format_version)
     {
@@ -370,14 +379,14 @@ pub fn load_project(path: &Path) -> Result<Project> {
     }
 
     let mut project: Project = if probe.format_version < EFFECT_COMMENTS_ON_STRIPS {
-        let mut document: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
         if probe.format_version < SENDS_FOLDED {
             fold_sends_into_outputs(&mut document);
         }
         move_effect_comments_to_strips(&mut document);
         serde_json::from_value(document)?
     } else {
-        serde_json::from_slice(&bytes)?
+        serde_json::from_slice(bytes)?
     };
     project.format_version = Project::FORMAT_VERSION;
     if let Some(id) = project.conflicting_object_id() {
