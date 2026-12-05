@@ -237,8 +237,11 @@
 //! sequence on an empty clip. Agent `edit_notes` places notes by song bar and fractional
 //! beat, never by tick: the session does the multiplication a model kept getting wrong, and
 //! refuses an attack between subdivisions instead of writing it. Pitches are numeric MIDI and
-//! notes are addressed by original storage indices checked against a content revision. Patches and
-//! replacements share an atomic batch across up to sixteen clips. Large batches can be read
+//! notes are addressed by original storage indices checked against a content revision. That
+//! check is per clip: the session remembers what the revisions it handed out held of each clip,
+//! so a revision read before an edit elsewhere still edits a clip nothing has touched since, and
+//! a refusal names the clip that changed. An update may name only a bar or only a beat and keeps
+//! the other. Patches and replacements share an atomic batch across up to sixteen clips. Large batches can be read
 //! once from bounded JSON input before authorizing the exact draft. The source is not an asset.
 //! Saved MCP checkpoints changed documents; live execution creates one unsaved Undo step.
 //!
