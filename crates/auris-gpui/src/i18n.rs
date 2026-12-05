@@ -161,6 +161,18 @@ pub fn wav_bit_depth_key(depth: WavBitDepth) -> Key {
     }
 }
 
+/// The localized label for one normalisation preset of the export dialog.
+pub fn export_normalize_key(normalize: auris_session::ExportNormalize) -> Key {
+    use auris_session::ExportNormalize;
+    match normalize {
+        ExportNormalize::Off => Key::ValueOff,
+        ExportNormalize::PeakMinus1 => Key::NormalizePeak1,
+        ExportNormalize::PeakMinus3 => Key::NormalizePeak3,
+        ExportNormalize::Lufs16 => Key::NormalizeLufs16,
+        ExportNormalize::Lufs23 => Key::NormalizeLufs23,
+    }
+}
+
 /// The localized label for one audio export format.
 pub fn audio_export_format_key(format: AudioExportFormat) -> Key {
     match format {

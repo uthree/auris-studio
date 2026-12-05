@@ -1624,6 +1624,12 @@ Loudness needs at least 0.4 s of sound to measure (ITU-R BS.1770 measures whole 
 a short blip is refused with a pointer to `--normalize-peak`. When reaching the loudness target
 would push the true peak past -1 dBTP, the gain stops there and the report says so.
 
+In the window, *File → Export Sections…* writes one file per section into a folder, and the
+export dialog of every audio export but stems offers the shaping: *Trim Silence*, *Mono*, and a
+*Normalize* preset (peak at -1 or -3 dBFS, or -16 or -23 LUFS). The choices are kept for the
+next export, like the format. Stems leave them out, since a stem trimmed or normalised on its
+own no longer lines up with the others.
+
 Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
 destination, and the shaping fields (see
 [delivering audio from an agent](agent-audio-delivery.md#game-audio)). `--intro-loop` is the

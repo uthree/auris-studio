@@ -291,6 +291,11 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
             "file.export_stems",
         ),
         command(
+            t(Key::MenuExportSectionsItem),
+            actions::ExportSections,
+            "file.export_sections",
+        ),
+        command(
             t(Key::CmdExportSingerFrames),
             actions::ExportSingerFrames,
             "file.export_frames",

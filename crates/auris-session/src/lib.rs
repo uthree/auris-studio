@@ -218,9 +218,10 @@ mod sound_character;
 mod sound_icons;
 pub use session::{TrackConversion, TrackConversionJob};
 pub use settings::{
-    AgentEndpoint, AgentPreferences, AudioPreferences, CONFIG_DIR_VAR, ExportPreferences,
-    InputCalibration, MidiPreferences, PianoRollGrid, ReasoningEffort, Settings, ToolbarEntry,
-    ToolbarItem, ToolbarPreferences, TypingCalibration, VelocityCurve, WindowPlacement, config_dir,
+    AgentEndpoint, AgentPreferences, AudioPreferences, CONFIG_DIR_VAR, ExportNormalize,
+    ExportPreferences, InputCalibration, MidiPreferences, PianoRollGrid, ReasoningEffort, Settings,
+    ToolbarEntry, ToolbarItem, ToolbarPreferences, TypingCalibration, VelocityCurve,
+    WindowPlacement, config_dir,
 };
 pub use singer_portrait::{
     SingerPortraitError, SingerPortraitSource, load_singer_icon, load_singer_portrait,
@@ -409,9 +410,9 @@ pub mod prelude {
         Clipboard, CollectAssetsJob, CollectAssetsResult, ComposeBalanceJob, ComposeBalancePhase,
         ComposeBalanceProgress, ComposeBalanceResult, ComposeBalanceStep, CopiedClip,
         CopiedContent, DEFAULT_PARTS, DiscardRecoveryJob, DiskWatchJob, DiskWatchResult, Edit,
-        ExportPreferences, ExportSummary, InputChannels, LoadedFont, MidiImportJob,
-        MidiImportResult, MusicalTyping, OpenProjectJob, OpenProjectResult, ParamTarget, Quantize,
-        RecordingReport, RecordingStatus, RecoveryCleanupJob, RecoveryJob,
+        ExportNormalize, ExportPreferences, ExportSummary, InputChannels, LoadedFont,
+        MidiImportJob, MidiImportResult, MusicalTyping, OpenProjectJob, OpenProjectResult,
+        ParamTarget, Quantize, RecordingReport, RecordingStatus, RecoveryCleanupJob, RecoveryJob,
         RecoveryQuarantineCleanupJob, RecoveryResult, RenderJob, SaveJob, SaveReport, SaveResult,
         Session, SessionError, SessionOptions, Settings, SingerLandingJob, SingerLandingResult,
         SingerVoiceLoadJob, SingerVoiceLoadResult, StemRenderFailure, StemSummary, TakeReport,

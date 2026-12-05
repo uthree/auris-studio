@@ -132,6 +132,8 @@ mod tests {
             Key::SubdivisionEighth,
             Key::SubdivisionSixteenth,
             Key::FormatWav,
+            Key::NormalizeLufs16,
+            Key::NormalizeLufs23,
             Key::FormatFlac,
             Key::FormatMp3,
             Key::FormatOgg,
