@@ -12,10 +12,10 @@ Separate weight, subdivision, attack grid, roughness and density instead of deri
 
 ## Apply through the available Auris interface
 
-Inspect `discover_tools`/`tool_help` for the actual host and obtain current IDs/revisions. With restricted saved-project MCP groups, `composition` covers `accompaniment` and harmony suggestions, `manual` covers note/arrangement/performance edits, `mix` covers mixing, and `vocals` covers singer work.
+Inspect `discover_tools`/`tool_help` for the actual host and obtain current IDs/revisions. With restricted saved-project MCP groups, `composition` covers `accompaniment` and harmony suggestions, `manual` covers note and performance edits, `mix` covers mixing, and `vocals` covers singer work.
 
 - Use `read_notes` and `inspect_project` before editing. `accompaniment` supports explicit `foreground_clips` and `protected_clips`; the nonempty foreground must be a subset of protected clips. Target separate backing tracks/clips and verify returned adaptation reasons. Do not assume the distinct `accompany` command has this same contract.
-- Use advertised note and clip tools for authored voicings, rests, fills, and counterlines. Discover `arrangement` operations before using them; the tool name does not mean it automatically completes this musical pass. Keep unrelated tracks and protected material unchanged.
+- Use advertised note and clip tools for authored voicings, rests, fills, and counterlines. Keep unrelated tracks and protected material unchanged.
 - Give every part written note by note a starting feel from `performance_presets` (listing presets with the clip returns a `suggested_preset`). Read `inspect_performance` before `set_performance`, change only intended settings, read back effective results and unsupported/bypassed reasons, then render the affected phrase. Do not claim an articulation change from a saved setting alone.
 - Balance levels, panning, and sends after the parts work together. Discover `mixer_graph`, `automation`, or other advertised mixing tools as needed. Avoid using normalization, widening, or effects as a substitute for resolving conflicting parts. For vocals, follow [vocals.md](vocals.md); refresh synthesis when score/performance changes make a take stale.
 

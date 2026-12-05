@@ -26,7 +26,7 @@ impl ToolGroups {
     pub fn allows(&self, name: &str) -> bool {
         self.0.is_empty()
             || self.0.iter().any(|g| g == "all" || g == tool_group(name))
-            || (matches!(name, "accompaniment" | "suggest_harmony" | "candidates")
+            || (matches!(name, "accompaniment" | "suggest_harmony")
                 && self.0.iter().any(|g| g == "manual"))
             || tool_group(name) == "common"
     }
@@ -34,11 +34,10 @@ impl ToolGroups {
     pub fn instructions(&self) -> String {
         if self.0.is_empty() || self.0.iter().any(|g| g == "all") {
             return format!(
-                "{INSTRUCTIONS}{}{}{}{}{}",
+                "{INSTRUCTIONS}{}{}{}{}",
                 crate::MELODY_PHRASING_INSTRUCTIONS,
                 crate::ACCOMPANIMENT_INSTRUCTIONS,
                 crate::PERFORMANCE_INSTRUCTIONS,
-                crate::arrangement_instructions(),
                 crate::composition_workflows::VOCAL_SONG_FORM
             );
         }
@@ -54,9 +53,6 @@ impl ToolGroups {
                 "composition" => "Rule-based writers: generate_phrase and accompaniment write one clip at a time on tracks you made; regeneration is an explicit edit. ",
                 _ => "",
             });
-        }
-        if self.allows("arrangement") {
-            text.push_str(crate::arrangement_instructions());
         }
         if self.allows("accompaniment") {
             text.push_str(crate::ACCOMPANIMENT_INSTRUCTIONS);
@@ -96,12 +92,8 @@ pub fn tool_group(name: &str) -> &'static str {
         | "plugin_state"
         | "convert_track_to_audio" => "mix",
         "edit_recipe" | "teach_progression" | "forget_progression" | "list_progressions"
-        | "generate_phrase" | "accompaniment" | "candidates" | "suggest_harmony" | "accompany" => {
-            "composition"
-        }
-        "arrangement"
-        | "phrase_variation"
-        | "create_project"
+        | "generate_phrase" | "accompaniment" | "suggest_harmony" | "accompany" => "composition",
+        "create_project"
         | "audio_assets"
         | "sound_design"
         | "import_audio"

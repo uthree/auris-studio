@@ -6,13 +6,6 @@ Development measurements, none part of any release build. They exist for the sam
 every level and timing constant in this workspace was calibrated by rendering and measuring:
 a change to a writer or a dial should be judged against numbers first and ears always.
 
-The [agent composition trials](composition-quality.md) exercise complete panel tasks,
-preserve failures and provenance, and prepare blinded human listening comparisons.
-
-The [local refinement loop](composition-refinement.md) connects those trials to
-SongEval, bounded foreground edits and retained before/after audio. It records
-per-axis evidence and validity checks without an automatic musical winner.
-
 The [physical-instrument measurements](physical-copy-synthesis.md) compare the piano, guitar,
 strings, reeds, whistles and hammered strings with frozen cohorts of real recordings, through
 the actual Rust renderer: temporal mel-spectrogram distance on held-out pitches and dynamics,
@@ -917,26 +910,6 @@ uv run tools/eval/performance_stats.py MAESTRO_DIR GUITARSET_DIR --out stats.jso
 ```
 
 MAESTRO is CC BY-NC-SA 4.0: download both corpora under `target/` and commit only aggregates.
-
-## Controlled melody listening
-
-A 2026-10-26 local trial
-ran SongEval and Meta Audiobox Aesthetics on four fixed-context vocal mixes,
-with repeated-input and silence controls. Both ran on Windows CPU; neither is
-shipped in the application or calibrated as an automatic selector. The retained
-[results](../tools/eval/references/local-music-evaluators-2026-10-26.json) distinguish
-successful local inference from the Antigravity CLI attempt, which did not
-deliver raw audio and produced no valid music assessment.
-
-`melody_ab.py` transplants an instrumental lead into a frozen backing. Existing
-notes, backing, IDs, mixer and performance transforms remain in editable projects.
-`structure.py`, `melody_continuity.py` and `seed_metrics.py` inspect written-score
-rhythm, phrase continuity, overlap and voice motion independently of model scores.
-
-Score **the listening excerpts** with `music.py --segments 1`.
-`seed_listening.py --manifest manifest.json --scores music.json --output
-listening.html` produces a shuffled comparison and verifies that scored hashes
-match the listening excerpts. It uses local audio players and uploads nothing.
 
 ## Verify the measuring tools
 
