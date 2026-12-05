@@ -51,6 +51,7 @@ pub(crate) fn settled(value: f32) -> f32 {
 }
 
 pub mod adsr;
+pub mod band_energy;
 pub mod biquad;
 pub mod chorus;
 pub mod compressor;

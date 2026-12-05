@@ -42,7 +42,8 @@ pub use export::{
     WavBitDepth, WavExportSettings, write_audio, write_audio_with_progress, write_wav,
 };
 pub use import::{
-    DecodedAudio, decode_audio_file, import_audio_file, resample_buffer, supported_extensions,
+    DecodedAudio, decode_audio_file, decode_audio_prefix, import_audio_file, resample_buffer,
+    supported_extensions,
 };
 pub use midi::{
     MidiImport, MidiTrack, StagedMidi, midi_extensions, read_midi_bytes, read_midi_file,

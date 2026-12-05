@@ -338,6 +338,11 @@ pub mod tool_help {
         }
         let project = "/absolute/path/Song/Song.auris";
         let mut examples = match name {
+            "sound_design" => serde_json::json!([
+                {"project":project,"operation":{"kind":"analyze","source":{"kind":"file","path":"samples/kick.wav"},"profile":{}}},
+                {"project":project,"operation":{"kind":"inspect_join","outgoing":{"source":{"kind":"clip","clip":2},"at_seconds":0.8},"incoming":{"source":{"kind":"clip","clip":2},"at_seconds":0.15}}},
+                {"project":project,"operation":{"kind":"preview_instrument","track":1,"pitch":60,"profile":{}}}
+            ]),
             "arrangement" => serde_json::json!([
                 {"project":project,"operation":{"kind":"inspect","start_bar":1,"bars":8}},
                 {"project":project,"operation":{"kind":"inspect_breathing","track":1,"role":"lead","start_tick":0,"end_tick":15360,"min_rest_ticks":480,"phrase_ends":[15360]}},

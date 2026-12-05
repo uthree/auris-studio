@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+mod web;
+
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 
@@ -32,6 +34,18 @@ pub enum Operation {
         /// Offset returned by the previous page; default zero.
         #[serde(default)]
         offset: usize,
+    },
+    /// Inspect a public HTML page found by general web search. Extract direct audio links and
+    /// page-level author/license claims from static markup without executing scripts.
+    InspectPage {
+        /// URL of the sound's source page.
+        url: String,
+    },
+    /// Download and measure the first ten seconds of a direct audio URL without adding a track.
+    /// Returns SHA-256 for exact adoption through import_url.
+    PreviewUrl {
+        /// Direct audio URL from inspect_page or a known source.
+        url: String,
     },
     /// Search supported audio filenames, not audio content. Bounded to 10000 entries and depth 8; symlinks are skipped. Inspect completeness before claiming absence.
     Search {
@@ -67,6 +81,8 @@ pub enum Operation {
         attribution: Option<String>,
         /// Actual license identifier/text, if known; omit when unknown.
         license: Option<String>,
+        /// Optional SHA-256 returned by preview_url. Refuse if the downloaded bytes have changed.
+        expected_sha256: Option<String>,
     },
     /// Crop the current source window, then optionally reverse each channel into a new WAV. Preserves the clip ID, position, loop extent, tempo behavior and gain; clamps fades to the new window. Original files and other clips are unchanged. One Undo restores the original source. Times are source seconds before tempo stretch, relative to this clip's current window.
     Process {
@@ -96,7 +112,11 @@ impl Operation {
     pub fn requires_confirmation(&self) -> bool {
         matches!(
             self,
-            Self::ImportUrl { .. } | Self::SearchOnline { .. } | Self::Search { root: Some(_), .. }
+            Self::ImportUrl { .. }
+                | Self::SearchOnline { .. }
+                | Self::InspectPage { .. }
+                | Self::PreviewUrl { .. }
+                | Self::Search { root: Some(_), .. }
         )
     }
 }
@@ -116,6 +136,8 @@ enum Work {
         limit: usize,
         offset: usize,
     },
+    InspectPage(String),
+    PreviewUrl(String),
     Search {
         roots: Vec<PathBuf>,
         query: String,
@@ -134,6 +156,7 @@ enum Work {
         at: Ticks,
         name: String,
         provenance: BTreeMap<String, String>,
+        expected_sha256: Option<String>,
     },
     Process {
         clip: ClipId,
@@ -178,7 +201,7 @@ fn local(value: &str) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
-fn audio_url(value: &str) -> Result<url::Url, String> {
+fn http_url(value: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(value).map_err(|e| e.to_string())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
@@ -187,7 +210,7 @@ fn audio_url(value: &str) -> Result<url::Url, String> {
         || url.fragment().is_some()
         || value.len() > 8192
     {
-        return Err("Use a direct HTTP(S) audio URL without credentials or fragment".into());
+        return Err("Use an HTTP(S) URL without credentials or fragment".into());
     }
     Ok(url)
 }
@@ -219,6 +242,14 @@ impl Session {
     /// Prepare material work against the current owner and revision without blocking the UI.
     pub fn begin_audio_assets(&self, operation: Operation) -> Result<Job, String> {
         let work = match operation {
+            Operation::InspectPage { url } => {
+                http_url(&url)?;
+                Work::InspectPage(url)
+            }
+            Operation::PreviewUrl { url } => {
+                http_url(&url)?;
+                Work::PreviewUrl(url)
+            }
             Operation::SearchOnline {
                 query,
                 limit,
@@ -273,8 +304,14 @@ impl Session {
                 source_page,
                 attribution,
                 license,
+                expected_sha256,
             } => {
-                audio_url(&url)?;
+                http_url(&url)?;
+                if expected_sha256.as_ref().is_some_and(|hash| {
+                    hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }) {
+                    return Err("expected_sha256 must contain 64 hexadecimal digits".into());
+                }
                 if at_tick < 0
                     || at_tick > Ticks::QUARTER.raw() * 1_000_000
                     || name.trim().is_empty()
@@ -304,6 +341,7 @@ impl Session {
                     at: Ticks(at_tick),
                     name,
                     provenance,
+                    expected_sha256,
                 }
             }
             Operation::Inspect { clip } => {
@@ -475,7 +513,7 @@ impl Session {
         }
     }
 }
-fn source_window(
+pub(super) fn source_window(
     clip: &auris_core::AudioClip,
     buffer: &AudioBuffer,
     start: Option<f64>,
@@ -506,6 +544,18 @@ impl Job {
     pub fn run(self, cancelled: &AtomicBool) -> Result<Prepared, String> {
         check(cancelled)?;
         let outcome = match self.work {
+            Work::InspectPage(url) => Outcome::Read(web::inspect_page(&url, cancelled)?),
+            Work::PreviewUrl(url) => {
+                let (file, bytes, final_url, hash) = download(&url, None, cancelled)?;
+                let audio =
+                    auris_io::decode_audio_prefix(file.path(), super::sound_design::MAX_SECONDS)
+                        .map_err(|error| error.to_string())?;
+                let measured = super::sound_design::measure_audio(&audio.buffer, cancelled)?;
+                Outcome::Read(json!({
+                    "url":url,"resolved_url":final_url,"bytes":bytes,"sha256":hash,"measured":measured,
+                    "measurement":"First ten seconds at most, before project processing."
+                }).to_string())
+            }
             Work::SearchOnline {
                 query,
                 limit,
@@ -545,8 +595,14 @@ impl Job {
                 at,
                 name,
                 mut provenance,
+                expected_sha256,
             } => {
-                let (file, bytes, final_url, hash) = download(&url, &self.folder, cancelled)?;
+                let (file, bytes, final_url, hash) = download(&url, Some(&self.folder), cancelled)?;
+                if expected_sha256.is_some_and(|expected| !expected.eq_ignore_ascii_case(&hash)) {
+                    return Err(
+                        "The download has changed since preview; preview the URL again".into(),
+                    );
+                }
                 provenance.insert("resolved_url".into(), final_url);
                 provenance.insert("sha256".into(), hash);
                 let buffer =
@@ -668,12 +724,11 @@ fn redirect_allowed(from: &url::Url, to: &url::Url) -> bool {
     }
 }
 
-fn download(
+fn get(
     value: &str,
-    folder: &Path,
     cancelled: &AtomicBool,
-) -> Result<(tempfile::NamedTempFile, u64, String, String), String> {
-    let mut url = audio_url(value)?;
+) -> Result<(url::Url, ureq::http::Response<ureq::Body>), String> {
+    let mut url = http_url(value)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -683,72 +738,97 @@ fn download(
         .into();
     for redirect in 0..=5 {
         check(cancelled)?;
-        let response = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
+        let response = agent
+            .get(url.as_str())
+            .header(
+                "User-Agent",
+                "AurisStudio (https://github.com/uthree/auris-studio)",
+            )
+            .call()
+            .map_err(|e| e.to_string())?;
         if response.status().is_redirection() {
             if redirect == 5 {
-                return Err("Too many audio URL redirects".into());
+                return Err("Too many URL redirects".into());
             }
             let location = response
                 .headers()
                 .get("location")
                 .and_then(|x| x.to_str().ok())
                 .ok_or("Redirect has no location")?;
-            let next = audio_url(url.join(location).map_err(|e| e.to_string())?.as_str())?;
+            let mut next = url.join(location).map_err(|e| e.to_string())?;
+            next.set_fragment(None);
+            let next = http_url(next.as_str())?;
             if !redirect_allowed(&url, &next) {
                 return Err(format!(
-                    "Audio URL redirected to {next}, which was not the address approved; import that URL directly instead"
+                    "URL redirected to {next}, which was not the address approved; request that URL directly instead"
                 ));
             }
             url = next;
             continue;
         }
-        if !response.status().is_success() {
-            return Err(format!("Audio download HTTP {}", response.status()));
+        return Ok((url, response));
+    }
+    Err("URL was not resolved".into())
+}
+
+fn download(
+    value: &str,
+    folder: Option<&Path>,
+    cancelled: &AtomicBool,
+) -> Result<(tempfile::NamedTempFile, u64, String, String), String> {
+    let (url, response) = get(value, cancelled)?;
+    if !response.status().is_success() {
+        return Err(format!("Audio download HTTP {}", response.status()));
+    }
+    if response
+        .headers()
+        .get("content-length")
+        .and_then(|x| x.to_str().ok())
+        .and_then(|x| x.parse::<u64>().ok())
+        .is_some_and(|n| n > MAX_BYTES)
+    {
+        return Err("Audio download exceeds 64 MiB".into());
+    }
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|x| x.to_str().ok())
+        .is_some_and(|x| x.starts_with("text/") || x.contains("json") || x.contains("zip"))
+    {
+        return Err("URL returned a page/archive instead of audio".into());
+    }
+    let ext = Path::new(url.path())
+        .extension()
+        .and_then(|x| x.to_str())
+        .filter(|x| auris_io::supported_extensions().contains(x))
+        .unwrap_or("audio");
+    let suffix = format!(".{ext}");
+    let mut file = match folder {
+        Some(folder) => stage(folder, &suffix)?,
+        None => tempfile::Builder::new()
+            .suffix(&suffix)
+            .tempfile()
+            .map_err(|e| e.to_string())?,
+    };
+    let mut reader = response.into_body().into_reader();
+    let mut chunk = [0u8; 65536];
+    let mut bytes = 0u64;
+    let mut hash = Sha256::new();
+    loop {
+        check(cancelled)?;
+        let n = reader.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
         }
-        if response
-            .headers()
-            .get("content-length")
-            .and_then(|x| x.to_str().ok())
-            .and_then(|x| x.parse::<u64>().ok())
-            .is_some_and(|n| n > MAX_BYTES)
-        {
+        bytes += n as u64;
+        if bytes > MAX_BYTES {
             return Err("Audio download exceeds 64 MiB".into());
         }
-        if response
-            .headers()
-            .get("content-type")
-            .and_then(|x| x.to_str().ok())
-            .is_some_and(|x| x.starts_with("text/") || x.contains("json") || x.contains("zip"))
-        {
-            return Err("URL returned a page/archive instead of audio".into());
-        }
-        let ext = Path::new(url.path())
-            .extension()
-            .and_then(|x| x.to_str())
-            .filter(|x| auris_io::supported_extensions().contains(x))
-            .unwrap_or("audio");
-        let mut file = stage(folder, &format!(".{ext}"))?;
-        let mut reader = response.into_body().into_reader();
-        let mut chunk = [0u8; 65536];
-        let mut bytes = 0u64;
-        let mut hash = Sha256::new();
-        loop {
-            check(cancelled)?;
-            let n = reader.read(&mut chunk).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            bytes += n as u64;
-            if bytes > MAX_BYTES {
-                return Err("Audio download exceeds 64 MiB".into());
-            }
-            hash.update(&chunk[..n]);
-            file.write_all(&chunk[..n]).map_err(|e| e.to_string())?;
-        }
-        file.flush().map_err(|e| e.to_string())?;
-        return Ok((file, bytes, url.to_string(), hex::encode(hash.finalize())));
+        hash.update(&chunk[..n]);
+        file.write_all(&chunk[..n]).map_err(|e| e.to_string())?;
     }
-    Err("Audio URL was not resolved".into())
+    file.flush().map_err(|e| e.to_string())?;
+    Ok((file, bytes, url.to_string(), hex::encode(hash.finalize())))
 }
 fn search(
     roots: &[PathBuf],
@@ -916,7 +996,7 @@ fn commons_results(value: &serde_json::Value, query: &str) -> Result<String, Str
         let Some(url) = info["url"].as_str() else {
             continue;
         };
-        audio_url(url)?;
+        http_url(url)?;
         let text = |key: &str| {
             let raw = info["extmetadata"][key]["value"].as_str().unwrap_or("");
             let mut tag = false;

@@ -17,10 +17,6 @@ impl ToolHost {
         Self { bridge }
     }
 
-    pub(crate) fn search_available() -> bool {
-        std::env::var("BRAVE_SEARCH_API_KEY").is_ok_and(|key| !key.trim().is_empty())
-    }
-
     /// The tools every door offers. `listen` is left out: it answers with audio, which only a
     /// model that takes audio input can use, so [`Self::catalog_for`] adds it for one that does.
     pub(crate) fn catalog() -> Vec<toolbox::live_agent::Definition> {
@@ -43,13 +39,11 @@ impl ToolHost {
             description: toolbox::conversation_recall::DESCRIPTION.into(),
             parameters: toolbox::parameter_schema::<toolbox::conversation_recall::Args>(),
         });
-        if Self::search_available() {
-            catalog.push(toolbox::live_agent::Definition {
-                name: toolbox::internet_search::NAME.into(),
-                description: toolbox::internet_search::DESCRIPTION.into(),
-                parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
-            });
-        }
+        catalog.push(toolbox::live_agent::Definition {
+            name: toolbox::internet_search::NAME.into(),
+            description: toolbox::internet_search::DESCRIPTION.into(),
+            parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
+        });
         catalog
     }
 

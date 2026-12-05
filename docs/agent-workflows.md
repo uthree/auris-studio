@@ -21,8 +21,9 @@ help explains that their group must be enabled. All backends have documentation
 search. Network search availability depends on the backend and permission policy.
 The execution registry supplies names, descriptions, schemas and dispatch together.
 
-Live backends include `search_internet` only with a nonempty `BRAVE_SEARCH_API_KEY`.
-It uses the common host, runtime discovery/help and network permission gate in
+Live backends offer `search_internet` with DuckDuckGo's non-JavaScript HTML results by default.
+Set `BRAVE_SEARCH_API_KEY` to use Brave Search instead.
+Search uses the common host, runtime discovery/help and network permission gate in
 Claude, Codex and rig. Transmitted schemas and default `tool_help` responses omit
 explanatory field prose while retaining every validation constraint. Request
 `tool_help` with `name` and `operation` (for example `mixer_graph`, `set_strip`)
@@ -142,6 +143,10 @@ has no clips of its own, so note edits go to the source. `detach` copies the sha
 notes into the layer, and removing a source detaches its layers in the same Undo.
 
 ## Sound search, controls and mixing
+
+To compare instrument settings without editing the project, call `sound_design` with
+`preview_instrument`. To measure or compare workspace audio or source clips, use
+`analyze` on the same tool. See [Sound design and audio materials](agent-audio-assets.md).
 
 `search_instruments` takes one `request` object, every field optional: `name` words,
 `like` (a returned sound ID), `targets` on the sound map's axes and measured

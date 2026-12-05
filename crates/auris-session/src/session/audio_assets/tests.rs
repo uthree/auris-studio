@@ -229,6 +229,7 @@ fn download_redirect_keeps_provenance_and_rejects_pages_and_credentials() {
             source_page: Some("https://example.test/sound".into()),
             attribution: Some("Test fixture".into()),
             license: Some("CC0 test fixture".into()),
+            expected_sha256: None,
         },
     );
     worker.join().unwrap();
@@ -244,7 +245,7 @@ fn download_redirect_keeps_provenance_and_rejects_pages_and_credentials() {
         "https://user:pass@example.test/a.wav",
         "https://example.test/a.wav#fragment",
     ] {
-        assert!(audio_url(invalid).is_err());
+        assert!(http_url(invalid).is_err());
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/page", listener.local_addr().unwrap());
@@ -254,9 +255,80 @@ fn download_redirect_keeps_provenance_and_rejects_pages_and_credentials() {
         assert!(stream.read(&mut request).unwrap() > 0);
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops").unwrap();
     });
-    assert!(download(&url, directory.path(), &AtomicBool::new(false)).is_err());
+    assert!(download(&url, Some(directory.path()), &AtomicBool::new(false)).is_err());
     worker.join().unwrap();
 }
+#[test]
+fn static_page_links_preview_audio_and_import_only_matching_bytes() {
+    use std::net::TcpListener;
+    let (_, _fixture_folder, audio_path, _) = fixture();
+    let bytes = std::fs::read(&audio_path).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let html = br#"<!doctype html>
+        <title>Door &amp; latch</title><meta name="author" content="Field Recorder">
+        <link rel="license" href="https://creativecommons.org/publicdomain/zero/1.0/">
+        <script>const fake = '<audio src="/not-an-asset.wav">';</script>
+        <audio controls><source src="/media/hit.WAV?take=2&amp;format=wav" type="audio/wav"></audio>
+    "#;
+    let worker = std::thread::spawn(move || {
+        for (index, stream) in listener.incoming().take(4).enumerate() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            let (kind, body) = if index == 0 {
+                ("text/html", html.as_slice())
+            } else {
+                ("audio/wav", bytes.as_slice())
+            };
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(body).unwrap();
+        }
+    });
+    let mut session = Session::new(SessionOptions::headless()).unwrap();
+    let before = session.project.clone();
+    let page = run(
+        &mut session,
+        Operation::InspectPage {
+            url: format!("{base}/door"),
+        },
+    );
+    assert_eq!(page["title"], "Door & latch");
+    assert_eq!(page["attribution"], "Field Recorder");
+    assert_eq!(
+        page["audio_links"],
+        json!([format!("{base}/media/hit.WAV?take=2&format=wav")])
+    );
+    let url = page["audio_links"][0].as_str().unwrap().to_owned();
+    let preview = run(&mut session, Operation::PreviewUrl { url: url.clone() });
+    assert_eq!(session.project, before);
+    assert!(preview["measured"]["duration_ms"].as_f64().unwrap() > 0.0);
+    let import = |expected_sha256| Operation::ImportUrl {
+        url: url.clone(),
+        at_tick: 0,
+        name: "Door".into(),
+        source_page: page["source_page"].as_str().map(str::to_owned),
+        attribution: page["attribution"].as_str().map(str::to_owned),
+        license: page["license_url"].as_str().map(str::to_owned),
+        expected_sha256: Some(expected_sha256),
+    };
+    assert!(
+        session
+            .agent_command(Command::AudioAssets {
+                operation: import("0".repeat(64))
+            })
+            .unwrap_err()
+            .contains("changed since preview")
+    );
+    assert_eq!(session.project, before);
+    let hash = preview["sha256"].as_str().unwrap();
+    let result = run(&mut session, import(hash.to_owned()));
+    let source = &session.project.audio_sources[&SourceId(result["source"].as_u64().unwrap())];
+    assert_eq!(source.provenance["sha256"], hash);
+    assert_eq!(source.provenance["attribution"], "Field Recorder");
+    worker.join().unwrap();
+}
+
 #[test]
 fn policy_distinguishes_discovery_processing_and_network_import() {
     use crate::agent_policy::{Decision, Mode, Operation as Permission, Policy};
@@ -268,6 +340,16 @@ fn policy_distinguishes_discovery_processing_and_network_import() {
             true,
         ),
         (json!({"kind":"search_online","query":"wind"}), false, true),
+        (
+            json!({"kind":"inspect_page","url":"https://example.test/"}),
+            false,
+            true,
+        ),
+        (
+            json!({"kind":"preview_url","url":"https://example.test/hit.wav"}),
+            false,
+            true,
+        ),
         (
             json!({"kind":"process","clip":1,"expected_revision":"x","reverse":true}),
             true,
@@ -517,6 +599,7 @@ fn online_sfx_smoke() {
             source_page: candidate["source_page"].as_str().map(str::to_owned),
             attribution: candidate["attribution"].as_str().map(str::to_owned),
             license: candidate["license"].as_str().map(str::to_owned),
+            expected_sha256: None,
         },
     );
     let clip = imported["clip"].as_u64().unwrap();
@@ -579,7 +662,7 @@ fn bad_downloads_leave_no_asset_or_document_changes() {
         let mut session=Session::new(SessionOptions::headless()).unwrap();
         let before=session.project.clone();
         let result=session.agent_command(Command::AudioAssets {operation:Operation::ImportUrl {
-            url,at_tick:0,name:"Bad".into(),source_page:None,attribution:None,license:None,
+            url,at_tick:0,name:"Bad".into(),source_page:None,attribution:None,license:None,expected_sha256:None,
         }});
         worker.join().unwrap();
         assert!(result.is_err());

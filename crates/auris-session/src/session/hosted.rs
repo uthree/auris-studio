@@ -174,6 +174,29 @@ impl HostedPlugins {
         Some(slot.source_revision)
     }
 
+    pub(super) fn detached_instrument(
+        &mut self,
+        track: TrackId,
+        state: &PluginState,
+        prepare: &PrepareContext,
+    ) -> Result<ClapInstrument, SessionError> {
+        let slot = self.instruments.get(&track).ok_or_else(|| {
+            SessionError::RenderSource("The CLAP instrument is unavailable".into())
+        })?;
+        let library = self.libraries.get(&slot.file).ok_or_else(|| {
+            SessionError::RenderSource("The CLAP instrument library is unavailable".into())
+        })?;
+        let mut plugin = library.instantiate(&slot.clap_id)?;
+        if let Some(bytes) = state.hosted_bytes() {
+            plugin.load_state(&bytes)?;
+        }
+        let instrument = plugin.activate_instrument(prepare)?;
+        // The renderer owns only the audio half. Keep the independent main-thread
+        // half until the render drops its instrument, without replacing the live slot.
+        self.retiring.push(plugin);
+        Ok(instrument)
+    }
+
     /// Snapshots the actual instrument for an independent measurement worker.
     pub(super) fn drum_probe_state(
         &mut self,
@@ -2156,7 +2179,30 @@ mod tests {
         session.forget_history();
         let before = session.project().clone();
         let instrument_key = session.instrument_descriptors(track)[0].key.to_string();
+        let preview: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(
+                    serde_json::from_value(serde_json::json!({
+                        "action":"sound_design","operation":{"kind":"preview_instrument",
+                            "track":track.0,"pitch":60,"hold_ms":200,"tail_ms":100,
+                            "edits":[{"param":instrument_key,"value":0.5}]
+                        }
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let peak_delta = preview["delta_from_baseline"]["peak_db"].as_f64().unwrap();
+        assert!(
+            (peak_delta - 20.0 * 0.5_f64.log10()).abs() < 0.01,
+            "{preview}"
+        );
+        assert_eq!(session.project(), &before);
+        assert!(session.undo().is_none());
+        assert!((render(&mut session) / original - 1.0).abs() < 1e-4);
         let edit = || Command::SetInstrumentParams {
+            expected_revision: None,
             edits: vec![InstrumentControl {
                 track: track.0,
                 param: instrument_key.clone(),
@@ -2210,6 +2256,7 @@ mod tests {
         assert_eq!(read["parameters"][0]["read_only"], false);
         assert_eq!(read["parameters"][0]["value_domain"], "native");
         let result = session.agent_command(Command::SetInstrumentParams {
+            expected_revision: None,
             edits: vec![
                 InstrumentControl {
                     track: track.0,
