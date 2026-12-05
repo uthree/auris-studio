@@ -1516,8 +1516,8 @@ files are copied across on the first run, never over a file already in the new p
 
 ## Export
 
-Render the whole project to a WAV file at 16-bit, 24-bit or 32-bit float, faster than
-realtime. The renderer keeps going past the last clip for as long as the effects take to fall
+Render the whole project to WAV (16-bit, 24-bit or 32-bit float), FLAC, MP3 or Ogg Vorbis,
+faster than realtime. The renderer keeps going past the last clip for as long as the effects take to fall
 silent — the tails along a chain add up rather than overlap, because a delay feeding a reverb
 keeps feeding it for the whole of its own decay — so nothing is cut off.
 
@@ -1560,6 +1560,36 @@ Everything is rendered from one graph rather than one per track, so the hosted p
 instantiated once — but the rendering itself happens once per track, and a twenty-track project
 takes twenty times as long as its mixdown. There is a progress bar and a Cancel; whatever was
 finished before you press it stays on disk.
+
+### Delivering game audio
+
+A sound effect or a jingle handed to a game engine has to start on its first sound, sit at the
+level the rest of the game was set to, and — for music — say where it loops. `auris render` does
+all three:
+
+| Option | What it does |
+| --- | --- |
+| `--format ogg` (or `-o name.ogg`) | Ogg Vorbis at quality 6, the format engines take for both music and effects |
+| `--sections <folder>` | One file per section of the [structure lane](#the-structure-lane), named after its label (numbered when a label repeats) |
+| `--intro-loop` | The lead-in before the cycle region and exactly one warm cycle, with the loop points written in |
+| `--trim-silence` | Cut what lies under -60 dBFS before the first sound and after the last, keeping 1 ms before the attack |
+| `--mono` | Fold to one channel |
+| `--normalize-peak <dBFS>` | Set the sample peak |
+| `--normalize-lufs <LUFS>` | Set the integrated loudness, holding the true peak under -1 dBTP |
+
+Laying effects out one per section, each followed by a gap, and exporting with `--sections
+cues/ --trim-silence --format ogg` turns a project into a folder of finished effects. Each section
+is rendered without the tail that would run into the next one; the last keeps its tail.
+
+Loop points are written as the `LOOPSTART` and `LOOPLENGTH` comments in Ogg and as a `smpl` chunk
+in WAV, both in frames; FLAC and MP3 have no convention engines agree on and carry none. A looping
+file is never trimmed, since that would move the loop. `--intro-loop` needs looping on and a cycle
+region that holds the music, and is refused otherwise rather than writing a file that claims to
+loop and does not.
+
+Loudness needs at least 0.4 s of sound to measure (ITU-R BS.1770 measures whole 400 ms blocks), so
+a short blip is refused with a pointer to `--normalize-peak`. When reaching the loudness target
+would push the true peak past -1 dBTP, the gain stops there and the report says so.
 
 ## GPU acceleration
 

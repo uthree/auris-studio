@@ -167,6 +167,7 @@ pub fn audio_export_format_key(format: AudioExportFormat) -> Key {
         AudioExportFormat::Wav => Key::FormatWav,
         AudioExportFormat::Flac => Key::FormatFlac,
         AudioExportFormat::Mp3 => Key::FormatMp3,
+        AudioExportFormat::Ogg => Key::FormatOgg,
     }
 }
 
@@ -820,6 +821,10 @@ fn io_error_text(error: &IoError, language: Language) -> String {
         IoError::Mp3Write(detail) => (
             format!("failed to write MP3 file: {detail}"),
             format!("MP3ファイルを書き込めませんでした: {detail}"),
+        ),
+        IoError::OggWrite(detail) => (
+            format!("failed to write Ogg Vorbis file: {detail}"),
+            format!("Ogg Vorbisファイルを書き込めませんでした: {detail}"),
         ),
         IoError::ExportCancelled => (
             "audio export cancelled".to_string(),

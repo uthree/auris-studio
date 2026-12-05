@@ -129,6 +129,7 @@ fn export_dialog_controls(
         ExportDialogControl::Format(AudioExportFormat::Wav),
         ExportDialogControl::Format(AudioExportFormat::Flac),
         ExportDialogControl::Format(AudioExportFormat::Mp3),
+        ExportDialogControl::Format(AudioExportFormat::Ogg),
     ];
     match settings.format {
         AudioExportFormat::Wav => controls.extend([
@@ -140,7 +141,7 @@ fn export_dialog_controls(
             ExportDialogControl::Depth(WavBitDepth::Int16),
             ExportDialogControl::Depth(WavBitDepth::Int24),
         ]),
-        AudioExportFormat::Mp3 => {}
+        AudioExportFormat::Mp3 | AudioExportFormat::Ogg => {}
     }
     controls.extend(
         export_dialog_rates(settings, project_rate)
@@ -1038,6 +1039,7 @@ impl AurisApp {
             AudioExportFormat::Wav,
             AudioExportFormat::Flac,
             AudioExportFormat::Mp3,
+            AudioExportFormat::Ogg,
         ]
         .into_iter()
         .map(|format| {
@@ -1046,6 +1048,7 @@ impl AurisApp {
                 AudioExportFormat::Wav => "export-format-wav",
                 AudioExportFormat::Flac => "export-format-flac",
                 AudioExportFormat::Mp3 => "export-format-mp3",
+                AudioExportFormat::Ogg => "export-format-ogg",
             };
             button_enabled(
                 id,
@@ -1073,7 +1076,7 @@ impl AurisApp {
                 vec![WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
             }
             AudioExportFormat::Flac => vec![WavBitDepth::Int16, WavBitDepth::Int24],
-            AudioExportFormat::Mp3 => Vec::new(),
+            AudioExportFormat::Mp3 | AudioExportFormat::Ogg => Vec::new(),
         };
         let depths = depth_choices
             .into_iter()
@@ -1239,24 +1242,21 @@ impl AurisApp {
                                 )
                                 .child(div().flex().flex_wrap().gap_2().children(formats)),
                         )
-                        .when(
-                            !matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportBitDepth)),
-                                        )
-                                        .child(div().flex().flex_wrap().gap_2().children(depths)),
-                                )
-                            },
-                        )
+                        .when(!dialog.settings.format.is_lossy(), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportBitDepth)),
+                                    )
+                                    .child(div().flex().flex_wrap().gap_2().children(depths)),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -1288,30 +1288,27 @@ impl AurisApp {
                                 )
                             },
                         )
-                        .when(
-                            !matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportDither)),
-                                        )
-                                        .child(dither)
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_faint)
-                                                .child(self.t(Key::ExportDitherNote)),
-                                        ),
-                                )
-                            },
-                        )
+                        .when(!dialog.settings.format.is_lossy(), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportDither)),
+                                    )
+                                    .child(dither)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_faint)
+                                            .child(self.t(Key::ExportDitherNote)),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()

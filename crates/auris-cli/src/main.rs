@@ -1094,11 +1094,15 @@ fn render(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| Key::CliExpectedProjectPath.get(LANGUAGE).to_string())?;
     let source = PathBuf::from(source);
 
-    let mut output = source.with_extension("wav");
+    let mut output: Option<PathBuf> = None;
     let mut settings = WavExportSettings::default();
     let mut options = OfflineOptions::whole_project();
     let mut loop_only = false;
     let mut stems: Option<PathBuf> = None;
+    let mut format: Option<AudioExportFormat> = None;
+    let mut shaping = auris_session::DeliveryShaping::default();
+    let mut sections: Option<PathBuf> = None;
+    let mut intro_loop = false;
     let mut force = false;
     let mut allow_silent = false;
 
@@ -1107,13 +1111,44 @@ fn render(args: &[String]) -> Result<(), String> {
         match args[index].as_str() {
             "-o" | "--output" => {
                 index += 1;
-                output = PathBuf::from(args.get(index).ok_or_else(|| {
+                output = Some(PathBuf::from(args.get(index).ok_or_else(|| {
                     messages::option_needs_value(
                         LANGUAGE,
                         "--output",
                         Key::CliNeedsPath.get(LANGUAGE),
                     )
-                })?);
+                })?));
+            }
+            "--format" => {
+                index += 1;
+                let given = args.get(index).map(String::as_str).unwrap_or_default();
+                format = Some(
+                    AudioExportFormat::from_extension(given)
+                        .ok_or_else(|| messages::bad_export_format(LANGUAGE, given))?,
+                );
+            }
+            "--trim-silence" => shaping.trim_silence = true,
+            "--mono" => shaping.mono = true,
+            "--normalize-peak" => {
+                index += 1;
+                let dbfs = level_value(args.get(index), "--normalize-peak")?;
+                shaping.normalize = Some(auris_session::Normalize::Peak { dbfs });
+            }
+            "--normalize-lufs" => {
+                index += 1;
+                let lufs = level_value(args.get(index), "--normalize-lufs")?;
+                shaping.normalize = Some(auris_session::Normalize::Loudness { lufs });
+            }
+            "--intro-loop" => intro_loop = true,
+            "--sections" => {
+                index += 1;
+                sections = Some(PathBuf::from(args.get(index).ok_or_else(|| {
+                    messages::option_needs_value(
+                        LANGUAGE,
+                        "--sections",
+                        Key::CliNeedsPath.get(LANGUAGE),
+                    )
+                })?));
             }
             "--bit-depth" => {
                 index += 1;
@@ -1149,9 +1184,26 @@ fn render(args: &[String]) -> Result<(), String> {
         }
         index += 1;
     }
+    // The format is the one asked for, else the output's extension, else WAV; a default output
+    // then takes the format's extension.
+    let format = format
+        .or_else(|| {
+            output
+                .as_ref()
+                .and_then(|path| path.extension())
+                .and_then(|extension| {
+                    AudioExportFormat::from_extension(&extension.to_string_lossy())
+                })
+        })
+        .unwrap_or(AudioExportFormat::Wav);
+    let output = output.unwrap_or_else(|| source.with_extension(format.extension()));
+    let delivery = format != AudioExportFormat::Wav
+        || sections.is_some()
+        || intro_loop
+        || shaping != auris_session::DeliveryShaping::default();
     // Asked before the project is even opened, so a refusal costs nothing. `compose` and `new`
     // refuse an existing destination the same way, and stems already refuse existing files.
-    if stems.is_none() && !force && output.exists() {
+    if stems.is_none() && sections.is_none() && !force && output.exists() {
         return Err(messages::output_exists(
             LANGUAGE,
             output.display().to_string(),
@@ -1176,6 +1228,45 @@ fn render(args: &[String]) -> Result<(), String> {
         options = job
             .loop_options(options)
             .ok_or_else(|| Key::CliNoCycle.get(LANGUAGE).to_string())?;
+    }
+    if delivery && stems.is_none() {
+        let export = AudioExportSettings {
+            format,
+            ..AudioExportSettings::from(settings)
+        };
+        let result = render_delivery(
+            &mut job,
+            &output,
+            sections.as_deref(),
+            &export,
+            &options,
+            &shaping,
+            intro_loop,
+        );
+        let written = result?;
+        for file in &written {
+            let mut line = messages::wrote_delivery(
+                LANGUAGE,
+                file.path.display().to_string(),
+                Seconds(file.seconds).format_clock(),
+                file.channels,
+                khz,
+                file.shaping.peak_db,
+            );
+            if let Some(lufs) = file.shaping.loudness_lufs {
+                line.push_str(&messages::delivery_loudness(LANGUAGE, lufs));
+            }
+            if file.shaping.ceiling_limited {
+                line.push_str(&format!(" {}", Key::CliDeliveryCeiling.get(LANGUAGE)));
+            }
+            if let Some(start) = file.loop_start_frames {
+                let seconds = start as f64 / (khz * 1000.0);
+                line.push_str(&messages::delivery_loop(LANGUAGE, seconds));
+            }
+            printed(writeln!(std::io::stdout(), "{line}"))?;
+        }
+        warn_silent_tracks(&silent);
+        return Ok(());
     }
     // Each stem reports its own line, so the whole set reads as a list of files rather than as
     // one number that went round eight times.
@@ -1501,6 +1592,59 @@ fn video(args: &[String]) -> Result<(), String> {
 /// back — and an enormous finite one sizes every delay line past what memory holds. The document's
 /// own range is the one the file loader enforces too, and a render is held to it for the second
 /// reason.
+/// Renders the delivery files `render` was asked for: one file, or one per section.
+fn render_delivery(
+    job: &mut auris_session::render::RenderJob,
+    output: &Path,
+    sections: Option<&Path>,
+    settings: &AudioExportSettings,
+    options: &OfflineOptions,
+    shaping: &auris_session::DeliveryShaping,
+    intro_loop: bool,
+) -> Result<Vec<auris_session::DeliveredFile>, String> {
+    let mut last_percent = -1i32;
+    let mut report = |fraction: f32| {
+        let percent = (fraction * 100.0) as i32;
+        if percent != last_percent {
+            last_percent = percent;
+            warned_partial(format!(
+                "\r{}",
+                messages::render_progress(LANGUAGE, percent)
+            ));
+        }
+    };
+    let mut progress = auris_session::prelude::RenderProgress::reporting(&mut report);
+    let written = match sections {
+        Some(folder) => {
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            job.render_sections(folder, settings, options, shaping, &mut progress)
+        }
+        None => job
+            .render_delivery(
+                output,
+                settings,
+                options,
+                shaping,
+                intro_loop,
+                &mut progress,
+            )
+            .map(|file| vec![file]),
+    }
+    .map_err(|error| error.to_string());
+    warned("");
+    written
+}
+
+/// A level in decibels, which may be negative.
+fn level_value(value: Option<&String>, option: &str) -> Result<f32, String> {
+    value
+        .and_then(|value| value.parse().ok())
+        .filter(|level: &f32| level.is_finite())
+        .ok_or_else(|| {
+            messages::option_needs_value(LANGUAGE, option, Key::CliNeedsNumber.get(LANGUAGE))
+        })
+}
+
 fn sample_rate_value(value: Option<&String>) -> Result<f64, String> {
     value
         .and_then(|value| value.parse().ok())
@@ -1668,6 +1812,55 @@ mod tests {
             .unwrap_err();
             assert!(error.contains("--sample-rate"), "{refused}: {error}");
         }
+    }
+
+    #[test]
+    fn render_writes_one_ogg_per_section_and_a_single_ogg_by_extension() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().join("Effects.auris");
+        let arg = |path: &Path| path.display().to_string();
+        new_project(&["new".into(), arg(&project)]).unwrap();
+        let document = folder.path().join("Effects").join("Effects.auris");
+        let mut session = headless().unwrap();
+        session.open(&document).unwrap();
+        let track = session.project().tracks[0].id;
+        session
+            .add_midi_clip(track, "Cues", Ticks::ZERO, Ticks::from_beats(8.0))
+            .unwrap();
+        session.set_section(Ticks::ZERO, Some("Coin".into()));
+        session.set_section(Ticks::from_beats(4.0), Some("Laser".into()));
+        session.save(&document).unwrap();
+        drop(session);
+
+        let cues = folder.path().join("cues");
+        render(&[
+            "render".into(),
+            arg(&document),
+            "--sections".into(),
+            arg(&cues),
+            "--format".into(),
+            "ogg".into(),
+            "--mono".into(),
+        ])
+        .unwrap();
+        for name in ["Coin.ogg", "Laser.ogg"] {
+            let bytes = std::fs::read(cues.join(name)).unwrap();
+            assert_eq!(&bytes[..4], b"OggS", "{name}");
+        }
+
+        let single = folder.path().join("mix.ogg");
+        render(&["render".into(), arg(&document), "-o".into(), arg(&single)]).unwrap();
+        assert_eq!(&std::fs::read(&single).unwrap()[..4], b"OggS");
+
+        let error = render(&[
+            "render".into(),
+            arg(&document),
+            "-o".into(),
+            arg(&folder.path().join("loop.ogg")),
+            "--intro-loop".into(),
+        ])
+        .unwrap_err();
+        assert!(error.contains("loop"), "{error}");
     }
 
     #[test]

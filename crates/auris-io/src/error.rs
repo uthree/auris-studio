@@ -99,6 +99,10 @@ pub enum IoError {
     #[error("failed to write MP3 file: {0}")]
     Mp3Write(String),
 
+    /// Writing an Ogg Vorbis file failed.
+    #[error("failed to write Ogg Vorbis file: {0}")]
+    OggWrite(String),
+
     /// An audio export was stopped by its caller.
     #[error("audio export cancelled")]
     ExportCancelled,

@@ -1350,6 +1350,7 @@ impl SettingsWindow {
                 AudioExportFormat::Wav,
                 AudioExportFormat::Flac,
                 AudioExportFormat::Mp3,
+                AudioExportFormat::Ogg,
             ]
             .into_iter()
             .map(|format| {
@@ -1387,13 +1388,13 @@ impl SettingsWindow {
             );
             file = file.child(FormField::new(self.t(Key::ExportFormat)).child(format));
 
-            if !matches!(export.format, AudioExportFormat::Mp3) {
+            if !export.format.is_lossy() {
                 let depth_choices: &[WavBitDepth] = match export.format {
                     AudioExportFormat::Wav => {
                         &[WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
                     }
                     AudioExportFormat::Flac => &[WavBitDepth::Int16, WavBitDepth::Int24],
-                    AudioExportFormat::Mp3 => &[],
+                    AudioExportFormat::Mp3 | AudioExportFormat::Ogg => &[],
                 };
                 let depths = depth_choices
                     .iter()

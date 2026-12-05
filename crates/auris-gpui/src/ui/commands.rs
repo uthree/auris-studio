@@ -3995,6 +3995,7 @@ impl AurisApp {
             AudioExportFormat::Wav => Key::FilterWav,
             AudioExportFormat::Flac => Key::FilterFlac,
             AudioExportFormat::Mp3 => Key::FilterMp3,
+            AudioExportFormat::Ogg => Key::FilterOgg,
         };
 
         let destination = self.export_destination(move || {

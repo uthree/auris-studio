@@ -134,6 +134,7 @@ mod tests {
             Key::FormatWav,
             Key::FormatFlac,
             Key::FormatMp3,
+            Key::FormatOgg,
             // Dimensional notation is the same in both languages.
             Key::TimbreMapView3d,
             // Product names, which the navigation column shows as names rather than as the

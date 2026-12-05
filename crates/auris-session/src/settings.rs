@@ -369,7 +369,7 @@ impl ExportPreferences {
     /// switch is shown greyed rather than hidden, because a control that disappears when a
     /// neighbour moves reads as a bug in the window.
     pub fn dither_applies(&self) -> bool {
-        !matches!(self.format, AudioExportFormat::Mp3) && self.bit_depth.is_integer()
+        !self.format.is_lossy() && self.bit_depth.is_integer()
     }
 
     /// Makes dependent choices valid after changing the output format.
@@ -395,6 +395,7 @@ impl ExportPreferences {
             sample_rate: rendered_rate.round().max(1.0) as u32,
             dither: self.dither && self.dither_applies(),
             mp3_bitrate: self.mp3_bitrate,
+            loop_points: None,
         }
     }
 

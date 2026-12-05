@@ -90,6 +90,10 @@ realfft = "3.5"
 rubato = "5.0"
 rustfft = "6.4"
 rusty_mp3 = "1.0"
+# Ogg Vorbis export, the format game engines take for music and effects alike. libvorbis (the
+# aoTuV tuning) built from bundled C sources; the stream serial is passed in rather than drawn,
+# so the default random-serial feature is off and an export is the same bytes every time.
+vorbis_rs = { version = "0.5.6", default-features = false }
 # Reads SoundFont files *and* plays them. Named once here because two crates share the type:
 # `auris-io` hands out an `Arc<SoundFont>` and `auris-sampler` renders it, and two resolved
 # copies of the library would be two unrelated types with the same name.

@@ -1,0 +1,480 @@
+//! Shaping a render into a file somebody else's engine will play: game audio delivery.
+//!
+//! A mix written for listening is done when it sounds right. A sound effect or a jingle handed
+//! to a game is done when it also starts on its first sound, sits at the level the rest of the
+//! game's audio was set to, and — for music that loops — says where the loop is. Those three
+//! jobs are what this module adds on top of [`RenderJob`]:
+//!
+//! * [`shape_delivery`] trims the silence a render starts and ends with, folds it to mono, and
+//!   normalises it to a sample peak or an integrated loudness. It works on a finished buffer,
+//!   because every one of those needs the whole file before it can decide anything.
+//! * [`RenderJob::render_delivery`] renders, shapes and writes one file. With `intro_loop` it
+//!   writes the lead-in and one cycle of the loop region, and the loop points with them.
+//! * [`RenderJob::render_sections`] writes one file per section of the structure lane, which is
+//!   how a project holding a dozen effects side by side becomes a dozen files.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use auris_core::AudioBuffer;
+use auris_core::param::{db_to_gain, gain_to_db};
+use auris_core::time::Ticks;
+use auris_engine::{OfflineOptions, RenderProgress};
+use auris_io::{AudioExportSettings, LoopPoints, write_audio_with_progress};
+use serde::{Deserialize, Serialize};
+
+use crate::error::SessionError;
+use crate::render::{RenderJob, stem_file_name};
+
+/// Level below which a render's start and end count as silence, in dBFS.
+///
+/// Sixty decibels under full scale is where a reverb tail is conventionally over (RT60), and
+/// cutting there leaves a step nobody can hear on any playback chain a game runs on.
+pub const TRIM_THRESHOLD_DB: f32 = -60.0;
+
+/// How much of the quiet before the first loud sample is kept, in seconds.
+///
+/// An attack rises from silence through the threshold; starting the file exactly where it
+/// crosses would clip the first fraction of a millisecond off every transient.
+const TRIM_PRE_ROLL_SECONDS: f64 = 0.001;
+
+/// The true-peak ceiling a loudness normalisation never pushes past, in dBTP.
+///
+/// Raising a quiet, spiky effect to a loudness target can take its peaks past full scale; the
+/// gain is held back to this ceiling instead, and the report says so. -1 dBTP is the margin
+/// the streaming and broadcast loudness recommendations leave for lossy encoders.
+pub const TRUE_PEAK_CEILING_DB: f32 = -1.0;
+
+/// What level a delivered file is set to.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Normalize {
+    /// Scale so the loudest sample reaches `dbfs`.
+    Peak {
+        /// Target sample peak in dBFS, e.g. -1.
+        dbfs: f32,
+    },
+    /// Scale so the integrated loudness (ITU-R BS.1770) reaches `lufs`, holding the true peak
+    /// under -1 dBTP. A file shorter than 0.4 s has no integrated loudness; use a peak instead.
+    Loudness {
+        /// Target integrated loudness in LUFS, e.g. -16.
+        lufs: f32,
+    },
+}
+
+/// How a render is shaped before it is written.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DeliveryShaping {
+    /// Remove the silence (under -60 dBFS) before the first sound and after the last.
+    #[serde(default)]
+    pub trim_silence: bool,
+    /// Fold the channels into one.
+    #[serde(default)]
+    pub mono: bool,
+    /// Set the level.
+    #[serde(default)]
+    pub normalize: Option<Normalize>,
+}
+
+/// What [`shape_delivery`] did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShapingReport {
+    /// Frames cut from the start.
+    pub trimmed_start_frames: u64,
+    /// Frames cut from the end.
+    pub trimmed_end_frames: u64,
+    /// Gain applied, in dB. Zero when nothing was normalised.
+    pub gain_db: f32,
+    /// Sample peak of the result, in dBFS.
+    pub peak_db: f32,
+    /// Integrated loudness of the result, when it is long enough to have one.
+    pub loudness_lufs: Option<f32>,
+    /// Whether a loudness target was missed because the true-peak ceiling held the gain back.
+    pub ceiling_limited: bool,
+}
+
+/// The frame range of `buffer` that is not silence, or `None` when all of it is.
+///
+/// The start is backed off by a millisecond so the attack that crossed the threshold is kept
+/// whole; the end is one past the last sample at or above it.
+pub fn audible_range(buffer: &AudioBuffer) -> Option<(usize, usize)> {
+    let threshold = db_to_gain(TRIM_THRESHOLD_DB);
+    let frames = buffer.frame_count();
+    let loud = |frame: usize| {
+        buffer
+            .channels()
+            .iter()
+            .any(|channel| channel[frame].abs() >= threshold)
+    };
+    let first = (0..frames).find(|&frame| loud(frame))?;
+    let last = (0..frames).rev().find(|&frame| loud(frame))?;
+    let pre_roll = (TRIM_PRE_ROLL_SECONDS * buffer.sample_rate()).round() as usize;
+    Some((first.saturating_sub(pre_roll), last + 1))
+}
+
+/// Trims, folds and normalises a finished render, in that order.
+///
+/// `loop_start` is the frame a looping file wraps to. Trimming would move it and cut the end
+/// the loop wraps from, so a looping file is never trimmed; it is folded and normalised as any
+/// other. Normalising silence is refused rather than turning the noise floor up by however far
+/// the target happens to be.
+pub fn shape_delivery(
+    buffer: AudioBuffer,
+    shaping: &DeliveryShaping,
+    loop_start: Option<u64>,
+) -> Result<(AudioBuffer, ShapingReport), String> {
+    let mut report = ShapingReport::default();
+    let rate = buffer.sample_rate();
+    let mut channels: Vec<Vec<f32>> = buffer.channels().to_vec();
+    if shaping.trim_silence && loop_start.is_none() {
+        let frames = buffer.frame_count();
+        let (start, end) = audible_range(&buffer).ok_or("the render is silent")?;
+        report.trimmed_start_frames = start as u64;
+        report.trimmed_end_frames = (frames - end) as u64;
+        for channel in &mut channels {
+            channel.truncate(end);
+            channel.drain(..start);
+        }
+    }
+    if shaping.mono && channels.len() > 1 {
+        let count = channels.len() as f32;
+        let folded = (0..channels[0].len())
+            .map(|frame| channels.iter().map(|channel| channel[frame]).sum::<f32>() / count)
+            .collect();
+        channels = vec![folded];
+    }
+    let mut shaped = AudioBuffer::from_planar(channels, rate).map_err(|error| error.to_string())?;
+    if let Some(normalize) = shaping.normalize {
+        let peak = shaped.peak();
+        if peak <= 0.0 {
+            return Err("the render is silent, so there is no level to normalise".into());
+        }
+        let gain_db = match normalize {
+            Normalize::Peak { dbfs } => dbfs - gain_to_db(peak),
+            Normalize::Loudness { lufs } => {
+                let measured = auris_dsp::loudness::integrated_lufs(&shaped).ok_or(
+                    "the file is too short or too quiet to have an integrated loudness \
+                     (it needs 0.4 s over the gate); normalise its peak instead",
+                )?;
+                let wanted = lufs - measured;
+                let true_peak = shaped
+                    .channels()
+                    .iter()
+                    .map(|channel| auris_dsp::true_peak::measure_channel(channel))
+                    .fold(0.0f32, f32::max);
+                let room = TRUE_PEAK_CEILING_DB - gain_to_db(true_peak);
+                if wanted > room {
+                    report.ceiling_limited = true;
+                    room
+                } else {
+                    wanted
+                }
+            }
+        };
+        let gain = db_to_gain(gain_db);
+        for channel in 0..shaped.channel_count() {
+            for sample in shaped.channel_mut(channel) {
+                *sample *= gain;
+            }
+        }
+        report.gain_db = gain_db;
+    }
+    report.peak_db = gain_to_db(shaped.peak());
+    report.loudness_lufs = auris_dsp::loudness::integrated_lufs(&shaped);
+    Ok((shaped, report))
+}
+
+/// One file a delivery export wrote.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeliveredFile {
+    /// Where it was written.
+    pub path: PathBuf,
+    /// The section it holds, for a section export.
+    pub section: Option<String>,
+    /// Its length in seconds.
+    pub seconds: f64,
+    /// Channels written.
+    pub channels: usize,
+    /// Where it loops, in frames, when it does.
+    pub loop_start_frames: Option<u64>,
+    /// What shaping did to it.
+    pub shaping: ShapingReport,
+}
+
+/// The file name a section is written under: its label, numbered when the label repeats.
+pub fn section_file_name(
+    label: &str,
+    instance: usize,
+    repeats: usize,
+    format: auris_io::AudioExportFormat,
+    taken: &mut HashSet<String>,
+) -> String {
+    let name = if repeats > 1 {
+        format!("{label} {instance}")
+    } else {
+        label.to_string()
+    };
+    stem_file_name(&name, format, taken)
+}
+
+impl RenderJob {
+    /// Renders, shapes and writes one delivery file.
+    ///
+    /// With `intro_loop` the file is the lead-in before the loop region followed by exactly one
+    /// cycle of it, captured warm (see [`RenderJob::render_audition`]), and the loop points are
+    /// written into it for the formats that carry them. A project with no loop region holding
+    /// its music is refused rather than written as a file that claims to loop and does not.
+    pub fn render_delivery(
+        &mut self,
+        path: &Path,
+        settings: &AudioExportSettings,
+        options: &OfflineOptions,
+        shaping: &DeliveryShaping,
+        intro_loop: bool,
+        progress: &mut RenderProgress<'_>,
+    ) -> Result<DeliveredFile, SessionError> {
+        let rate = options.sample_rate.unwrap_or(self.project().sample_rate);
+        let (audio, loop_start) = progress.within(0.0, 0.9, |progress| {
+            if intro_loop {
+                match self.render_audition(rate, false, progress)? {
+                    (audio, Some(start)) => {
+                        let start = (start * rate).round() as u64;
+                        Ok::<_, SessionError>((audio, Some(start)))
+                    }
+                    (_, None) => Err(SessionError::RenderSource(
+                        "an intro-and-loop export needs looping on and a cycle region \
+                         that holds the music"
+                            .into(),
+                    )),
+                }
+            } else {
+                Ok((self.render(options, progress)?, None))
+            }
+        })?;
+        let file = self.write_delivered(path, audio, settings, shaping, loop_start, None)?;
+        progress.report(1.0);
+        Ok(file)
+    }
+
+    /// Writes one file per section of the structure lane into `folder`, which must exist.
+    ///
+    /// Each section is rendered from its start to the next section's, without the effect tail
+    /// that would run into its neighbour; the last one keeps its tail. A section holding one
+    /// effect with a gap after it is the intended layout, and `trim_silence` then cuts each file
+    /// down to its sound. Files are named by label, numbered when a label repeats.
+    pub fn render_sections(
+        &mut self,
+        folder: &Path,
+        settings: &AudioExportSettings,
+        options: &OfflineOptions,
+        shaping: &DeliveryShaping,
+        progress: &mut RenderProgress<'_>,
+    ) -> Result<Vec<DeliveredFile>, SessionError> {
+        let project = self.project();
+        let rate = options.sample_rate.unwrap_or(project.sample_rate);
+        let end = project.end_tick();
+        let spans = project.sections.spans_in(Ticks::ZERO, end);
+        if spans.is_empty() {
+            return Err(SessionError::RenderSource(
+                "the project has no sections to export; mark them on the structure lane".into(),
+            ));
+        }
+        let ranges: Vec<_> = spans
+            .iter()
+            .map(|span| {
+                let to_frames = |tick: Ticks| project.tempo_map.ticks_to_samples(tick, rate).raw();
+                let name = section_file_name(
+                    &span.label,
+                    span.instance,
+                    project.sections.repeats(&span.label),
+                    settings.format,
+                    &mut HashSet::new(),
+                );
+                (
+                    span.label.clone(),
+                    name,
+                    to_frames(span.start),
+                    to_frames(span.end),
+                )
+            })
+            .collect();
+        let mut taken = HashSet::new();
+        let mut written = Vec::with_capacity(ranges.len());
+        let count = ranges.len();
+        for (index, (label, name, start, end)) in ranges.into_iter().enumerate() {
+            let name = stem_file_name(
+                name.rsplit_once('.').map_or(&name[..], |(stem, _)| stem),
+                settings.format,
+                &mut taken,
+            );
+            let last = index + 1 == count;
+            let section = OfflineOptions {
+                include_tail: last,
+                sample_rate: Some(rate),
+                ..options.clone().with_range(start, end)
+            };
+            let share = 1.0 / count as f32;
+            let audio = progress.within(index as f32 * share, share, |progress| {
+                self.render(&section, progress)
+            })?;
+            written.push(self.write_delivered(
+                &folder.join(name),
+                audio,
+                settings,
+                shaping,
+                None,
+                Some(label),
+            )?);
+        }
+        progress.report(1.0);
+        Ok(written)
+    }
+
+    fn write_delivered(
+        &self,
+        path: &Path,
+        audio: AudioBuffer,
+        settings: &AudioExportSettings,
+        shaping: &DeliveryShaping,
+        loop_start: Option<u64>,
+        section: Option<String>,
+    ) -> Result<DeliveredFile, SessionError> {
+        let rate = audio.sample_rate();
+        let (audio, report) =
+            shape_delivery(audio, shaping, loop_start).map_err(SessionError::RenderSource)?;
+        let frames = audio.frame_count() as u64;
+        let settings = AudioExportSettings {
+            sample_rate: rate.round().max(1.0) as u32,
+            loop_points: loop_start.map(|start| LoopPoints { start, end: frames }),
+            ..*settings
+        };
+        write_audio_with_progress(path, &audio, &settings, &mut |_| true)?;
+        Ok(DeliveredFile {
+            path: path.to_path_buf(),
+            section,
+            seconds: frames as f64 / rate,
+            channels: audio.channel_count(),
+            loop_start_frames: loop_start,
+            shaping: report,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn burst(lead: usize, sound: usize, trail: usize) -> AudioBuffer {
+        let mut left = vec![0.0; lead];
+        left.extend((0..sound).map(|i| (i as f32 * 0.05).sin() * 0.25));
+        left.extend(std::iter::repeat_n(0.0, trail));
+        let right = left.iter().map(|s| s * 0.5).collect();
+        AudioBuffer::from_planar(vec![left, right], 48_000.0).unwrap()
+    }
+
+    #[test]
+    fn trimming_keeps_the_sound_and_a_millisecond_before_it() {
+        let shaping = DeliveryShaping {
+            trim_silence: true,
+            ..Default::default()
+        };
+        let (audio, report) = shape_delivery(burst(4_800, 2_000, 9_600), &shaping, None).unwrap();
+        // The first non-zero sample is one frame in (sin 0 = 0); 48 frames of pre-roll.
+        assert_eq!(report.trimmed_start_frames, 4_801 - 48);
+        assert!(report.trimmed_end_frames >= 9_600);
+        assert!(audio.frame_count() <= 2_000 + 48);
+        assert!(audio.frame_count() > 1_900);
+    }
+
+    #[test]
+    fn a_looping_file_is_not_trimmed() {
+        let shaping = DeliveryShaping {
+            trim_silence: true,
+            ..Default::default()
+        };
+        let (audio, report) = shape_delivery(burst(100, 100, 100), &shaping, Some(0)).unwrap();
+        assert_eq!(audio.frame_count(), 300);
+        assert_eq!(report.trimmed_start_frames, 0);
+    }
+
+    #[test]
+    fn mono_folds_to_the_mean_of_the_channels() {
+        let shaping = DeliveryShaping {
+            mono: true,
+            ..Default::default()
+        };
+        let input = burst(0, 100, 0);
+        let (audio, _) = shape_delivery(input.clone(), &shaping, None).unwrap();
+        assert_eq!(audio.channel_count(), 1);
+        assert!((audio.sample(0, 10) - input.sample(0, 10) * 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn peak_normalisation_lands_on_the_target() {
+        let shaping = DeliveryShaping {
+            normalize: Some(Normalize::Peak { dbfs: -1.0 }),
+            ..Default::default()
+        };
+        let (_, report) = shape_delivery(burst(0, 4_000, 0), &shaping, None).unwrap();
+        assert!((report.peak_db + 1.0).abs() < 0.01, "{}", report.peak_db);
+    }
+
+    #[test]
+    fn loudness_normalisation_reaches_the_target_or_stops_at_the_ceiling() {
+        let tone = |amplitude: f32| {
+            let samples: Vec<f32> = (0..48_000)
+                .map(|i| (std::f32::consts::TAU * 1_000.0 * i as f32 / 48_000.0).sin() * amplitude)
+                .collect();
+            AudioBuffer::from_planar(vec![samples.clone(), samples], 48_000.0).unwrap()
+        };
+        let quiet_target = DeliveryShaping {
+            normalize: Some(Normalize::Loudness { lufs: -20.0 }),
+            ..Default::default()
+        };
+        let (_, report) = shape_delivery(tone(0.05), &quiet_target, None).unwrap();
+        assert!(!report.ceiling_limited);
+        let lufs = report.loudness_lufs.unwrap();
+        assert!((lufs + 20.0).abs() < 0.1, "{lufs}");
+
+        let too_loud = DeliveryShaping {
+            normalize: Some(Normalize::Loudness { lufs: 0.0 }),
+            ..Default::default()
+        };
+        let (_, report) = shape_delivery(tone(0.05), &too_loud, None).unwrap();
+        assert!(report.ceiling_limited);
+        assert!(
+            report.peak_db <= TRUE_PEAK_CEILING_DB + 0.01,
+            "{}",
+            report.peak_db
+        );
+    }
+
+    #[test]
+    fn loudness_of_a_blip_is_refused_and_silence_is_never_normalised() {
+        let loudness = DeliveryShaping {
+            normalize: Some(Normalize::Loudness { lufs: -16.0 }),
+            ..Default::default()
+        };
+        let error = shape_delivery(burst(0, 4_000, 0), &loudness, None).unwrap_err();
+        assert!(error.contains("peak"), "{error}");
+        let peak = DeliveryShaping {
+            normalize: Some(Normalize::Peak { dbfs: -1.0 }),
+            ..Default::default()
+        };
+        assert!(shape_delivery(burst(10, 0, 10), &peak, None).is_err());
+    }
+
+    #[test]
+    fn repeated_section_labels_are_numbered() {
+        let mut taken = HashSet::new();
+        let format = auris_io::AudioExportFormat::Ogg;
+        assert_eq!(
+            section_file_name("Coin", 1, 1, format, &mut taken),
+            "Coin.ogg"
+        );
+        assert_eq!(
+            section_file_name("Laser", 2, 3, format, &mut taken),
+            "Laser 2.ogg"
+        );
+    }
+}
