@@ -342,7 +342,7 @@ pub enum Command {
         #[serde(default)]
         remap_clips: bool,
     },
-    /// Render an immutable snapshot to a new WAV mix or stems, then measure the encoded files. Default delivery mode attenuates only when needed for ceiling_db (default -1 dBTP) before encoding; stems share one gain. Read attenuation_db, source and encoded measurements. Opt into analysis for an exact 1-frame..300-second range at an explicit rate, stereo float32 with zero protective gain, source/state/environment identities and a persistent manifest. Analysis has its own seconds/frame range and optional source/bus, dry routing, causal context or cycle warmup. Destinations relative to the project workspace (renders/mix.wav, stems/v1) need no permission prompt and report workspace_path; absolute paths ask first and must not be in the Audio folder. Existing outputs are never replaced. No save or document edit; cancellation/stale documents discard private stages.
+    /// Render an immutable snapshot to a new mix, stems or one file per section, as WAV, FLAC, MP3 or Ogg Vorbis, then measure the encoded files. For game audio, lay sound effects or cues out one per section (structure lane) and render sections with trim_silence, mono and a normalisation. Default delivery mode attenuates only when needed for ceiling_db (default -1 dBTP) before encoding; stems share one gain. Read attenuation_db, source and encoded measurements. Opt into analysis for an exact 1-frame..300-second range at an explicit rate, stereo float32 with zero protective gain, source/state/environment identities and a persistent manifest. Analysis has its own seconds/frame range and optional source/bus, dry routing, causal context or cycle warmup. Destinations relative to the project workspace (renders/mix.wav, stems/v1) need no permission prompt and report workspace_path; absolute paths ask first and must not be in the Audio folder. Existing outputs are never replaced. No save or document edit; cancellation/stale documents discard private stages.
     Render {
         /// Explicit mix file or stem folder destination.
         destination: file_jobs::AudioDestination,
@@ -358,6 +358,18 @@ pub enum Command {
         ceiling_db: Option<f32>,
         /// Opt into immutable training output, precise timing and a persistent provenance manifest.
         analysis: Option<file_jobs::AnalysisRender>,
+        /// wav, flac, mp3 or ogg. Omit to take a mix path's extension, or wav for a folder.
+        format: Option<file_jobs::RenderFormat>,
+        /// Cut silence under -60 dBFS from both ends of each file, keeping 1 ms before the sound. Mix or sections only.
+        #[serde(default)]
+        trim_silence: bool,
+        /// Fold each file to one channel (the mean of the channels).
+        #[serde(default)]
+        mono: bool,
+        /// Scale each file so its sample peak reaches this level, -40..0 dBFS. Mix or sections only; the true-peak ceiling still applies after it.
+        normalize_peak_db: Option<f32>,
+        /// Scale each file to this integrated loudness, -40..-6 LUFS, holding its true peak under -1 dBTP. Needs 0.4 s of sound; use normalize_peak_db for short effects. Mix or sections only.
+        normalize_lufs: Option<f32>,
     },
     /// Create a protected 24 kHz WAV audition of 1..120 seconds from the current snapshot. Returns a playable file under the document's preview folder. Does not imply listening.
     Preview {
@@ -830,11 +842,7 @@ impl Command {
                 analysis,
                 ..
             } => {
-                let destination = match destination {
-                    file_jobs::AudioDestination::Mix { path } => path,
-                    file_jobs::AudioDestination::Stems { folder } => folder,
-                };
-                inside(destination)
+                inside(destination.target())
                     && analysis
                         .as_ref()
                         .is_none_or(|request| inside(&request.manifest_path))

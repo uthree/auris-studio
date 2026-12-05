@@ -201,20 +201,15 @@ pub struct DeliveredFile {
     pub shaping: ShapingReport,
 }
 
-/// The file name a section is written under: its label, numbered when the label repeats.
-pub fn section_file_name(
-    label: &str,
-    instance: usize,
-    repeats: usize,
-    format: auris_io::AudioExportFormat,
-    taken: &mut HashSet<String>,
-) -> String {
-    let name = if repeats > 1 {
-        format!("{label} {instance}")
-    } else {
-        label.to_string()
-    };
-    stem_file_name(&name, format, taken)
+/// One section of the structure lane, ready to render as its own file.
+#[derive(Clone, Debug)]
+pub struct SectionCut {
+    /// The section's label on the structure lane.
+    pub label: String,
+    /// The file name it is written under, with the format's extension.
+    pub file_name: String,
+    /// Options that render exactly this section.
+    pub options: OfflineOptions,
 }
 
 impl RenderJob {
@@ -256,12 +251,57 @@ impl RenderJob {
         Ok(file)
     }
 
+    /// The sections of the structure lane as files to render: each section's label, the file
+    /// name it is written under in `format`, and the options that render exactly it.
+    ///
+    /// Each section runs from its start to the next section's, without the effect tail that
+    /// would run into its neighbour; the last one keeps its tail. Files are named by label,
+    /// numbered when a label repeats, and never collide.
+    pub fn section_cuts(
+        &self,
+        options: &OfflineOptions,
+        format: auris_io::AudioExportFormat,
+    ) -> Result<Vec<SectionCut>, SessionError> {
+        let project = self.project();
+        let rate = options.sample_rate.unwrap_or(project.sample_rate);
+        let spans = project.sections.spans_in(Ticks::ZERO, project.end_tick());
+        if spans.is_empty() {
+            return Err(SessionError::RenderSource(
+                "the project has no sections to export; mark them on the structure lane".into(),
+            ));
+        }
+        let count = spans.len();
+        let mut taken = HashSet::new();
+        Ok(spans
+            .iter()
+            .enumerate()
+            .map(|(index, span)| {
+                let to_frames = |tick: Ticks| project.tempo_map.ticks_to_samples(tick, rate).raw();
+                let label = if project.sections.repeats(&span.label) > 1 {
+                    format!("{} {}", span.label, span.instance)
+                } else {
+                    span.label.clone()
+                };
+                SectionCut {
+                    label: span.label.clone(),
+                    file_name: stem_file_name(&label, format, &mut taken),
+                    options: OfflineOptions {
+                        include_tail: index + 1 == count,
+                        sample_rate: Some(rate),
+                        ..options
+                            .clone()
+                            .with_range(to_frames(span.start), to_frames(span.end))
+                    },
+                }
+            })
+            .collect())
+    }
+
     /// Writes one file per section of the structure lane into `folder`, which must exist.
     ///
-    /// Each section is rendered from its start to the next section's, without the effect tail
-    /// that would run into its neighbour; the last one keeps its tail. A section holding one
-    /// effect with a gap after it is the intended layout, and `trim_silence` then cuts each file
-    /// down to its sound. Files are named by label, numbered when a label repeats.
+    /// The files are the ones [`RenderJob::section_cuts`] names. A section holding one effect
+    /// with a gap after it is the intended layout, and `trim_silence` then cuts each file down to
+    /// its sound.
     pub fn render_sections(
         &mut self,
         folder: &Path,
@@ -270,60 +310,21 @@ impl RenderJob {
         shaping: &DeliveryShaping,
         progress: &mut RenderProgress<'_>,
     ) -> Result<Vec<DeliveredFile>, SessionError> {
-        let project = self.project();
-        let rate = options.sample_rate.unwrap_or(project.sample_rate);
-        let end = project.end_tick();
-        let spans = project.sections.spans_in(Ticks::ZERO, end);
-        if spans.is_empty() {
-            return Err(SessionError::RenderSource(
-                "the project has no sections to export; mark them on the structure lane".into(),
-            ));
-        }
-        let ranges: Vec<_> = spans
-            .iter()
-            .map(|span| {
-                let to_frames = |tick: Ticks| project.tempo_map.ticks_to_samples(tick, rate).raw();
-                let name = section_file_name(
-                    &span.label,
-                    span.instance,
-                    project.sections.repeats(&span.label),
-                    settings.format,
-                    &mut HashSet::new(),
-                );
-                (
-                    span.label.clone(),
-                    name,
-                    to_frames(span.start),
-                    to_frames(span.end),
-                )
-            })
-            .collect();
-        let mut taken = HashSet::new();
-        let mut written = Vec::with_capacity(ranges.len());
-        let count = ranges.len();
-        for (index, (label, name, start, end)) in ranges.into_iter().enumerate() {
-            let name = stem_file_name(
-                name.rsplit_once('.').map_or(&name[..], |(stem, _)| stem),
-                settings.format,
-                &mut taken,
-            );
-            let last = index + 1 == count;
-            let section = OfflineOptions {
-                include_tail: last,
-                sample_rate: Some(rate),
-                ..options.clone().with_range(start, end)
-            };
+        let cuts = self.section_cuts(options, settings.format)?;
+        let count = cuts.len();
+        let mut written = Vec::with_capacity(count);
+        for (index, cut) in cuts.into_iter().enumerate() {
             let share = 1.0 / count as f32;
             let audio = progress.within(index as f32 * share, share, |progress| {
-                self.render(&section, progress)
+                self.render(&cut.options, progress)
             })?;
             written.push(self.write_delivered(
-                &folder.join(name),
+                &folder.join(&cut.file_name),
                 audio,
                 settings,
                 shaping,
                 None,
-                Some(label),
+                Some(cut.label),
             )?);
         }
         progress.report(1.0);
@@ -465,16 +466,28 @@ mod tests {
     }
 
     #[test]
-    fn repeated_section_labels_are_numbered() {
-        let mut taken = HashSet::new();
-        let format = auris_io::AudioExportFormat::Ogg;
+    fn repeated_section_labels_are_numbered_and_only_the_last_keeps_its_tail() {
+        let mut session = crate::Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = session
+            .add_instrument_track("Cues", "auris.synth.chiptune")
+            .unwrap();
+        session
+            .add_midi_clip(track, "Cues", Ticks::ZERO, Ticks::from_beats(12.0))
+            .unwrap();
+        session.set_section(Ticks::ZERO, Some("Laser".into()));
+        session.set_section(Ticks::from_beats(4.0), Some("Coin".into()));
+        session.set_section(Ticks::from_beats(8.0), Some("Laser".into()));
+        let job = session.render_job();
+        let cuts = job
+            .section_cuts(&OfflineOptions::default(), auris_io::AudioExportFormat::Ogg)
+            .unwrap();
+        let names: Vec<_> = cuts.iter().map(|cut| cut.file_name.as_str()).collect();
+        assert_eq!(names, ["Laser 1.ogg", "Coin.ogg", "Laser 2.ogg"]);
+        let tails: Vec<_> = cuts.iter().map(|cut| cut.options.include_tail).collect();
+        assert_eq!(tails, [false, false, true]);
         assert_eq!(
-            section_file_name("Coin", 1, 1, format, &mut taken),
-            "Coin.ogg"
-        );
-        assert_eq!(
-            section_file_name("Laser", 2, 3, format, &mut taken),
-            "Laser 2.ogg"
+            cuts[0].options.end_frames,
+            Some(cuts[1].options.start_frames)
         );
     }
 }

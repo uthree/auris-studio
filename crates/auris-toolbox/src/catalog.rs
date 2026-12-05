@@ -405,6 +405,10 @@ pub mod tool_help {
                 {"project":project,"cue":{"kind":"victory","lead":1,"chords":2,"bass":3,"seed":0}},
                 {"project":project,"cue":{"kind":"item","seconds":2.5,"at_bar":9,"lead":1}}
             ]),
+            "render" => serde_json::json!([
+                {"project":project,"destination":{"kind":"mix","path":"renders/theme.ogg"}},
+                {"project":project,"destination":{"kind":"sections","folder":"sfx/v1"},"format":"ogg","trim_silence":true,"mono":true,"normalize_peak_db":-1}
+            ]),
             "design_sfx" => serde_json::json!([
                 {"project":project,"track":1,"design":{"kind":"generate","category":"pickup","seed":7}},
                 {"project":project,"track":1,"design":{"kind":"mutate","seed":8,"amount":0.1}}

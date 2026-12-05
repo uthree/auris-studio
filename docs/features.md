@@ -1624,6 +1624,11 @@ Loudness needs at least 0.4 s of sound to measure (ITU-R BS.1770 measures whole 
 a short blip is refused with a pointer to `--normalize-peak`. When reaching the loudness target
 would push the true peak past -1 dBTP, the gain stops there and the report says so.
 
+Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
+destination, and the shaping fields (see
+[delivering audio from an agent](agent-audio-delivery.md#game-audio)). `--intro-loop` is the
+command line's alone.
+
 ## GPU acceleration
 
 `auris-gpu` runs the large, embarrassingly parallel offline reductions on the GPU through
