@@ -309,6 +309,40 @@ impl Session {
         missing
     }
 
+    /// Decodes whatever `project` names that is not loaded yet, without touching the document.
+    ///
+    /// For hearing a version: one that played a file since deleted from the song still names
+    /// it, and the copy the decoded bank holds went when nothing could undo back to it. Nothing
+    /// is relocated, since the reference belongs to the version, not to the document. Returns how
+    /// many named files could not be found or read; their tracks play silence.
+    pub(super) fn load_assets_for(&mut self, project: &Project) -> usize {
+        let rate = self.project.sample_rate;
+        let folder = self.project_folder().map(Path::to_path_buf);
+        let search = self.search_path();
+        let mut missing = 0;
+        for source in project.audio_sources.values() {
+            if self.bank.get(source.id).is_some() {
+                continue;
+            }
+            let found = locate(&source.path, folder.as_deref(), &search, source.byte_size);
+            match found.map(|found| import_audio_file(&found, rate)) {
+                Some(Ok(buffer)) => self.install_source(source.id, Arc::new(buffer)),
+                _ => missing += 1,
+            }
+        }
+        for font in project.soundfonts.values() {
+            if self.fonts.contains(font.id) {
+                continue;
+            }
+            let found = locate(&font.path, folder.as_deref(), &search, font.byte_size);
+            match found.map(|found| load_soundfont(&found)) {
+                Some(Ok(loaded)) => self.fonts.insert(font.id, loaded),
+                _ => missing += 1,
+            }
+        }
+        missing
+    }
+
     /// What the document names and this session does not have, with the tracks that play it.
     ///
     /// `audio` is what [`Self::reload_assets`] or [`Self::install_prepared_assets`] could not
@@ -532,7 +566,12 @@ impl Session {
             .keys()
             .copied()
             .filter(|id| {
-                !self.project.audio_sources.contains_key(id) && !self.history.references_source(*id)
+                !self.project.audio_sources.contains_key(id)
+                    && !self.history.references_source(*id)
+                    && !self
+                        .audition
+                        .as_ref()
+                        .is_some_and(|audition| audition.project.audio_sources.contains_key(id))
             })
             .collect();
         for id in stale {

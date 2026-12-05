@@ -2616,6 +2616,13 @@ pub mod documents {
     //! the tool and waits for it, because their process ends with the call. Restoring a version
     //! is an undoable document replacement. Versions contain no audio and do not collect assets.
     //!
+    //! Hearing a version is not restoring it.
+    //! [`Session::audition_version`](crate::Session::audition_version) builds the render graph
+    //! from the version and leaves the document, its selection and its undo stack alone, so a
+    //! person can switch between the two while the transport runs. It lasts until the song's
+    //! revision changes or [`Session::end_audition`](crate::Session::end_audition) is called: an
+    //! edit made while something else is sounding would be an edit nobody could hear.
+    //!
     //! A comparison is [`diff_projects`](crate::diff::diff_projects), not a text diff of the two
     //! files. A note is several lines of JSON and a moved clip rewrites one number, so a line
     //! diff is noise to a person and wasted context to a model; the report is in tracks and

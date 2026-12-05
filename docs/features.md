@@ -1372,7 +1372,9 @@ discarding them, and **Restore** returns to them. Below are the saved versions, 
 at every save, one before and one after every agent request, with the request's words underneath,
 and any you name with **File → Name Version…**. Choosing a version shows what has changed since
 it, in tracks, clips, notes and bars. **Restore** brings it back as a single edit, which Undo takes
-back. Before the first save the versions are kept in the session's working folder, and Save As
+back. **Listen** plays the version in the song's place without changing it, so you can switch
+between the two while the song plays; press it again, or **Hear Current Song**, to go back. Any
+edit, or hiding the panel, also goes back to the song. Before the first save the versions are kept in the session's working folder, and Save As
 carries them into the new project folder.
 
 ## The project folder

@@ -382,6 +382,51 @@ impl Session {
         Ok(self.replace_external_project(project))
     }
 
+    /// Plays a version in the song's place, for comparing the two by ear.
+    ///
+    /// Only the sound changes: the document, its selection and its undo history stay the song's,
+    /// so switching back and forth while the transport runs is free of edits. The version lasts
+    /// until [`Self::end_audition`] or until the song changes, whichever comes first, because an
+    /// edit made while hearing something else would be an edit nobody could hear. Files the
+    /// version names that the song no longer loads are decoded here; the count returned is how
+    /// many could not be found, and their tracks are silent.
+    pub fn audition_version(&mut self, reference: &str) -> Result<usize, SessionError> {
+        if self.transaction.is_some() {
+            return Err(SessionError::EditInProgress);
+        }
+        let folder = self
+            .project_folder()
+            .ok_or(SessionError::NoPath)?
+            .to_path_buf();
+        self.versions.flush();
+        let project = load_version(&folder, reference)?;
+        let missing = self.load_assets_for(&project);
+        self.audition = Some(Audition {
+            reference: reference.to_owned(),
+            revision: self.revision,
+            project: Box::new(project),
+        });
+        self.rebuild_graph();
+        Ok(missing)
+    }
+
+    /// Goes back to hearing the song; `false` when no version was being heard.
+    pub fn end_audition(&mut self) -> bool {
+        if self.audition.take().is_none() {
+            return false;
+        }
+        self.rebuild_graph();
+        true
+    }
+
+    /// The version being heard in the song's place, as it was asked for.
+    pub fn audition(&self) -> Option<&str> {
+        self.audition
+            .as_ref()
+            .filter(|audition| audition.revision == self.revision)
+            .map(|audition| audition.reference.as_str())
+    }
+
     /// Saves for a headless tool: the document must be the one on disk, and both the disk
     /// version and the new one end up in the project's history.
     ///
@@ -403,6 +448,16 @@ impl Session {
         self.versions.flush();
         Ok(())
     }
+}
+
+/// A version heard in place of the song.
+pub(super) struct Audition {
+    /// How it was asked for.
+    reference: String,
+    /// The song's revision when it began; any other ends it.
+    pub(super) revision: u64,
+    /// What the graph plays meanwhile.
+    pub(super) project: Box<Project>,
 }
 
 #[cfg(test)]
@@ -624,5 +679,38 @@ mod tests {
         assert_eq!(live.project(), &project);
         assert!(run(&mut live, compare("Missing", None)).is_err());
         assert!(run(&mut live, compare("../escape", None)).is_err());
+    }
+
+    #[test]
+    fn a_version_is_heard_in_the_songs_place_until_the_song_changes() {
+        let mut live = session();
+        live.add_bus_track("Kept");
+        live.name_version("Before").unwrap();
+        let later = live.add_bus_track("Later");
+        let project = live.project().clone();
+        let revision = live.revision();
+
+        assert_eq!(live.audition_version("Before").unwrap(), 0);
+        assert_eq!(live.audition(), Some("Before"));
+        assert!(
+            !live.overview_scopes.contains_key(&later),
+            "the graph plays the version"
+        );
+        // Only the sound changed.
+        assert_eq!(live.project(), &project);
+        assert_eq!(live.revision(), revision);
+        assert!(!live.can_redo());
+
+        assert!(live.end_audition());
+        assert!(!live.end_audition());
+        assert!(live.overview_scopes.contains_key(&later));
+
+        live.audition_version("Before").unwrap();
+        live.add_bus_track("Edit");
+        live.poll();
+        assert_eq!(live.audition(), None, "an edit ends it");
+        assert!(live.overview_scopes.contains_key(&later));
+        assert!(live.audition_version("Missing").is_err());
+        assert_eq!(live.audition(), None);
     }
 }

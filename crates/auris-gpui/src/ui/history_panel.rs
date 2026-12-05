@@ -21,6 +21,7 @@ use auris_session::versions::{Author, Reason, Summary, Version};
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*};
 
 use crate::app::AurisApp;
+use crate::dock::Panel;
 use crate::theme::Metrics;
 use crate::ui::scrollbars::ScrollPanel;
 use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_with_content};
@@ -68,7 +69,15 @@ impl AurisApp {
         if self.history.read_at.as_ref() == Some(&at) {
             return;
         }
-        if self.history.read_at.as_ref().map(|(folder, _)| folder) != Some(&at.0) {
+        // Another project's versions share their ids with this one's. The first read has
+        // nothing to compare with, and a version named before the panel was ever drawn stays
+        // chosen.
+        if self
+            .history
+            .read_at
+            .as_ref()
+            .is_some_and(|(folder, _)| *folder != at.0)
+        {
             self.history.clear_selection();
         }
         match self.session.versions() {
@@ -163,6 +172,35 @@ impl AurisApp {
         }
     }
 
+    /// Hears a version in the song's place, or, when it is the one playing, the song again.
+    fn toggle_audition(&mut self, reference: &str) {
+        if self.session.audition() == Some(reference) {
+            self.session.end_audition();
+            self.set_status(self.t(Key::HistoryHearingSong));
+            return;
+        }
+        match self.session.audition_version(reference) {
+            Ok(0) => self.set_status(self.t(Key::HistoryHearing).replace("{version}", reference)),
+            Ok(missing) => self.set_status(
+                self.t(Key::HistoryHearingMissing)
+                    .replace("{version}", reference)
+                    .replace("{n}", &missing.to_string()),
+            ),
+            Err(error) => self.set_failed_status(self.failure(Key::HistoryListen, &error)),
+        }
+    }
+
+    /// Goes back to the song when nothing on screen says a version is playing instead.
+    ///
+    /// The panel's banner is the only sign of it, so hiding the panel ends the audition rather
+    /// than leaving the window sounding unlike what it shows.
+    pub(crate) fn end_unseen_audition(&mut self) {
+        let shown = self.panels.is_open(Panel::History) || self.panels.is_detached(Panel::History);
+        if !shown && self.session.audition().is_some() {
+            self.session.end_audition();
+        }
+    }
+
     /// Asks for a name to keep the current song under.
     pub(crate) fn prompt_to_name_version(&mut self) {
         self.open_prompt(crate::ui::prompt::Prompt::new(
@@ -245,6 +283,7 @@ impl AurisApp {
             .collect();
         let empty = version_rows.is_empty() && branch_rows.is_empty();
         let error = self.history.error.clone();
+        let hearing = self.session.audition().map(str::to_owned);
 
         div()
             .flex()
@@ -278,6 +317,42 @@ impl AurisApp {
                         }),
                     )),
             )
+            .when_some(hearing, |this, hearing| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .bg(theme.surface_raised)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .debug_selector(|| "history-hearing".to_owned())
+                        .child(
+                            div().flex_1().min_w_0().text_color(theme.accent).child(
+                                self.t(Key::HistoryHearingBanner)
+                                    .replace("{version}", &hearing),
+                            ),
+                        )
+                        .child(
+                            button(
+                                "history-hear-song",
+                                self.t(Key::HistoryHearSong),
+                                ButtonStyle::Normal,
+                                false,
+                                theme.accent,
+                                &theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.session.end_audition();
+                                    cx.notify();
+                                }),
+                            )
+                            .debug_selector(|| "history-hear-song".to_owned()),
+                        ),
+                )
+            })
             .child(
                 self.scrolling(
                     ScrollPanel::History,
@@ -410,6 +485,8 @@ impl AurisApp {
                     ],
                 };
                 let failed = comparison.outcome.is_err();
+                let hearing = self.session.audition() == Some(reference.as_str());
+                let listen = reference.clone();
                 this.child(
                     div()
                         .flex()
@@ -430,21 +507,41 @@ impl AurisApp {
                                 .child(line)
                         }))
                         .child(
-                            div().flex().child(
-                                button(
-                                    ("history-restore", id as usize),
-                                    self.t(Key::HistoryRestore),
-                                    ButtonStyle::Normal,
-                                    false,
-                                    theme.accent,
-                                    &theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.restore_history_version(&reference);
-                                        cx.notify();
-                                    }),
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    button(
+                                        ("history-restore", id as usize),
+                                        self.t(Key::HistoryRestore),
+                                        ButtonStyle::Normal,
+                                        false,
+                                        theme.accent,
+                                        &theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.restore_history_version(&reference);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(move || format!("history-restore-{id}")),
                                 )
-                                .debug_selector(move || format!("history-restore-{id}")),
-                            ),
+                                // Latched while this version plays in the song's place, so
+                                // pressing it again is the B in A/B.
+                                .child(
+                                    button(
+                                        ("history-listen", id as usize),
+                                        self.t(Key::HistoryListen),
+                                        ButtonStyle::Normal,
+                                        hearing,
+                                        theme.accent,
+                                        &theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.toggle_audition(&listen);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(move || format!("history-listen-{id}")),
+                                ),
                         ),
                 )
             })
@@ -825,6 +922,66 @@ mod window_tests {
             this.session.undo();
         });
         assert!(track_names(&app, cx).contains(&"Strings".to_owned()));
+
+        remove_project_folder(&app, cx, &root);
+    }
+
+    #[gpui::test]
+    fn listen_switches_between_a_version_and_the_song(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        let root = tempfile::tempdir().unwrap().keep();
+        let take = app.update(cx, |this, _| {
+            this.session.save_as(&root.join("Song.auris")).unwrap();
+            this.name_version("take").unwrap();
+            this.session.add_bus_track("Later");
+            this.show_panel(Panel::History);
+            this.history.selected.unwrap()
+        });
+        paint(&app, cx);
+        let listen = selector(format!("history-listen-{take}"));
+        let hearing = |app: &gpui::Entity<AurisApp>, cx: &mut gpui::VisualTestContext| {
+            app.read_with(cx, |this, _| this.session.audition().map(str::to_owned))
+        };
+
+        paint(&app, cx);
+        click(listen, cx);
+        assert_eq!(hearing(&app, cx).as_deref(), Some("take"));
+        paint(&app, cx);
+        assert!(
+            cx.debug_bounds("history-hearing").is_some(),
+            "the panel says so"
+        );
+        paint(&app, cx);
+        click(listen, cx);
+        assert_eq!(hearing(&app, cx), None, "pressed again, the song");
+
+        paint(&app, cx);
+        click(listen, cx);
+        paint(&app, cx);
+        click("history-hear-song", cx);
+        assert_eq!(hearing(&app, cx), None);
+
+        paint(&app, cx);
+        click(listen, cx);
+        app.update(cx, |this, _| {
+            this.session.add_bus_track("Edit");
+            this.session.poll();
+        });
+        assert_eq!(
+            hearing(&app, cx),
+            None,
+            "an edit is heard, so it ends the audition"
+        );
+
+        paint(&app, cx);
+        click(listen, cx);
+        app.update(cx, |this, _| this.toggle_panel(Panel::History));
+        paint(&app, cx);
+        assert_eq!(
+            hearing(&app, cx),
+            None,
+            "nothing on screen would say it is playing"
+        );
 
         remove_project_folder(&app, cx, &root);
     }

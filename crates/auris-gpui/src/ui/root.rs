@@ -207,6 +207,7 @@ impl Render for AurisApp {
         }
         self.event_window
             .get_or_insert(window.window_handle().window_id());
+        self.end_unseen_audition();
         self.singer_portraits.release_images(window);
         self.singer_icons.release_images(window);
         self.spectrograms.release_images(window);
