@@ -153,7 +153,6 @@ pub use session::InstalledPluginFiles;
 pub use session::NoteSelectionPreview;
 pub use session::SungLine;
 pub use session::accompaniment;
-pub use session::arrangement;
 pub use session::lyric_harness;
 pub use session::source_material;
 pub use session::workspace_relative;

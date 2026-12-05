@@ -66,9 +66,6 @@ fn main() {
     // launched from an icon has: **View → Log** is where they are read.
     logbook::install();
 
-    // Before anything reads a preference: the configuration moved to `~/.config/auris-studio`,
-    // and an installation that predates the move keeps its settings, keymap and colour scheme.
-
     // Finder hands a double-clicked document to a running or launching application as an
     // open-document event rather than an argument. The handler has no window to talk to, so it
     // posts the URLs here and the window collects them once it exists.

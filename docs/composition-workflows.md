@@ -5,11 +5,6 @@
 The live agent and the workshop composers produce a song in three phases: score,
 arrangement and mix. The complete tool catalog is offered in every phase, so a
 model that needs something another phase owns can see it and step back.
-Use `AURIS_COMPOSITION_CANDIDATES=1` to advertise candidate tools. The evaluation
-runner enables it; use `--no-candidate-tools` to test the default application
-catalog instead. Its local-model context defaults to 64k and can be recorded
-explicitly with `--context-tokens`; a larger budget in an experiment does not
-change application defaults.
 
 Unspecified new vocal songs include a second verse and later chorus/ending,
 while explicit short forms and local edits keep their scope. See
@@ -99,10 +94,8 @@ The shared contract retains exact IDs, tick units, revision checks, source
 preservation, limits on exploration, and the distinction between measurements,
 a model's listening and human listening. Workflow instructions are model guidance;
 the canonical session commands enforce validation and permissions independently.
-Deferred candidate decisions retain the pending round and its IDs across turns
-within its lifetime. Finishing a turn is not a reason to cancel the round.
 
-For a controlled comparison, use the same frozen executable, model, task cohort
-and tool catalog with `composition_quality.py run`. Record failures and elapsed
+For a controlled comparison, compose the same logged direction again with the
+`workshop_trial` example ([evaluation](evaluation.md)), on the same model. Record failures and elapsed
 time alongside backend token counters. Last-reported input context is not
 cumulative billable input; missing usage must not be presented as zero cost.

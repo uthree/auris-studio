@@ -415,87 +415,6 @@ impl ConversationStore {
         Ok(())
     }
 
-    /// Import the old single-conversation memory exactly once, preserving the source file.
-    /// Legacy files contain completed turns and a summary, but no tool execution details.
-    pub fn migrate_legacy(&self, path: &Path) -> Result<(), String> {
-        let _lock = self.lock()?;
-        let marker = self.root.join("legacy-imported.json");
-        if marker.exists() || !path.exists() {
-            return Ok(());
-        }
-        let memory: serde_json::Value = read_json(path)?;
-        let turns = memory["turns"]
-            .as_array()
-            .ok_or("Cannot read legacy conversation turns")?;
-        if turns
-            .iter()
-            .any(|turn| !turn["user"].is_string() || !turn["answer"].is_string())
-            || memory
-                .get("summary")
-                .is_some_and(|summary| !summary.is_string())
-        {
-            return Err("Cannot read legacy conversation text".into());
-        }
-        let id = "legacy";
-        let folder = self.folder(id)?;
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        // A deterministic identity makes retrying after a crash idempotent.
-        if !folder.join("meta.json").exists() {
-            let mut transcript = ConversationTranscript::default();
-            if let Some(text) = memory["summary"].as_str().filter(|s| !s.is_empty()) {
-                transcript.messages.push(ConversationMessage {
-                    id: 0,
-                    model: String::new(),
-                    content: ConversationContent::Context { text: text.into() },
-                });
-            }
-            for turn in memory["turns"].as_array().into_iter().flatten() {
-                for (key, user) in [("user", true), ("answer", false)] {
-                    if let Some(text) = turn[key].as_str() {
-                        transcript.messages.push(ConversationMessage {
-                            id: transcript.messages.len() as u64,
-                            model: String::new(),
-                            content: if user {
-                                ConversationContent::User {
-                                    text: text.into(),
-                                    attachments: Vec::new(),
-                                }
-                            } else {
-                                ConversationContent::Assistant { text: text.into() }
-                            },
-                        });
-                    }
-                }
-            }
-            let title = transcript
-                .messages
-                .iter()
-                .find_map(|m| match &m.content {
-                    ConversationContent::User { text, .. } => Some(preview(text, 60)),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let now = now_millis();
-            let info = ConversationInfo {
-                id: id.into(),
-                title,
-                created_at: now,
-                updated_at: now,
-                preview: turns
-                    .last()
-                    .and_then(|turn| turn["answer"].as_str())
-                    .map(|text| preview(text, 100))
-                    .unwrap_or_default(),
-                archived: false,
-                deleted: false,
-            };
-            write_json(&folder.join("memory.json"), &memory)?;
-            write_json(&folder.join("transcript.json"), &transcript)?;
-            write_json(&folder.join("meta.json"), &info)?;
-        }
-        write_json(&marker, &true)
-    }
-
     /// Copy a recovery or Save As store into a new project without moving its source.
     pub fn copy_to(&self, destination: &Self) -> Result<(), String> {
         if self == destination {
@@ -959,31 +878,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_import_is_idempotent_and_survives_deletion_and_project_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConversationStore::for_project(dir.path());
-        let legacy = dir.path().join(".auris-conversation.json");
-        std::fs::write(
-            &legacy,
-            br#"{"summary":"Earlier context","turns":[{"user":"Bass","answer":"Added"}]}"#,
-        )
-        .unwrap();
-        store.migrate_legacy(&legacy).unwrap();
-        store.migrate_legacy(&legacy).unwrap();
-        let loaded = store.load("legacy").unwrap();
-        assert_eq!(loaded.transcript.messages.len(), 3);
-        assert_eq!(loaded.info.title, "Bass");
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = ConversationStore::for_project(dest_dir.path());
-        store.copy_to(&dest).unwrap();
-        assert_eq!(dest.load("legacy").unwrap(), loaded);
-        store.delete("legacy").unwrap();
-        store.migrate_legacy(&legacy).unwrap();
-        assert!(store.list().unwrap().is_empty());
-        assert!(legacy.exists());
-    }
-
-    #[test]
     fn project_copy_retains_production_records_and_rejects_conflicting_records() {
         let source_dir = tempfile::tempdir().unwrap();
         let target_dir = tempfile::tempdir().unwrap();
@@ -1024,16 +918,5 @@ mod tests {
             ConversationStore::for_unsaved_document(other.path()).unwrap(),
             store
         );
-    }
-
-    #[test]
-    fn malformed_legacy_history_is_preserved_without_creating_a_conversation() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConversationStore::for_project(dir.path());
-        let legacy = dir.path().join(".auris-conversation.json");
-        std::fs::write(&legacy, br#"{"turns":[{"user":"request"}]}"#).unwrap();
-        assert!(store.migrate_legacy(&legacy).is_err());
-        assert!(store.list().unwrap().is_empty());
-        assert!(legacy.exists());
     }
 }

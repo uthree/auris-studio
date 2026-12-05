@@ -2477,16 +2477,13 @@ fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>,
 /// Sonnet spent most of its failed calls on `edit_recipe`, every one of them refused.
 pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
     "script_tools",
-    "phrase_variation",
     "edit_recipe",
     "listen",
     "import_transcription",
     "preview",
     "audio_assets",
     "checkpoints",
-    "candidates",
     "accompaniment",
-    "arrangement",
 ];
 
 /// Tools that run inside a candidate but do nothing for it, so its policy denies them: no person
