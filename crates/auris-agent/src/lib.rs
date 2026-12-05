@@ -552,9 +552,16 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
         .map(|bridge| bridge.withheld().to_vec())
         .unwrap_or_default();
     for mut definition in host::ToolHost::definitions_for(hearing && bridge.is_some(), &withheld) {
-        if definition.name == "sound_design" {
-            // The repeated source schemas are large for native models. The host still
-            // validates each call against the full contract exposed by tool_help.
+        let operation_help = match definition.name.as_str() {
+            "sound_design" => Some(
+                "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
+            ),
+            toolbox::script_tools::NAME => Some(toolbox::script_tools::DESCRIPTION),
+            _ => None,
+        };
+        if let Some(description) = operation_help {
+            // Keep operation names in the native model's fixed context and the full contracts
+            // in tool_help. The host still validates every call against the full contracts.
             let kinds = definition.parameters["properties"]["operation"]["oneOf"]
                 .as_array()
                 .into_iter()
@@ -565,7 +572,7 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
                 "type":"object", "required":["kind"],
                 "properties":{"kind":{"type":"string","enum":kinds}}
             });
-            definition.description = "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.".into();
+            definition.description = description.into();
         }
         let tool_name = definition.name.clone();
         let bridge = bridge.clone();
@@ -2743,10 +2750,15 @@ mod tests {
                 .iter()
                 .find(|tool| tool.name == expected.name)
                 .unwrap();
-            if expected.name == "sound_design" {
+            let operation_names = match expected.name.as_str() {
+                "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
+                toolbox::script_tools::NAME => Some(&["list", "inspect", "register", "run"][..]),
+                _ => None,
+            };
+            if let Some(operation_names) = operation_names {
                 assert_eq!(
                     tool.parameters["properties"]["operation"]["properties"]["kind"]["enum"],
-                    serde_json::json!(["analyze", "inspect_join", "preview_instrument"])
+                    serde_json::json!(operation_names)
                 );
                 assert!(tool.description.contains("tool_help"));
                 continue;

@@ -303,6 +303,7 @@ pub const OPERATIONS: &[&str] = &[
     "capabilities",
     "search_internet",
     "cli_command",
+    "script_tools",
     "cli_file_change",
     "cli_file_read",
 ];
@@ -372,6 +373,8 @@ impl Operation {
             Ok(Self {
                 name: tool.into(),
                 mutating: matches!(tool, "cli_command" | "cli_file_change")
+                    || (tool == "script_tools"
+                        && matches!(args["operation"]["kind"].as_str(), Some("register" | "run")))
                     || (tool == "production_record" && args["operation"]["kind"] != "read"),
                 // A native read is free only inside the folder the CLI works in. The worker
                 // decides that from the path the CLI asked for, and says so here; anything
@@ -631,6 +634,7 @@ mod tests {
         "cli_file_change",
         "cli_file_read",
         "discover_tools",
+        "script_tools",
         "edit_project.accompaniment",
         "edit_project.add_clip",
         "edit_project.add_note",

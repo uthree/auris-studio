@@ -35,6 +35,7 @@ pub mod environment;
 pub mod phase_commands;
 pub mod runtime;
 pub mod score_input;
+pub mod script_tools;
 mod session_tools;
 pub mod styles;
 mod tool_exposure;
@@ -123,6 +124,7 @@ Use an already installed interpreter and write the script, arguments/seed, and c
 For example, Python math, random and wave can make a decaying sine with a short noise transient.
 Run your own synthesis code through the normal command permission path. Measure candidates with
 sound_design analyze and compare_to, then import_audio or load_sample only the selected WAV.
+Search script_tools before writing a reusable script. Inspect the shared version before running it in the current project.
 For sample edits, request sound_design analyze with profile {} for short-time RMS, quiet regions and band energy over time. Use inspect_join for a cut or loop seam to measure each channel's sample step and find a nearby cut with a smaller step. Use the source_frame and clip_seconds coordinates to align edits.
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.

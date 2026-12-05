@@ -21,6 +21,8 @@ help explains that their group must be enabled. All backends have documentation
 search. Network search availability depends on the backend and permission policy.
 The execution registry supplies names, descriptions, schemas and dispatch together.
 
+Use [shared script tools](agent-script-tools.md) to reuse Python and Node.js workflows across projects.
+
 Live backends offer `search_internet` with DuckDuckGo's non-JavaScript HTML results by default.
 Set `BRAVE_SEARCH_API_KEY` to use Brave Search instead.
 Search uses the common host, runtime discovery/help and network permission gate in

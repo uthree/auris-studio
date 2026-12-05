@@ -217,6 +217,11 @@ fn definitions_with_arrangement(arrangement_enabled: bool) -> Vec<Definition> {
     });
     tools.extend(super::runtime::live_references());
     tools.push(Definition {
+        name: super::script_tools::NAME.into(),
+        description: super::script_tools::DESCRIPTION.into(),
+        parameters: super::parameter_schema::<super::script_tools::Args>(),
+    });
+    tools.push(Definition {
         name: production_record::NAME.into(),
         description: production_record::DESCRIPTION.into(),
         parameters: super::parameter_schema::<production_record::Args>(),
@@ -248,7 +253,10 @@ pub fn command(tool: &str, args: &Value) -> Result<Option<Command>, String> {
         || super::runtime::live_references()
             .iter()
             .any(|definition| definition.name == tool)
-        || matches!(tool, transcription_import::NAME | audio_attachment::NAME)
+        || matches!(
+            tool,
+            transcription_import::NAME | audio_attachment::NAME | super::script_tools::NAME
+        )
     {
         return Ok(None);
     }

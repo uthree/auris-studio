@@ -2421,6 +2421,7 @@ fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>,
 /// [`candidate_withheld`]), because a cheaper model reads an offered tool as a usable one:
 /// Sonnet spent most of its failed calls on `edit_recipe`, every one of them refused.
 pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
+    "script_tools",
     "phrase_variation",
     "edit_recipe",
     "listen",

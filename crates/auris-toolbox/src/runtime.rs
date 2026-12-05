@@ -133,6 +133,10 @@ pub fn call_saved(groups: &ToolGroups, name: &str, args: Value) -> Result<String
         ));
     }
     match name {
+        crate::script_tools::NAME => crate::script_tools::saved(
+            groups,
+            serde_json::from_value(args).map_err(|e| format!("Invalid arguments: {e}"))?,
+        ),
         "capabilities" => {
             let request: crate::capabilities::Args =
                 serde_json::from_value(args).map_err(|e| format!("Invalid arguments: {e}"))?;

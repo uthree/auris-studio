@@ -3,6 +3,8 @@
 use crate::{Bridge, permissions, toolbox};
 use serde_json::{Value, json};
 
+mod script_tools;
+
 /// The tool that answers with audio for the model to hear.
 pub(crate) const LISTEN: &str = "listen";
 
@@ -125,6 +127,13 @@ impl ToolHost {
     }
 
     pub(crate) async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if name == toolbox::script_tools::NAME {
+            return self.script_tools(args).await;
+        }
+        self.call_builtin(name, args).await
+    }
+
+    async fn call_builtin(&self, name: &str, args: Value) -> Result<Value, String> {
         // Keep approval and execution together even when an MCP client calls in parallel.
         let _guard = self.bridge.tool_lock().await;
         self.bridge.reserve_tool_call()?;
