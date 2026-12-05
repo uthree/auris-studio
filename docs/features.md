@@ -1134,7 +1134,14 @@ play them from the audio sampler, whose envelope is its own.
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
+| `auris.fx.filter` | Filter | One resonant low-pass, high-pass, band-pass or notch whose cutoff glides, for automated sweeps |
+| `auris.fx.ring_mod` | Ring Modulator | Multiplies by a sine carrier: every partial becomes a pair either side of it |
+| `auris.fx.pitch_shift` | Pitch Shifter | Two crossfaded delay taps; ±24 semitones and cents, automatable, faintly grainy on sustained tones |
+| `auris.fx.transient` | Transient Shaper | Attack and sustain gains from how fast the level changes, not how loud it is |
+| `auris.fx.gate` | Gate | Threshold, attack, hold, release and a floor; every channel shares one gain |
 
+There is no convolution reverb: an impulse response is a recording, and an effect's settings are
+a list of numbers, so it would need a sample bank of its own the way the sampler has one.
 
 Effects can be chained on any track and on the master bus. A chain that looks ahead — the limiter
 does — hands its audio back late, so every other track is held back to match it and the parts stay

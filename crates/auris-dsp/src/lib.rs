@@ -62,20 +62,25 @@ pub mod drum_analysis;
 pub mod envelope;
 pub mod envelope_measure;
 pub mod eq;
+pub mod filter;
 pub mod gain;
+pub mod gate;
 pub mod guitar_amp;
 pub mod limiter;
 pub mod loudness;
 pub mod mel;
 pub mod modulation;
 pub mod pack;
+pub mod pitch_shift;
 pub mod reference_features;
 pub mod reverb;
+pub mod ring_mod;
 pub mod smooth;
 pub mod spectrogram;
 pub mod spectrum;
 pub mod stretch;
 pub mod timbre;
+pub mod transient;
 pub mod true_peak;
 
 pub use adsr::{Adsr, EnvelopeStage};
@@ -91,17 +96,22 @@ pub use eq::{
     BAND_COUNT as EQ_BAND_COUNT, EqBandKind, EqBandLayout, EqBandSetting, Equalizer,
     ID as EQUALIZER_ID, LAYOUT as EQ_LAYOUT, response_db as eq_response_db,
 };
+pub use filter::Filter;
 pub use gain::GainPan;
+pub use gate::Gate;
 pub use guitar_amp::GuitarAmp;
 pub use limiter::Limiter;
 pub use loudness::{LoudnessMeter, integrated_lufs, k_weighting, loudness_quantile};
 pub use pack::DspPack;
+pub use pitch_shift::PitchShifter;
 pub use reverb::Reverb;
+pub use ring_mod::RingModulator;
 pub use smooth::{DcBlocker, SmoothedValue, one_pole_coefficient};
 pub use spectrogram::Spectrogram;
 pub use spectrum::{
     SILENCE_DB, SpectrumAnalyzer, bands_from_bins, bands_from_bins_interpolated, chroma_from_bins,
 };
+pub use transient::TransientShaper;
 
 #[cfg(test)]
 mod performance_tests;

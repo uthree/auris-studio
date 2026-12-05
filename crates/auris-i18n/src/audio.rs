@@ -280,6 +280,11 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Equalizer", "イコライザー"),
     ("Gain & Pan", "ゲイン & パン"),
     ("Limiter", "リミッター"),
+    ("Filter", "フィルター"),
+    ("Ring Modulator", "リングモジュレーター"),
+    ("Pitch Shifter", "ピッチシフター"),
+    ("Transient Shaper", "トランジェントシェイパー"),
+    ("Gate", "ゲート"),
     ("Reverb", "リバーブ"),
     ("SoundFont", "サウンドフォント"),
     ("Sampler", "サンプラー"),
@@ -288,6 +293,26 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.
 const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "A resonant low-pass, high-pass, band-pass or notch filter with a gliding cutoff",
+        "カットオフが滑らかに動く、レゾナンス付きのローパス、ハイパス、バンドパス、ノッチのフィルター",
+    ),
+    (
+        "Silences the signal below a threshold, with hold, release and a floor",
+        "スレッショルドを下回った音を消す。ホールド、リリース、下限を設定できる",
+    ),
+    (
+        "Multiplies the signal by a sine carrier, for metallic and robotic tones",
+        "信号にサイン波のキャリアを掛け合わせ、金属的な音やロボットのような声を作る",
+    ),
+    (
+        "Moves the pitch without changing the timing, with two crossfaded delay taps",
+        "2つの遅延タップをクロスフェードして、タイミングを変えずに音程を動かす",
+    ),
+    (
+        "Turns the attack and the sustain of each hit up or down, whatever its level",
+        "音量にかかわらず、一打ごとのアタックとサステインを上げ下げする",
+    ),
     (
         "One oscillator under a pitch program, sweeps and a crusher, for game sound effects",
         "ピッチの動き、スイープ、クラッシャーを1つの発振器にかけるゲーム用の効果音",
@@ -560,6 +585,11 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Jump Time", "ジャンプの時刻"),
     ("Retrigger Rate", "リトリガーの速さ"),
     ("Hold", "ホールド"),
+    ("Frequency", "周波数"),
+    ("Semitones", "半音"),
+    ("Cents", "セント"),
+    ("Window", "窓の長さ"),
+    ("Range", "レンジ"),
     ("One Shot", "ワンショット"),
     ("Cutoff Sweep", "カットオフのスイープ"),
     ("High-pass", "ハイパス"),
@@ -926,6 +956,10 @@ const CATEGORIES: &[(&str, &str)] = &[
 
 /// Japanese labels for the options of choice parameters.
 const CHOICES: &[(&str, &str)] = &[
+    ("Low-pass", "ローパス"),
+    ("High-pass", "ハイパス"),
+    ("Band-pass", "バンドパス"),
+    ("Notch", "ノッチ"),
     ("Sine", "サイン波"),
     ("Square", "矩形波"),
     ("Saw", "ノコギリ波"),
