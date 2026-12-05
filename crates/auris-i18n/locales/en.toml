@@ -2219,6 +2219,7 @@ AgentReloadOffer = "The agent changed this project, but the window holds unsaved
 AgentReload = "Accept changes (undoable)"
 AgentResolveFirst = "Accept the pending changes before sending another message. Undo can recover your local edits."
 EditExternalChanges = "external changes"
+EditRestoreBranch = "returning to undone edits"
 AgentSaveFirst = "Save this project before sending it to the agent."
 AgentNewConversation = "New conversation"
 AgentConversations = "Conversations"

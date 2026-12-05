@@ -37,6 +37,13 @@ pub enum HistoryOperation {
         /// Numeric revision returned by history.
         expected_revision: u64,
     },
+    /// Return to the end of an undone branch as one new Undo step.
+    Branch {
+        /// An id from history.branches.
+        id: u64,
+        /// Numeric revision returned by history.
+        expected_revision: u64,
+    },
 }
 mod vocals;
 pub use vocals::{VocalJob, VocalResult, VocalStep};
@@ -216,7 +223,7 @@ pub enum Command {
         #[schemars(length(min = 1, max = 80))]
         status: String,
     },
-    /// Read or undo/redo one complete user request in the live session. First use operation {"kind":"read"}; then supply its available_group and numeric revision. Human edits and open gestures are boundaries. Use this for "undo that change" instead of rewriting old notes. Does not save. Session-local; unavailable for saved-project calls.
+    /// Read or undo/redo one complete user request in the live session, or return to an undone branch. First use operation {"kind":"read"}; then supply its available_group and numeric revision. Human edits and open gestures are boundaries. Use this for "undo that change" instead of rewriting old notes. Does not save. Session-local; unavailable for saved-project calls.
     History {
         /// Read, undo or redo; reversal requires the exact group and revision.
         operation: HistoryOperation,

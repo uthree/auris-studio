@@ -141,7 +141,7 @@ pub use auris_io::IoError;
 pub use error::SessionError;
 mod audition;
 pub use audition::{AuditionNote, AuditionSection, AuditionTimeline, AuditionTrack};
-pub use history::{Edit, History};
+pub use history::{BranchSummary, Edit, History};
 pub use library::{
     DICTIONARY_DIR_VAR, DICTIONARY_FOLDER, GENERAL_MIDI, JAPANESE_DICTIONARY, LIBRARY_DIR_VAR,
     LIBRARY_FOLDER, ShelfStyle, ShelfVoice, ShippedDictionary, ShippedFont, VOICES_DIR_VAR,

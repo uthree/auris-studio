@@ -187,6 +187,7 @@ pub fn audio_export_format_key(format: AudioExportFormat) -> Key {
 pub fn edit_key(edit: Edit) -> Key {
     match edit {
         Edit::ExternalChanges => Key::EditExternalChanges,
+        Edit::RestoreBranch => Key::EditRestoreBranch,
         Edit::ApplyDrumMap => Key::EditApplyDrumMap,
         Edit::SetDrumAssignment => Key::EditSetDrumAssignment,
         Edit::ToggleLoop => Key::EditToggleLoop,

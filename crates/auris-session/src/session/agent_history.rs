@@ -43,8 +43,15 @@ impl Session {
         lock: Option<&crate::phase::Lock>,
         plugin_paths: &[std::path::PathBuf],
     ) -> Result<String, String> {
+        // A return to a branch is a new edit like any other, so it stays under the lock.
         let lock = lock.filter(|_| {
-            command.is_mutating() && !matches!(command, crate::live_agent::Command::History { .. })
+            command.is_mutating()
+                && !matches!(
+                    command,
+                    crate::live_agent::Command::History {
+                        operation: HistoryOperation::Undo { .. } | HistoryOperation::Redo { .. }
+                    }
+                )
         });
         self.agent_locked(lock, |session| {
             session.agent_command_with_plugin_paths(command, plugin_paths)
@@ -128,6 +135,20 @@ impl Session {
     pub(crate) fn agent_history(&mut self, operation: HistoryOperation) -> Result<String, String> {
         let (redo, group, expected) = match operation {
             HistoryOperation::Read => return Ok(self.agent_history_report()),
+            HistoryOperation::Branch {
+                id,
+                expected_revision,
+            } => {
+                if expected_revision != self.revision {
+                    return Err(
+                        "Document changed; read history again before returning to a branch".into(),
+                    );
+                }
+                if !self.restore_undo_branch(id) {
+                    return Err("No such branch, or a human gesture owns the document".into());
+                }
+                return Ok(self.agent_history_report());
+            }
             HistoryOperation::Undo {
                 group,
                 expected_revision,
@@ -156,9 +177,20 @@ impl Session {
     }
 
     fn agent_history_report(&self) -> String {
+        let branches: Vec<_> = self
+            .history
+            .branches()
+            .into_iter()
+            .take(8)
+            .map(|branch| {
+                serde_json::json!({"id":branch.id,"steps":branch.steps,
+                    "last_edit":format!("{:?}",branch.last_edit),"agent":branch.agent})
+            })
+            .collect();
         serde_json::json!({"revision":self.revision,"undo":self.history.agent_summary(false),
-            "redo":self.history.agent_summary(true),"gesture_open":self.transaction.is_some(),
-            "usage":"Use an available_group and this numeric revision to undo/redo one complete user request. Never reconstruct old notes. Only the latest uninterrupted agent group is reversible; human edits are boundaries. History is session-local and does not save the document."}).to_string()
+            "redo":self.history.agent_summary(true),"branches":branches,
+            "gesture_open":self.transaction.is_some(),
+            "usage":"Use an available_group and this numeric revision to undo/redo one complete user request. Never reconstruct old notes. Only the latest uninterrupted agent group is reversible; human edits are boundaries. Branches are states left behind when an edit followed an undo; returning to one is a new undoable step. History is session-local and does not save the document."}).to_string()
     }
 }
 
@@ -186,6 +218,55 @@ mod tests {
 
     fn read(session: &mut Session) -> Value {
         serde_json::from_str(&session.agent_history(HistoryOperation::Read).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_undone_take_survives_a_new_edit_and_returning_to_it_is_one_undo_step() {
+        let (mut session, track) = session();
+        session.rename_track(track, "Take A").unwrap();
+        let take_a = session.project().clone();
+        session.undo().unwrap();
+        session.rename_track(track, "Take B").unwrap();
+        let take_b = session.project().clone();
+        assert!(!session.can_redo());
+        let branches = session.undo_branches();
+        assert_eq!(branches.len(), 1);
+        assert!(!session.restore_undo_branch(branches[0].id + 1));
+        assert!(session.restore_undo_branch(branches[0].id));
+        assert_eq!(session.project().tracks, take_a.tracks);
+        assert_eq!(session.undo(), Some(Edit::RestoreBranch));
+        assert_eq!(session.project(), &take_b);
+        // The branch outlives the return being undone.
+        assert_eq!(session.undo_branches(), branches);
+    }
+
+    #[test]
+    fn an_agent_returns_to_a_branch_it_read_at_the_current_revision() {
+        let (mut session, track) = session();
+        rename(&mut session, track, "Take A");
+        session.undo().unwrap();
+        rename(&mut session, track, "Take B");
+        let history = read(&mut session);
+        let branch = &history["branches"][0];
+        assert_eq!(branch["steps"], 1);
+        let id = branch["id"].as_u64().unwrap();
+        let revision = history["revision"].as_u64().unwrap();
+        let stale = HistoryOperation::Branch {
+            id,
+            expected_revision: revision + 1,
+        };
+        assert!(session.agent_history(stale).is_err());
+        session.begin_agent_request();
+        session
+            .agent_command(Command::History {
+                operation: HistoryOperation::Branch {
+                    id,
+                    expected_revision: revision,
+                },
+            })
+            .unwrap();
+        session.end_agent_request();
+        assert_eq!(session.project().track(track).unwrap().name, "Take A");
     }
 
     #[test]

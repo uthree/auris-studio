@@ -1735,6 +1735,39 @@ impl Session {
         }
     }
 
+    /// The branches Undo walked back from and a later edit left behind, newest first.
+    pub fn undo_branches(&self) -> Vec<crate::BranchSummary> {
+        self.history.branches()
+    }
+
+    /// Returns the document to the far end of a kept branch, as one undoable edit.
+    ///
+    /// `false` when no branch has that id, or while a gesture is open, for the reasons under
+    /// [`Self::can_undo`]. The branch stays kept: undoing the return, or an agent's return being
+    /// withdrawn, must not lose it. The state being left is an ordinary undo step, and the redo
+    /// stack a new edit discards becomes a branch of its own, so nothing on either side is lost.
+    pub fn restore_undo_branch(&mut self, id: u64) -> bool {
+        self.trace_edit_boundary("restore_undo_branch");
+        if self.transaction.is_some() {
+            return false;
+        }
+        let Some(project) = self.history.branch_tip(id).cloned() else {
+            return false;
+        };
+        // The step being recorded must hold the plugins' live state, as Undo's does.
+        if self.collect_hosted_state().is_err() {
+            return false;
+        }
+        self.record(Edit::RestoreBranch);
+        // Either side may reuse a slot id for a different native patch; fresh slots restore the
+        // branch's own, as Undo does after a compose.
+        self.hosted.clear();
+        self.vst3.clear();
+        self.replace_project(project);
+        self.dirty = self.project != self.saved_edit_project;
+        true
+    }
+
     /// `true` when there is something to redo, and no gesture is open. See [`Self::can_undo`].
     pub fn can_redo(&self) -> bool {
         self.transaction.is_none() && self.history.can_redo()

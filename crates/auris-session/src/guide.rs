@@ -2613,6 +2613,13 @@ pub mod documents {
     //! diff is noise to a person and wasted context to a model; the report is in tracks and
     //! clips by id, note counts, bars and the names of the fields that differ. It is data with no
     //! words in it, so the agents read it as JSON and a frontend can say it in its own language.
+    //!
+    //! Within a session, Undo followed by a new edit does not throw the undone steps away. The
+    //! [`History`](crate::History) keeps the state they reached as a branch, and
+    //! [`Session::restore_undo_branch`](crate::Session::restore_undo_branch) returns to it as one
+    //! ordinary edit. Undo and Redo stay linear; a branch is reached only by asking for it, from a
+    //! frontend or an agent's history tool, and returning to one under a phase lock is checked as
+    //! any other edit is. Branches live as long as the undo stack does.
     //! In-place writers hold `.auris-write.lock` while comparing the disk document with their
     //! saved base and replacing it, preventing two cooperating writers from losing an edit.
     //!

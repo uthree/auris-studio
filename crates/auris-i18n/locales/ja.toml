@@ -2219,6 +2219,7 @@ AgentReloadOffer = "エージェントがこのプロジェクトを変更しま
 AgentReload = "変更を取り込む（取消可能）"
 AgentResolveFirst = "先に保留中の変更を取り込んでください。手編集はUndoで戻せます。"
 EditExternalChanges = "外部からの変更"
+EditRestoreBranch = "取り消した編集への復帰"
 AgentSaveFirst = "エージェントに送る前にプロジェクトを保存してください。"
 AgentNewConversation = "新しい会話"
 AgentConversations = "会話一覧"
