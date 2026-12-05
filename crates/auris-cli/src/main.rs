@@ -1126,6 +1126,10 @@ fn render(args: &[String]) -> Result<(), String> {
                     }
                 };
             }
+            "--sample-rate" => {
+                index += 1;
+                options.sample_rate = Some(sample_rate_value(args.get(index))?);
+            }
             "--dither" => settings.dither = true,
             "--no-tail" => options.include_tail = false,
             "--loop" => loop_only = true,
@@ -1160,7 +1164,12 @@ fn render(args: &[String]) -> Result<(), String> {
     warn_foreign_build(&session);
     let silent = refuse_silent_tracks(&session, allow_silent)?;
 
-    let mut job = session.render_job();
+    // The rate is given to the job as well as to the render, because hosted plugins hear their
+    // rate only when they are activated, and the job is where that happens. The file is then
+    // written at the rate the mix was rendered at: asking for 96 kHz renders at 96 kHz rather
+    // than labelling a 48 kHz render with it.
+    let mut job = session.render_job_at(options.sample_rate);
+    let khz = options.sample_rate.unwrap_or(job.project().sample_rate) / 1000.0;
     if loop_only {
         // Resolved through the job so the region is converted exactly as the GUI converts
         // it; a project without one is an error, not a silent whole-project render.
@@ -1200,6 +1209,7 @@ fn render(args: &[String]) -> Result<(), String> {
                     stem.path.display().to_string(),
                     Seconds(stem.summary.seconds).format_clock(),
                     stem.summary.channels,
+                    khz,
                     settings.bit_depth.bits(),
                     stem.summary.peak_db,
                 )
@@ -1239,6 +1249,7 @@ fn render(args: &[String]) -> Result<(), String> {
             output.display().to_string(),
             Seconds(summary.seconds).format_clock(),
             summary.channels,
+            khz,
             settings.bit_depth.bits(),
             summary.peak_db,
         )
@@ -1483,6 +1494,26 @@ fn video(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The value of a `--sample-rate` option, in hertz.
+///
+/// `parse::<f64>` happily accepts `inf`, `NaN` and overflowing literals like `1e999`, and a
+/// project stored with one serialises its rate as JSON null — a file this very tool can never read
+/// back — and an enormous finite one sizes every delay line past what memory holds. The document's
+/// own range is the one the file loader enforces too, and a render is held to it for the second
+/// reason.
+fn sample_rate_value(value: Option<&String>) -> Result<f64, String> {
+    value
+        .and_then(|value| value.parse().ok())
+        .filter(|rate: &f64| Project::is_supported_sample_rate(*rate))
+        .ok_or_else(|| {
+            messages::option_needs_value(
+                LANGUAGE,
+                "--sample-rate",
+                Key::CliNeedsNumber.get(LANGUAGE),
+            )
+        })
+}
+
 fn new_project(args: &[String]) -> Result<(), String> {
     let target = args
         .get(1)
@@ -1512,22 +1543,7 @@ fn new_project(args: &[String]) -> Result<(), String> {
             }
             "--sample-rate" => {
                 index += 1;
-                sample_rate = args
-                    .get(index)
-                    .and_then(|value| value.parse().ok())
-                    // `parse::<f64>` happily accepts `inf`, `NaN` and overflowing literals
-                    // like `1e999`, and a project stored with one serialises its rate as JSON
-                    // null — a file this very tool can never read back — and an enormous finite
-                    // one sizes every delay line past what memory holds. The document's own
-                    // range is the one the file loader enforces too.
-                    .filter(|rate: &f64| Project::is_supported_sample_rate(*rate))
-                    .ok_or_else(|| {
-                        messages::option_needs_value(
-                            LANGUAGE,
-                            "--sample-rate",
-                            Key::CliNeedsNumber.get(LANGUAGE),
-                        )
-                    })?;
+                sample_rate = sample_rate_value(args.get(index))?;
             }
             "--force" => force = true,
             other => return Err(messages::unknown_option(LANGUAGE, other)),
@@ -1589,6 +1605,69 @@ mod tests {
 
         render_to(&["--force"]).unwrap();
         assert!(std::fs::read(&master).unwrap().starts_with(b"RIFF"));
+    }
+
+    #[test]
+    fn render_writes_at_the_asked_for_rate() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().join("Song.auris");
+        let arg = |path: &Path| path.display().to_string();
+        new_project(&["new".into(), arg(&project)]).unwrap();
+        let document = folder.path().join("Song").join("Song.auris");
+        // Two seconds at the default 120 BPM, so `--loop` has something to measure.
+        let mut session = headless().unwrap();
+        session.open(&document).unwrap();
+        session.set_loop_region(Ticks::ZERO, Ticks::from_beats(4.0));
+        session.save(&document).unwrap();
+        drop(session);
+        // A WAV header's rate is the four bytes at offset 24 of the `fmt ` chunk, which the
+        // writer puts first.
+        let rate_of = |path: &Path| {
+            let bytes = std::fs::read(path).unwrap();
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap())
+        };
+
+        let project_rate = folder.path().join("project-rate.wav");
+        render(&[
+            "render".into(),
+            arg(&document),
+            "-o".into(),
+            arg(&project_rate),
+            "--loop".into(),
+        ])
+        .unwrap();
+        assert_eq!(rate_of(&project_rate), 48_000);
+
+        let hi_res = folder.path().join("hi-res.wav");
+        render(&[
+            "render".into(),
+            arg(&document),
+            "-o".into(),
+            arg(&hi_res),
+            "--sample-rate".into(),
+            "96000".into(),
+            "--loop".into(),
+        ])
+        .unwrap();
+        assert_eq!(rate_of(&hi_res), 96_000);
+        // Rendered at that rate, not relabelled: the same two seconds hold twice the frames.
+        let data = |path: &Path| std::fs::metadata(path).unwrap().len();
+        let ratio = data(&hi_res) as f64 / data(&project_rate) as f64;
+        assert!(data(&project_rate) > 48_000 * 2, "{}", data(&project_rate));
+        assert!((ratio - 2.0).abs() < 0.01, "{ratio}");
+
+        for refused in ["0", "1e999", "NaN", "fast"] {
+            let error = render(&[
+                "render".into(),
+                arg(&document),
+                "-o".into(),
+                arg(&folder.path().join("refused.wav")),
+                "--sample-rate".into(),
+                refused.into(),
+            ])
+            .unwrap_err();
+            assert!(error.contains("--sample-rate"), "{refused}: {error}");
+        }
     }
 
     #[test]
