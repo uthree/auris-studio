@@ -194,6 +194,7 @@ pub use session::{ENVELOPE_PITCHES, SoundEnvelope};
 pub use session::{RecordQuantize, record_quantized};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;
+pub use session::sfx_design::{SfxDesign, sfx_categories};
 pub use session::{BrokenPluginLink, PluginRelink, PluginRelinkJob, PluginRelinkPlan, PluginSite};
 pub use session::{
     DrumKitAnalysis, DrumProbeFont, DrumProbeRequest, DrumProbeSample, DrumScanOptions,

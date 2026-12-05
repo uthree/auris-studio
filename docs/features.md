@@ -821,6 +821,7 @@ Deliberately simple chiptune voices, enough to hear the engine working:
 | `auris.synth.chiptune` | Chiptune | Sine / square / saw / triangle / LFSR noise with pulse width, ADSR, glide, vibrato, unison and bit-crush |
 | `auris.synth.fm2` | FM 2-Op | A two-operator FM voice, included to show a different synthesis method dropping in unchanged |
 | `auris.synth.noisedrum` | Noise Drum | Pitch-swept noise through a band-pass, for percussion |
+| `auris.synth.sfx` | Sound Effects | One oscillator under a pitch program, sweeps and a crusher, for game sound effects |
 | `auris.synth.drumkit` | Drum Kit | One polyphonic kit with kicks, snares, hats, cymbals and toms; shared hat choking |
 
 Square and saw are PolyBLEP band-limited, so high notes stay clean instead of aliasing.
@@ -875,6 +876,33 @@ cents and its level — beside the **filter**: its response over multiples of th
 cutoff that is set and coloured where the loudest voice's envelope has it now, with the note's
 harmonics standing under it. The waveform lanes show each voice's cycle as it leaves the filter,
 so a pluck is seen closing from a saw to a sine.
+
+### Sound effects
+
+**Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
+explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
+register — under a small program that moves after the key is struck:
+
+* **Pitch Slide** moves the pitch at a constant rate in semitones per second, with **Slide
+  Acceleration** on top; **Pitch Jump** steps it once by an interval after **Jump Time**, which
+  is the second note of a coin; **Retrigger Rate** restarts the slide and the jump, so a rising
+  slide becomes a stepped power-up.
+* **Pulse Sweep** narrows or widens a square, **Cutoff Sweep** and **High-pass Sweep** move the
+  filters in octaves per second, and **Flange** with **Flange Sweep** combs the sound with a
+  moving delay.
+* The envelope is **Attack**, **Hold** and **Decay**, with **Punch** starting the hold louder. A
+  **One Shot** effect plays its whole envelope however briefly the key is held, because an effect
+  is triggered rather than performed; switched off, the hold lasts as long as the key, for alarms
+  and engines.
+* **Crush Rate** holds samples at a lower rate and **Bit Depth** quantises them.
+
+The noise starts from **Seed** on every note, so a noise effect sounds the same each time it is
+played. Above the knobs, **Generate** writes a whole patch for a kind of effect — pickup, laser,
+explosion, power-up, hit, jump or blip — and **Mutate** nudges about half the controls of the one
+there is. A generated effect is meant to be played from middle C; its pitch is in **Transpose**.
+Each press is one undo step, and what the project keeps is the knob values, not the draw, so the
+effect still sounds the same after the recipes change. Agents reach the same buttons through the
+`design_sfx` tool, which takes the category and the seed.
 
 ### Electronic drums and kick basses
 

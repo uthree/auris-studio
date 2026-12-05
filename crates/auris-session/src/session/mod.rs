@@ -43,6 +43,7 @@ pub use song_candidates::{
 mod batch_editing;
 pub use batch_editing::{InstrumentParamChange, InstrumentParamEdit};
 mod setup_tracks;
+pub mod sfx_design;
 pub mod sound_design;
 pub(crate) mod sound_search;
 mod soundfont_removal;

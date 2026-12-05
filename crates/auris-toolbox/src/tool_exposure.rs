@@ -104,6 +104,7 @@ pub fn tool_group(name: &str) -> &'static str {
         | "create_project"
         | "audio_assets"
         | "sound_design"
+        | "design_sfx"
         | "import_audio"
         | "load_sample"
         | "edit_sample_map"

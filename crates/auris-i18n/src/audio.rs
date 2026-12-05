@@ -150,6 +150,7 @@ fn lookup<'a>(
 
 /// Japanese names for the built-in plugins.
 const PLUGIN_NAMES: &[(&str, &str)] = &[
+    ("Sound Effects", "効果音"),
     ("Physical Piano", "ピアノ"),
     ("Physical Guitar", "ギター"),
     ("Electric Guitar", "エレキギター"),
@@ -287,6 +288,10 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.
 const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "One oscillator under a pitch program, sweeps and a crusher, for game sound effects",
+        "ピッチの動き、スイープ、クラッシャーを1つの発振器にかけるゲーム用の効果音",
+    ),
     (
         "A steel sheet in a frame: a splash of bending waves, top first, then a bright field",
         "枠に吊った鋼板。曲げ波が高い音から先に届くしぶきの後、明るい残響が続きます",
@@ -547,6 +552,22 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
 
 /// Japanese names for parameters. Shared across plugins on purpose — see the module note.
 const PARAMETERS: &[(&str, &str)] = &[
+    ("Transpose", "移調"),
+    ("Pulse Sweep", "パルス幅の変化"),
+    ("Pitch Slide", "ピッチスライド"),
+    ("Slide Acceleration", "スライドの加速"),
+    ("Pitch Jump", "ピッチジャンプ"),
+    ("Jump Time", "ジャンプの時刻"),
+    ("Retrigger Rate", "リトリガーの速さ"),
+    ("Hold", "ホールド"),
+    ("One Shot", "ワンショット"),
+    ("Cutoff Sweep", "カットオフのスイープ"),
+    ("High-pass", "ハイパス"),
+    ("High-pass Sweep", "ハイパスのスイープ"),
+    ("Flange", "フランジ"),
+    ("Flange Sweep", "フランジのスイープ"),
+    ("Crush Rate", "クラッシュのレート"),
+    ("Seed", "シード"),
     ("Body", "胴"),
     ("Size", "大きさ"),
     ("Tuning", "調弦"),

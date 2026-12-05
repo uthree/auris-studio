@@ -435,6 +435,13 @@ pub enum Command {
         /// Use the revision returned by sound_design preview_instrument to apply a measured candidate.
         expected_revision: Option<String>,
     },
+    /// Write a whole game sound-effect patch into a track playing auris.synth.sfx (add or set_instrument it first). generate replaces every control with a draw for a category (pickup, laser, explosion, powerup, hit, jump, blip) from a seed; play the result from middle C (60), since the category's pitch goes into transpose. mutate nudges about half the continuous controls of the current patch by up to amount of their range, keeping waveform, one_shot, seed and level. The values are stored like any knob turn, so the effect survives builds whose recipes change; keep the seed to ask for the same draw again. Returns every control's previous and new value. One Undo step.
+    DesignSfx {
+        /// Stable track ID of an auris.synth.sfx track.
+        track: u64,
+        /// generate {category, seed} or mutate {seed, amount}.
+        design: crate::session::sfx_design::SfxDesign,
+    },
     /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
     PluginState {
         /// Stable instrument or drum track ID.
@@ -1292,6 +1299,10 @@ impl Session {
                     })
                     .collect();
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
+                    .map_err(|e| e.to_string())
+            }
+            Command::DesignSfx { track, design } => {
+                serde_json::to_string(&self.design_sfx(TrackId(track), &design)?)
                     .map_err(|e| e.to_string())
             }
             Command::PluginState { track, operation } => {

@@ -401,6 +401,10 @@ pub mod tool_help {
                 {"operation":{"kind":"read"}},
                 {"operation":{"kind":"undo","group":1,"expected_revision":12}}
             ]),
+            "design_sfx" => serde_json::json!([
+                {"project":project,"track":1,"design":{"kind":"generate","category":"pickup","seed":7}},
+                {"project":project,"track":1,"design":{"kind":"mutate","seed":8,"amount":0.1}}
+            ]),
             "plugin_state" => serde_json::json!([
                 {"project":project,"track":1,"operation":{"kind":"read"}},
                 {"project":project,"track":1,"operation":{"kind":"write","expected_revision":"copy-from-read","encoding":"utf8","state":"complete state in the plugin's format"}}
