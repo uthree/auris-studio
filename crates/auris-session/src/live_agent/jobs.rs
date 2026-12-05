@@ -11,6 +11,8 @@ use std::sync::atomic::AtomicBool;
 pub enum AgentJob {
     /// Bounded audio discovery, import or source processing.
     AudioAssets(Box<crate::session::audio_assets::Job>),
+    /// Sound design measurements on short, immutable sources.
+    SoundDesign(Box<crate::session::sound_design::Job>),
     /// Private candidate construction or comparison rendering.
     Candidates(crate::session::candidates::Job),
     /// Bounded backing generation against an owned document snapshot.
@@ -31,6 +33,8 @@ pub enum AgentJob {
 pub enum AgentResult {
     /// Prepared audio material awaiting its originating document.
     AudioAssets(Box<crate::session::audio_assets::Prepared>),
+    /// Sound design measurements awaiting their original document.
+    SoundDesign(crate::session::sound_design::Prepared),
     /// Candidate results awaiting owner validation.
     Candidates(crate::session::candidates::Prepared),
     /// Generated backing and optional harmony awaiting their original owner.
@@ -62,6 +66,7 @@ impl AgentJob {
             Self::AudioAssets(job) => job
                 .run(cancelled)
                 .map(|result| AgentResult::AudioAssets(Box::new(result))),
+            Self::SoundDesign(job) => job.run(cancelled).map(AgentResult::SoundDesign),
             Self::Candidates(job) => job.run(cancelled).map(AgentResult::Candidates),
             Self::Accompaniment(job) => job
                 .run(cancelled)
@@ -92,6 +97,9 @@ impl Session {
             Command::AudioAssets { operation } => self
                 .begin_audio_assets(operation)
                 .map(|job| AgentJob::AudioAssets(Box::new(job))),
+            Command::SoundDesign { operation } => self
+                .begin_sound_design(operation)
+                .map(|job| AgentJob::SoundDesign(Box::new(job))),
             Command::Candidates { operation } => {
                 self.begin_candidates(operation).map(AgentJob::Candidates)
             }
@@ -182,6 +190,9 @@ impl Session {
             AgentResult::AudioAssets(result) => self
                 .continue_audio_assets(*result, cancelled)
                 .map(AgentStep::Done),
+            AgentResult::SoundDesign(result) => {
+                self.continue_sound_design(result).map(AgentStep::Done)
+            }
             AgentResult::Candidates(result) => self
                 .continue_candidates(result, cancelled)
                 .map(AgentStep::Done),

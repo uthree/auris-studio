@@ -66,6 +66,24 @@ impl Vst3Plugins {
         Some(self.instruments.get(&track)?.source_revision)
     }
 
+    pub(super) fn detached_instrument(
+        &mut self,
+        track: TrackId,
+        state: &PluginState,
+        prepare: &PrepareContext,
+    ) -> Result<auris_vst3::Vst3Instrument, SessionError> {
+        let slot = self.instruments.get(&track).ok_or_else(|| {
+            SessionError::RenderSource("The VST3 instrument is unavailable".into())
+        })?;
+        let plugin = Vst3Plugin::load(&slot.file, &slot.class_id, prepare)?;
+        if let Some(bytes) = state.hosted_bytes() {
+            plugin.load_state(&bytes)?;
+        }
+        let instrument = plugin.offline_instrument()?;
+        self.retiring.push(plugin);
+        Ok(instrument)
+    }
+
     pub(super) fn snapshot_for_render(&self, project: &mut Project) -> Result<(), SessionError> {
         for track in &mut project.tracks {
             if let Some(instrument) = track.kind.as_instrument_mut()

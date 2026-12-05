@@ -420,6 +420,8 @@ fn edit_reply(response: serde_json::Value) -> Result<String, ToolFailed> {
 
 use toolbox::internet_search::Args as InternetSearchArgs;
 
+mod duckduckgo;
+
 const INTERNET_SEARCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Debug, serde::Deserialize)]
@@ -451,21 +453,51 @@ async fn search_internet(args: &InternetSearchArgs) -> Result<String, String> {
             "the internet search query must fit in 400 characters and 50 words".to_string(),
         );
     }
-    let key = std::env::var("BRAVE_SEARCH_API_KEY").map_err(|_| {
-        "internet search needs BRAVE_SEARCH_API_KEY in the application environment; create a \
-         Brave Search API key and restart the agent"
-            .to_string()
-    })?;
-    if key.trim().is_empty() {
-        return Err("BRAVE_SEARCH_API_KEY is set but empty".to_string());
-    }
     let limit = args.limit.unwrap_or(5).clamp(1, 10);
-    let count = limit.to_string();
+    let key = std::env::var("BRAVE_SEARCH_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty());
     let client = reqwest::Client::builder()
         .timeout(INTERNET_SEARCH_PATIENCE)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("auris-agent/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("could not build the internet search client: {error}"))?;
+    let (provider, results) = match key {
+        Some(key) => (
+            "Brave Search",
+            brave_search(&client, key.trim(), query, limit).await?,
+        ),
+        None => (
+            "DuckDuckGo",
+            duckduckgo::search(&client, query, limit).await?,
+        ),
+    };
+    if results.is_empty() {
+        return Ok(format!(
+            "{provider} found no internet results for `{query}`."
+        ));
+    }
+    let mut answer = format!("{provider} results for `{query}`:\n");
+    for (index, result) in results.iter().take(limit).enumerate() {
+        answer.push_str(&format!(
+            "\n{}. {}\n{}\n{}\n",
+            index + 1,
+            result.title,
+            result.url,
+            result.description
+        ));
+    }
+    Ok(answer)
+}
+
+async fn brave_search(
+    client: &reqwest::Client,
+    key: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchResult>, String> {
+    let count = limit.to_string();
     let response = client
         .get("https://api.search.brave.com/res/v1/web/search")
         .header("Accept", "application/json")
@@ -480,21 +512,12 @@ async fn search_internet(args: &InternetSearchArgs) -> Result<String, String> {
         .json::<SearchResponse>()
         .await
         .map_err(|error| format!("could not read Brave Search's answer: {error}"))?;
-    let results = response.web.map(|web| web.results).unwrap_or_default();
-    if results.is_empty() {
-        return Ok(format!("No internet results matched `{query}`."));
+    let mut results = response.web.map(|web| web.results).unwrap_or_default();
+    for result in &mut results {
+        result.title = strip_markup(&result.title);
+        result.description = strip_markup(&result.description);
     }
-    let mut answer = format!("Internet search results for `{query}`:\n");
-    for (index, result) in results.iter().take(limit).enumerate() {
-        answer.push_str(&format!(
-            "\n{}. {}\n{}\n{}\n",
-            index + 1,
-            strip_markup(&result.title),
-            result.url,
-            strip_markup(&result.description)
-        ));
-    }
-    Ok(answer)
+    Ok(results)
 }
 
 fn strip_markup(text: &str) -> String {
@@ -528,7 +551,29 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
         .as_ref()
         .map(|bridge| bridge.withheld().to_vec())
         .unwrap_or_default();
-    for definition in host::ToolHost::definitions_for(hearing && bridge.is_some(), &withheld) {
+    for mut definition in host::ToolHost::definitions_for(hearing && bridge.is_some(), &withheld) {
+        let operation_help = match definition.name.as_str() {
+            "sound_design" => Some(
+                "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
+            ),
+            toolbox::script_tools::NAME => Some(toolbox::script_tools::DESCRIPTION),
+            _ => None,
+        };
+        if let Some(description) = operation_help {
+            // Keep operation names in the native model's fixed context and the full contracts
+            // in tool_help. The host still validates every call against the full contracts.
+            let kinds = definition.parameters["properties"]["operation"]["oneOf"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|schema| schema["properties"]["kind"]["const"].as_str())
+                .collect::<Vec<_>>();
+            definition.parameters["properties"]["operation"] = serde_json::json!({
+                "type":"object", "required":["kind"],
+                "properties":{"kind":{"type":"string","enum":kinds}}
+            });
+            definition.description = description.into();
+        }
         let tool_name = definition.name.clone();
         let bridge = bridge.clone();
         let name =
@@ -2699,15 +2744,25 @@ mod tests {
         let names: std::collections::BTreeSet<_> =
             actual.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names.len(), actual.len());
-        assert_eq!(
-            names.contains("search_internet"),
-            host::ToolHost::search_available()
-        );
+        assert!(names.contains("search_internet"));
         for expected in host::ToolHost::definitions() {
             let tool = actual
                 .iter()
                 .find(|tool| tool.name == expected.name)
                 .unwrap();
+            let operation_names = match expected.name.as_str() {
+                "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
+                toolbox::script_tools::NAME => Some(&["list", "inspect", "register", "run"][..]),
+                _ => None,
+            };
+            if let Some(operation_names) = operation_names {
+                assert_eq!(
+                    tool.parameters["properties"]["operation"]["properties"]["kind"]["enum"],
+                    serde_json::json!(operation_names)
+                );
+                assert!(tool.description.contains("tool_help"));
+                continue;
+            }
             assert_eq!(tool.parameters, expected.parameters);
             assert_eq!(tool.description, expected.description);
         }

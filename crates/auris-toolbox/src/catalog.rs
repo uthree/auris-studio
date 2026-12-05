@@ -183,6 +183,16 @@ pub fn tool_catalog() -> Vec<ToolDefinition> {
             discover_tools::DESCRIPTION,
             discover_tools::run,
         ),
+        ToolDefinition {
+            name: script_tools::NAME.into(),
+            description: script_tools::DESCRIPTION.into(),
+            parameters: parameter_schema::<script_tools::SavedArgs>(),
+            call: Box::new(|args| {
+                let args = serde_json::from_value(args)
+                    .map_err(|error| format!("Invalid arguments for script_tools: {error}"))?;
+                script_tools::saved(&ToolGroups::default(), args)
+            }),
+        },
         definition::<read_report::Args>(
             read_report::NAME,
             read_report::DESCRIPTION,
@@ -338,6 +348,17 @@ pub mod tool_help {
         }
         let project = "/absolute/path/Song/Song.auris";
         let mut examples = match name {
+            "script_tools" => serde_json::json!([
+                {"operation":{"kind":"list","query":"compare"}},
+                {"operation":{"kind":"inspect","name":"compare-timbres","version":"1"}},
+                {"operation":{"kind":"register","manifest":{"name":"compare-timbres","version":"1","description":"Find the active project","runtime":"python","tools":["inspect_project"]},"source":"def main(auris, args):\n    return auris.call('inspect_project')"}},
+                {"project":project,"operation":{"kind":"run","name":"compare-timbres","version":"1"}}
+            ]),
+            "sound_design" => serde_json::json!([
+                {"project":project,"operation":{"kind":"analyze","source":{"kind":"file","path":"samples/kick.wav"},"profile":{}}},
+                {"project":project,"operation":{"kind":"inspect_join","outgoing":{"source":{"kind":"clip","clip":2},"at_seconds":0.8},"incoming":{"source":{"kind":"clip","clip":2},"at_seconds":0.15}}},
+                {"project":project,"operation":{"kind":"preview_instrument","track":1,"pitch":60,"profile":{}}}
+            ]),
             "arrangement" => serde_json::json!([
                 {"project":project,"operation":{"kind":"inspect","start_bar":1,"bars":8}},
                 {"project":project,"operation":{"kind":"inspect_breathing","track":1,"role":"lead","start_tick":0,"end_tick":15360,"min_rest_ticks":480,"phrase_ends":[15360]}},

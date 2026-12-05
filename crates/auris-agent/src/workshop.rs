@@ -2476,6 +2476,7 @@ fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>,
 /// [`candidate_withheld`]), because a cheaper model reads an offered tool as a usable one:
 /// Sonnet spent most of its failed calls on `edit_recipe`, every one of them refused.
 pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
+    "script_tools",
     "phrase_variation",
     "edit_recipe",
     "listen",
@@ -2542,6 +2543,7 @@ const CANDIDATE_WORKSPACE_FILES: &[&str] = &[
     "export_midi",
     "export_timeline",
     "import_audio",
+    "load_sample",
     "import_midi",
     "verify_render",
 ];
@@ -2570,6 +2572,21 @@ fn execute(
         let _gate = audio_gate(cancel)?;
         let report = session.audio_inspection_job(&request)?.run(cancel)?;
         return serde_json::to_string(&report).map_err(|e| e.to_string());
+    }
+    if matches!(
+        command,
+        auris_session::live_agent::Command::SoundDesign { .. }
+    ) {
+        let _gate = audio_gate(cancel)?;
+        let result = session
+            .begin_agent_job(command, settings.clone())?
+            .run(cancel)?;
+        return match session.continue_agent_job(result, cancel)? {
+            auris_session::live_agent::AgentStep::Done(report) => Ok(report),
+            auris_session::live_agent::AgentStep::Work(_) => {
+                Err("Unexpected sound design continuation".into())
+            }
+        };
     }
     if workspace_file {
         // Rendering shares the audio budget with the other candidates' inspections.
