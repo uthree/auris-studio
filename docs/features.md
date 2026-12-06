@@ -1630,6 +1630,11 @@ export dialog of every audio export but stems offers the shaping: *Trim Silence*
 next export, like the format. Stems leave them out, since a stem trimmed or normalised on its
 own no longer lines up with the others.
 
+The mix export's dialog also offers *Intro + Loop* in WAV and Ogg: the same file as
+`--intro-loop`, suggested as `Name (loop).ogg`. It is enabled only while looping is on and the
+cycle region holds the whole song, takes *Trim Silence* away while it is on, and starts off on
+every export, since it belongs to the song rather than to the habit.
+
 Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
 destination, the shaping fields and `intro_loop` (see
 [delivering audio from an agent](agent-audio-delivery.md#game-audio)).
