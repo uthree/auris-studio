@@ -15,7 +15,11 @@ const STEPS: i32 = 16;
 const KEY_WIDTH: f32 = 39.;
 
 pub(super) struct PianoRoll {
-    editor: Result<Editor>,
+    pub(super) editor: Result<Editor>,
+    #[cfg(target_os = "android")]
+    pub(super) agent: crate::gpui_agent::AgentPanel,
+    #[cfg(target_os = "android")]
+    pub(super) agent_poll: Option<Task<()>>,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     playback: Option<Task<()>>,
@@ -37,6 +41,12 @@ impl PianoRoll {
         })
         .detach();
         Self {
+            #[cfg(target_os = "android")]
+            agent: crate::gpui_agent::AgentPanel::new(
+                editor.as_ref().ok().map(Editor::agent_settings_path),
+            ),
+            #[cfg(target_os = "android")]
+            agent_poll: None,
             editor,
             insets,
             message: None,
@@ -46,7 +56,11 @@ impl PianoRoll {
         }
     }
 
-    fn edit(&mut self, operation: impl FnOnce(&mut Editor) -> Result<()>, cx: &mut Context<Self>) {
+    pub(super) fn edit(
+        &mut self,
+        operation: impl FnOnce(&mut Editor) -> Result<()>,
+        cx: &mut Context<Self>,
+    ) {
         if let Ok(editor) = &mut self.editor {
             self.message = operation(editor)
                 .err()
@@ -120,12 +134,22 @@ impl Render for PianoRoll {
         };
 
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
+        #[cfg(target_os = "android")]
+        let title = button("agent-panel", "Agent")
+            .bg(rgb(if self.panel == Panel::Agent {
+                0x26635f
+            } else {
+                0x354760
+            }))
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Agent, cx)));
+        #[cfg(not(target_os = "android"))]
+        let title = "Piano Roll";
         let toolbar = div()
             .flex()
             .items_center()
             .justify_between()
             .h(px(44.))
-            .child("Piano Roll")
+            .child(title)
             .child(
                 div()
                     .flex()
@@ -162,6 +186,10 @@ impl Render for PianoRoll {
                     }))
             }));
         let panel = panel.child(toolbar).child(tabs);
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Agent {
+            return panel.child(self.render_agent(cx));
+        }
         if self.panel != Panel::Roll {
             let panel = panel.children(self.message.clone());
             return panel.child(self.controls(cx));
@@ -232,7 +260,7 @@ impl Render for PianoRoll {
     }
 }
 
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.))

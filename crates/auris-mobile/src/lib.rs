@@ -9,6 +9,9 @@ mod editor;
 mod android;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_agent;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_android;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

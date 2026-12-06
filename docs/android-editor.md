@@ -74,6 +74,22 @@ bar to set a continuous value. The same parameter curves, stepped values,
 and formatting are used on desktop. **Save** writes the track, instrument,
 and parameter changes together with the notes.
 
+**Mixer** on the Tracks tab adjusts the selected track's volume, pan, mute,
+and solo. The Android **Agent** panel runs the same background model worker
+as the desktop. Set an HTTP Ollama URL reachable from the device and a
+model installed on that server, then choose **Write message**. Android's
+text dialog handles input and IME composition. The panel presents separate
+approvals for project inspection, note reads, and note edits; a denied
+request returns to the worker without touching the sketch. Connection
+settings stay in the app's files directory and the conversation lasts for
+the current session.
+
+On the Android 14 x86-64 emulator, a local Ollama-compatible fixture asked
+to inspect the project, read its notes, and insert a note. The sketch stayed
+unchanged after denial. After approval, the note was saved and then removed
+with Undo. The emulator also saved and reopened volume, pan, mute, and solo
+changes made in the mixer.
+
 The desktop probe uses the same piano-roll view and editor with Auris's
 vendored GPUI 0.2.2 on Windows and macOS. It opens a separate sketch and
 defaults to `target/mobile-probe/shared-desktop` for storage.

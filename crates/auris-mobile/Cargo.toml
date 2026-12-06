@@ -11,7 +11,7 @@ rust-version.workspace = true
 crate-type = ["cdylib"]
 
 [features]
-gpui-experiment = ["dep:android-activity", "dep:gpui-mobile"]
+gpui-experiment = ["dep:android-activity", "dep:auris-agent", "dep:auris-toolbox", "dep:gpui-mobile", "dep:serde", "dep:url"]
 gpui-desktop-probe = ["dep:gpui"]
 
 [[example]]
@@ -23,12 +23,16 @@ gpui = { version = "=0.2.2", features = ["runtime_shaders"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"], optional = true }
+auris-agent = { workspace = true, optional = true }
 auris-session.workspace = true
+auris-toolbox = { workspace = true, optional = true }
 gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "5f6afdb570ac2d14f239c8b1e81e483392e9afdd", default-features = false, features = ["path_provider"], optional = true }
 jni = { version = "0.22", default-features = false }
 ndk-context = "0.1"
+serde = { workspace = true, optional = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
 auris-session.workspace = true

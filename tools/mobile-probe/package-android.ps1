@@ -34,6 +34,8 @@ if ($Studio) {
 }
 if ($Gpui) {
     $source = Join-Path $PSScriptRoot '../../mobile/android-gpui'
+    $activity = 'SketchActivity'
+    $packagePath = 'org/auris/studio/gpui'
     $libraryName = 'libauris_mobile.so'
     $appName = 'AurisGpui'
 }
@@ -50,18 +52,14 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
     }
 }
 
-$dexArchiveArgs = @()
-if (!$Gpui) {
-    Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" @(
-        '--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes,
-        "$source/$activity.java"
-    )
-    $javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter "$activity*.class"
-    Invoke-Checked "$buildTools/d8.bat" (
-        @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
-    )
-    $dexArchiveArgs = @('-C', $dex, 'classes.dex')
-}
+Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" @(
+    '--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes,
+    "$source/$activity.java"
+)
+$javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter "$activity*.class"
+Invoke-Checked "$buildTools/d8.bat" (
+    @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
+)
 
 $library = Join-Path $lib $libraryName
 Copy-Item -LiteralPath $NativeLibrary -Destination $library
@@ -79,8 +77,8 @@ Invoke-Checked "$buildTools/aapt2.exe" @(
     'link', '-I', $androidJar, '--debug-mode',
     '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
 )
-Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" (
-    @('--update', '--file', $unsigned) + $dexArchiveArgs + @('-C', $stage, 'lib')
+Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" @(
+    '--update', '--file', $unsigned, '-C', $dex, 'classes.dex', '-C', $stage, 'lib'
 )
 Invoke-Checked "$buildTools/zipalign.exe" @('-f', '-P', '16', '4', $unsigned, $aligned)
 if (!(Test-Path -LiteralPath $key)) {

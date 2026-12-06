@@ -1,9 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.auris.studio.gpui"
     android:versionCode="1" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="Auris GPUI" android:extractNativeLibs="true"
-        android:hasCode="false" android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name="android.app.NativeActivity" android:exported="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".SketchActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|density|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="auris_mobile" />
             <intent-filter>

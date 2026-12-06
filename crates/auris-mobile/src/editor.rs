@@ -90,7 +90,7 @@ impl Editor {
     }
 
     /// The selected track, falling back to the first when an undo removed it.
-    fn track(&self) -> TrackId {
+    pub(super) fn track(&self) -> TrackId {
         let tracks = &self.session.project().tracks;
         if tracks.iter().any(|track| track.id == self.selected) {
             self.selected
@@ -381,6 +381,44 @@ impl Editor {
     /// Sets the selected track's pan, from -100 (left) to 100 (right).
     pub(super) fn set_pan(&mut self, percent: i32) -> Result<()> {
         self.set_mixer(ParamTarget::TrackPan(self.track()), percent as f32 / 100.0)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn mixer(&self) -> &auris_session::prelude::MixerStrip {
+        &self
+            .session
+            .project()
+            .track(self.track())
+            .expect("selected sketch track")
+            .mixer
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn agent_settings_path(&self) -> PathBuf {
+        self.document
+            .ancestors()
+            .nth(2)
+            .expect("sketch storage root")
+            .join("AgentConnection.json")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn begin_agent_request(&mut self) {
+        self.session.begin_agent_request();
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn end_agent_request(&mut self) {
+        self.session.end_agent_request();
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn agent_command(
+        &mut self,
+        command: auris_session::live_agent::Command,
+        lock: Option<&auris_session::phase::Lock>,
+    ) -> std::result::Result<String, String> {
+        self.session.agent_command_locked(command, lock, &[])
     }
 
     fn set_mixer(&mut self, target: ParamTarget, value: f32) -> Result<()> {
