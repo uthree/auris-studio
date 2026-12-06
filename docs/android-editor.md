@@ -59,6 +59,50 @@ For an x86-64 emulator, use `$abi = 'x86_64'` and
 The separate [feasibility probe](mobile-feasibility.md) remains available
 for checking session and audio behavior.
 
+## GPUI Mobile experiment
+
+The **Auris GPUI** APK opens a separate local sketch. It shows one bar of
+the piano roll with tap-to-toggle notes, loop playback, a playhead, and
+Save. It uses the same Rust editor and audio session as **Auris Studio**.
+The Android backend is pinned to a GPUI Mobile revision and brings its own
+version of GPUI alongside the desktop frontend's version.
+
+**Tracks** adds and selects melodic and drum tracks. **Sound** switches
+the selected track's built-in instrument. **Parameters** uses Auris's
+parameter descriptors to show switches, choices, and value bars. Tap the
+bar to set a continuous value. The same parameter curves, stepped values,
+and formatting are used on desktop. **Save** writes the track, instrument,
+and parameter changes together with the notes.
+
+The desktop probe uses the same piano-roll view and editor with Auris's
+vendored GPUI 0.2.2 on Windows and macOS. It opens a separate sketch and
+defaults to `target/mobile-probe/shared-desktop` for storage.
+
+```powershell
+cargo run --locked -p auris-mobile --features gpui-desktop-probe --example gpui_desktop_probe
+```
+
+Pass `-- --verify` to open the sketch, draw the initial view, and exit.
+
+Use the toolchain variables from the preceding section, then build and
+package with the experiment enabled.
+
+```powershell
+cargo build --locked -p auris-mobile --features gpui-experiment --target $target
+./tools/mobile-probe/package-android.ps1 -Gpui -Abi $abi -NativeLibrary "target/$target/debug/libauris_mobile.so"
+adb install -r "target/mobile-probe/apk/AurisGpui-$abi.apk"
+```
+
+The Android 14 emulator passed piano-roll editing, AAudio playback,
+backgrounding, and reopening a saved sketch with native x86-64 and translated
+ARM64, using Vulkan on the host GPU (`-gpu host`). The x86-64 build also
+added melodic and drum tracks, switched to Synth Lead, and saved its waveform
+and detune. The translated ARM64 build reopened those values, changed them,
+and reopened the resulting sketch. With this emulator's
+SwiftShader, Vulkan aborted during shader initialization and OpenGL ES
+reported no compute workgroups. Physical-device GPU compatibility and audio
+latency still need testing.
+
 ## Session ownership
 
 A single executor thread owns the native session. The Android view sends

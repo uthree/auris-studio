@@ -1,0 +1,245 @@
+use std::{collections::HashSet, time::Duration};
+
+use crate::{
+    editor::{Editor, Result},
+    gpui::{
+        Context, Div, ElementId, SharedString, Stateful, Task, Window, div, prelude::*, px, rgb,
+    },
+};
+
+#[path = "gpui_controls.rs"]
+mod controls;
+use controls::Panel;
+
+const STEPS: i32 = 16;
+const KEY_WIDTH: f32 = 39.;
+
+pub(super) struct PianoRoll {
+    editor: Result<Editor>,
+    insets: fn() -> (f32, f32, f32, f32),
+    message: Option<SharedString>,
+    playback: Option<Task<()>>,
+    playhead: Option<i64>,
+    panel: Panel,
+}
+
+impl PianoRoll {
+    pub(super) fn new(
+        editor: Result<Editor>,
+        insets: fn() -> (f32, f32, f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() && view.playback.is_some() {
+                view.toggle_playback(cx);
+            }
+        })
+        .detach();
+        Self {
+            editor,
+            insets,
+            message: None,
+            playback: None,
+            playhead: None,
+            panel: Panel::Roll,
+        }
+    }
+
+    fn edit(&mut self, operation: impl FnOnce(&mut Editor) -> Result<()>, cx: &mut Context<Self>) {
+        if let Ok(editor) = &mut self.editor {
+            self.message = operation(editor)
+                .err()
+                .map(|error| error.to_string().into());
+            cx.notify();
+        }
+    }
+
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        if self.playback.take().is_some() {
+            self.playhead = None;
+            self.edit(Editor::stop, cx);
+            return;
+        }
+        self.edit(Editor::play, cx);
+        if self.message.is_none() {
+            let executor = cx.background_executor().clone();
+            self.playback = Some(cx.spawn(async move |view, cx| {
+                loop {
+                    executor.timer(Duration::from_millis(33)).await;
+                    if view.update(cx, Self::poll_transport).ok() != Some(true) {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn poll_transport(&mut self, cx: &mut Context<Self>) -> bool {
+        let Ok(editor) = &mut self.editor else {
+            return false;
+        };
+        match editor.poll_playhead() {
+            Ok(step) => {
+                if self.playhead != step {
+                    self.playhead = step;
+                    cx.notify();
+                }
+                true
+            }
+            Err(error) => {
+                if let Some(task) = self.playback.take() {
+                    // Let the current poll return from its own task.
+                    task.detach();
+                }
+                self.playhead = None;
+                self.message = Some(editor.stop().err().unwrap_or(error).to_string().into());
+                cx.notify();
+                false
+            }
+        }
+    }
+}
+
+impl Render for PianoRoll {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (top, bottom, left, right) = (self.insets)();
+        let panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x171b24))
+            .text_color(rgb(0xe0e8f5))
+            .pt(px(top + 12.))
+            .pb(px(bottom + 12.))
+            .pl(px(left + 10.))
+            .pr(px(right + 10.));
+        let editor = match &self.editor {
+            Ok(editor) => editor,
+            Err(error) => return panel.child(error.to_string()),
+        };
+
+        let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(44.))
+            .child("Piano Roll")
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button(
+                            "transport",
+                            if self.playback.is_some() {
+                                "Stop"
+                            } else {
+                                "Play"
+                            },
+                        )
+                        .on_click(toggle_playback),
+                    )
+                    .child(
+                        button("save", "Save")
+                            .on_click(cx.listener(|view, _, _, cx| view.edit(Editor::save, cx))),
+                    ),
+            );
+        let tabs = div()
+            .flex()
+            .gap(px(4.))
+            .pb(px(6.))
+            .children(Panel::ALL.map(|tab| {
+                button(("panel", tab as usize), tab.label())
+                    .bg(rgb(if self.panel == tab {
+                        0x26635f
+                    } else {
+                        0x354760
+                    }))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.show_panel(tab, cx);
+                    }))
+            }));
+        let panel = panel.child(toolbar).child(tabs);
+        if self.panel != Panel::Roll {
+            let panel = panel.children(self.message.clone());
+            return panel.child(self.controls(cx));
+        }
+        let ruler = div()
+            .flex()
+            .text_size(px(10.))
+            .h(px(18.))
+            .child(div().w(px(KEY_WIDTH)))
+            .children((1..=4).map(|beat| div().flex_1().pl(px(3.)).child(beat.to_string())));
+        let notes: HashSet<_> = editor.notes().collect();
+        let playhead = self.playhead;
+        let rows = editor.rows();
+        let available_height = f32::from(window.viewport_size().height) - top - bottom - 142.;
+        let row_height = (available_height / rows.len().max(1) as f32).clamp(16., 30.);
+        let rows = rows.into_iter().map(|row| {
+            let pitch = row.pitch;
+            let keys = div()
+                .w(px(KEY_WIDTH))
+                .h_full()
+                .pl(px(4.))
+                .flex()
+                .items_center()
+                .bg(rgb(if row.dark { 0x20242c } else { 0xd0d8e5 }))
+                .text_color(rgb(if row.dark { 0xe0e8f5 } else { 0x20242c }))
+                .text_size(px(10.))
+                .child(row.label);
+            div()
+                .flex()
+                .h(px(row_height))
+                .border_b_1()
+                .border_color(rgb(0x161922))
+                .child(keys)
+                .children((0..STEPS).map(|step| {
+                    let playing = playhead == Some(i64::from(step));
+                    let fill = if notes.contains(&(i64::from(step), pitch)) {
+                        0x52c9bc
+                    } else if playing {
+                        0x54473a
+                    } else if row.dark {
+                        0x292e39
+                    } else {
+                        0x343b49
+                    };
+                    div()
+                        .id(("step", usize::from(pitch) * STEPS as usize + step as usize))
+                        .flex_1()
+                        .h_full()
+                        .bg(rgb(fill))
+                        .border_l_1()
+                        .border_color(rgb(if playing {
+                            0xffbe63
+                        } else if step % 4 == 0 {
+                            0x75859c
+                        } else {
+                            0x1c2029
+                        }))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.toggle(step, i32::from(pitch)), cx);
+                        }))
+                }))
+        });
+
+        panel
+            .child(ruler)
+            .children(rows)
+            .children(self.message.clone())
+    }
+}
+
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(12.))
+        .h(px(36.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .bg(rgb(0x354760))
+        .child(label.into())
+}

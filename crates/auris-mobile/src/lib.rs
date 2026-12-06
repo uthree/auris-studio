@@ -7,3 +7,12 @@ mod editor;
 
 #[cfg(target_os = "android")]
 mod android;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_android;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_roll;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+use gpui_mobile::gpui;

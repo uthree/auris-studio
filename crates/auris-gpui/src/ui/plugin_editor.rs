@@ -188,40 +188,6 @@ where
     )
 }
 
-/// How many positions a discrete parameter has.
-fn discrete_steps(descriptor: &ParamDescriptor) -> u32 {
-    descriptor.steps.unwrap_or(2).max(2)
-}
-
-/// The value of a discrete parameter's `index`-th position, counting from zero.
-///
-/// A choice stores its position as a number the plugin reads, so a menu naming the positions has
-/// to be able to say what each one is worth. The arithmetic lives here rather than at the menu
-/// because [`next_discrete_value`] does the same sum and the two must not drift.
-pub fn discrete_value(descriptor: &ParamDescriptor, index: usize) -> f32 {
-    let span = descriptor.max - descriptor.min;
-    if span.abs() < f32::EPSILON {
-        return descriptor.min;
-    }
-    let quantum = span / (discrete_steps(descriptor) - 1) as f32;
-    descriptor.clamp(descriptor.min + index as f32 * quantum)
-}
-
-/// The value a choice or toggle parameter takes after one click.
-///
-/// Wrapping at the end is what makes a two-option choice behave like a toggle and a four-option
-/// one cycle, without the caller needing to know which it has.
-pub fn next_discrete_value(descriptor: &ParamDescriptor, current: f32) -> f32 {
-    let steps = discrete_steps(descriptor);
-    let span = descriptor.max - descriptor.min;
-    if span.abs() < f32::EPSILON {
-        return descriptor.min;
-    }
-    let quantum = span / (steps - 1) as f32;
-    let index = ((current - descriptor.min) / quantum).round() as i64;
-    discrete_value(descriptor, (index + 1).rem_euclid(steps as i64) as usize)
-}
-
 /// The value after dragging `delta_pixels` horizontally from `start_value`.
 ///
 /// The drag moves the *normalised* position, so a logarithmic frequency control keeps a
@@ -370,8 +336,8 @@ mod tests {
     #[test]
     fn a_toggle_flips_on_each_click() {
         let descriptor = ParamDescriptor::toggle(0u32, "on", "On", false);
-        assert_eq!(next_discrete_value(&descriptor, 0.0), 1.0);
-        assert_eq!(next_discrete_value(&descriptor, 1.0), 0.0);
+        assert_eq!(descriptor.next_discrete_value(0.0), 1.0);
+        assert_eq!(descriptor.next_discrete_value(1.0), 0.0);
     }
 
     const MODES: [std::borrow::Cow<'static, str>; 3] = [
@@ -384,9 +350,9 @@ mod tests {
     fn a_choice_cycles_and_wraps() {
         let descriptor =
             ParamDescriptor::new(0u32, "mode", "Mode", 0.0, 1.0, 0.0).with_choices(&MODES);
-        assert_eq!(next_discrete_value(&descriptor, 0.0), 1.0);
-        assert_eq!(next_discrete_value(&descriptor, 1.0), 2.0);
-        assert_eq!(next_discrete_value(&descriptor, 2.0), 0.0);
+        assert_eq!(descriptor.next_discrete_value(0.0), 1.0);
+        assert_eq!(descriptor.next_discrete_value(1.0), 2.0);
+        assert_eq!(descriptor.next_discrete_value(2.0), 0.0);
         assert_eq!(control_for(&descriptor), ParamControl::Choice);
     }
 
@@ -399,22 +365,18 @@ mod tests {
             ParamDescriptor::new(0u32, "mode", "Mode", 0.0, 1.0, 0.0).with_choices(&MODES);
         let mut walked = descriptor.min;
         for index in 0..MODES.len() {
-            assert_eq!(
-                discrete_value(&descriptor, index),
-                walked,
-                "position {index}"
-            );
-            walked = next_discrete_value(&descriptor, walked);
+            assert_eq!(descriptor.discrete_value(index), walked, "position {index}");
+            walked = descriptor.next_discrete_value(walked);
         }
         assert_eq!(walked, descriptor.min, "and back to the first");
 
         // A toggle is the same arithmetic with two positions, so its "off" and "on" are reachable
         // the same way even though nothing offers them as a list.
         let toggle = ParamDescriptor::toggle(0u32, "on", "On", false);
-        assert_eq!(discrete_value(&toggle, 0), 0.0);
-        assert_eq!(discrete_value(&toggle, 1), 1.0);
+        assert_eq!(toggle.discrete_value(0), 0.0);
+        assert_eq!(toggle.discrete_value(1), 1.0);
         // Past the end is clamped rather than running off the top of the range.
-        assert_eq!(discrete_value(&toggle, 9), 1.0);
+        assert_eq!(toggle.discrete_value(9), 1.0);
     }
 
     #[test]

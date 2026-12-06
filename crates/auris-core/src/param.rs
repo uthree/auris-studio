@@ -302,6 +302,29 @@ impl ParamDescriptor {
         self.clamp(value)
     }
 
+    /// Returns the value of a toggle or choice position, counting from zero.
+    pub fn discrete_value(&self, index: usize) -> f32 {
+        let span = self.max - self.min;
+        if span.abs() < f32::EPSILON {
+            return self.min;
+        }
+        let steps = self.steps.unwrap_or(2).max(2);
+        let quantum = span / (steps - 1) as f32;
+        self.clamp(self.min + index as f32 * quantum)
+    }
+
+    /// Advances a toggle or choice by one position, wrapping to the first.
+    pub fn next_discrete_value(&self, current: f32) -> f32 {
+        let span = self.max - self.min;
+        if span.abs() < f32::EPSILON {
+            return self.min;
+        }
+        let steps = self.steps.unwrap_or(2).max(2);
+        let quantum = span / (steps - 1) as f32;
+        let index = ((current - self.min) / quantum).round() as i64;
+        self.discrete_value(index.wrapping_add(1).rem_euclid(i64::from(steps)) as usize)
+    }
+
     /// Formats a value for display, including its unit suffix.
     pub fn format(&self, value: f32) -> String {
         let (min, _) = self.range();

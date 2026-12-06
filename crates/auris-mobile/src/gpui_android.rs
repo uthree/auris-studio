@@ -1,0 +1,42 @@
+use auris_session::SessionOptions;
+use gpui_mobile::{
+    android::{init_logger, jni},
+    gpui::{Application, WindowOptions, prelude::*},
+    packages::path_provider,
+};
+
+use crate::{editor::Editor, gpui_roll::PianoRoll};
+
+#[unsafe(no_mangle)]
+fn android_main(app: android_activity::AndroidApp) {
+    init_logger();
+    jni::install_panic_hook();
+    jni::init_platform(&app);
+    let platform = jni::shared_platform().expect("initialized Android platform");
+
+    Application::with_platform(platform.into_rc()).run(move |cx| {
+        let editor = (|| {
+            let root = app
+                .internal_data_path()
+                .ok_or("App storage is unavailable")?;
+            let cache = path_provider::cache_directory()?;
+            std::fs::create_dir_all(&cache)?;
+            // The session's temporary workspace must live in the app sandbox.
+            let _ = tempfile::env::override_temp_dir(&cache);
+            let mut options = SessionOptions::headless();
+            options.audio = true;
+            options.audio_suspended = true;
+            Editor::open(&root, options)
+        })();
+        cx.open_window(WindowOptions::default(), |window, cx| {
+            cx.new(|cx| PianoRoll::new(editor, safe_area, window, cx))
+        })
+        .expect("open Android piano roll");
+    });
+}
+
+fn safe_area() -> (f32, f32, f32, f32) {
+    let (top, bottom, left, right) = gpui_mobile::safe_area_insets();
+    // Android can deliver the window insets after the first frame.
+    (top.max(24.), bottom, left, right)
+}

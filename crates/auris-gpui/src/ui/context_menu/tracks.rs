@@ -429,7 +429,7 @@ impl AurisApp {
         let current = self.session.param_value(target, descriptor);
         let mut menu = ContextMenu::new(anchor, self.param_label(&descriptor.name));
         for index in 0..descriptor.choices.len() {
-            let value = crate::ui::plugin_editor::discrete_value(descriptor, index);
+            let value = descriptor.discrete_value(index);
             menu = menu.toggle(
                 self.format_param(descriptor, value),
                 MenuCommand::SetParamChoice { target, value },

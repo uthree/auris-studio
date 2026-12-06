@@ -9,6 +9,9 @@ use auris_session::prelude::{
     midi_name,
 };
 
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+use auris_session::prelude::{ParamDescriptor, ParamId};
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
@@ -278,6 +281,70 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn track_names(&self) -> impl Iterator<Item = (&str, bool)> + '_ {
+        let selected = self.track();
+        self.session
+            .project()
+            .tracks
+            .iter()
+            .map(move |track| (track.name.as_str(), track.id == selected))
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn current_instrument(&self) -> Option<&str> {
+        self.session
+            .project()
+            .track(self.track())?
+            .kind
+            .as_instrument()
+            .map(|track| track.instrument_id.as_str())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn instrument_parameters(&mut self) -> Vec<(ParamDescriptor, f32)> {
+        let track = self.track();
+        let Some(id) = self.current_instrument().map(str::to_owned) else {
+            return Vec::new();
+        };
+        self.session
+            .param_descriptors(&id)
+            .iter()
+            .map(|descriptor| {
+                let target = ParamTarget::Instrument {
+                    track,
+                    param: descriptor.id,
+                };
+                (
+                    descriptor.clone(),
+                    self.session.param_value(target, descriptor),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_instrument_parameter(&mut self, param: ParamId, value: f32) -> Result<()> {
+        let id = self
+            .current_instrument()
+            .ok_or("This track has no instrument")?
+            .to_owned();
+        let descriptors = self.session.param_descriptors(&id);
+        let descriptor = descriptors
+            .iter()
+            .find(|descriptor| descriptor.id == param && !descriptor.read_only)
+            .ok_or("That instrument parameter is unavailable")?;
+        if !value.is_finite() {
+            return Err("The parameter value must be finite".into());
+        }
+        let target = ParamTarget::Instrument {
+            track: self.track(),
+            param,
+        };
+        self.session.set_param(target, descriptor.clamp(value));
+        Ok(())
+    }
+
     /// The built-in instruments the selected track may switch to, as id and name.
     ///
     /// Samplers are left out: each needs files the sketch has no way to choose yet.
@@ -436,7 +503,7 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
     pub(super) fn play(&mut self) -> Result<()> {
         self.session.set_audio_suspended(false)?;
         if !self.session.audio_status().running {
@@ -448,7 +515,7 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
     pub(super) fn stop(&mut self) -> Result<()> {
         self.session.set_audio_suspended(true)?;
         Ok(())
@@ -461,11 +528,28 @@ impl Editor {
         stopped
     }
 
+    fn playhead_step(&self) -> Option<i64> {
+        self.session
+            .is_playing()
+            .then(|| self.session.playhead().raw() / STEP_TICKS)
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn poll_playhead(&mut self) -> Result<Option<i64>> {
+        self.session.poll();
+        if self.session.take_output_changed() {
+            return Err("Audio output was interrupted. Tap Play to restart.".into());
+        }
+        Ok(self.playhead_step())
+    }
+
     #[cfg(any(target_os = "android", test))]
     pub(super) fn snapshot(&mut self) -> serde_json::Value {
         self.session.poll();
-        let playing = self.session.is_playing();
-        let step = playing.then(|| self.session.playhead().raw() / STEP_TICKS);
+        let step = self.playhead_step();
         let selected = self.track();
         let project = self.session.project();
         let registry = self.session.registry();
@@ -690,6 +774,49 @@ mod tests {
         let output = temp.path().join("Sketch.wav");
         reopened.export_wave(&output).unwrap();
         assert_eq!(hound::WavReader::open(output).unwrap().duration(), 192_000);
+    }
+
+    #[test]
+    fn instrument_controls_change_audio_and_survive_reopening() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument("auris.synth.lead").unwrap();
+        editor.toggle(0, 60).unwrap();
+        let (cutoff, default) = editor
+            .instrument_parameters()
+            .into_iter()
+            .find(|(descriptor, _)| descriptor.key == "cutoff")
+            .unwrap();
+        let before = temp.path().join("Original.wav");
+        let after = temp.path().join("Edited.wav");
+        editor.export_wave(&before).unwrap();
+        assert!(
+            editor
+                .set_instrument_parameter(cutoff.id, f32::NAN)
+                .is_err()
+        );
+        assert_ne!(default, cutoff.min);
+        editor
+            .set_instrument_parameter(cutoff.id, cutoff.min)
+            .unwrap();
+        editor.export_wave(&after).unwrap();
+        assert_ne!(
+            std::fs::read(before).unwrap(),
+            std::fs::read(after).unwrap()
+        );
+        editor.save().unwrap();
+
+        let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        reopened.select(1).unwrap();
+        assert_eq!(reopened.current_instrument(), Some("auris.synth.lead"));
+        let value = reopened
+            .instrument_parameters()
+            .into_iter()
+            .find(|(descriptor, _)| descriptor.key == "cutoff")
+            .unwrap()
+            .1;
+        assert_eq!(value, cutoff.min);
     }
 
     fn peak(path: &Path) -> i32 {

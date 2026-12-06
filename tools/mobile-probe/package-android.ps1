@@ -2,12 +2,16 @@ param(
     [Parameter(Mandatory)][string] $NativeLibrary,
     [ValidateSet('x86_64', 'arm64-v8a')][string] $Abi = 'x86_64',
     [switch] $Studio,
+    [switch] $Gpui,
     [string] $Sdk = $env:ANDROID_HOME,
     [string] $Ndk = $env:ANDROID_NDK_HOME,
     [string] $Jdk = $env:JAVA_HOME
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Studio -and $Gpui) {
+    throw 'Choose either -Studio or -Gpui.'
+}
 if (!$Sdk -or !$Ndk -or !$Jdk) {
     throw 'Set ANDROID_HOME, ANDROID_NDK_HOME and JAVA_HOME, or pass their paths as arguments.'
 }
@@ -28,6 +32,11 @@ if ($Studio) {
     $libraryName = 'libauris_mobile.so'
     $appName = 'AurisStudio'
 }
+if ($Gpui) {
+    $source = Join-Path $PSScriptRoot '../../mobile/android-gpui'
+    $libraryName = 'libauris_mobile.so'
+    $appName = 'AurisGpui'
+}
 $stage = Join-Path $output "$appName-$Abi"
 $classes = Join-Path $stage 'classes'
 $dex = Join-Path $stage 'dex'
@@ -41,14 +50,18 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
     }
 }
 
-Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" @(
-    '--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes,
-    "$source/$activity.java"
-)
-$javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter "$activity*.class"
-Invoke-Checked "$buildTools/d8.bat" (
-    @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
-)
+$dexArchiveArgs = @()
+if (!$Gpui) {
+    Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" @(
+        '--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes,
+        "$source/$activity.java"
+    )
+    $javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter "$activity*.class"
+    Invoke-Checked "$buildTools/d8.bat" (
+        @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
+    )
+    $dexArchiveArgs = @('-C', $dex, 'classes.dex')
+}
 
 $library = Join-Path $lib $libraryName
 Copy-Item -LiteralPath $NativeLibrary -Destination $library
@@ -66,8 +79,8 @@ Invoke-Checked "$buildTools/aapt2.exe" @(
     'link', '-I', $androidJar, '--debug-mode',
     '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
 )
-Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" @(
-    '--update', '--file', $unsigned, '-C', $dex, 'classes.dex', '-C', $stage, 'lib'
+Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" (
+    @('--update', '--file', $unsigned) + $dexArchiveArgs + @('-C', $stage, 'lib')
 )
 Invoke-Checked "$buildTools/zipalign.exe" @('-f', '-P', '16', '4', $unsigned, $aligned)
 if (!(Test-Path -LiteralPath $key)) {
