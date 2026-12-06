@@ -457,6 +457,11 @@ impl AurisApp {
             }),
         )
         .w_full()
+        // The helper sizes a button to one line of controls; this one holds two or three lines
+        // of text, which would otherwise spill out over the section label above it.
+        .h_auto()
+        .min_h(theme.atelier.density.control_sm)
+        .py_1()
         .justify_start()
         .text_xs()
         .debug_selector(move || format!("history-version-{id}"));
