@@ -392,7 +392,7 @@ impl Default for PanelLayout {
                 Dock::Right,
                 Dock::Bottom,
                 Dock::Right,
-                Dock::Right,
+                Dock::Left,
             ],
             // The mixer starts closed because the piano roll has the dock they share. The library
             // starts open, unlike Logic, which defaults its Library closed: there, a channel
@@ -404,8 +404,8 @@ impl Default for PanelLayout {
             // The agent shares the right dock with the inspector and starts closed, like the
             // log: the panel is interesting on the day somebody wants a conversation, and a
             // model nobody has configured yet has nothing to say.
-            // The history joins them on the right, closed: it is read beside the song, when
-            // somebody wants to go back, and is nothing to look at on every other day.
+            // The history shares the left dock with the library, closed: it is read beside the
+            // song, when somebody wants to go back, and is nothing to look at on every other day.
             open: [true, true, false, true, false, false, false],
             detached: [false; 7],
             sizes: [
