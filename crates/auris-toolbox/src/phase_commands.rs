@@ -83,7 +83,7 @@ impl PhaseCommand {
     }
 }
 
-const COMPOSE: &str = "The user asked for the whole song in one go. Work through all three phases in this turn: production_record enter_phase score, then arrangement, then mix, following the phase_instructions each one returns. The score phase's stop to ask whether to arrange does not apply: go on to the arrangement once the score is complete, and to the mix once the arrangement is. Finish with the mix delivered as the mix phase describes.";
+const COMPOSE: &str = "The user asked for the whole song in one go. Work through all three phases in this turn: production_record enter_phase score, then arrangement, then mix, following the phase_instructions each one returns. Do not stop after the score to ask whether to arrange: go on to the arrangement once the score is complete, and to the mix once the arrangement is. Finish with the mix delivered as the mix phase describes.";
 
 const DRAFT: &str = "The user asked for a demo: the score phase only. production_record enter_phase score and deliver what its phase_instructions describe: the form, harmony and lyrics, the foreground melody (sung, for a vocal song) and one plain chord guide part under it, with roles registered with production_record set_roles. Then stop. Do not enter the arrangement phase, choose final sounds, write other parts or mix. End by asking with offer_choices whether to arrange the demo or revise its melody, lyrics or chords.";
 
