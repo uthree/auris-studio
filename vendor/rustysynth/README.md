@@ -46,6 +46,16 @@ the pitch, and the voice's oscillator is driven at the pitch itself. `note_on` i
 the key's own pitch and behaves exactly as before. The change is `synthesizer.rs` and `voice.rs`;
 the tests are the workspace sampler's, as for note release.
 
+**A channel can stretch the volume envelope its fonts declare.** `Synthesizer::set_envelope_adjustment`
+takes an `EnvelopeAdjustment` — seconds added to the attack, decay and release, and a factor on the
+sustain level — for the sampler's envelope controls. The times are *added* to what each region
+declares, so a font whose regions track the keyboard keeps that shape; replacing them would give a
+piano's low and high notes the same decay. It is read when a voice starts, like everything else a
+voice takes from its region, and `EnvelopeAdjustment::NONE` adds zero and multiplies by one, so a
+channel nobody adjusts renders bit for bit as before. A reset returns a channel to it. The change
+is `envelope_adjustment.rs`, plus the lines that carry it from `channel.rs` through
+`synthesizer.rs` and `voice.rs` to `region_ex.rs`; the tests are the workspace sampler's.
+
 ## What it does not do
 
 * **Only the two filter destinations are read through modulators** — `initialFilterFc` and

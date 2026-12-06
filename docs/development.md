@@ -12,7 +12,7 @@ BACKEND — no UI dependency of any kind
   crates/auris-core     types, music theory, plugin traits, project model — no local dependencies
   crates/auris-dsp      effects and DSP primitives
   crates/auris-synth    built-in instruments
-  crates/auris-sampler  SoundFont playback: the font bank and the sampler instrument
+  crates/auris-sampler  sample playback: the sampler (SoundFonts and recordings) and its banks
   crates/auris-clap     hosting of third-party CLAP plugins — depends on auris-core only
   crates/auris-vst3     hosting of third-party VST3 plugins — depends on auris-core only
   crates/auris-engine   render graph, transport, cpal in and out, offline renderer

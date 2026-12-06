@@ -266,13 +266,14 @@ impl Session {
     ///   takes MIDI, a VST3 plugin that maps controller 64 to a parameter. One that cannot hear
     ///   it would play long notes as short ones, and has its notes held instead.
     ///
-    /// Everything else — the built-in synths, the audio sampler — knows nothing of the pedal.
+    /// Everything else — the built-in synths, a sampler playing recordings — knows nothing of the
+    /// pedal.
     pub(super) fn holds_pedal(&mut self, track: TrackId, instrument: &str) -> bool {
         if let Some(model) = auris_synth::Model::from_id(instrument) {
             return model.has_dampers();
         }
         if instrument == auris_sampler::SAMPLER_ID {
-            return true;
+            return !self.track_plays_recordings(track);
         }
         let clap = instrument.starts_with(auris_clap::ID_PREFIX);
         if !clap && !instrument.starts_with(auris_vst3::ID_PREFIX) {

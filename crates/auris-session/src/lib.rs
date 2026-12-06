@@ -400,8 +400,8 @@ pub mod prelude {
         WavExportSettings,
     };
     pub use auris_sampler::{
-        AUDIO_SAMPLER_ID, AUDIO_SAMPLER_LOOP_KEY, DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES,
-        SAMPLER_ID, SampleZone, VelocityRange,
+        DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES, SAMPLER_ID, SAMPLER_LOOP_KEY, SampleZone,
+        VelocityRange,
     };
 
     pub use crate::{

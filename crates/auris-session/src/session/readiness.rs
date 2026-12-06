@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::{Session, SingerTakeState};
 use auris_core::TrackId;
 use auris_core::project::Track;
-use auris_sampler::{SAMPLER_ID, plays_project_audio};
+use auris_sampler::{plays_soundfont, takes_recordings};
 
 /// What will play for a track, independently of its mute/solo state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -15,7 +15,7 @@ pub enum PlaybackState {
     Ready,
     /// The sampler has no loaded font and valid preset.
     MissingSoundfont,
-    /// The audio sampler names no sample, or its file could not be loaded.
+    /// The sampler plays recordings and names none, or a file could not be loaded.
     MissingSample,
     /// The requested instrument could not be loaded.
     MissingInstrument,
@@ -178,7 +178,7 @@ impl Session {
                     }
                 } else {
                     let instrument = track.kind.as_instrument()?;
-                    if instrument.instrument_id == SAMPLER_ID {
+                    if plays_soundfont(&instrument.instrument_id, &instrument.instrument_state) {
                         let ready = self.track_preset(track.id).is_some_and(|preset| {
                             self.soundfont_presets(preset.font)
                                 .iter()
@@ -189,7 +189,7 @@ impl Session {
                         } else {
                             PlaybackState::MissingSoundfont
                         }
-                    } else if plays_project_audio(&instrument.instrument_id) {
+                    } else if takes_recordings(&instrument.instrument_id) {
                         if self.track_sample_is_loaded(track.id) {
                             PlaybackState::Ready
                         } else {
@@ -216,6 +216,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use auris_sampler::SAMPLER_ID;
     #[test]
     fn sampler_registration_does_not_promise_loaded_samples() {
         let mut session = Session::new(super::super::SessionOptions::headless()).unwrap();
@@ -223,9 +224,11 @@ mod tests {
             .add_instrument_track("Empty sampler", SAMPLER_ID)
             .unwrap();
         session.add_singer_track("Unsung");
-        session
-            .add_instrument_track("Empty audio sampler", auris_sampler::AUDIO_SAMPLER_ID)
+        // Chosen as an instrument, the sampler waits for recordings rather than playing a font.
+        let waiting = session
+            .add_default_instrument_track("Empty sampler for recordings")
             .unwrap();
+        session.set_track_instrument(waiting, SAMPLER_ID).unwrap();
         let report = session.playback_readiness();
         assert_eq!(report[0].state, PlaybackState::MissingSoundfont);
         assert_eq!(report[1].state, PlaybackState::GuideVoice);

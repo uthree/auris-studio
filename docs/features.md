@@ -782,7 +782,7 @@ sounds nearest, and a row is dark where the equal-tempered key nearest its sound
 Dragging a note shows where it sounds, in cents off the nearest equal-tempered note when it is not
 on one. A drum track is never retuned.
 
-Every built-in instrument, the SoundFont player, the audio sampler and the singers play each note
+Every built-in instrument, the sampler, with a SoundFont or with recordings, and the singers play each note
 where the tuning puts it. A CLAP or VST3 plugin is sent each note on the key nearest its pitch,
 with the rest as that note's own tuning; a plugin that ignores the tuning plays the nearest
 semitone. A CLAP plugin that speaks only MIDI 1.0 cannot be told anything finer, and its track
@@ -1115,12 +1115,25 @@ happens off the audio thread; what runs on it allocates nothing.
 
 ### Shaping a font
 
-The SoundFont player plays a font exactly as it was authored, its own envelope included; its one
-control is the level. It used to carry an attack, decay, sustain and release of its own, laid over
-the font through per-note MIDI channels, and that cost fourteen-note polyphony and a drum kit's
-choke groups for a fade the synthesiser was never built to take. To give a font sound a different
-attack or release — a piano cut off the moment the key lifts, say — render its notes to audio and
-play them from the audio sampler, whose envelope is its own.
+A SoundFont plays through the **sampler**, the same instrument that plays a song's own recordings,
+and takes the same controls: Level, Fine Tune, and an Attack, Decay, Sustain and Release that
+**add to the font's own envelope** rather than replacing it. At zero the font plays exactly as it
+was authored. A font's regions each carry an envelope of their own, and a piano's low notes ring
+for longer than its high ones; adding a third of a second of release to every one keeps that
+shape, where setting the release outright would flatten it. Sustain is the share of the font's
+own sustain level that is held. A change reaches the next note, not one already sounding.
+
+Key Tracking and the loop are a recording's controls and are hidden while the sampler plays a font,
+which maps its own keys and loops its own samples. Loading recordings onto a track that plays a
+font replaces the font and keeps the level, tuning and envelope; choosing a font sound for a track
+playing recordings does the same the other way.
+
+The envelope is changed inside the synthesiser, voice by voice, so a font keeps its full polyphony,
+its drum kits' choke groups and its expression controller.
+
+An export ends where the song does, plus whatever tail its effects report: an instrument reports
+none of its own, so a long release on the song's final notes is cut off there unless an effect such
+as a reverb carries the render past it.
 
 ## Built-in effects
 

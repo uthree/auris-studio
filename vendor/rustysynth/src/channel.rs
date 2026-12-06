@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use crate::envelope_adjustment::EnvelopeAdjustment;
+
 #[derive(Debug, PartialEq, Eq)]
 enum DataType {
     None,
@@ -31,6 +33,9 @@ pub(crate) struct Channel {
 
     pitch_bend: f32,
 
+    // Added by the Auris fork: see `EnvelopeAdjustment`.
+    envelope: EnvelopeAdjustment,
+
     last_data_type: DataType,
 }
 
@@ -52,6 +57,7 @@ impl Channel {
             coarse_tune: 0,
             fine_tune: 0,
             pitch_bend: 0_f32,
+            envelope: EnvelopeAdjustment::NONE,
             last_data_type: DataType::None,
         };
 
@@ -79,6 +85,8 @@ impl Channel {
         self.fine_tune = 8192;
 
         self.pitch_bend = 0_f32;
+
+        self.envelope = EnvelopeAdjustment::NONE;
     }
 
     pub(crate) fn reset_all_controllers(&mut self) {
@@ -237,6 +245,16 @@ impl Channel {
 
     pub(crate) fn get_tune(&self) -> f32 {
         self.coarse_tune as f32 + (1_f32 / 8192_f32) * (self.fine_tune - 8192) as f32
+    }
+
+    // Added by the Auris fork.
+    pub(crate) fn get_envelope(&self) -> EnvelopeAdjustment {
+        self.envelope
+    }
+
+    // Added by the Auris fork.
+    pub(crate) fn set_envelope(&mut self, envelope: EnvelopeAdjustment) {
+        self.envelope = envelope.sanitised();
     }
 
     pub(crate) fn get_pitch_bend(&self) -> f32 {

@@ -13,7 +13,7 @@ BACKEND — UI 依存なし
   crates/auris-core     型、音楽理論、プラグイン trait、プロジェクトモデル — ローカル依存なし
   crates/auris-dsp      エフェクトと DSP プリミティブ
   crates/auris-synth    組み込み楽器
-  crates/auris-sampler  SoundFont 再生: フォントバンクとサンプラー楽器
+  crates/auris-sampler  サンプル再生: サンプラー（サウンドフォントと録音）とそのバンク
   crates/auris-clap     外部 CLAP プラグインのホスト — auris-core のみ依存
   crates/auris-vst3     外部 VST3 プラグインのホスト — auris-core のみ依存
   crates/auris-engine   レンダーグラフ、トランスポート、cpal 入出力、オフラインレンダー

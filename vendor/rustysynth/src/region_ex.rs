@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::envelope_adjustment::EnvelopeAdjustment;
 use crate::lfo::Lfo;
 use crate::modulation_envelope::ModulationEnvelope;
 use crate::oscillator::Oscillator;
@@ -43,6 +44,7 @@ impl RegionEx {
         region: &RegionPair,
         key: i32,
         _velocity: i32,
+        adjustment: EnvelopeAdjustment,
     ) {
         // If the release time is shorter than 10 ms, it will be clamped to 10 ms to avoid pop noise.
 
@@ -59,7 +61,15 @@ impl RegionEx {
                 key,
             );
         let sustain = SoundFontMath::decibels_to_linear(-region.get_sustain_volume_envelope());
-        let release = SoundFontMath::max(region.get_release_volume_envelope(), 0.01_f32);
+        let release = region.get_release_volume_envelope();
+
+        // Added by the Auris fork: the channel's adjustment, on top of what the region declares.
+        // `EnvelopeAdjustment::NONE` adds zero and multiplies by one, which leaves every value
+        // exactly as it was.
+        let attack = attack + adjustment.attack;
+        let decay = decay + adjustment.decay;
+        let sustain = sustain * adjustment.sustain;
+        let release = SoundFontMath::max(release + adjustment.release, 0.01_f32);
 
         envelope.start(delay, attack, hold, decay, sustain, release);
     }

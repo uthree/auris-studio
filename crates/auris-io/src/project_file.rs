@@ -343,11 +343,12 @@ pub fn stage_file_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile> {
 ///
 /// Every version bump must decide whether the version it replaces joins this range. Version 32
 /// forgot to, and a project saved the day before would not open at all.
-const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=38;
+const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=39;
 
 /// Reads a project from `path`.
 ///
 /// The format version must match this build, or be one of the older versions it still reads:
+/// 39 and earlier with two samplers rather than one (see [`merge_samplers`]),
 /// 37, which opens in the standard tuning, 36 and earlier with comments pinned to effects (see `move_effect_comments_to_strips`), 35 and
 /// earlier with sends beside the outputs (see `fold_sends_into_outputs`), 31 with each
 /// track's single output, 30 without the latest extended chords, 29 without eleventh chords, 28
@@ -369,12 +370,15 @@ pub fn load_project(path: &Path) -> Result<Project> {
         });
     }
 
-    let mut project: Project = if probe.format_version < EFFECT_COMMENTS_ON_STRIPS {
+    let mut project: Project = if probe.format_version < SAMPLERS_MERGED {
         let mut document: serde_json::Value = serde_json::from_slice(&bytes)?;
         if probe.format_version < SENDS_FOLDED {
             fold_sends_into_outputs(&mut document);
         }
-        move_effect_comments_to_strips(&mut document);
+        if probe.format_version < EFFECT_COMMENTS_ON_STRIPS {
+            move_effect_comments_to_strips(&mut document);
+        }
+        merge_samplers(&mut document);
         serde_json::from_value(document)?
     } else {
         serde_json::from_slice(&bytes)?
@@ -409,6 +413,97 @@ const SENDS_FOLDED: u32 = 36;
 
 /// The first format version in which an effect carries no comments of its own.
 const EFFECT_COMMENTS_ON_STRIPS: u32 = 37;
+
+/// The first format version with one sampler rather than a SoundFont player and an audio sampler.
+const SAMPLERS_MERGED: u32 = 40;
+
+/// The SoundFont player's id before the samplers were merged.
+const OLD_SOUNDFONT_PLAYER: &str = "auris.sampler.soundfont";
+/// The audio sampler's id before the samplers were merged.
+const OLD_AUDIO_SAMPLER: &str = "auris.sampler.audio";
+/// The drum sampler's id, which did not change, though what its Release control means did.
+const DRUM_SAMPLER: &str = "auris.sampler.drums";
+/// The one sampler both became.
+const SAMPLER: &str = "auris.sampler";
+/// The release a recording now has of its own, which the Release control adds to.
+const RECORDING_RELEASE: f64 = 0.1;
+
+/// Rewrites a document, or a library of saved sounds, from before the samplers were merged.
+///
+/// Every object naming an instrument by `instrument_id` is visited, wherever it sits — a track, a
+/// layer, a singer's preview, a saved sound — and its state with it, under `instrument_state` or
+/// `state`:
+///
+/// * Both old samplers become the one sampler.
+/// * A former audio sampler's state is given its map of recordings even when it had none, since
+///   the merged sampler plays its SoundFont unless a map is there: an audio sampler waiting for
+///   its files stays a silent one rather than becoming a piano.
+/// * A recording's Release used to be the whole release and now adds to a tenth of a second the
+///   recording has of its own, so a stored value has that tenth taken off — on the drum sampler
+///   too, which shares the player. Below a tenth it can only become zero, a little longer than it
+///   was.
+///
+/// Done on the JSON rather than in `serde` so that today's types carry no trace of the old ids.
+pub fn merge_samplers(document: &mut serde_json::Value) {
+    use serde_json::Value;
+    match document {
+        Value::Array(items) => items.iter_mut().for_each(merge_samplers),
+        Value::Object(map) => {
+            let old = map
+                .get("instrument_id")
+                .and_then(Value::as_str)
+                .filter(|id| [OLD_SOUNDFONT_PLAYER, OLD_AUDIO_SAMPLER, DRUM_SAMPLER].contains(id))
+                .map(str::to_owned);
+            if let Some(old) = old {
+                if old != DRUM_SAMPLER {
+                    map.insert("instrument_id".into(), Value::from(SAMPLER));
+                }
+                let key = match map.contains_key("instrument_state") {
+                    true => "instrument_state",
+                    false => "state",
+                };
+                if old != OLD_SOUNDFONT_PLAYER {
+                    let state = map
+                        .entry(key)
+                        .or_insert_with(|| Value::Object(Default::default()));
+                    upgrade_recordings_state(state, old == OLD_AUDIO_SAMPLER);
+                }
+            }
+            map.values_mut().for_each(merge_samplers);
+        }
+        _ => {}
+    }
+}
+
+/// Gives a recordings player's stored state its new Release, and an old audio sampler its map.
+fn upgrade_recordings_state(state: &mut serde_json::Value, needs_map: bool) {
+    use serde_json::Value;
+    let Some(state) = state.as_object_mut() else {
+        return;
+    };
+    if let Some(release) = state
+        .get_mut("params")
+        .and_then(|params| params.get_mut("release"))
+        && let Some(seconds) = release.as_f64()
+    {
+        *release = Value::from((seconds - RECORDING_RELEASE).max(0.0));
+    }
+    if !needs_map {
+        return;
+    }
+    let extra = state
+        .entry("extra")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if !extra.is_object() {
+        *extra = Value::Object(Default::default());
+    }
+    if let Some(extra) = extra.as_object_mut()
+        && !extra.contains_key("zones")
+        && !extra.contains_key("sample")
+    {
+        extra.insert("zones".into(), Value::Array(Vec::new()));
+    }
+}
 
 /// Moves the comments pinned to each effect onto the strip that holds it, in place.
 ///
@@ -1206,6 +1301,73 @@ mod tests {
             *READABLE_OLDER.end(),
             Project::FORMAT_VERSION - 1,
             "decide whether the version a bump replaces is still readable"
+        );
+    }
+
+    #[test]
+    fn version_39_merges_the_two_samplers_into_one() {
+        use auris_core::TrackKind;
+
+        let file = TempFile::new("version-39.auris");
+        let mut project = demo_project();
+        let font = project.add_instrument_track("Piano", OLD_SOUNDFONT_PLAYER);
+        let recordings = project.add_instrument_track("Chops", OLD_AUDIO_SAMPLER);
+        let waiting = project.add_instrument_track("Waiting", OLD_AUDIO_SAMPLER);
+        let kit = project.add_drum_track("Kit", DRUM_SAMPLER);
+        let mut value = serde_json::to_value(&project).unwrap();
+        value["format_version"] = serde_json::json!(39);
+        let index = |id: auris_core::TrackId| {
+            project
+                .tracks
+                .iter()
+                .position(|track| track.id == id)
+                .unwrap()
+        };
+        // A track's kind is tagged inline, so its instrument fields sit beside the tag.
+        value["tracks"][index(font)]["kind"]["instrument_state"] = serde_json::json!({
+            "params": { "level": -3.0 },
+            "extra": { "preset": { "font": 1, "bank": 0, "patch": 0 } }
+        });
+        value["tracks"][index(recordings)]["kind"]["instrument_state"] = serde_json::json!({
+            "params": { "release": 0.5, "attack": 0.01 },
+            "extra": { "zones": [{ "source": 4, "root": 60 }] }
+        });
+        value["tracks"][index(kit)]["kind"]["instrument_state"] =
+            serde_json::json!({ "params": { "release": 0.05 } });
+        std::fs::write(file.path(), serde_json::to_vec(&value).unwrap()).unwrap();
+
+        let loaded = load_project(file.path()).unwrap();
+        let inner = |id| match &loaded.track(id).unwrap().kind {
+            TrackKind::Instrument(inner) | TrackKind::Drum(inner) => inner.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(inner(font).instrument_id, SAMPLER);
+        assert_eq!(inner(font).instrument_state.params["level"], -3.0);
+        assert!(inner(font).instrument_state.extra.get("zones").is_none());
+        assert_eq!(inner(recordings).instrument_id, SAMPLER);
+        let params = &inner(recordings).instrument_state.params;
+        assert!((params["release"] - 0.4).abs() < 1e-6, "{params:?}");
+        assert_eq!(params["attack"], 0.01);
+        assert_eq!(
+            inner(waiting).instrument_state.extra["zones"],
+            serde_json::json!([])
+        );
+        assert_eq!(inner(kit).instrument_id, DRUM_SAMPLER);
+        assert_eq!(inner(kit).instrument_state.params["release"], 0.0);
+    }
+
+    #[test]
+    fn merging_samplers_reaches_a_saved_sound() {
+        let mut sounds = serde_json::json!([{
+            "name": "Soft Keys",
+            "instrument_id": OLD_SOUNDFONT_PLAYER,
+            "state": { "params": { "level": 0.0 } }
+        }]);
+        merge_samplers(&mut sounds);
+        assert_eq!(sounds[0]["instrument_id"], SAMPLER);
+        assert_eq!(
+            sounds[0]["state"],
+            serde_json::json!({ "params": { "level": 0.0 } })
         );
     }
 

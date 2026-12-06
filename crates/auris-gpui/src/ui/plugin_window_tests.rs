@@ -351,7 +351,7 @@ fn a_sample_loaded_from_the_window_puts_the_track_on_the_sampler(cx: &mut TestAp
             .kind
             .as_instrument()
             .unwrap();
-        assert_eq!(inner.instrument_id, AUDIO_SAMPLER_ID);
+        assert_eq!(inner.instrument_id, SAMPLER_ID);
         assert!(this.session.track_sample_is_loaded(track));
         assert_eq!(
             this.session.track_sample_name(track).as_deref(),

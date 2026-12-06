@@ -70,8 +70,8 @@ vendor/gpui_media        gpui_media 0.2.2 with that same pin loosened — see RE
 crates/auris-core        types, music theory, plugin traits, project model — no local dependencies
 crates/auris-dsp         effects and DSP primitives
 crates/auris-synth       built-in chiptune instruments; depends on auris-dsp
-crates/auris-sampler     sample playback: the SoundFont player and its font bank, and the
-                         audio sampler that pitches one audio file across the keyboard;
+crates/auris-sampler     sample playback: one sampler that plays a SoundFont or the project's
+                         own recordings, its font and sample banks, and the drum sampler;
                          depends on auris-dsp
 crates/auris-singer      singing-voice synthesis: DiffSinger, LeapSinger and VOICEVOX offline;
                          depends on auris-core and auris-vocal
@@ -123,8 +123,9 @@ Dependency direction is strictly downhill and the frontend boundary matters:
   hosted plugin cannot go through `PluginRegistry`, whose factory is `Fn() -> Box<dyn Effect>`
   and so cannot produce the main-thread half as well: the session places it instead.
 * Sample data cannot travel through a `PluginState`, which is a map of `f32`. `auris-sampler`
-  therefore keeps a `SoundFontBank` that the session owns and the registry's factory closure
-  captures; a track names a sound by font id, bank and patch, never by position.
+  therefore keeps a `SoundFontBank` and a `SampleBank` that the session owns and the registry's
+  factory closure captures; a track names a sound by font id, bank and patch, or by the audio
+  sources its map of recordings plays, never by position.
 * A frontend depends on `auris-session`, its own transport or toolkit, and the presentation
   crate for its *reader*; nothing else in the workspace. There are two presentation crates for
   the two kinds of reader: `auris-i18n` is every word said to a person, `auris-toolbox` every

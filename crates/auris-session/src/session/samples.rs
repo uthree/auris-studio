@@ -1,19 +1,20 @@
-//! Loading audio files into the audio sampler, and editing its map.
+//! Loading audio files into the sampler, and editing its map of recordings.
 //!
 //! Each sample is an ordinary audio source of the project — copied into the folder, found again
 //! when it moves, reported when it is missing — with no clip on the timeline. The track's
 //! instrument state holds the map, [`auris_sampler::SampleZone`]s naming those sources by id,
-//! which is all [`auris_sampler::AudioSampler`] needs. How a note chooses among them is
+//! which is all [`auris_sampler::Sampler`] needs to play them instead of a SoundFont. How a note chooses among them is
 //! [`auris_sampler::zones`]' account.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use auris_core::param::ParamDescriptor;
 use auris_core::project::DrumMap;
 use auris_core::{AssetPath, AudioBuffer, PluginState, SourceId, TrackId};
 use auris_sampler::{
-    AUDIO_SAMPLER_ID, AUDIO_SAMPLER_LOOP_KEY, DRUM_SAMPLER_ID, MAX_SAMPLE_ZONES, SampleZone,
-    plays_project_audio, store_zones, stored_zones,
+    DRUM_SAMPLER_ID, MAX_SAMPLE_ZONES, SAMPLER_ID, SAMPLER_LOOP_KEY, SampleZone, param_applies,
+    plays_project_recordings, store_zones, stored_zones, takes_recordings,
 };
 
 use super::{Session, decode_audio};
@@ -103,7 +104,7 @@ impl Session {
             let buffer = self.checked_sample(&path, buffer)?;
             checked.push((path, buffer));
         }
-        let kept = match replace || !self.track_is_on_sampler(track) {
+        let kept = match replace || !self.track_plays_recordings(track) {
             true => 0,
             false => self.track_sample_zones(track).len(),
         };
@@ -179,12 +180,12 @@ impl Session {
         (source, name)
     }
 
-    /// The map a track's audio sampler plays; empty when it is not on the sampler.
+    /// The map a track's sampler plays; empty when it is on no sampler, or plays a SoundFont.
     pub fn track_sample_zones(&self, track: TrackId) -> Vec<SampleZone> {
         self.project
             .track(track)
             .and_then(|entry| entry.kind.as_instrument())
-            .filter(|instrument| plays_project_audio(&instrument.instrument_id))
+            .filter(|instrument| takes_recordings(&instrument.instrument_id))
             .map(|instrument| stored_zones(&instrument.instrument_state))
             .unwrap_or_default()
     }
@@ -255,9 +256,9 @@ impl Session {
         zones: Vec<SampleZone>,
     ) -> Result<(), SessionError> {
         self.require_track(track)?;
-        if !self.track_is_on_sampler(track) {
+        if !self.track_plays_recordings(track) {
             return Err(SessionError::SampleMap(
-                "the track is not on the sampler; load a sample first".into(),
+                "the track plays no recordings; load a sample first".into(),
             ));
         }
         if zones.len() > MAX_SAMPLE_ZONES {
@@ -352,12 +353,46 @@ impl Session {
             .collect()
     }
 
-    /// `true` when the track plays the audio sampler or the drum sampler.
-    pub(super) fn track_is_on_sampler(&self, track: TrackId) -> bool {
+    /// `true` when the track plays a map of the project's recordings: the drum sampler, or the
+    /// sampler with recordings rather than a SoundFont as its source.
+    pub fn track_plays_recordings(&self, track: TrackId) -> bool {
         self.project
             .track(track)
             .and_then(|entry| entry.kind.as_instrument())
-            .is_some_and(|instrument| plays_project_audio(&instrument.instrument_id))
+            .is_some_and(|instrument| {
+                plays_project_recordings(&instrument.instrument_id, &instrument.instrument_state)
+            })
+    }
+
+    /// The controls a track's instrument window shows: every one its instrument has, less the
+    /// sampler's recordings-only controls while it plays a SoundFont.
+    ///
+    /// Not [`Self::instrument_descriptors`] itself, which answers for the plugin — automation
+    /// lanes and the agent's tools address a control by its id whichever source plays, and a lane
+    /// on the loop must not vanish because the track is playing a font for now.
+    pub fn instrument_controls(&mut self, track: TrackId) -> Arc<Vec<ParamDescriptor>> {
+        let all = self.instrument_descriptors(track);
+        let Some(inner) = self
+            .project
+            .track(track)
+            .and_then(|entry| entry.kind.as_instrument())
+            .filter(|inner| inner.instrument_id == SAMPLER_ID)
+        else {
+            return all;
+        };
+        let state = &inner.instrument_state;
+        if all
+            .iter()
+            .all(|descriptor| param_applies(state, &descriptor.key))
+        {
+            return all;
+        }
+        Arc::new(
+            all.iter()
+                .filter(|descriptor| param_applies(state, &descriptor.key))
+                .cloned()
+                .collect(),
+        )
     }
 
     /// Refuses a track the sampler cannot be put on.
@@ -380,43 +415,54 @@ impl Session {
         Ok(())
     }
 
-    /// Puts the track on a sampler, inside an edit already recorded: the drum sampler for a drum
-    /// track, the audio sampler for any other. A track already on either stays where it is.
+    /// Puts the track on a sampler playing recordings, inside an edit already recorded: the drum
+    /// sampler for a drum track, the sampler for any other.
     ///
-    /// Answers whether the track arrived from another instrument, and so starts from the
-    /// sampler's defaults with an empty map.
+    /// A track already playing recordings stays where it is — a drum track somebody put on the
+    /// sampler included. A track whose sampler plays a SoundFont stays on the sampler too, with
+    /// its level, tuning and envelope: only its source changes, to an empty map the caller then
+    /// fills. Answers whether the track arrived from another instrument, and so starts from the
+    /// sampler's defaults.
     ///
     /// A drum track keeps its lanes and their roles, which are the document's rather than the
-    /// old instrument's: the drum sampler plays by lane, and those are its pads.
+    /// old instrument's: the drum sampler plays by lane, and those are its pads. A drum track
+    /// playing a General MIDI kit from a font therefore moves to the drum sampler rather than
+    /// staying on the sampler, which has no pads.
     pub(super) fn put_on_sampler(&mut self, track: TrackId) -> bool {
-        let mut swapped = false;
         let drum = self
             .project
             .track(track)
             .is_some_and(|entry| entry.kind.is_drum());
-        if let Some(inner) = self
+        let Some(inner) = self
             .project
             .track_mut(track)
             .and_then(|entry| entry.kind.as_instrument_mut())
-            && !plays_project_audio(&inner.instrument_id)
-        {
-            let lanes = DrumMap::load(&inner.instrument_state).filter(|_| drum);
-            inner.instrument_id = match drum {
-                true => DRUM_SAMPLER_ID,
-                false => AUDIO_SAMPLER_ID,
-            }
-            .to_string();
-            inner.instrument_state = PluginState::empty();
-            if let Some(lanes) = lanes {
-                lanes.store(&mut inner.instrument_state);
-            }
-            inner.file = None;
-            swapped = true;
+        else {
+            return false;
+        };
+        if plays_project_recordings(&inner.instrument_id, &inner.instrument_state) {
+            return false;
         }
-        if swapped {
-            self.project.remove_instrument_automation(track);
+        if !drum && inner.instrument_id == SAMPLER_ID {
+            store_zones(&mut inner.instrument_state, &[]);
+            return false;
         }
-        swapped
+        let lanes = DrumMap::load(&inner.instrument_state).filter(|_| drum);
+        inner.instrument_id = match drum {
+            true => DRUM_SAMPLER_ID,
+            false => SAMPLER_ID,
+        }
+        .to_string();
+        inner.instrument_state = PluginState::empty();
+        if let Some(lanes) = lanes {
+            lanes.store(&mut inner.instrument_state);
+        }
+        if !drum {
+            store_zones(&mut inner.instrument_state, &[]);
+        }
+        inner.file = None;
+        self.project.remove_instrument_automation(track);
+        true
     }
 
     /// Writes a sampler's map, inside an edit already recorded.
@@ -448,7 +494,7 @@ impl Session {
     ) -> Result<String, String> {
         self.require_sampler_target(track)
             .map_err(|e| e.to_string())?;
-        let kept = match append && self.track_is_on_sampler(track) {
+        let kept = match append && self.track_plays_recordings(track) {
             true => self.track_sample_zones(track),
             false => Vec::new(),
         };
@@ -516,7 +562,7 @@ impl Session {
         }
         self.write_zones(track, &zones);
         if let Some(looped) = looped {
-            self.set_sampler_value(track, AUDIO_SAMPLER_LOOP_KEY, f32::from(u8::from(looped)));
+            self.set_sampler_value(track, SAMPLER_LOOP_KEY, f32::from(u8::from(looped)));
         }
         self.end_transaction();
         self.invalidate_graph();
@@ -542,8 +588,8 @@ impl Session {
         edits: Vec<SampleZoneEdit>,
         remove: Vec<usize>,
     ) -> Result<String, String> {
-        if !self.track_is_on_sampler(track) {
-            return Err("The track is not on the sampler; load_sample first".into());
+        if !self.track_plays_recordings(track) {
+            return Err("The track plays no recordings; load_sample first".into());
         }
         let mut zones = self.track_sample_zones(track);
         for edit in edits {
@@ -641,11 +687,11 @@ impl Session {
             .project
             .track(track)
             .and_then(|entry| entry.kind.as_instrument())
-            .map_or(AUDIO_SAMPLER_ID, |inner| inner.instrument_id.as_str());
+            .map_or(SAMPLER_ID, |inner| inner.instrument_id.as_str());
         serde_json::json!({
             "track": track.0,
             "instrument": instrument,
-            "loop": state.get(AUDIO_SAMPLER_LOOP_KEY).copied().unwrap_or(0.0) >= 0.5,
+            "loop": state.get(SAMPLER_LOOP_KEY).copied().unwrap_or(0.0) >= 0.5,
             "zones": zones,
         })
     }
@@ -1046,7 +1092,7 @@ mod tests {
             .kind
             .as_instrument()
             .unwrap();
-        assert_eq!(instrument.instrument_id, AUDIO_SAMPLER_ID);
+        assert_eq!(instrument.instrument_id, SAMPLER_ID);
 
         session.undo();
         assert!(session.track_sample_zones(track).is_empty());
@@ -1059,7 +1105,7 @@ mod tests {
                 .as_instrument()
                 .unwrap()
                 .instrument_id,
-            AUDIO_SAMPLER_ID
+            SAMPLER_ID
         );
     }
 

@@ -860,10 +860,18 @@ mod tests {
 
     #[test]
     fn a_track_whose_font_is_not_loaded_is_silent_and_says_why() {
-        let (mut session, track) = session_with_a_phrase();
-        // The sampler with no font behind it: what a track is left with when its file has gone.
+        // The sampler playing a SoundFont with no font behind it: what a track is left with when
+        // its file has gone. Added on the sampler rather than switched to it, because a sampler
+        // chosen by itself waits for recordings instead.
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session
+            .add_instrument_track("Lead", auris_sampler::SAMPLER_ID)
+            .unwrap();
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks(3840))
+            .unwrap();
         session
-            .set_track_instrument(track, auris_sampler::SAMPLER_ID)
+            .replace_notes(clip, vec![Note::new(60, Ticks::ZERO, Ticks(900))])
             .unwrap();
         let result = run(&mut session);
         let silent: Vec<_> = result

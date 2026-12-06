@@ -44,8 +44,10 @@ mod midifile_looptype;
 mod midifile_sequencer;
 
 mod chorus;
+mod envelope_adjustment;
 mod reverb;
 
+pub use self::envelope_adjustment::EnvelopeAdjustment;
 pub use self::error::MidiFileError;
 pub use self::error::SoundFontError;
 pub use self::error::SynthesizerError;

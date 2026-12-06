@@ -320,6 +320,9 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 40 merges the SoundFont player and the audio sampler into one sampler, whose
+    /// envelope controls add to the sound's own; an older build would find no instrument by
+    /// that id and play the track silent.
     /// Version 39 adds the score-reading contour, voicing, articulation and harmonic pedal
     /// transforms, and tempo changes that glide to the next one.
     /// Version 38 adds the document's tuning; an older build would play a retuned song in
@@ -334,7 +337,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 39;
+    pub const FORMAT_VERSION: u32 = 40;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";
