@@ -682,6 +682,7 @@ name = "auris-analysis"
 version = "0.26.0"
 dependencies = [
  "auris-core",
+ "realfft",
  "schemars",
  "serde",
  "serde_json",
