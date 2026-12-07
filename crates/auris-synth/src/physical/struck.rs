@@ -1344,6 +1344,8 @@ impl Struck {
         };
         let (key, fundamental, stiffness) =
             (f32::from(voice.key), voice.fundamental, voice.stiffness);
+        #[cfg(feature = "physical-calibration")]
+        let pitch = voice.key;
         let (partials, contact, damped) = (voice.partials, voice.contact, voice.damped);
         let stringing = self.stringing(fundamental, voice.uneven, voice.shifted);
         let strings = stringing.strings;
@@ -1378,6 +1380,17 @@ impl Struck {
             let own = self.own_loss(key, fundamental, hz, order, stiffness) + damper;
             let bridge = self.bridge_loss(key, order, hz);
             let give = self.give(key, fundamental, order);
+            // A measured table, per key and per partial, laid over the laws above.
+            #[cfg(feature = "physical-calibration")]
+            let (own, give) = if self.is_piano() {
+                let (gain, loss) = super::calibration::partial(pitch, n);
+                (
+                    (own + loss * NEPERS_PER_DB).max(0.0),
+                    give * 10.0_f32.powf(gain / 20.0),
+                )
+            } else {
+                (own, give)
+            };
             let detune: [f64; STRINGS] = std::array::from_fn(|string| {
                 let apart = ((stringing.cents[string] + scatter[string]) / 1200.0).exp2() - 1.0;
                 // A stiffer string's partial stands further sharp, by the share of its

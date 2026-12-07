@@ -660,6 +660,13 @@ pub mod calibration {
     /// A bit pattern no finite value has.
     const UNSET: u32 = u32::MAX;
     static VALUES: [AtomicU32; DIALS] = [const { AtomicU32::new(UNSET) }; DIALS];
+    /// Keys a table of partial corrections covers, from A0.
+    pub const TABLE_KEYS: usize = 88;
+    /// Partials of each key a table of partial corrections covers, from the fundamental.
+    pub const TABLE_PARTIALS: usize = 96;
+    const TABLE: usize = TABLE_KEYS * TABLE_PARTIALS;
+    static PARTIAL_GAIN: [AtomicU32; TABLE] = [const { AtomicU32::new(0) }; TABLE];
+    static PARTIAL_LOSS: [AtomicU32; TABLE] = [const { AtomicU32::new(0) }; TABLE];
     const MAX_LOSS_ROWS: usize = 512;
     const MAX_BLOW_ROWS: usize = 4096;
 
@@ -690,13 +697,61 @@ pub mod calibration {
         }
     }
 
-    /// Returns every dial to its default.
+    /// Returns every dial to its default, and clears the table of partial corrections.
     pub fn clear() {
         for slot in &VALUES {
             slot.store(UNSET, Ordering::Relaxed);
         }
+        for slot in PARTIAL_GAIN.iter().chain(&PARTIAL_LOSS) {
+            slot.store(0, Ordering::Relaxed);
+        }
         PIANO_LOSSES.with_borrow_mut(|trace| trace.len = 0);
         PIANO_BLOW.with_borrow_mut(|trace| trace.len = 0);
+    }
+
+    /// Sets the piano's corrections for the partials of the key at MIDI `pitch`: decibels on
+    /// what the bridge hears of each partial, and decibels per second on how fast it dies,
+    /// from the fundamental up. Partials past the end of either list are left alone. A key
+    /// outside the keyboard is ignored.
+    pub fn set_partials(pitch: u8, gains_db: &[f32], losses_db: &[f32]) {
+        let Some(key) = usize::from(pitch)
+            .checked_sub(21)
+            .filter(|key| *key < TABLE_KEYS)
+        else {
+            return;
+        };
+        let start = key * TABLE_PARTIALS;
+        for (slot, value) in PARTIAL_GAIN[start..start + TABLE_PARTIALS]
+            .iter()
+            .zip(gains_db)
+        {
+            slot.store(value.to_bits(), Ordering::Relaxed);
+        }
+        for (slot, value) in PARTIAL_LOSS[start..start + TABLE_PARTIALS]
+            .iter()
+            .zip(losses_db)
+        {
+            slot.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// The correction to partial `order` (zero for the fundamental) of the key at MIDI
+    /// `pitch`, as decibels of gain and decibels per second of loss.
+    pub(crate) fn partial(pitch: u8, order: usize) -> (f32, f32) {
+        let Some(key) = usize::from(pitch)
+            .checked_sub(21)
+            .filter(|key| *key < TABLE_KEYS)
+        else {
+            return (0.0, 0.0);
+        };
+        if order >= TABLE_PARTIALS {
+            return (0.0, 0.0);
+        }
+        let at = key * TABLE_PARTIALS + order;
+        (
+            f32::from_bits(PARTIAL_GAIN[at].load(Ordering::Relaxed)),
+            f32::from_bits(PARTIAL_LOSS[at].load(Ordering::Relaxed)),
+        )
     }
 
     pub(crate) fn record_piano_loss(row: [f32; 7]) {

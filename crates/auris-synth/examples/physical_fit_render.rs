@@ -72,6 +72,21 @@ struct Request {
     /// Voicing dials of the physical instruments, by number.
     #[serde(default)]
     dials: BTreeMap<usize, f32>,
+    /// The piano's partial corrections by MIDI key: decibels of gain and decibels per second
+    /// of loss for each partial, from the fundamental up.
+    #[serde(default)]
+    piano_partials: BTreeMap<u8, PartialCorrection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+// Read only by a calibration build; any other refuses a request that carries one.
+#[cfg_attr(not(feature = "physical-calibration"), allow(dead_code))]
+struct PartialCorrection {
+    #[serde(default)]
+    gain: Vec<f32>,
+    #[serde(default)]
+    loss: Vec<f32>,
 }
 
 #[derive(Deserialize)]
@@ -117,9 +132,20 @@ fn render_blocks(request: &Request, block: usize) -> Result<Vec<f32>, Box<dyn Er
             }
             auris_synth::physical::calibration::set(*index, Some(*value));
         }
+        for (pitch, row) in &request.piano_partials {
+            if !row
+                .gain
+                .iter()
+                .chain(&row.loss)
+                .all(|value| value.is_finite())
+            {
+                return Err("invalid partial correction".into());
+            }
+            auris_synth::physical::calibration::set_partials(*pitch, &row.gain, &row.loss);
+        }
     }
     #[cfg(not(feature = "physical-calibration"))]
-    if !request.dials.is_empty() {
+    if !request.dials.is_empty() || !request.piano_partials.is_empty() {
         return Err("physical-calibration feature is required".into());
     }
     let mut instrument: Box<dyn Instrument> = if request.model == "choir" {
@@ -457,6 +483,62 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "physical-calibration")]
+    #[test]
+    fn partial_table_moves_the_level_and_the_decay_of_its_key_only() {
+        let request = |pitch: u8, gain: f32, loss: f32| Request {
+            model: "piano".into(),
+            notes: vec![Note {
+                pitch: 60,
+                velocity: 0.65,
+                tuning_cents: 0.0,
+                hold: None,
+                bends: Vec::new(),
+                expression: Vec::new(),
+            }],
+            seconds: 1.6,
+            hold: 1.6,
+            params: BTreeMap::new(),
+            sample_rate: RATE,
+            effects: Vec::new(),
+            inputs: Vec::new(),
+            sustain: None,
+            choir_calibration: None,
+            dials: BTreeMap::new(),
+            piano_partials: BTreeMap::from([(
+                pitch,
+                PartialCorrection {
+                    gain: vec![gain; 96],
+                    loss: vec![loss; 96],
+                },
+            )]),
+        };
+        let db = |samples: &[f32], from: f32, to: f32| {
+            let span = &samples[(from * RATE as f32) as usize..(to * RATE as f32) as usize];
+            let power = span.iter().map(|s| s * s).sum::<f32>() / span.len() as f32;
+            10.0 * power.log10()
+        };
+        let plain = render(&request(60, 0.0, 0.0)).unwrap();
+        let other_key = render(&request(61, -20.0, 30.0)).unwrap();
+        assert_eq!(plain, other_key, "a table for another key changed middle C");
+        // The knock is not a partial and is gone by half a second.
+        let quieter = render(&request(60, -20.0, 0.0)).unwrap();
+        let drop = db(&plain, 0.5, 1.0) - db(&quieter, 0.5, 1.0);
+        assert!(
+            (18.0..22.0).contains(&drop),
+            "gain moved the tone by {drop} dB"
+        );
+        let faster = render(&request(60, 0.0, 30.0)).unwrap();
+        let early = db(&plain, 0.1, 0.3) - db(&faster, 0.1, 0.3);
+        let late = db(&plain, 1.2, 1.5) - db(&faster, 1.2, 1.5);
+        // 30 dB/s more, read 1.15 s apart: about 34 dB more fall.
+        assert!(
+            (28.0..40.0).contains(&(late - early)),
+            "loss added {} dB",
+            late - early
+        );
+    }
+
     #[test]
     fn worker_resets_between_notes_and_preserves_exact_length() {
         let mut request = Request {
@@ -488,6 +570,7 @@ mod tests {
             sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
+            piano_partials: BTreeMap::new(),
         };
         for model in [
             "piano",
@@ -539,6 +622,7 @@ mod tests {
             sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
+            piano_partials: BTreeMap::new(),
         };
         assert!(
             render(&request)
@@ -576,6 +660,7 @@ mod tests {
             sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
+            piano_partials: BTreeMap::new(),
         };
         assert_eq!(render(&request).unwrap().len(), 6000);
         request.sample_rate = 1;
