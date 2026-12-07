@@ -1,5 +1,5 @@
-//! The chat's composition commands — `/compose`, `/draft`, `/mix`, `/review` — as the
-//! assignment a model reads.
+//! The chat's production commands — `/compose`, `/draft`, `/mix`, `/review` and `/sfx` — as
+//! the assignment a model reads.
 //!
 //! A command names where a production starts and where it stops; it does not say how a phase
 //! is worked. That is [`crate::composition_workflows::instructions`], which `enter_phase`
@@ -7,6 +7,9 @@
 //! a second copy of the phase text. What a phase keeps fixed is the host's to enforce
 //! (`auris_session::phase::Lock`); `/review` is kept from editing by the turn's policy, which a
 //! frontend sets from [`PhaseCommand::read_only`].
+//!
+//! `/sfx` is the one command outside the song's phases: a sound effect has no score to lock, so
+//! its assignment carries the procedure itself ([`crate::sound_design_workflow::INSTRUCTIONS`]).
 
 use auris_session::production_record::Phase;
 
@@ -21,11 +24,19 @@ pub enum PhaseCommand {
     Mix,
     /// Read the song, report its problems and a plan, change nothing.
     Review,
+    /// Sound effects or an ambience, made outside the song's phases.
+    Sfx,
 }
 
 impl PhaseCommand {
     /// Every command, in the order a help list shows them.
-    pub const ALL: [Self; 4] = [Self::Compose, Self::Draft, Self::Mix, Self::Review];
+    pub const ALL: [Self; 5] = [
+        Self::Compose,
+        Self::Draft,
+        Self::Mix,
+        Self::Review,
+        Self::Sfx,
+    ];
 
     /// The command as typed, slash included.
     pub fn name(self) -> &'static str {
@@ -34,12 +45,13 @@ impl PhaseCommand {
             Self::Draft => "/draft",
             Self::Mix => "/mix",
             Self::Review => "/review",
+            Self::Sfx => "/sfx",
         }
     }
 
     /// Whether the command means nothing without the user's brief after it.
     pub fn needs_instruction(self) -> bool {
-        matches!(self, Self::Compose | Self::Draft)
+        matches!(self, Self::Compose | Self::Draft | Self::Sfx)
     }
 
     /// Whether the turn must not edit: the frontend runs it under plan mode.
@@ -52,7 +64,7 @@ impl PhaseCommand {
         match self {
             Self::Compose | Self::Draft => Some(Phase::Score),
             Self::Mix => Some(Phase::Mix),
-            Self::Review => None,
+            Self::Review | Self::Sfx => None,
         }
     }
 
@@ -78,6 +90,7 @@ impl PhaseCommand {
             Self::Draft => DRAFT,
             Self::Mix => MIX,
             Self::Review => REVIEW,
+            Self::Sfx => crate::sound_design_workflow::INSTRUCTIONS,
         };
         format!("[{} command] {task}\n\n{brief}", self.name())
     }
@@ -144,6 +157,16 @@ mod tests {
         for needle in ["lint_project", "inspect_audio", "listen", "ignore_lint"] {
             assert!(review.contains(needle), "{needle}");
         }
+        let sfx = PhaseCommand::Sfx.assignment("");
+        assert!(sfx.contains("do not enter the composition phases"));
+        for needle in [
+            "design_sfx",
+            "audio_assets",
+            "sound_design analyze",
+            "trim_silence",
+        ] {
+            assert!(sfx.contains(needle), "{needle}");
+        }
     }
 
     #[test]
@@ -157,7 +180,14 @@ mod tests {
             .into_iter()
             .filter(|c| c.needs_instruction())
             .collect();
-        assert_eq!(briefed, [PhaseCommand::Compose, PhaseCommand::Draft]);
+        assert_eq!(
+            briefed,
+            [
+                PhaseCommand::Compose,
+                PhaseCommand::Draft,
+                PhaseCommand::Sfx
+            ]
+        );
     }
 
     #[test]

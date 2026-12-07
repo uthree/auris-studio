@@ -45,6 +45,7 @@ pub use tool_exposure::{
 };
 mod project_handles;
 pub mod setup_tracks;
+pub mod sound_design_workflow;
 pub use project_handles::open_project;
 pub mod conversation_recall;
 mod drums;
@@ -996,22 +997,29 @@ mod tests {
     #[test]
     fn every_technique_the_sound_design_skill_names_is_a_heading_search_finds() {
         const SKILL: &str = include_str!("../../../skills/auris-sound-design/SKILL.md");
+        technique_indexes_resolve("the skill", SKILL);
+        technique_indexes_resolve("/sfx", sound_design_workflow::INSTRUCTIONS);
+    }
+
+    /// Every name a `Techniques: ` index in `text` lists is a heading of the sound design page
+    /// that a search for it answers first, and every heading of that page is in an index.
+    fn technique_indexes_resolve(source: &str, text: &str) {
         const TECHNIQUES: &str = include_str!("../../../docs/sound-design-techniques.md");
         let headings: Vec<&str> = TECHNIQUES
             .lines()
             .filter_map(|line| line.strip_prefix("### "))
             .collect();
-        let names: Vec<&str> = SKILL
+        let names: Vec<&str> = text
             .lines()
-            .filter_map(|line| line.strip_prefix("Techniques: "))
+            .filter_map(|line| line.split_once("Techniques: ").map(|(_, index)| index))
             .flat_map(|index| index.trim_end_matches('.').split("; "))
             .collect();
-        assert!(names.len() >= 20, "{names:?}");
+        assert!(names.len() >= 20, "{source}: {names:?}");
         let mut lost = Vec::new();
         for name in &names {
             assert!(
                 headings.contains(name),
-                "the skill names {name:?}, not a heading"
+                "{source} names {name:?}, not a heading"
             );
             let answer = search_documentation::run(&search_documentation::Args {
                 query: (*name).to_string(),
@@ -1027,7 +1035,10 @@ mod tests {
             "search answers another page first for {lost:?}"
         );
         for heading in &headings {
-            assert!(names.contains(heading), "{heading:?} is in no index");
+            assert!(
+                names.contains(heading),
+                "{heading:?} is in no index of {source}"
+            );
         }
     }
 
