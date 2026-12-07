@@ -12,8 +12,9 @@ windows (the blow, 0.3-0.7 s, 1.5-2.5 s), turned into a gain on what the bridge 
 that partial (the difference at the blow) and a loss on how fast it dies (the line from
 there through the later windows). The recording's own gain is taken out as the difference
 in the partials' summed energy, so a table moves the colouring and leaves the knock and
-the keybed where they stood: taking it out as the median partial instead raised the strong
-partials over the knock and cost 5 dB of 4-8 kHz share in the first 30 ms. The worker
+the keybed where they stood. A first version took it out as the median partial and read
+the gain off the line's intercept; it cost 5 dB of 4-8 kHz share in the first 30 ms, and
+the two were changed together, so which one did is not known. The worker
 (built with `--features physical-calibration`) takes the table per request.
 
 A table is fitted on a take in a few rounds (render, measure, correct the residual), and
