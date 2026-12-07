@@ -269,6 +269,10 @@ pub mod search_documentation {
             include_str!("../../../docs/composition-techniques.md"),
         ),
         (
+            "docs/sound-design-techniques.md",
+            include_str!("../../../docs/sound-design-techniques.md"),
+        ),
+        (
             "docs/development.md",
             include_str!("../../../docs/development.md"),
         ),
@@ -987,6 +991,44 @@ mod tests {
             !answer.contains("\n3. "),
             "the requested limit is observed: {answer}"
         );
+    }
+
+    #[test]
+    fn every_technique_the_sound_design_skill_names_is_a_heading_search_finds() {
+        const SKILL: &str = include_str!("../../../skills/auris-sound-design/SKILL.md");
+        const TECHNIQUES: &str = include_str!("../../../docs/sound-design-techniques.md");
+        let headings: Vec<&str> = TECHNIQUES
+            .lines()
+            .filter_map(|line| line.strip_prefix("### "))
+            .collect();
+        let names: Vec<&str> = SKILL
+            .lines()
+            .filter_map(|line| line.strip_prefix("Techniques: "))
+            .flat_map(|index| index.trim_end_matches('.').split("; "))
+            .collect();
+        assert!(names.len() >= 20, "{names:?}");
+        let mut lost = Vec::new();
+        for name in &names {
+            assert!(
+                headings.contains(name),
+                "the skill names {name:?}, not a heading"
+            );
+            let answer = search_documentation::run(&search_documentation::Args {
+                query: (*name).to_string(),
+                limit: Some(1),
+            })
+            .unwrap();
+            if !answer.contains(&format!("docs/sound-design-techniques.md — {name}")) {
+                lost.push(*name);
+            }
+        }
+        assert!(
+            lost.is_empty(),
+            "search answers another page first for {lost:?}"
+        );
+        for heading in &headings {
+            assert!(names.contains(heading), "{heading:?} is in no index");
+        }
     }
 
     #[test]

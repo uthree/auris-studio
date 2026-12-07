@@ -54,7 +54,9 @@ npx skills add uthree/auris-studio --skill auris-composition -a codex -g -y
 This installs the skill globally. To install it only in the current project, run the
 command from that project's directory without `-g`. The skill does not install the
 Auris Studio application or its CLI; install those separately using the steps above.
-See [Agent skills](docs/agent-skills.md) for updates, paths, and MCP configuration.
+A second skill, `auris-sound-design`, makes sound effects and ambiences the same way
+(`--skill auris-sound-design`). See [Agent skills](docs/agent-skills.md) for updates, paths,
+and MCP configuration.
 
 ## Documentation
 
@@ -62,7 +64,7 @@ See [Agent skills](docs/agent-skills.md) for updates, paths, and MCP configurati
 - [Automatic composition](docs/composition.md)
 - [Agent and MCP workflows](docs/agent-workflows.md)
 - [Installation and portable releases](docs/installation.md)
-- [Installing the Auris composition agent skill](docs/agent-skills.md)
+- [Installing the Auris agent skills](docs/agent-skills.md)
 - [Singing backends](docs/singing-backends.md)
 - [Development](docs/development.md) and [composition evaluation](docs/evaluation.md)
 - [Changelog and compatibility policy](CHANGELOG.md)
