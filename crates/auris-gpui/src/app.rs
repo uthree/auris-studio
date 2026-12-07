@@ -473,7 +473,7 @@ pub enum Drag {
         /// auditioned the wrong pitch — before the hand had decided anything.
         pressed_at: Option<Point<Pixels>>,
     },
-    /// Painting or erasing grid-aligned drum hits with one continuous gesture.
+    /// Painting or erasing drum hits with one continuous gesture.
     DrumPaint {
         /// Clip receiving or losing hits.
         clip: ClipId,
@@ -481,8 +481,12 @@ pub enum Drag {
         erase: bool,
         /// Cells already handled by this stroke, so pointer jitter cannot retrigger them.
         visited: BTreeSet<(u8, Ticks)>,
-        /// Last cell reached, used to fill every grid interval between pointer events.
+        /// Row and clip-local tick last reached, used to fill everything between pointer events:
+        /// the last painted cell, or the last pointer position of an erase.
         last: Option<(u8, Ticks)>,
+        /// Where a painting stroke put its first hit. The rest fall a whole number of steps from
+        /// it, so a slow stroke cannot land one hit on every grid line it crosses.
+        anchor: Option<Ticks>,
     },
     /// Reordering a named drum lane directly in the editor's label column.
     DrumLaneReorder {
