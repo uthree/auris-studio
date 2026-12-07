@@ -46,6 +46,18 @@ the pitch, and the voice's oscillator is driven at the pitch itself. `note_on` i
 the key's own pitch and behaves exactly as before. The change is `synthesizer.rs` and `voice.rs`;
 the tests are the workspace sampler's, as for note release.
 
+**A channel can play its own volume envelope in place of its fonts'.** `Synthesizer::set_envelope_override`
+takes an `EnvelopeOverride` — attack, decay and release in seconds and a sustain level — for the
+sampler's envelope switch, and every note the channel starts from then on has exactly that shape,
+with the font's delay and hold stages set to nothing. It replaces the font's values rather than
+adjusting them: an adjustment (seconds added, the sustain scaled) was tried first and was inaudible
+on a piano, whose regions decay for ten seconds or more towards no sustain at all. The cost is that
+a font's tracking of the keyboard is set aside while the override is on. It is read when a voice
+starts, like everything else a voice takes from its region; `None`, which a reset restores, leaves
+that path untouched, so a channel without one renders bit for bit as before. The change is
+`envelope_override.rs`, plus the lines that carry it from `channel.rs` through `synthesizer.rs` and
+`voice.rs` to `region_ex.rs`; the tests are the workspace sampler's.
+
 ## What it does not do
 
 * **Only the two filter destinations are read through modulators** — `initialFilterFc` and

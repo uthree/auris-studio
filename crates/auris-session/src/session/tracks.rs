@@ -500,6 +500,13 @@ impl Session {
             if let Some(lanes) = lanes {
                 lanes.store(&mut inner.instrument_state);
             }
+            // The sampler chosen by itself is a sampler for recordings, waiting for its files: a
+            // SoundFont sound is chosen as a sound, through `set_track_preset`, and a bare sampler
+            // falling back to whichever font happened to be loaded first would be a piano nobody
+            // asked for.
+            if instrument_id == auris_sampler::SAMPLER_ID {
+                auris_sampler::store_zones(&mut inner.instrument_state, &[]);
+            }
             // And the file with them. This one is not cosmetic: a track still naming a `.clap`
             // while its id is a registry id is a track the session keeps a hosted instance
             // alive for, of a plugin that file does not contain and never will.

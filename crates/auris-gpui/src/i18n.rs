@@ -94,11 +94,11 @@ impl AurisApp {
             }
             TrackKind::Instrument(inner) | TrackKind::Drum(inner) => {
                 match inner.instrument_id.as_str() {
-                    SAMPLER_ID => self.session.track_preset_name(track),
-                    AUDIO_SAMPLER_ID => self
+                    SAMPLER_ID if self.session.track_plays_recordings(track) => self
                         .session
                         .track_sample_name(track)
                         .filter(|_| self.session.track_sample_is_loaded(track)),
+                    SAMPLER_ID => self.session.track_preset_name(track),
                     id => Some(self.instrument_label(track, id)),
                 }
             }

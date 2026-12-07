@@ -84,9 +84,12 @@ impl Session {
             .kind
             .as_instrument()
             .ok_or_else(|| SessionError::SoundPreset("select an instrument track".into()))?;
-        // The audio and drum samplers name their samples by source ids that only mean something
-        // inside this song; a library sound carrying one would play some other project's audio.
-        if auris_sampler::plays_project_audio(&instrument.instrument_id) {
+        // A sampler playing recordings names them by source ids that only mean something inside
+        // this song; a library sound carrying one would play some other project's audio.
+        if auris_sampler::plays_project_recordings(
+            &instrument.instrument_id,
+            &instrument.instrument_state,
+        ) {
             return Err(SessionError::SoundPreset(
                 "a sampler playing a song's own audio cannot be saved as a library sound".into(),
             ));

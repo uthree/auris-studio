@@ -351,7 +351,7 @@ fn a_sample_loaded_from_the_window_puts_the_track_on_the_sampler(cx: &mut TestAp
             .kind
             .as_instrument()
             .unwrap();
-        assert_eq!(inner.instrument_id, AUDIO_SAMPLER_ID);
+        assert_eq!(inner.instrument_id, SAMPLER_ID);
         assert!(this.session.track_sample_is_loaded(track));
         assert_eq!(
             this.session.track_sample_name(track).as_deref(),
@@ -530,4 +530,94 @@ fn a_drum_sampler_window_lists_its_lanes_as_pads_the_window_can_set(cx: &mut Tes
                 .all(|lane| lane.note != kick)
         );
     });
+}
+
+#[gpui::test]
+fn a_soundfont_shows_its_envelope_only_with_the_switch_on(cx: &mut TestAppContext) {
+    use auris_session::prelude::SAMPLER_ID;
+    let (app, cx, _, _) = with_a_clip(cx);
+    // Added with nothing in its state, so it plays a SoundFont rather than waiting for recordings.
+    let track = app.update(cx, |this, _| {
+        let track = this
+            .session
+            .add_instrument_track("Font", SAMPLER_ID)
+            .unwrap();
+        this.select_track(track);
+        this.panels.show(crate::dock::Panel::Inspector);
+        track
+    });
+    paint(&app, cx);
+    click("inst-open", cx);
+    paint(&app, cx);
+    let handle = app.read_with(cx, |this, _| this.auxiliary_windows[&Surface::Plugin]);
+    let mut utility = gpui::VisualTestContext::from_window(handle.into(), cx);
+    paint(&app, &mut utility);
+    let keys = |app: &gpui::Entity<AurisApp>, cx: &mut gpui::VisualTestContext| {
+        app.update(cx, |this, _| {
+            this.session
+                .instrument_controls(track)
+                .iter()
+                .map(|descriptor| descriptor.key.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    // Off: the font's own envelope plays, so neither the graph nor the four controls are shown.
+    assert!(utility.debug_bounds("pw-envelope").is_none());
+    let off = keys(&app, &mut utility);
+    assert!(off.contains(&"envelope".to_string()), "{off:?}");
+    assert!(!off.contains(&"decay".to_string()), "{off:?}");
+
+    app.update(&mut utility, |this, _| {
+        let switch = this
+            .session
+            .instrument_descriptors(track)
+            .iter()
+            .find(|descriptor| descriptor.key == "envelope")
+            .unwrap()
+            .id;
+        this.session.set_param(
+            ParamTarget::Instrument {
+                track,
+                param: switch,
+            },
+            1.0,
+        );
+    });
+    paint(&app, &mut utility);
+    let on = keys(&app, &mut utility);
+    assert!(on.contains(&"decay".to_string()), "{on:?}");
+    let graph = utility
+        .debug_bounds("pw-envelope")
+        .expect("no envelope graph");
+    let body = utility.debug_bounds("pw-body").expect("no body");
+    assert!(
+        graph.size.width >= body.size.width - px(2.),
+        "the graph is {graph:?} in a body of {body:?}"
+    );
+}
+
+#[gpui::test]
+fn the_envelope_graph_spans_the_plugin_window(cx: &mut TestAppContext) {
+    let (app, cx, track, _) = with_a_clip(cx);
+    app.update(cx, |this, _| {
+        this.session
+            .set_track_instrument(track, auris_session::prelude::SAMPLER_ID)
+            .unwrap();
+        this.select_track(track);
+        this.panels.show(crate::dock::Panel::Inspector);
+    });
+    paint(&app, cx);
+    click("inst-open", cx);
+    paint(&app, cx);
+    let handle = app.read_with(cx, |this, _| this.auxiliary_windows[&Surface::Plugin]);
+    let mut utility = gpui::VisualTestContext::from_window(handle.into(), cx);
+    paint(&app, &mut utility);
+    let graph = utility
+        .debug_bounds("pw-envelope")
+        .expect("no envelope graph");
+    let body = utility.debug_bounds("pw-body").expect("no body");
+    assert!(
+        graph.size.width >= body.size.width - px(2.),
+        "the graph is {graph:?} in a body of {body:?}"
+    );
 }

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use auris_core::PluginRegistry;
 use auris_dsp::DspPack;
 use auris_sampler::{
-    SampleBank, SharedSamples, SharedSoundFonts, SoundFontBank, register_audio_sampler,
-    register_drum_sampler, register_sampler,
+    SampleBank, SharedSamples, SharedSoundFonts, SoundFontBank, register_drum_sampler,
+    register_sampler,
 };
 use auris_synth::SynthPack;
 
@@ -26,7 +26,7 @@ pub fn default_registry(fonts: SharedSoundFonts) -> Arc<PluginRegistry> {
     registry_with_samples(fonts, SampleBank::shared())
 }
 
-/// [`default_registry`], with the bank the audio sampler reads its samples from.
+/// [`default_registry`], with the bank the samplers read their recordings from.
 ///
 /// The session's own registry is built through this, because the session is what fills the
 /// bank — with the audio sources it has decoded. Every other registry gets an empty one, which
@@ -38,8 +38,7 @@ pub fn registry_with_samples(
     let mut registry = PluginRegistry::new();
     registry.install::<SynthPack>();
     registry.install::<DspPack>();
-    register_sampler(&mut registry, fonts);
-    register_audio_sampler(&mut registry, Arc::clone(&samples));
+    register_sampler(&mut registry, fonts, Arc::clone(&samples));
     register_drum_sampler(&mut registry, samples);
     // New tracks start on the physical piano, independent of registry sort order.
     registry.set_default_instrument(DEFAULT_INSTRUMENT);
@@ -66,7 +65,6 @@ mod tests {
         assert!(registry.has_instrument("auris.synth.fm2"));
         assert!(registry.has_instrument("auris.synth.noisedrum"));
         assert!(registry.has_instrument(auris_sampler::SAMPLER_ID));
-        assert!(registry.has_instrument(auris_sampler::AUDIO_SAMPLER_ID));
         assert!(registry.has_instrument(auris_sampler::DRUM_SAMPLER_ID));
         for id in [
             "auris.fx.gain",

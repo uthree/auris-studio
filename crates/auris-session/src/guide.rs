@@ -1753,32 +1753,35 @@ pub mod plugins {
     //!
     //! A factory takes no arguments and a [`PluginState`](auris_core::plugin::PluginState) is a
     //! map of `f32`, so neither can deliver two hundred megabytes of samples to an instrument.
-    //! [`auris_sampler`] resolves that with a bank: the session owns an
-    //! [`auris_sampler::SoundFontBank`], [`auris_sampler::register_sampler`] captures it in the
-    //! factory's closure, and the document names a sound by font id, bank and patch — three
-    //! numbers small enough to save. Anything that needs to reach a large shared resource from
-    //! inside a plugin can be built the same way; what must not happen is the resource travelling
-    //! through the state.
+    //! [`auris_sampler`] resolves that with banks: the session owns an
+    //! [`auris_sampler::SoundFontBank`] and an [`auris_sampler::SampleBank`],
+    //! [`auris_sampler::register_sampler`] captures both in the factory's closure, and the
+    //! document names a sound by font id, bank and patch — three numbers small enough to save — or
+    //! by the ids of the audio sources it plays. Anything that needs to reach a large shared
+    //! resource from inside a plugin can be built the same way; what must not happen is the
+    //! resource travelling through the state.
     //!
-    //! The audio sampler, [`auris_sampler::AudioSampler`], is the second plugin built that way,
-    //! and the cheaper one, because its samples are not a new kind of asset at all. Loading files
-    //! into it ([`crate::Session::load_samples`]) adds ordinary audio sources to the document —
-    //! copied into the project folder, relocated, reported when missing — and places no clip; the
-    //! track's instrument state holds a map of [`auris_sampler::SampleZone`]s naming the sources
-    //! by id. A note plays the zone with the nearest root inside its velocity layer, unless a zone
+    //! The one [`auris_sampler::Sampler`] plays either source, with one set of controls: a level,
+    //! a fine tune, and an envelope — which a SoundFont plays in place of its own only once its
+    //! envelope switch is on — so a track keeps them when its source changes. [`auris_sampler::sampler`] is the account of
+    //! which source plays and what the controls mean. Recordings are the cheaper source, because
+    //! they are not a new kind of asset at all. Loading files ([`crate::Session::load_samples`])
+    //! adds ordinary audio sources to the document — copied into the project folder, relocated,
+    //! reported when missing — and places no clip; the track's instrument state holds a map of
+    //! [`auris_sampler::SampleZone`]s naming the sources by id, in place of the preset it held. A note plays the zone with the nearest root inside its velocity layer, unless a zone
     //! names its own keys; [`auris_sampler::zones`] gives the rule and why it is that one. The session mirrors its decoded sources
     //! into an [`auris_sampler::SampleBank`] in [`crate::Session::rebuild_graph`], the one moment
     //! a sampler reads it, so no edit has to remember to keep the two in step.
     //!
-    //! The **drum sampler** ([`auris_sampler::DRUM_SAMPLER_ID`]) is the same player under its own
-    //! name, with key tracking and the loop taken away: a drum track's lanes are its pads, and a
+    //! The **drum sampler** ([`auris_sampler::DRUM_SAMPLER_ID`]) is the recordings player under its
+    //! own name, with key tracking and the loop taken away: a drum track's lanes are its pads, and a
     //! file given to a lane ([`crate::Session::place_drum_sample`]) is a zone on that key alone.
     //! A new pad ([`crate::Session::add_drum_pad`]) takes the next key nothing uses and a lane
     //! named after its file, and removing one ([`crate::Session::remove_drum_pad`]) takes the
     //! lane too, so the plugin window alone can build a kit from files.
     //! The pads are not stored apart from the lanes and the zones; why, and how a kit's lanes
     //! survive the switch, is the `drum_samples` module's account.
-    //! [`auris_sampler::needs_asset`] names all three samplers for whatever picks an instrument on
+    //! [`auris_sampler::needs_asset`] names both samplers for whatever picks an instrument on
     //! somebody's behalf: each is registered, and each is silent until a file is chosen.
     //!
     //! A SoundFont import places the file on the library's shelf — the `SoundFonts` folder

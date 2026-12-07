@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::envelope_override::EnvelopeOverride;
 use crate::lfo::Lfo;
 use crate::modulation_envelope::ModulationEnvelope;
 use crate::oscillator::Oscillator;
@@ -43,6 +44,7 @@ impl RegionEx {
         region: &RegionPair,
         key: i32,
         _velocity: i32,
+        envelope_override: Option<EnvelopeOverride>,
     ) {
         // If the release time is shorter than 10 ms, it will be clamped to 10 ms to avoid pop noise.
 
@@ -59,7 +61,22 @@ impl RegionEx {
                 key,
             );
         let sustain = SoundFontMath::decibels_to_linear(-region.get_sustain_volume_envelope());
-        let release = SoundFontMath::max(region.get_release_volume_envelope(), 0.01_f32);
+        let release = region.get_release_volume_envelope();
+
+        // Added by the Auris fork: the channel's own envelope, in place of the region's. `None`
+        // takes this path untouched, so a channel without one renders exactly as before.
+        let (delay, attack, hold, decay, sustain, release) = match envelope_override {
+            Some(shape) => (
+                0_f32,
+                shape.attack,
+                0_f32,
+                shape.decay,
+                shape.sustain,
+                shape.release,
+            ),
+            None => (delay, attack, hold, decay, sustain, release),
+        };
+        let release = SoundFontMath::max(release, 0.01_f32);
 
         envelope.start(delay, attack, hold, decay, sustain, release);
     }

@@ -1722,7 +1722,7 @@ mod tests {
     #[test]
     fn three_hands_or_two_hi_hats_at_once_are_impossible_and_a_groove_is_not() {
         let mut project = Project::new("Lint", 48_000.0);
-        let kit = project.add_drum_track("Kit", "auris.sampler.soundfont");
+        let kit = project.add_drum_track("Kit", "auris.sampler");
         let clip = project
             .add_midi_clip(kit, "Kit", Ticks::ZERO, Ticks(3840))
             .unwrap();

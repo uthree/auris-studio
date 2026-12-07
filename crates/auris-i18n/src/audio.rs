@@ -562,12 +562,8 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
         "シュレーダー型リバーブ。1 チャンネルあたり減衰コム 8 基とオールパス 4 基",
     ),
     (
-        "Plays an imported SoundFont",
-        "読み込んだサウンドフォントを再生します",
-    ),
-    (
-        "Plays audio files across the keyboard",
-        "オーディオファイルを鍵盤に割り当て、近いルート音のサンプルを音程を変えて鳴らします",
+        "Plays a SoundFont, or recordings across the keyboard",
+        "サウンドフォント、または鍵盤に割り当てた録音を鳴らします",
     ),
     (
         "Plays an audio file on each drum lane",
