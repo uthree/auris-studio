@@ -88,7 +88,7 @@ enum CheckpointOutcome {
     Restored {
         version: String,
         project: Box<Project>,
-        assets: super::assets::PreparedAssets,
+        assets: Box<super::assets::PreparedAssets>,
     },
 }
 
@@ -167,7 +167,7 @@ impl CheckpointJob {
                 CheckpointOutcome::Restored {
                     version,
                     project: Box::new(project),
-                    assets,
+                    assets: Box::new(assets),
                 }
             }
             CheckpointOperation::Compare { from, to } => {
@@ -280,7 +280,7 @@ impl Session {
                     self.hosted.clear();
                     self.vst3.clear();
                     self.adopt_project(*project);
-                    let missing = self.install_prepared_assets(assets);
+                    let missing = self.install_prepared_assets(*assets);
                     let missing = self.missing_assets(missing);
                     self.invalidate_graph();
                     self.publish_loop();

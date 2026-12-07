@@ -314,8 +314,8 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
         "音量にかかわらず、一打ごとのアタックとサステインを上げ下げする",
     ),
     (
-        "One oscillator under a pitch program, sweeps and a crusher, for game sound effects",
-        "ピッチの動き、スイープ、クラッシャーを1つの発振器にかけるゲーム用の効果音",
+        "Retro 8-bit game sound effects (sfxr style): one chiptune oscillator under a pitch program, sweeps and a crusher",
+        "レトロな8ビットゲーム風（sfxr 型）の効果音。チップチューンの発振器1つにピッチの動き、スイープ、クラッシャーをかける",
     ),
     (
         "A steel sheet in a frame: a splash of bending waves, top first, then a bright field",
@@ -562,12 +562,8 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
         "シュレーダー型リバーブ。1 チャンネルあたり減衰コム 8 基とオールパス 4 基",
     ),
     (
-        "Plays an imported SoundFont",
-        "読み込んだサウンドフォントを再生します",
-    ),
-    (
-        "Plays audio files across the keyboard",
-        "オーディオファイルを鍵盤に割り当て、近いルート音のサンプルを音程を変えて鳴らします",
+        "Plays a SoundFont, or recordings across the keyboard",
+        "サウンドフォント、または鍵盤に割り当てた録音を鳴らします",
     ),
     (
         "Plays an audio file on each drum lane",

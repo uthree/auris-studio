@@ -196,7 +196,9 @@ pub use session::{ENVELOPE_PITCHES, SoundEnvelope};
 pub use session::{RecordQuantize, record_quantized};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;
-pub use delivery::{DeliveredFile, DeliveryShaping, Normalize, SectionCut, ShapingReport};
+pub use delivery::{
+    DeliveredFile, DeliveryShaping, Normalize, SectionCut, ShapingReport, intro_loop_possible,
+};
 pub use session::cue::{CueKind, CueReport, CueRequest};
 pub use session::sfx_design::{SfxDesign, sfx_categories};
 pub use session::{BrokenPluginLink, PluginRelink, PluginRelinkJob, PluginRelinkPlan, PluginSite};
@@ -402,8 +404,8 @@ pub mod prelude {
         WavExportSettings,
     };
     pub use auris_sampler::{
-        AUDIO_SAMPLER_ID, AUDIO_SAMPLER_LOOP_KEY, DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES,
-        SAMPLER_ID, SampleZone, VelocityRange,
+        DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES, SAMPLER_ID, SAMPLER_LOOP_KEY, SampleZone,
+        VelocityRange,
     };
 
     pub use crate::{

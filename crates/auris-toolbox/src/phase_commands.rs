@@ -1,5 +1,5 @@
-//! The chat's composition commands — `/compose`, `/draft`, `/mix`, `/review` — as the
-//! assignment a model reads.
+//! The chat's production commands — `/compose`, `/draft`, `/mix`, `/review` and `/sfx` — as
+//! the assignment a model reads.
 //!
 //! A command names where a production starts and where it stops; it does not say how a phase
 //! is worked. That is [`crate::composition_workflows::instructions`], which `enter_phase`
@@ -7,6 +7,9 @@
 //! a second copy of the phase text. What a phase keeps fixed is the host's to enforce
 //! (`auris_session::phase::Lock`); `/review` is kept from editing by the turn's policy, which a
 //! frontend sets from [`PhaseCommand::read_only`].
+//!
+//! `/sfx` is the one command outside the song's phases: a sound effect has no score to lock, so
+//! its assignment carries the procedure itself ([`crate::sound_design_workflow::INSTRUCTIONS`]).
 
 use auris_session::production_record::Phase;
 
@@ -21,11 +24,19 @@ pub enum PhaseCommand {
     Mix,
     /// Read the song, report its problems and a plan, change nothing.
     Review,
+    /// Sound effects or an ambience, made outside the song's phases.
+    Sfx,
 }
 
 impl PhaseCommand {
     /// Every command, in the order a help list shows them.
-    pub const ALL: [Self; 4] = [Self::Compose, Self::Draft, Self::Mix, Self::Review];
+    pub const ALL: [Self; 5] = [
+        Self::Compose,
+        Self::Draft,
+        Self::Mix,
+        Self::Review,
+        Self::Sfx,
+    ];
 
     /// The command as typed, slash included.
     pub fn name(self) -> &'static str {
@@ -34,12 +45,13 @@ impl PhaseCommand {
             Self::Draft => "/draft",
             Self::Mix => "/mix",
             Self::Review => "/review",
+            Self::Sfx => "/sfx",
         }
     }
 
     /// Whether the command means nothing without the user's brief after it.
     pub fn needs_instruction(self) -> bool {
-        matches!(self, Self::Compose | Self::Draft)
+        matches!(self, Self::Compose | Self::Draft | Self::Sfx)
     }
 
     /// Whether the turn must not edit: the frontend runs it under plan mode.
@@ -52,7 +64,7 @@ impl PhaseCommand {
         match self {
             Self::Compose | Self::Draft => Some(Phase::Score),
             Self::Mix => Some(Phase::Mix),
-            Self::Review => None,
+            Self::Review | Self::Sfx => None,
         }
     }
 
@@ -78,12 +90,13 @@ impl PhaseCommand {
             Self::Draft => DRAFT,
             Self::Mix => MIX,
             Self::Review => REVIEW,
+            Self::Sfx => crate::sound_design_workflow::INSTRUCTIONS,
         };
         format!("[{} command] {task}\n\n{brief}", self.name())
     }
 }
 
-const COMPOSE: &str = "The user asked for the whole song in one go. Work through all three phases in this turn: production_record enter_phase score, then arrangement, then mix, following the phase_instructions each one returns. The score phase's stop to ask whether to arrange does not apply: go on to the arrangement once the score is complete, and to the mix once the arrangement is. Finish with the mix delivered as the mix phase describes.";
+const COMPOSE: &str = "The user asked for the whole song in one go. Work through all three phases in this turn: production_record enter_phase score, then arrangement, then mix, following the phase_instructions each one returns. Do not stop after the score to ask whether to arrange: go on to the arrangement once the score is complete, and to the mix once the arrangement is. Finish with the mix delivered as the mix phase describes.";
 
 const DRAFT: &str = "The user asked for a demo: the score phase only. production_record enter_phase score and deliver what its phase_instructions describe: the form, harmony and lyrics, the foreground melody (sung, for a vocal song) and one plain chord guide part under it, with roles registered with production_record set_roles. Then stop. Do not enter the arrangement phase, choose final sounds, write other parts or mix. End by asking with offer_choices whether to arrange the demo or revise its melody, lyrics or chords.";
 
@@ -144,6 +157,16 @@ mod tests {
         for needle in ["lint_project", "inspect_audio", "listen", "ignore_lint"] {
             assert!(review.contains(needle), "{needle}");
         }
+        let sfx = PhaseCommand::Sfx.assignment("");
+        assert!(sfx.contains("do not enter the composition phases"));
+        for needle in [
+            "design_sfx",
+            "audio_assets",
+            "sound_design analyze",
+            "trim_silence",
+        ] {
+            assert!(sfx.contains(needle), "{needle}");
+        }
     }
 
     #[test]
@@ -157,7 +180,14 @@ mod tests {
             .into_iter()
             .filter(|c| c.needs_instruction())
             .collect();
-        assert_eq!(briefed, [PhaseCommand::Compose, PhaseCommand::Draft]);
+        assert_eq!(
+            briefed,
+            [
+                PhaseCommand::Compose,
+                PhaseCommand::Draft,
+                PhaseCommand::Sfx
+            ]
+        );
     }
 
     #[test]

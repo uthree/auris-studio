@@ -256,20 +256,21 @@ impl Session {
         } else {
             self.registry.has_instrument(&inner.instrument_id)
         };
-        let soundfont = if inner.instrument_id == auris_sampler::SAMPLER_ID {
-            auris_sampler::stored_preset(&inner.instrument_state).map(|preset| {
-                (
-                    preset,
-                    self.fonts.contains(preset.font),
-                    self.project
-                        .soundfonts
-                        .get(&preset.font)
-                        .map(|font| (font.path.resolve(self.project_folder()), font.byte_size)),
-                )
-            })
-        } else {
-            None
-        };
+        let soundfont =
+            if auris_sampler::plays_soundfont(&inner.instrument_id, &inner.instrument_state) {
+                auris_sampler::stored_preset(&inner.instrument_state).map(|preset| {
+                    (
+                        preset,
+                        self.fonts.contains(preset.font),
+                        self.project
+                            .soundfonts
+                            .get(&preset.font)
+                            .map(|font| (font.path.resolve(self.project_folder()), font.byte_size)),
+                    )
+                })
+            } else {
+                None
+            };
         let source = (
             &inner.instrument_id,
             &inner.instrument_state.params,
@@ -342,7 +343,7 @@ impl Session {
         {
             state.extra = serde_json::Value::Null;
         }
-        let soundfont = if inner.instrument_id == auris_sampler::SAMPLER_ID {
+        let soundfont = if auris_sampler::plays_soundfont(&inner.instrument_id, &state) {
             let preset = auris_sampler::stored_preset(&state)
                 .ok_or_else(|| failure("select an explicit SoundFont preset before measuring"))?;
             if !self.fonts.contains(preset.font) {

@@ -31,6 +31,7 @@ enum ExportDialogControl {
     Rate(Option<u32>),
     Bitrate(Mp3Bitrate),
     Dither,
+    IntroLoop,
     TrimSilence,
     Mono,
     Normalize(auris_session::ExportNormalize),
@@ -170,7 +171,15 @@ fn export_dialog_controls(dialog: ExportDialog, project_rate: f64) -> Vec<Export
         controls.push(ExportDialogControl::Dither);
     }
     if export_dialog_shapes(dialog.target) {
-        controls.extend([ExportDialogControl::TrimSilence, ExportDialogControl::Mono]);
+        // Disabled buttons take no focus: the loop when the song does not loop, the trim when
+        // the loop is on.
+        if dialog.offers_intro_loop() && dialog.intro_loop.is_some() {
+            controls.push(ExportDialogControl::IntroLoop);
+        }
+        if !dialog.writes_intro_loop() {
+            controls.push(ExportDialogControl::TrimSilence);
+        }
+        controls.push(ExportDialogControl::Mono);
         controls.extend(
             auris_session::ExportNormalize::CHOICES
                 .into_iter()
@@ -1245,26 +1254,63 @@ impl AurisApp {
             .track_focus(&focus_for(control))
             .into_any_element()
         };
+        let disabled = |id: &'static str, label: Key| {
+            button_enabled(
+                id,
+                self.t(label),
+                ButtonStyle::Normal,
+                ButtonState::Disabled,
+                theme.accent,
+                &theme,
+                |_, _, _| {},
+            )
+            .into_any_element()
+        };
         let shaping_toggles = if export_dialog_shapes(dialog.target) {
-            vec![
+            let mut toggles = Vec::new();
+            if dialog.offers_intro_loop() {
+                toggles.push(match dialog.intro_loop {
+                    Some(on) => toggle(
+                        "export-intro-loop",
+                        ExportDialogControl::IntroLoop,
+                        Key::ExportIntroLoop,
+                        on,
+                        cx,
+                    ),
+                    None => disabled("export-intro-loop-disabled", Key::ExportIntroLoop),
+                });
+            }
+            toggles.push(if dialog.writes_intro_loop() {
+                disabled("export-trim-silence-disabled", Key::ExportTrimSilence)
+            } else {
                 toggle(
                     "export-trim-silence",
                     ExportDialogControl::TrimSilence,
                     Key::ExportTrimSilence,
                     dialog.settings.trim_silence,
                     cx,
-                ),
-                toggle(
-                    "export-mono",
-                    ExportDialogControl::Mono,
-                    Key::ExportMono,
-                    dialog.settings.mono,
-                    cx,
-                ),
-            ]
+                )
+            });
+            toggles.push(toggle(
+                "export-mono",
+                ExportDialogControl::Mono,
+                Key::ExportMono,
+                dialog.settings.mono,
+                cx,
+            ));
+            toggles
         } else {
             Vec::new()
         };
+        let intro_loop_note = dialog.offers_intro_loop().then(|| {
+            div().text_xs().text_color(theme.text_faint).child(self.t(
+                if dialog.intro_loop.is_some() {
+                    Key::ExportIntroLoopNote
+                } else {
+                    Key::ExportIntroLoopUnavailable
+                },
+            ))
+        });
         let normalize_choices = if export_dialog_shapes(dialog.target) {
             auris_session::ExportNormalize::CHOICES
                 .into_iter()
@@ -1411,6 +1457,7 @@ impl AurisApp {
                                     .child(
                                         div().flex().flex_wrap().gap_2().children(shaping_toggles),
                                     )
+                                    .children(intro_loop_note)
                                     .child(
                                         div()
                                             .text_xs()
@@ -2533,6 +2580,11 @@ impl AurisApp {
                 dialog.settings.dither = !dialog.settings.dither;
             }
             ExportDialogControl::Dither => {}
+            ExportDialogControl::IntroLoop => {
+                if let Some(on) = dialog.intro_loop.as_mut() {
+                    *on = !*on;
+                }
+            }
             ExportDialogControl::TrimSilence => {
                 dialog.settings.trim_silence = !dialog.settings.trim_silence;
             }
@@ -4442,9 +4494,19 @@ mod window_tests {
             AudioExportTarget::Stems,
             AudioExportTarget::Sections,
         ] {
-            let controls = export_dialog_controls(ExportDialog { target, settings }, 48_000.0);
+            let dialog = ExportDialog {
+                target,
+                settings,
+                intro_loop: Some(false),
+            };
+            let controls = export_dialog_controls(dialog, 48_000.0);
             assert!(
                 controls.len() <= ModalFocus::EXPORT_OPTION_COUNT,
+                "{target:?}"
+            );
+            assert_eq!(
+                controls.contains(&ExportDialogControl::IntroLoop),
+                target == AudioExportTarget::Mix,
                 "{target:?}"
             );
             assert_eq!(
@@ -4453,6 +4515,97 @@ mod window_tests {
                 "{target:?}"
             );
         }
+    }
+
+    #[test]
+    fn intro_loop_is_offered_on_a_looping_mix_and_takes_the_trim_away() {
+        use super::{ExportDialogControl, export_dialog_controls};
+        use crate::app::ExportDialog;
+        let dialog = |format, intro_loop| ExportDialog {
+            target: AudioExportTarget::Mix,
+            settings: auris_session::ExportPreferences {
+                format,
+                ..Default::default()
+            },
+            intro_loop,
+        };
+        let controls = |dialog| export_dialog_controls(dialog, 48_000.0);
+        let ogg = AudioExportFormat::Ogg;
+        // A song that does not loop shows the choice disabled, out of the focus ring.
+        assert!(!controls(dialog(ogg, None)).contains(&ExportDialogControl::IntroLoop));
+        assert!(!dialog(ogg, None).writes_intro_loop());
+        let off = controls(dialog(ogg, Some(false)));
+        assert!(off.contains(&ExportDialogControl::IntroLoop));
+        assert!(off.contains(&ExportDialogControl::TrimSilence));
+        let on = controls(dialog(ogg, Some(true)));
+        assert!(on.contains(&ExportDialogControl::IntroLoop));
+        assert!(
+            !on.contains(&ExportDialogControl::TrimSilence),
+            "a looping file is never trimmed"
+        );
+        // FLAC and MP3 have nowhere to keep the loop points.
+        for format in [AudioExportFormat::Flac, AudioExportFormat::Mp3] {
+            assert!(!dialog(format, Some(true)).writes_intro_loop());
+            assert!(
+                !controls(dialog(format, Some(true))).contains(&ExportDialogControl::IntroLoop)
+            );
+        }
+        assert!(dialog(AudioExportFormat::Wav, Some(true)).writes_intro_loop());
+    }
+
+    #[gpui::test]
+    fn a_looping_song_exports_its_intro_and_one_cycle_with_loop_points(cx: &mut TestAppContext) {
+        let (app, cx) = with_two_sections(cx);
+        cx.dispatch_action(actions::ExportAudio);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let dialog = this.export_dialog.expect("the dialog is open");
+            assert_eq!(dialog.intro_loop, None, "looping is off");
+        });
+        cx.simulate_keystrokes("escape");
+        paint(&app, cx);
+        // Looping on, over everything after the first bar.
+        app.update(cx, |this, _| {
+            this.session
+                .set_loop_region(Ticks::QUARTER * 4, Ticks::QUARTER * 16);
+            this.session.set_loop_enabled(true);
+        });
+        cx.dispatch_action(actions::ExportAudio);
+        paint(&app, cx);
+        click("export-format-ogg", cx);
+        paint(&app, cx);
+        click("export-intro-loop", cx);
+        paint(&app, cx);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("theme.ogg");
+        let scripted = path.clone();
+        app.update(cx, |this, _| {
+            assert!(this.export_dialog.unwrap().writes_intro_loop());
+            this.scripted_export_destination = Some(scripted);
+        });
+        click("export-dialog-confirm", cx);
+        paint(&app, cx);
+        cx.run_until_parked();
+        let rate = app.read_with(cx, |this, _| {
+            let export = this.export.as_ref().expect("the export ran");
+            assert!(matches!(export.result, Some(Ok(_))), "{:?}", export.result);
+            this.project().sample_rate
+        });
+        let bytes = std::fs::read(&path).unwrap();
+        // One bar of lead-in at 120 BPM.
+        let tag = format!("LOOPSTART={}", (2.0 * rate).round() as u64);
+        assert!(
+            bytes
+                .windows(tag.len())
+                .any(|window| window == tag.as_bytes()),
+            "{tag} is written"
+        );
+        let decoded = auris_session::decode_audio(&path, rate).unwrap();
+        let seconds = decoded.frame_count() as f64 / decoded.sample_rate();
+        assert!(
+            (seconds - 8.0).abs() < 0.01,
+            "lead-in and one cycle, no tail: {seconds} s"
+        );
     }
 
     /// A window with one lead part and two sections, a struck note in each.

@@ -6210,7 +6210,7 @@ mod tests {
             assert!(this.agent_chat.link.is_none());
             assert!(!this.agent_chat.busy);
             assert!(this.agent_chat.entries.contains(&ChatEntry::Error(
-                "Describe the song after /compose.".into()
+                "Describe what to make after /compose.".into()
             )));
         });
     }

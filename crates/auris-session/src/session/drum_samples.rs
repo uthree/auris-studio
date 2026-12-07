@@ -1,7 +1,7 @@
 //! The drum sampler: a drum track played from the project's own audio files, one pad per lane.
 //!
-//! The drum sampler ([`auris_sampler::DRUM_SAMPLER_ID`]) is the audio sampler's player under its
-//! own name, with key tracking and the loop taken away. Each file becomes a [`SampleZone::hit`] —
+//! The drum sampler ([`auris_sampler::DRUM_SAMPLER_ID`]) is the sampler's recordings player under
+//! its own name, with key tracking and the loop taken away. Each file becomes a [`SampleZone::hit`] —
 //! its lane's key alone, unpitched there, played to its end — and the recordings on one key are
 //! that lane's **pad**. Pads are not stored anywhere of their own: a pad is the zones on one key,
 //! and its settings are the settings those zones share, which is why [`Session::set_drum_pad`]
@@ -396,7 +396,7 @@ mod tests {
     use super::*;
     use crate::{Session, SessionOptions};
     use auris_core::Ticks;
-    use auris_sampler::{AUDIO_SAMPLER_ID, DRUM_SAMPLER_ID};
+    use auris_sampler::{DRUM_SAMPLER_ID, SAMPLER_ID};
 
     fn session() -> Session {
         Session::new(SessionOptions::headless()).unwrap()
@@ -482,17 +482,15 @@ mod tests {
     }
 
     #[test]
-    fn a_drum_track_already_on_the_audio_sampler_stays_there() {
+    fn a_drum_track_already_on_the_sampler_stays_there() {
         let directory = tempfile::tempdir().unwrap();
         let wav = directory.path().join("Hit.wav");
         write_sine(&wav, 440.0, 0.1);
         let mut session = session();
         let track = session.add_default_drum_track("Kit").unwrap();
-        session
-            .set_track_instrument(track, AUDIO_SAMPLER_ID)
-            .unwrap();
+        session.set_track_instrument(track, SAMPLER_ID).unwrap();
         session.load_drum_sample(track, 36, &wav, false).unwrap();
-        assert_eq!(instrument_id(&session, track), AUDIO_SAMPLER_ID);
+        assert_eq!(instrument_id(&session, track), SAMPLER_ID);
         assert_eq!(session.drum_pads(track).len(), 1);
     }
 

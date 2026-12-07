@@ -598,7 +598,7 @@ fn source_users(project: &Project, source: SourceId) -> Vec<TrackId> {
                     .is_some_and(|take| take.source == source);
             }
             track.kind.as_instrument().is_some_and(|instrument| {
-                auris_sampler::plays_project_audio(&instrument.instrument_id)
+                auris_sampler::takes_recordings(&instrument.instrument_id)
                     && auris_sampler::stored_zones(&instrument.instrument_state)
                         .iter()
                         .any(|zone| zone.source == source)

@@ -782,7 +782,7 @@ sounds nearest, and a row is dark where the equal-tempered key nearest its sound
 Dragging a note shows where it sounds, in cents off the nearest equal-tempered note when it is not
 on one. A drum track is never retuned.
 
-Every built-in instrument, the SoundFont player, the audio sampler and the singers play each note
+Every built-in instrument, the sampler, with a SoundFont or with recordings, and the singers play each note
 where the tuning puts it. A CLAP or VST3 plugin is sent each note on the key nearest its pitch,
 with the rest as that note's own tuning; a plugin that ignores the tuning plays the nearest
 semitone. A CLAP plugin that speaks only MIDI 1.0 cannot be told anything finer, and its track
@@ -846,7 +846,7 @@ Deliberately simple chiptune voices, enough to hear the engine working:
 | `auris.synth.chiptune` | Chiptune | Sine / square / saw / triangle / LFSR noise with pulse width, ADSR, glide, vibrato, unison and bit-crush |
 | `auris.synth.fm2` | FM 2-Op | A two-operator FM voice, included to show a different synthesis method dropping in unchanged |
 | `auris.synth.noisedrum` | Noise Drum | Pitch-swept noise through a band-pass, for percussion |
-| `auris.synth.sfx` | Sound Effects | One oscillator under a pitch program, sweeps and a crusher, for game sound effects |
+| `auris.synth.sfx` | Sound Effects | Retro 8-bit game sound effects (sfxr style): one chiptune oscillator under a pitch program, sweeps and a crusher |
 | `auris.synth.drumkit` | Drum Kit | One polyphonic kit with kicks, snares, hats, cymbals and toms; shared hat choking |
 
 Square and saw are PolyBLEP band-limited, so high notes stay clean instead of aliasing.
@@ -906,7 +906,10 @@ so a pluck is seen closing from a saw to a sine.
 
 **Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
 explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
-register — under a small program that moves after the key is struck:
+register — under a small program that moves after the key is struck. What it makes is the
+retro, 8-bit sound of sfxr and its descendants: right for chiptune and pixel-art games, wrong
+for realistic or cinematic ones, which want recorded sounds instead.
+
 
 * **Pitch Slide** moves the pitch at a constant rate in semitones per second, with **Slide
   Acceleration** on top; **Pitch Jump** steps it once by an interval after **Jump Time**, which
@@ -1115,12 +1118,30 @@ happens off the audio thread; what runs on it allocates nothing.
 
 ### Shaping a font
 
-The SoundFont player plays a font exactly as it was authored, its own envelope included; its one
-control is the level. It used to carry an attack, decay, sustain and release of its own, laid over
-the font through per-note MIDI channels, and that cost fourteen-note polyphony and a drum kit's
-choke groups for a fade the synthesiser was never built to take. To give a font sound a different
-attack or release — a piano cut off the moment the key lifts, say — render its notes to audio and
-play them from the audio sampler, whose envelope is its own.
+A SoundFont plays through the **sampler**, the same instrument that plays a song's own recordings,
+and takes the same controls: Level, Fine Tune, and an Attack, Decay, Sustain and Release.
+
+A font plays the envelope its author gave it until the **Envelope** switch is turned on, and the
+envelope graph and its four controls are hidden until then. With the switch on, every note takes
+exactly the shape the controls and the graph show, in place of the font's. That is the only way the
+controls can reach a piano, whose own envelope decays for ten seconds or more towards no sustain
+at all — making the controls add to the font's times and scale its sustain was tried first, and
+the decay and sustain made no audible difference. The cost of the switch is a font's tracking of
+the keyboard: a piano's low notes ring for longer than its high ones, and while the switch is on
+they all take the same decay. A change reaches the next note, not one already sounding.
+
+Key Tracking and the loop are a recording's controls and are hidden while the sampler plays a font,
+which maps its own keys and loops its own samples. Recordings have no envelope of their own, so
+they always play the controls' shape, and the switch is not shown for them. Loading recordings onto a track that plays a
+font replaces the font and keeps the level, tuning and envelope; choosing a font sound for a track
+playing recordings does the same the other way.
+
+The envelope is changed inside the synthesiser, voice by voice, so a font keeps its full polyphony,
+its drum kits' choke groups and its expression controller.
+
+An export ends where the song does, plus whatever tail its effects report: an instrument reports
+none of its own, so a long release on the song's final notes is cut off there unless an effect such
+as a reverb carries the render past it.
 
 ## Built-in effects
 
@@ -1642,6 +1663,11 @@ export dialog of every audio export but stems offers the shaping: *Trim Silence*
 *Normalize* preset (peak at -1 or -3 dBFS, or -16 or -23 LUFS). The choices are kept for the
 next export, like the format. Stems leave them out, since a stem trimmed or normalised on its
 own no longer lines up with the others.
+
+The mix export's dialog also offers *Intro + Loop* in WAV and Ogg: the same file as
+`--intro-loop`, suggested as `Name (loop).ogg`. It is enabled only while looping is on and the
+cycle region holds the whole song, takes *Trim Silence* away while it is on, and starts off on
+every export, since it belongs to the song rather than to the habit.
 
 Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
 destination, the shaping fields and `intro_loop` (see

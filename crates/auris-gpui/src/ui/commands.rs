@@ -3775,7 +3775,12 @@ impl AurisApp {
         self.export = None;
         let mut settings = self.settings.export;
         settings.normalize_for_project_rate(self.project().sample_rate);
-        self.export_dialog = Some(ExportDialog { target, settings });
+        let intro_loop = auris_session::intro_loop_possible(self.project()).then_some(false);
+        self.export_dialog = Some(ExportDialog {
+            target,
+            settings,
+            intro_loop,
+        });
         cx.notify();
     }
 
@@ -3800,8 +3805,15 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) {
         match dialog.target {
-            AudioExportTarget::Mix => self.choose_export_destination(false, dialog.settings, cx),
-            AudioExportTarget::Cycle => self.choose_export_destination(true, dialog.settings, cx),
+            AudioExportTarget::Mix => self.choose_export_destination(
+                false,
+                dialog.writes_intro_loop(),
+                dialog.settings,
+                cx,
+            ),
+            AudioExportTarget::Cycle => {
+                self.choose_export_destination(true, false, dialog.settings, cx)
+            }
             AudioExportTarget::Stems => self.choose_stems_destination(dialog.settings, cx),
             AudioExportTarget::Sections => self.choose_sections_destination(dialog.settings, cx),
         }
@@ -4077,6 +4089,7 @@ impl AurisApp {
     fn choose_export_destination(
         &mut self,
         cycle: bool,
+        intro_loop: bool,
         export: ExportPreferences,
         cx: &mut Context<Self>,
     ) {
@@ -4116,7 +4129,12 @@ impl AurisApp {
         // to run at another rate.
         let settings =
             export.audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
-        let shaping = export.shaping();
+        // An intro and loop is never trimmed: trimming would move the loop and cut the end it
+        // wraps from.
+        let shaping = DeliveryShaping {
+            trim_silence: export.trim_silence && !intro_loop,
+            ..export.shaping()
+        };
         // Which command failed, when one does — and a different suggested name, so a cycle
         // bounced next to a full export does not offer to overwrite it.
         let command = if cycle {
@@ -4129,6 +4147,8 @@ impl AurisApp {
         let extension = export.format.extension();
         let suggested = if cycle {
             format!("{name} (cycle).{extension}")
+        } else if intro_loop {
+            format!("{name} (loop).{extension}")
         } else {
             format!("{name}.{extension}")
         };
@@ -4181,7 +4201,7 @@ impl AurisApp {
                         .and_then(|()| {
                             // A shaped file is rendered whole, shaped, then written; a plain one
                             // streams straight to disk.
-                            if shaping == DeliveryShaping::default() {
+                            if shaping == DeliveryShaping::default() && !intro_loop {
                                 job.render_to_audio(
                                     &render_path,
                                     &settings,
@@ -4195,7 +4215,7 @@ impl AurisApp {
                                     &settings,
                                     &options,
                                     &shaping,
-                                    false,
+                                    intro_loop,
                                     &mut progress,
                                 )
                                 .map(|file| (file.seconds, file.shaping.peak_db))

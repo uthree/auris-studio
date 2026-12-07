@@ -321,7 +321,7 @@ impl AurisApp {
             ),
             PluginSubject::Instrument(track) => (
                 self.instrument_label(track, &plugin_id),
-                self.session.instrument_descriptors(track),
+                self.session.instrument_controls(track),
             ),
         };
         // Asked every frame rather than remembered: it is a question about a plugin instance, and
@@ -344,9 +344,14 @@ impl AurisApp {
             }
             _ => None,
         };
-        // The audio sampler's one setting that is not a number: which files it plays, and where.
+        // The sampler's one setting that is not a number, while it plays recordings: which files,
+        // and where. A sampler playing a SoundFont takes its sound from the library instead.
         let sample = match subject {
-            PluginSubject::Instrument(track) if plugin_id == AUDIO_SAMPLER_ID => Some(track),
+            PluginSubject::Instrument(track)
+                if plugin_id == SAMPLER_ID && self.session.track_plays_recordings(track) =>
+            {
+                Some(track)
+            }
             _ => None,
         };
         // The drum sampler's pads: its lanes, each with a file and the settings that are a pad's.
@@ -516,7 +521,7 @@ impl AurisApp {
                 .children(keyed_from.map(|(track, slot, source)| {
                     div()
                         .h(SIDECHAIN_HEIGHT)
-                        .w_full()
+                        .min_w_0()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
