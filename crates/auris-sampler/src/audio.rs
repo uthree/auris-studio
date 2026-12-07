@@ -54,13 +54,6 @@ const VOICES: usize = 32;
 /// sound plays to its end.
 const MIN_LOOP_FRAMES: usize = 16;
 
-/// The release a recording has of its own, in seconds, before the Release control adds to it.
-///
-/// A file has no envelope, so letting go of a key would otherwise stop it dead. A tenth of a
-/// second fades rather than chops, and is what the control's zero means here — the same way a
-/// SoundFont's zero means the release its author gave it.
-const OWN_RELEASE: f32 = 0.1;
-
 /// Time constant used when a live level change glides to its new gain.
 const LEVEL_SMOOTHING_SECONDS: f32 = 0.020;
 
@@ -76,7 +69,13 @@ pub(crate) const RELEASE: usize = 6;
 pub(crate) const LOOP: usize = 7;
 pub(crate) const LOOP_START: usize = 8;
 pub(crate) const LOOP_END: usize = 9;
-const PARAM_COUNT: usize = 10;
+/// The sampler's switch between a font's own envelope and the controls'. Recordings have no
+/// envelope of their own, so this half always plays the controls and never reads it.
+pub(crate) const ENVELOPE: usize = 10;
+const PARAM_COUNT: usize = 11;
+
+/// The key of the envelope switch.
+pub(crate) const ENVELOPE_KEY: &str = "envelope";
 
 /// The key of the loop switch.
 pub const LOOP_KEY: &str = "loop";
@@ -287,14 +286,15 @@ impl AudioSampler {
                 .with_unit(ParamUnit::Seconds)
                 .with_curve(ParamValueCurve::Power(3.0)),
             ParamDescriptor::percent(SUSTAIN as u32, "sustain", "Sustain", 1.0),
-            // Added to the sound's own release: `OWN_RELEASE` for a recording, the font's for a
-            // SoundFont. Zero is the sound as it comes.
-            ParamDescriptor::new(RELEASE as u32, "release", "Release", 0.0, 4.0, 0.0)
+            // A tenth of a second, so letting go of a key fades rather than chops.
+            ParamDescriptor::new(RELEASE as u32, "release", "Release", 0.0, 4.0, 0.1)
                 .with_unit(ParamUnit::Seconds)
                 .with_curve(ParamValueCurve::Power(3.0)),
             ParamDescriptor::toggle(LOOP as u32, LOOP_KEY, "Loop", false),
             ParamDescriptor::percent(LOOP_START as u32, "loop_start", "Loop Start", 0.0),
             ParamDescriptor::percent(LOOP_END as u32, "loop_end", "Loop End", 1.0),
+            // Read by the sampler's SoundFont half alone; see `crate::sampler`.
+            ParamDescriptor::toggle(ENVELOPE as u32, ENVELOPE_KEY, "Envelope", false),
         ];
         let mut values = [0.0; PARAM_COUNT];
         for (slot, descriptor) in values.iter_mut().zip(&params) {
@@ -307,7 +307,7 @@ impl AudioSampler {
                 !drums
                     || !matches!(
                         descriptor.id.index(),
-                        KEY_TRACKING | LOOP | LOOP_START | LOOP_END
+                        KEY_TRACKING | LOOP | LOOP_START | LOOP_END | ENVELOPE
                     )
             })
             .collect();
@@ -348,7 +348,7 @@ impl AudioSampler {
             self.values[ATTACK],
             self.values[DECAY],
             self.values[SUSTAIN],
-            OWN_RELEASE + self.values[RELEASE],
+            self.values[RELEASE],
         );
         for voice in &mut self.voices {
             voice.envelope.set_adsr(attack, decay, sustain, release);
@@ -1193,8 +1193,7 @@ mod tests {
         let ctx = ProcessContext::realtime(RATE, 512, 0, 120.0, true);
         sampler.process(&[note(60, 1.0)], &mut out, &ctx);
         sampler.process(&[NoteEvent::NoteOff { frame: 0, key: 60 }], &mut out, &ctx);
-        // With the control at zero a recording releases over its own 0.1 s = 4800 frames, so ten
-        // blocks later it is gone.
+        // Release defaults to 0.1 s = 4800 frames, so ten blocks later it is gone.
         for _ in 0..10 {
             sampler.process(&[], &mut out, &ctx);
         }

@@ -16,16 +16,23 @@
 //!
 //! # What the envelope controls mean
 //!
-//! **Added to the sound's own envelope**, never replacing it. A font's regions each declare an
-//! envelope, and a piano's low notes ring for longer than its high ones; adding the same attack or
-//! release to every region keeps that shape, where replacing the times would flatten it. A
-//! recording has no envelope of its own — no attack, a full sustain and a short fade on release —
-//! so on recordings the same controls read as plain times. Sustain is the share of the sound's own
-//! sustain level that is held. Every control at its default is therefore the sound exactly as it
-//! comes, for either source.
+//! **The shape itself**: attack, decay and release in seconds and a sustain level, played exactly.
+//! A recording has no envelope of its own, so on recordings that is simply the envelope. A font's
+//! regions each declare one, and a font keeps its own unless the **Envelope** switch is on; with
+//! the switch on, every note takes the controls' shape in place of the font's, through rustysynth's
+//! `EnvelopeOverride`. Off is the default, and renders the font exactly as it comes.
+//!
+//! The switch is there because neither alternative works. Adding the controls to the font's times
+//! and scaling its sustain was tried, and on a piano — regions decaying for ten seconds or more
+//! towards a sustain of silence — the decay and sustain controls did nothing audible. Replacing the
+//! font's envelope whenever a control moved from its default would make the first nudge of a
+//! control the largest change it ever makes. So replacing is a decision, made once, and its cost
+//! is stated by what it does: a font's keyboard tracking — low notes ringing longer than high ones
+//! — is set aside while the switch is on.
 //!
 //! Key tracking and the loop belong to recordings alone: a font maps its own keys and loops its
-//! own samples. [`param_applies`] is what a frontend asks before showing them.
+//! own samples. The switch belongs to a font alone, and the four envelope controls do nothing to a
+//! font while it is off. [`param_applies`] is what a frontend asks before showing any of them.
 //!
 //! # Realtime behaviour
 //!
@@ -42,10 +49,11 @@ use auris_core::plugin::{
     PrepareContext, ProcessContext,
 };
 use auris_core::registry::PluginRegistry;
-use rustysynth::EnvelopeAdjustment;
+use rustysynth::EnvelopeOverride;
 
 use crate::audio::{
-    ATTACK, AudioSampler, DECAY, DRUM_SAMPLER_ID, LEVEL, RELEASE, SUSTAIN, SharedSamples, TUNE,
+    ATTACK, AudioSampler, DECAY, DRUM_SAMPLER_ID, ENVELOPE, ENVELOPE_KEY, LEVEL, RELEASE, SUSTAIN,
+    SharedSamples, TUNE,
 };
 use crate::bank::SharedSoundFonts;
 use crate::font::{FontPlayer, store_preset};
@@ -111,13 +119,26 @@ const RECORDINGS_ONLY: [&str; 4] = [
     "loop_end",
 ];
 
+/// Keys of the controls that shape a font only while its envelope switch is on.
+const ENVELOPE_SHAPE: [&str; 4] = ["attack", "decay", "sustain", "release"];
+
 /// Whether a sampler with this state answers the control `key`.
 ///
-/// Every control applies to recordings. A SoundFont maps its own keys and loops its own samples,
-/// so key tracking and the loop mean nothing to it, and showing them would invite a change that
-/// does nothing.
+/// Every control but the envelope switch applies to recordings. A SoundFont maps its own keys and
+/// loops its own samples, so key tracking and the loop mean nothing to it; and it plays its own
+/// envelope until the switch is turned on, so until then the four envelope controls mean nothing
+/// either. Showing a control that does nothing invites a change that does nothing.
 pub fn param_applies(state: &PluginState, key: &str) -> bool {
-    plays_recordings(state) || !RECORDINGS_ONLY.contains(&key)
+    if plays_recordings(state) {
+        return key != ENVELOPE_KEY;
+    }
+    if RECORDINGS_ONLY.contains(&key) {
+        return false;
+    }
+    if ENVELOPE_SHAPE.contains(&key) {
+        return state.params.get(ENVELOPE_KEY).is_some_and(|on| *on >= 0.5);
+    }
+    true
 }
 
 /// Which half of the sampler plays.
@@ -155,15 +176,15 @@ impl Sampler {
         self.source == Source::Recordings
     }
 
-    /// The envelope controls as the font half reads them.
-    fn envelope(&self) -> EnvelopeAdjustment {
+    /// The envelope the font half plays in place of the font's own, if the switch is on.
+    fn envelope(&self) -> Option<EnvelopeOverride> {
         let value = |index: usize| self.recordings.param(ParamId(index as u32));
-        EnvelopeAdjustment {
+        (value(ENVELOPE) >= 0.5).then(|| EnvelopeOverride {
             attack: value(ATTACK),
             decay: value(DECAY),
             sustain: value(SUSTAIN),
             release: value(RELEASE),
-        }
+        })
     }
 
     /// Tells the font half about a control the recordings half has just taken.
@@ -176,7 +197,9 @@ impl Sampler {
             // The font half's own one parameter has the same id and the same range.
             LEVEL => self.font.set_param(ParamId(0), value),
             TUNE => self.font.set_tune(value),
-            ATTACK | DECAY | SUSTAIN | RELEASE => self.font.set_envelope(self.envelope()),
+            ATTACK | DECAY | SUSTAIN | RELEASE | ENVELOPE => {
+                self.font.set_envelope(self.envelope())
+            }
             _ => {}
         }
     }
@@ -276,7 +299,7 @@ mod tests {
     use super::*;
     use crate::bank::SoundFontBank;
     use crate::font::stored_preset;
-    use crate::test_support::{ROOT_KEY, two_tone_font};
+    use crate::test_support::{ROOT_KEY, piano_like_font, two_tone_font};
     use crate::zones::{SampleZone, stored_zones};
     use crate::{SampleBank, register_drum_sampler};
     use auris_core::{PresetRef, SoundFontId, SourceId};
@@ -419,24 +442,53 @@ mod tests {
     }
 
     #[test]
-    fn a_font_hides_the_controls_only_recordings_answer() {
+    fn a_font_shows_the_controls_it_answers() {
         let font = font_state();
+        let mut shaped = font_state();
+        shaped.params.insert(ENVELOPE_KEY.into(), 1.0);
         let mut recordings = PluginState::empty();
         store_zones(&mut recordings, &[]);
         for key in ["key_tracking", "loop", "loop_start", "loop_end"] {
             assert!(!param_applies(&font, key), "{key} shown for a font");
+            assert!(!param_applies(&shaped, key), "{key} shown for a font");
             assert!(
                 param_applies(&recordings, key),
                 "{key} hidden for recordings"
             );
         }
-        for key in ["level", "tune", "attack", "decay", "sustain", "release"] {
+        // The envelope controls do nothing to a font until its switch is on.
+        for key in ENVELOPE_SHAPE {
+            assert!(
+                !param_applies(&font, key),
+                "{key} shown with the switch off"
+            );
+            assert!(
+                param_applies(&shaped, key),
+                "{key} hidden with the switch on"
+            );
+            assert!(
+                param_applies(&recordings, key),
+                "{key} hidden for recordings"
+            );
+        }
+        // And the switch is a font's alone: recordings always play the controls.
+        assert!(param_applies(&font, ENVELOPE_KEY));
+        assert!(!param_applies(&recordings, ENVELOPE_KEY));
+        for key in ["level", "tune"] {
             assert!(param_applies(&font, key), "{key} hidden for a font");
             assert!(
                 param_applies(&recordings, key),
                 "{key} hidden for recordings"
             );
         }
+    }
+
+    #[test]
+    fn the_drum_sampler_offers_no_envelope_switch() {
+        let mut registry = PluginRegistry::new();
+        register_drum_sampler(&mut registry, SampleBank::shared());
+        let drums = registry.create_instrument(DRUM_SAMPLER_ID).unwrap();
+        assert!(drums.parameters().iter().all(|p| p.key != ENVELOPE_KEY));
     }
 
     #[test]
@@ -488,39 +540,85 @@ mod tests {
         assert_eq!(ours, play(&mut alone, 40, Some(20)));
     }
 
-    #[test]
-    fn attack_is_added_to_the_fonts_own() {
-        let plain = play(&mut on_font(&[]), 40, None);
-        let slow = play(&mut on_font(&[("attack", 0.2)]), 40, None);
-        // The test font starts at once. A fifth of a second more has reached a twentieth of the
-        // way up 10 ms in, and the whole way once the attack is over.
-        let early = 480;
-        assert!(peak(&slow[..early]) < 0.1 * peak(&plain[..early]));
-        let after = (0.25 * RATE) as usize;
-        let ratio = peak(&slow[after..after + 2048]) / peak(&plain[after..after + 2048]);
-        assert!((ratio - 1.0).abs() < 0.02, "{ratio}");
+    /// A sampler playing a piano-shaped font — a ten-second decay towards silence — with
+    /// `controls` set before it is prepared.
+    fn on_piano(controls: &[(&str, f32)]) -> Sampler {
+        let bank = SoundFontBank::shared();
+        bank.insert(FONT, piano_like_font(RATE as i32));
+        let mut sampler = Sampler::new(bank, SampleBank::shared());
+        sampler.load_state(&font_state());
+        for (key, value) in controls {
+            sampler.set_param_by_key(key, *value);
+        }
+        sampler.prepare(&PrepareContext::new(RATE, BLOCK, 2));
+        sampler
     }
 
     #[test]
-    fn release_is_added_to_the_fonts_own() {
-        // Released at block 10, about 0.1 s in; a block later the font's own 10 ms release is
-        // over, and a third of a second added is still sounding most of a block after that.
-        let window = |samples: &[f32]| peak(&samples[12 * BLOCK..13 * BLOCK]);
-        let plain = play(&mut on_font(&[]), 14, Some(10));
-        let long = play(&mut on_font(&[("release", 0.3)]), 14, Some(10));
-        let held = peak(&plain[5 * BLOCK..10 * BLOCK]);
-        assert!(window(&plain) < 1e-3 * held, "{} of {held}", window(&plain));
+    fn with_the_switch_off_a_font_keeps_its_own_envelope_whatever_the_controls_say() {
+        let shape = [
+            ("attack", 0.2),
+            ("decay", 0.05),
+            ("sustain", 0.25),
+            ("release", 1.0),
+        ];
+        let plain = play(&mut on_piano(&[]), 30, Some(20));
+        assert!(peak(&plain) > 0.1, "the font did not sound");
+        assert_eq!(play(&mut on_piano(&shape), 30, Some(20)), plain);
+    }
+
+    #[test]
+    fn with_the_switch_on_a_piano_takes_the_decay_and_sustain_it_is_given() {
+        // The case an envelope added to the font's could not reach: the font's own sustain is
+        // silence, so no share of it was ever audible, and a tenth of a second on a ten-second
+        // decay is the same piano.
+        let plain = play(&mut on_piano(&[]), 30, None);
+        let shaped = play(
+            &mut on_piano(&[(ENVELOPE_KEY, 1.0), ("decay", 0.05), ("sustain", 0.25)]),
+            30,
+            None,
+        );
+        let start = peak(&plain[..BLOCK]);
+        let late = 25 * BLOCK; // about a quarter of a second in
+        // The font alone has barely begun to fall.
+        assert!(
+            peak(&plain[late..]) > 0.7 * start,
+            "{}",
+            peak(&plain[late..])
+        );
+        // The override has fallen to the sustain level it was given and holds there.
+        let ratio = peak(&shaped[late..]) / start;
+        assert!((ratio - 0.25).abs() < 0.03, "{ratio}");
+    }
+
+    #[test]
+    fn with_the_switch_on_attack_and_release_are_the_times_given() {
+        let shaped = |controls: &[(&str, f32)]| {
+            let mut all = vec![(ENVELOPE_KEY, 1.0)];
+            all.extend_from_slice(controls);
+            play(&mut on_font(&all), 40, Some(20))
+        };
+        // The control's own default is a tenth of a second, so the shortest is asked for.
+        let quick = shaped(&[("release", 0.0)]);
+        let slow = shaped(&[("attack", 0.2), ("release", 0.0)]);
+        let early = 480;
+        assert!(peak(&slow[..early]) < 0.1 * peak(&quick[..early]));
+        // Released at block 20; the shortest release is over a block later, a third of a second
+        // is still most of the way up.
+        let long = shaped(&[("release", 0.3)]);
+        let held = peak(&quick[10 * BLOCK..20 * BLOCK]);
+        let window = |samples: &[f32]| peak(&samples[22 * BLOCK..23 * BLOCK]);
+        assert!(window(&quick) < 1e-3 * held, "{} of {held}", window(&quick));
         assert!(window(&long) > 0.3 * held, "{} of {held}", window(&long));
     }
 
     #[test]
-    fn sustain_is_a_share_of_the_fonts_own_level() {
-        // With no decay added the font falls to the sustain level straight away.
-        let plain = play(&mut on_font(&[]), 20, None);
-        let half = play(&mut on_font(&[("sustain", 0.5)]), 20, None);
-        let from = 10 * BLOCK;
-        let ratio = peak(&half[from..]) / peak(&plain[from..]);
-        assert!((ratio - 0.5).abs() < 0.02, "{ratio}");
+    fn turning_the_switch_off_gives_the_font_its_own_envelope_back() {
+        let mut sampler = on_font(&[(ENVELOPE_KEY, 1.0), ("attack", 0.2)]);
+        sampler.set_param_by_key(ENVELOPE_KEY, 0.0);
+        let back = play(&mut sampler, 2, None);
+        let plain = play(&mut on_font(&[]), 2, None);
+        assert_eq!(back, plain);
     }
 
     #[test]
@@ -533,10 +631,10 @@ mod tests {
 
     #[test]
     fn a_control_moved_on_a_font_reaches_the_next_note() {
-        let mut sampler = on_font(&[]);
+        let mut sampler = on_font(&[(ENVELOPE_KEY, 1.0)]);
         sampler.set_param_by_key("attack", 0.2);
         let slow = play(&mut sampler, 2, None);
-        let plain = play(&mut on_font(&[]), 2, None);
+        let plain = play(&mut on_font(&[(ENVELOPE_KEY, 1.0)]), 2, None);
         assert!(peak(&slow[..480]) < 0.1 * peak(&plain[..480]));
     }
 }

@@ -521,7 +521,7 @@ impl AurisApp {
                 .children(keyed_from.map(|(track, slot, source)| {
                     div()
                         .h(SIDECHAIN_HEIGHT)
-                        .w_full()
+                        .min_w_0()
                         .flex_shrink_0()
                         .flex()
                         .items_center()

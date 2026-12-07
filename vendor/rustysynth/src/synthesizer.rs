@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::array_math::ArrayMath;
 use crate::channel::Channel;
 use crate::chorus::Chorus;
-use crate::envelope_adjustment::EnvelopeAdjustment;
+use crate::envelope_override::EnvelopeOverride;
 use crate::error::SynthesizerError;
 use crate::region_pair::RegionPair;
 use crate::reverb::Reverb;
@@ -351,18 +351,18 @@ impl Synthesizer {
         self.channels[channel as usize].reset_all_controllers();
     }
 
-    /// Adjusts the volume envelope of every note a channel starts from now on.
+    /// Sets the volume envelope of every note a channel starts from now on.
     ///
-    /// Added by the Auris fork; see [`EnvelopeAdjustment`]. Notes already sounding keep the
-    /// envelope they started with. A reset returns every channel to
-    /// [`EnvelopeAdjustment::NONE`], with the rest of its state.
+    /// Added by the Auris fork; see [`EnvelopeOverride`]. Notes already sounding keep the
+    /// envelope they started with. A reset returns every channel to `None`, its fonts' own
+    /// envelopes, with the rest of its state.
     ///
     /// # Arguments
     ///
-    /// * `channel` - The channel to adjust.
-    /// * `envelope` - How to adjust it. Negative times count as zero, and the sustain is held
-    ///   between zero and the font's own level.
-    pub fn set_envelope_adjustment(&mut self, channel: i32, envelope: EnvelopeAdjustment) {
+    /// * `channel` - The channel to set.
+    /// * `envelope` - The envelope to play in place of the font's, or `None` for the font's own.
+    ///   Negative times count as zero, and the sustain is held between silence and full level.
+    pub fn set_envelope_override(&mut self, channel: i32, envelope: Option<EnvelopeOverride>) {
         if let Some(channel) = usize::try_from(channel)
             .ok()
             .and_then(|channel| self.channels.get_mut(channel))

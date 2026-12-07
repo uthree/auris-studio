@@ -4,7 +4,7 @@ use std::f32::consts;
 
 use crate::bi_quad_filter::BiQuadFilter;
 use crate::channel::Channel;
-use crate::envelope_adjustment::EnvelopeAdjustment;
+use crate::envelope_override::EnvelopeOverride;
 use crate::generator_type::GeneratorType;
 use crate::lfo::Lfo;
 use crate::modulation_envelope::ModulationEnvelope;
@@ -147,7 +147,7 @@ impl Voice {
         key: i32,
         pitch: f32,
         velocity: i32,
-        envelope: EnvelopeAdjustment,
+        envelope: Option<EnvelopeOverride>,
     ) {
         self.exclusive_class = region.get_exclusive_class();
         self.channel = channel;

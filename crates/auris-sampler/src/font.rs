@@ -21,7 +21,7 @@ use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 
 use crate::SAMPLER_ID;
 use crate::bank::SharedSoundFonts;
-use rustysynth::EnvelopeAdjustment;
+use rustysynth::EnvelopeOverride;
 
 thread_local! {
     /// `true` only while this thread is inside the one third-party render call we contain.
@@ -288,8 +288,8 @@ pub struct FontPlayer {
     brightness: crate::brightness::Brightness,
     /// Fine tuning in semitones, sent to the channel as registered parameter 1.
     tune: f32,
-    /// What the sampler's envelope controls add to the font's own envelope.
-    envelope: EnvelopeAdjustment,
+    /// The envelope the sampler plays in place of the font's own, or `None` for the font's.
+    envelope: Option<EnvelopeOverride>,
 }
 
 impl FontPlayer {
@@ -330,7 +330,7 @@ impl FontPlayer {
             held: 0,
             brightness: crate::brightness::Brightness::default(),
             tune: 0.0,
-            envelope: EnvelopeAdjustment::NONE,
+            envelope: None,
         }
     }
 
@@ -348,13 +348,14 @@ impl FontPlayer {
         self.send_tune();
     }
 
-    /// Stretches the font's envelope for every note started from now on.
-    pub fn set_envelope(&mut self, envelope: EnvelopeAdjustment) {
+    /// Plays `envelope` in place of the font's own for every note started from now on, or the
+    /// font's own again for `None`.
+    pub fn set_envelope(&mut self, envelope: Option<EnvelopeOverride>) {
         self.envelope = envelope;
         if !self.poisoned
             && let Some(synth) = self.synth.as_mut()
         {
-            synth.set_envelope_adjustment(CHANNEL, envelope);
+            synth.set_envelope_override(CHANNEL, envelope);
         }
     }
 
@@ -437,7 +438,7 @@ impl FontPlayer {
         synth.process_midi_message(CHANNEL, CONTROL_CHANGE, CC_DATA_ENTRY, BEND_RANGE);
         // A reset returned the channel's envelope and tuning to the font's own, along with the
         // rest of its state.
-        synth.set_envelope_adjustment(CHANNEL, self.envelope);
+        synth.set_envelope_override(CHANNEL, self.envelope);
         self.send_tune();
     }
 

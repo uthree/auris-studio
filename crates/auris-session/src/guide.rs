@@ -1761,8 +1761,8 @@ pub mod plugins {
     //! resource travelling through the state.
     //!
     //! The one [`auris_sampler::Sampler`] plays either source, with one set of controls: a level,
-    //! a fine tune, and an envelope that adds to the sound's own rather than replacing it, so a
-    //! track keeps them when its source changes. [`auris_sampler::sampler`] is the account of
+    //! a fine tune, and an envelope — which a SoundFont plays in place of its own only once its
+    //! envelope switch is on — so a track keeps them when its source changes. [`auris_sampler::sampler`] is the account of
     //! which source plays and what the controls mean. Recordings are the cheaper source, because
     //! they are not a new kind of asset at all. Loading files ([`crate::Session::load_samples`])
     //! adds ordinary audio sources to the document — copied into the project folder, relocated,

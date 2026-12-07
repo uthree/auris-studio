@@ -46,15 +46,17 @@ the pitch, and the voice's oscillator is driven at the pitch itself. `note_on` i
 the key's own pitch and behaves exactly as before. The change is `synthesizer.rs` and `voice.rs`;
 the tests are the workspace sampler's, as for note release.
 
-**A channel can stretch the volume envelope its fonts declare.** `Synthesizer::set_envelope_adjustment`
-takes an `EnvelopeAdjustment` — seconds added to the attack, decay and release, and a factor on the
-sustain level — for the sampler's envelope controls. The times are *added* to what each region
-declares, so a font whose regions track the keyboard keeps that shape; replacing them would give a
-piano's low and high notes the same decay. It is read when a voice starts, like everything else a
-voice takes from its region, and `EnvelopeAdjustment::NONE` adds zero and multiplies by one, so a
-channel nobody adjusts renders bit for bit as before. A reset returns a channel to it. The change
-is `envelope_adjustment.rs`, plus the lines that carry it from `channel.rs` through
-`synthesizer.rs` and `voice.rs` to `region_ex.rs`; the tests are the workspace sampler's.
+**A channel can play its own volume envelope in place of its fonts'.** `Synthesizer::set_envelope_override`
+takes an `EnvelopeOverride` — attack, decay and release in seconds and a sustain level — for the
+sampler's envelope switch, and every note the channel starts from then on has exactly that shape,
+with the font's delay and hold stages set to nothing. It replaces the font's values rather than
+adjusting them: an adjustment (seconds added, the sustain scaled) was tried first and was inaudible
+on a piano, whose regions decay for ten seconds or more towards no sustain at all. The cost is that
+a font's tracking of the keyboard is set aside while the override is on. It is read when a voice
+starts, like everything else a voice takes from its region; `None`, which a reset restores, leaves
+that path untouched, so a channel without one renders bit for bit as before. The change is
+`envelope_override.rs`, plus the lines that carry it from `channel.rs` through `synthesizer.rs` and
+`voice.rs` to `region_ex.rs`; the tests are the workspace sampler's.
 
 ## What it does not do
 

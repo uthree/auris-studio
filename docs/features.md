@@ -1116,15 +1116,20 @@ happens off the audio thread; what runs on it allocates nothing.
 ### Shaping a font
 
 A SoundFont plays through the **sampler**, the same instrument that plays a song's own recordings,
-and takes the same controls: Level, Fine Tune, and an Attack, Decay, Sustain and Release that
-**add to the font's own envelope** rather than replacing it. At zero the font plays exactly as it
-was authored. A font's regions each carry an envelope of their own, and a piano's low notes ring
-for longer than its high ones; adding a third of a second of release to every one keeps that
-shape, where setting the release outright would flatten it. Sustain is the share of the font's
-own sustain level that is held. A change reaches the next note, not one already sounding.
+and takes the same controls: Level, Fine Tune, and an Attack, Decay, Sustain and Release.
+
+A font plays the envelope its author gave it until the **Envelope** switch is turned on, and the
+envelope graph and its four controls are hidden until then. With the switch on, every note takes
+exactly the shape the controls and the graph show, in place of the font's. That is the only way the
+controls can reach a piano, whose own envelope decays for ten seconds or more towards no sustain
+at all — making the controls add to the font's times and scale its sustain was tried first, and
+the decay and sustain made no audible difference. The cost of the switch is a font's tracking of
+the keyboard: a piano's low notes ring for longer than its high ones, and while the switch is on
+they all take the same decay. A change reaches the next note, not one already sounding.
 
 Key Tracking and the loop are a recording's controls and are hidden while the sampler plays a font,
-which maps its own keys and loops its own samples. Loading recordings onto a track that plays a
+which maps its own keys and loops its own samples. Recordings have no envelope of their own, so
+they always play the controls' shape, and the switch is not shown for them. Loading recordings onto a track that plays a
 font replaces the font and keeps the level, tuning and envelope; choosing a font sound for a track
 playing recordings does the same the other way.
 

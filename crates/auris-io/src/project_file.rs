@@ -421,12 +421,8 @@ const SAMPLERS_MERGED: u32 = 40;
 const OLD_SOUNDFONT_PLAYER: &str = "auris.sampler.soundfont";
 /// The audio sampler's id before the samplers were merged.
 const OLD_AUDIO_SAMPLER: &str = "auris.sampler.audio";
-/// The drum sampler's id, which did not change, though what its Release control means did.
-const DRUM_SAMPLER: &str = "auris.sampler.drums";
 /// The one sampler both became.
 const SAMPLER: &str = "auris.sampler";
-/// The release a recording now has of its own, which the Release control adds to.
-const RECORDING_RELEASE: f64 = 0.1;
 
 /// Rewrites a document, or a library of saved sounds, from before the samplers were merged.
 ///
@@ -438,10 +434,6 @@ const RECORDING_RELEASE: f64 = 0.1;
 /// * A former audio sampler's state is given its map of recordings even when it had none, since
 ///   the merged sampler plays its SoundFont unless a map is there: an audio sampler waiting for
 ///   its files stays a silent one rather than becoming a piano.
-/// * A recording's Release used to be the whole release and now adds to a tenth of a second the
-///   recording has of its own, so a stored value has that tenth taken off — on the drum sampler
-///   too, which shares the player. Below a tenth it can only become zero, a little longer than it
-///   was.
 ///
 /// Done on the JSON rather than in `serde` so that today's types carry no trace of the old ids.
 pub fn merge_samplers(document: &mut serde_json::Value) {
@@ -452,21 +444,19 @@ pub fn merge_samplers(document: &mut serde_json::Value) {
             let old = map
                 .get("instrument_id")
                 .and_then(Value::as_str)
-                .filter(|id| [OLD_SOUNDFONT_PLAYER, OLD_AUDIO_SAMPLER, DRUM_SAMPLER].contains(id))
+                .filter(|id| [OLD_SOUNDFONT_PLAYER, OLD_AUDIO_SAMPLER].contains(id))
                 .map(str::to_owned);
             if let Some(old) = old {
-                if old != DRUM_SAMPLER {
-                    map.insert("instrument_id".into(), Value::from(SAMPLER));
-                }
+                map.insert("instrument_id".into(), Value::from(SAMPLER));
                 let key = match map.contains_key("instrument_state") {
                     true => "instrument_state",
                     false => "state",
                 };
-                if old != OLD_SOUNDFONT_PLAYER {
+                if old == OLD_AUDIO_SAMPLER {
                     let state = map
                         .entry(key)
                         .or_insert_with(|| Value::Object(Default::default()));
-                    upgrade_recordings_state(state, old == OLD_AUDIO_SAMPLER);
+                    give_recordings_a_map(state);
                 }
             }
             map.values_mut().for_each(merge_samplers);
@@ -475,22 +465,12 @@ pub fn merge_samplers(document: &mut serde_json::Value) {
     }
 }
 
-/// Gives a recordings player's stored state its new Release, and an old audio sampler its map.
-fn upgrade_recordings_state(state: &mut serde_json::Value, needs_map: bool) {
+/// Gives an old audio sampler's stored state a map of recordings, empty if it had none.
+fn give_recordings_a_map(state: &mut serde_json::Value) {
     use serde_json::Value;
     let Some(state) = state.as_object_mut() else {
         return;
     };
-    if let Some(release) = state
-        .get_mut("params")
-        .and_then(|params| params.get_mut("release"))
-        && let Some(seconds) = release.as_f64()
-    {
-        *release = Value::from((seconds - RECORDING_RELEASE).max(0.0));
-    }
-    if !needs_map {
-        return;
-    }
     let extra = state
         .entry("extra")
         .or_insert_with(|| Value::Object(Default::default()));
@@ -1313,7 +1293,7 @@ mod tests {
         let font = project.add_instrument_track("Piano", OLD_SOUNDFONT_PLAYER);
         let recordings = project.add_instrument_track("Chops", OLD_AUDIO_SAMPLER);
         let waiting = project.add_instrument_track("Waiting", OLD_AUDIO_SAMPLER);
-        let kit = project.add_drum_track("Kit", DRUM_SAMPLER);
+        let kit = project.add_drum_track("Kit", "auris.sampler.drums");
         let mut value = serde_json::to_value(&project).unwrap();
         value["format_version"] = serde_json::json!(39);
         let index = |id: auris_core::TrackId| {
@@ -1346,14 +1326,14 @@ mod tests {
         assert!(inner(font).instrument_state.extra.get("zones").is_none());
         assert_eq!(inner(recordings).instrument_id, SAMPLER);
         let params = &inner(recordings).instrument_state.params;
-        assert!((params["release"] - 0.4).abs() < 1e-6, "{params:?}");
+        assert_eq!(params["release"], 0.5, "{params:?}");
         assert_eq!(params["attack"], 0.01);
         assert_eq!(
             inner(waiting).instrument_state.extra["zones"],
             serde_json::json!([])
         );
-        assert_eq!(inner(kit).instrument_id, DRUM_SAMPLER);
-        assert_eq!(inner(kit).instrument_state.params["release"], 0.0);
+        assert_eq!(inner(kit).instrument_id, "auris.sampler.drums");
+        assert_eq!(inner(kit).instrument_state.params["release"], 0.05);
     }
 
     #[test]

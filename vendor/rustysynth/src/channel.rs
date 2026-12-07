@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::envelope_adjustment::EnvelopeAdjustment;
+use crate::envelope_override::EnvelopeOverride;
 
 #[derive(Debug, PartialEq, Eq)]
 enum DataType {
@@ -33,8 +33,8 @@ pub(crate) struct Channel {
 
     pitch_bend: f32,
 
-    // Added by the Auris fork: see `EnvelopeAdjustment`.
-    envelope: EnvelopeAdjustment,
+    // Added by the Auris fork: see `EnvelopeOverride`. `None` plays the font's own envelope.
+    envelope: Option<EnvelopeOverride>,
 
     last_data_type: DataType,
 }
@@ -57,7 +57,7 @@ impl Channel {
             coarse_tune: 0,
             fine_tune: 0,
             pitch_bend: 0_f32,
-            envelope: EnvelopeAdjustment::NONE,
+            envelope: None,
             last_data_type: DataType::None,
         };
 
@@ -86,7 +86,7 @@ impl Channel {
 
         self.pitch_bend = 0_f32;
 
-        self.envelope = EnvelopeAdjustment::NONE;
+        self.envelope = None;
     }
 
     pub(crate) fn reset_all_controllers(&mut self) {
@@ -248,13 +248,13 @@ impl Channel {
     }
 
     // Added by the Auris fork.
-    pub(crate) fn get_envelope(&self) -> EnvelopeAdjustment {
+    pub(crate) fn get_envelope(&self) -> Option<EnvelopeOverride> {
         self.envelope
     }
 
     // Added by the Auris fork.
-    pub(crate) fn set_envelope(&mut self, envelope: EnvelopeAdjustment) {
-        self.envelope = envelope.sanitised();
+    pub(crate) fn set_envelope(&mut self, envelope: Option<EnvelopeOverride>) {
+        self.envelope = envelope.map(EnvelopeOverride::sanitised);
     }
 
     pub(crate) fn get_pitch_bend(&self) -> f32 {
