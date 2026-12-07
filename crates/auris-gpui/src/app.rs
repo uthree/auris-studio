@@ -1354,15 +1354,17 @@ pub struct PhonemeSpan {
     pub symbol: String,
 }
 
-/// A singer track's host pitch, rendered backend pitch and phoneme cuts, folded for drawing.
+/// A singer track's sung pitch and phoneme cuts, folded for drawing.
 ///
 /// Geometry and take freshness are cached together against the session revision: sampling
 /// frames and comparing a take walk the whole track, and the roll asks thirty times a second.
 pub struct SungGeometry {
-    /// The pitch contour, one run per voiced span.
+    /// The pitch the voice sings, one run per voiced span.
+    ///
+    /// A backend that predicts its own pitch is drawn from its current take, and is empty until
+    /// that take is rendered and while it is stale; one that is fed the host's pitch is drawn from
+    /// the frames it is fed, since that curve is what it sings.
     pub contour: PitchContour,
-    /// The current rendered take's backend pitch, on the same timeline as the host contour.
-    pub backend_contour: PitchContour,
     /// The phoneme segmentation, silence dropped.
     pub phonemes: Vec<PhonemeSpan>,
 }

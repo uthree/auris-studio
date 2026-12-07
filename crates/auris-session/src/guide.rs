@@ -2426,11 +2426,14 @@ pub mod singing {
     //!
     //! A backend that predicts pitch also returns the acoustic curve used for decoding, after
     //! musical edits and with decoder padding removed. The take keeps that curve with its audio
-    //! through saving, reopening and undo. The piano roll overlays it in the theme's warning
-    //! colour beside the host contour in the accent colour, with a legend and gaps at unvoiced
-    //! frames. Both contours are drawn only within the selected clip's notes, breaking at rests
-    //! even when the backend predicts nonzero pitch there. The session exposes the backend curve
-    //! only while the take matches the current synthesis inputs;
+    //! through saving, reopening and undo. The piano roll draws one curve, the pitch the voice
+    //! sings: that returned curve for a backend that predicts pitch, and the host's frames for
+    //! one that is fed them, since those are what it sings. The host's guide is never drawn
+    //! beside a predicted curve, which would show a line nobody hears. The curve has gaps at
+    //! unvoiced frames, is drawn only within the selected clip's notes, breaking at rests even
+    //! when the backend predicts nonzero pitch there, and a switch in the roll's header hides it
+    //! (with the ornament handles on it) so the lyrics under it can be read. The session exposes
+    //! the backend curve only while the take matches the current synthesis inputs;
     //! editing the score hides it until the next successful render. Loading an older take simply
     //! leaves this optional curve absent until that track is sung again.
     //!
