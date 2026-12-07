@@ -11,7 +11,8 @@
 //! * [`lint_score`] reads the document's notes and its harmony annotation. It is cheap enough to
 //!   run after every edit, and the desktop does exactly that.
 //! * [`AudioLintJob`] renders the mix and each sounding track once and measures what came out:
-//!   clipping, loudness, and tracks that hold notes but produce no signal. It is a `Send` job
+//!   clipping, loudness, tracks that hold notes but produce no signal, and notes of a chord
+//!   that the instrument leaves out. It is a `Send` job
 //!   captured on the session thread and run anywhere else, because a render is seconds of work.
 //!   The desktop runs it in the background only after an edit and only while nothing else is
 //!   busy; an agent runs it only when it asks with `lint_project`'s `audio` flag.
@@ -120,6 +121,9 @@ pub enum Rule {
     OffTargetLoudness,
     /// A track plays notes but its rendered signal is silent.
     SilentTrack,
+    /// A note written over other notes of its track that the render leaves out: none of its
+    /// harmonics rises above the leakage of the notes around it.
+    SilentNote,
     /// A note alone on its track sounds off its written pitch, octaves aside.
     PitchMismatch,
     /// Notes that should have a pitch come out without one.
@@ -130,7 +134,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, score rules first.
-    pub const ALL: [Rule; 27] = [
+    pub const ALL: [Rule; 28] = [
         Rule::CrowdedOnset,
         Rule::DenseNotes,
         Rule::HarshInterval,
@@ -155,6 +159,7 @@ impl Rule {
         Rule::TooQuiet,
         Rule::OffTargetLoudness,
         Rule::SilentTrack,
+        Rule::SilentNote,
         Rule::PitchMismatch,
         Rule::Unpitched,
         Rule::PhaseCancellation,
@@ -187,6 +192,7 @@ impl Rule {
             Rule::TooQuiet => "too_quiet",
             Rule::OffTargetLoudness => "off_target_loudness",
             Rule::SilentTrack => "silent_track",
+            Rule::SilentNote => "silent_note",
             Rule::PitchMismatch => "pitch_mismatch",
             Rule::Unpitched => "unpitched",
             Rule::PhaseCancellation => "phase_cancellation",
@@ -202,6 +208,7 @@ impl Rule {
                 | Rule::TooQuiet
                 | Rule::OffTargetLoudness
                 | Rule::SilentTrack
+                | Rule::SilentNote
                 | Rule::PitchMismatch
                 | Rule::Unpitched
                 | Rule::PhaseCancellation
@@ -437,6 +444,9 @@ impl Diagnostic {
             ),
             Rule::LongLyricLine => format!(
                 "this lyric line is {value:.0} full-width characters wide; a video subtitle wider than {limit:.0} is shrunk until it is hard to read, so split it into shorter lines"
+            ),
+            Rule::SilentNote => format!(
+                "{pitches} is written but does not sound: its strongest harmonic clear of the other notes is {value:.0} dB under the loudest partial (limit {limit:.0} dB); a one-note-at-a-time instrument, a full voice pool or a sound with no sample at this pitch drops notes"
             ),
             Rule::PitchMismatch => format!(
                 "{pitches} sounds {value:+.0} cents from its written pitch (octaves aside), beyond the {limit:.0} cent tolerance"
