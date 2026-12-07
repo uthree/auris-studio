@@ -19,6 +19,10 @@ what any response of that shape could do for that note.
 Run on 820977cb (2026-12-08), 28 held-out mid-range notes: no fitted response beat the
 factory board on the attack, and even the oracle dense response lost to an oracle
 equaliser of the factory output. The attack error is not in the board's density.
+
+With `--oracle` the equaliser is also fitted on the same key's other dynamic and judged on
+this one, which is a table that could ship: it took the attack from 0.285 to 0.241, three
+quarters of the way to the oracle, with 23 of 28 notes better (piano_partials.py has why).
 """
 
 import argparse
@@ -377,8 +381,15 @@ def main():
         flush=True,
     )
     rows, auditions = [], {}
+    twins = {}
+    if args.oracle:
+        for note in validation:
+            twins.setdefault(note.capture["pitch"], {})[note.capture["dynamic"]] = note
     for note in validation:
         pitch = note.capture["pitch"]
+        pair = twins.get(pitch, {})
+        twins_for = {"mf": pair.get("ff"), "ff": pair.get("mf")}
+        twins_now = twins_for.get(note.capture["dynamic"])
         fits = {}
         for kind, (common, regional) in fitted.items():
             fits[f"{kind}_common"] = common["bands"]
@@ -390,6 +401,13 @@ def main():
                 fits[f"{kind}_oracle"] = [
                     fit_band(own, b, [1.0], kind=kind)[0] for b in range(len(CENTRES))
                 ]
+        partner = twins_now
+        if partner is not None:
+            # A table that could ship: this key's own other dynamic, never this take.
+            other = [note_features(partner, tails)]
+            fits["eq_same_key"] = [
+                fit_band(other, b, [1.0], kind="eq")[0] for b in range(len(CENTRES))
+            ]
         audio = candidates(note, fits)
         rows.append(measure(note, audio))
         if pitch in AUDITION_KEYS:
