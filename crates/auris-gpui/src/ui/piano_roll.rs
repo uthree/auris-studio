@@ -509,7 +509,7 @@ fn note_pitch_spans(notes: &[Note], clip_start: Ticks, clip_end: Ticks) -> Vec<(
 /// Clips track-wide pitch runs to the edited clip's occupied note spans.
 ///
 /// Interpolating at note boundaries keeps short notes visible and breaks even a rest that falls
-/// between two sampled points. The same clipping applies to host and backend pitch.
+/// between two sampled points.
 fn note_pitch_contour(contour: &PitchContour, spans: &[(Ticks, Ticks)]) -> PitchContour {
     let mut clipped = Vec::new();
     for run in contour.iter().filter(|run| run.len() > 1) {
@@ -639,18 +639,36 @@ impl AurisApp {
         }
         let frames = self.session.singer_frames(track).ok()?;
         let tempo = &self.project().tempo_map;
-        let geometry = std::sync::Arc::new(SungGeometry {
-            contour: f0_contour(&frames, tempo),
-            backend_contour: self
+        // One curve, the one the voice sings. A backend that predicts pitch sings its own and
+        // takes the host's only as a guide, so drawing the host's beside it showed a line no
+        // one hears; a backend that is fed the host's sings exactly that.
+        let predicts_pitch = self
+            .session
+            .singer_capabilities(track)
+            .is_ok_and(|capabilities| {
+                capabilities.curves.pitch == auris_session::CurveSource::Backend
+            });
+        let contour = match predicts_pitch {
+            true => self
                 .session
                 .singer_backend_pitch(track)
                 .map(|pitch| pitch_contour(pitch.hz.iter().copied(), pitch.hop_seconds, tempo))
                 .unwrap_or_default(),
+            false => f0_contour(&frames, tempo),
+        };
+        let geometry = std::sync::Arc::new(SungGeometry {
+            contour,
             phonemes: phoneme_spans(&frames, tempo),
         });
         self.sung_geometry
             .insert(track, std::sync::Arc::clone(&geometry));
         Some(geometry)
+    }
+
+    /// Shows or hides a singer's sung pitch over the roll's notes, and remembers it.
+    pub(crate) fn toggle_sung_pitch(&mut self) {
+        self.panels.sung_pitch = !self.panels.sung_pitch;
+        self.remember_layout();
     }
 
     /// Renders the piano roll panel.
@@ -766,6 +784,7 @@ impl AurisApp {
             true => self.singer_sung_geometry(),
             false => None,
         };
+        let sung_pitch = self.panels.sung_pitch;
         let band = editable
             .then(|| self.rubber_band(crate::app::BandSurface::Roll))
             .flatten();
@@ -841,27 +860,30 @@ impl AurisApp {
                             .child(messages::piano_roll_title(self.language(), &clip_name)),
                     )
                     .when(editable, |row| row.child(self.tool_strip(cx)))
-                    .when(
-                        geometry
-                            .as_ref()
-                            .is_some_and(|g| !g.backend_contour.is_empty()),
-                        |row| {
-                            row.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.accent)
-                                    .child(self.t(Key::SingerHostPitch)),
+                    // A switch rather than a legend: with one curve there is nothing to tell
+                    // apart, and the curve runs through the lyric at the head of every note, so
+                    // the thing to offer is a way to put it away while reading them.
+                    .when(geometry.is_some(), |row| {
+                        row.child(
+                            button(
+                                "roll-sung-pitch",
+                                self.t(Key::SingerPitchCurve),
+                                ButtonStyle::Ghost,
+                                self.panels.sung_pitch,
+                                theme.accent_soft,
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                    this.toggle_sung_pitch();
+                                    cx.notify();
+                                }),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.warning)
-                                    .child(self.t(Key::SingerBackendPitch)),
-                            )
-                        },
-                    )
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .tooltip(crate::ui::tooltip::text_tip(
+                                self.t(Key::SingerPitchCurveTip),
+                            )),
+                        )
+                    })
                     .child(div().flex_1().min_w_0())
                     // The hint describes the tool in hand. It named the create and delete
                     // gestures unconditionally, and holding the velocity tool while being told
@@ -1141,34 +1163,30 @@ impl AurisApp {
                                                         &theme,
                                                     );
                                                 }
-                                                paint_f0_curve(
-                                                    window,
-                                                    bounds,
-                                                    &geometry.contour,
-                                                    &pitch_spans,
-                                                    &view,
-                                                    &pitch_view,
-                                                    theme.accent,
-                                                );
-                                                paint_f0_curve(
-                                                    window,
-                                                    bounds,
-                                                    &geometry.backend_contour,
-                                                    &pitch_spans,
-                                                    &view,
-                                                    &pitch_view,
-                                                    theme.warning,
-                                                );
-                                                paint_ornament_handles(
-                                                    window,
-                                                    bounds,
-                                                    &notes,
-                                                    clip_start,
-                                                    &tempo,
-                                                    &view,
-                                                    &pitch_view,
-                                                    &theme,
-                                                );
+                                                // The handles go with the curve they shape:
+                                                // a square left behind would still cover the
+                                                // lyric the curve was put away to show.
+                                                if sung_pitch {
+                                                    paint_f0_curve(
+                                                        window,
+                                                        bounds,
+                                                        &geometry.contour,
+                                                        &pitch_spans,
+                                                        &view,
+                                                        &pitch_view,
+                                                        theme.warning,
+                                                    );
+                                                    paint_ornament_handles(
+                                                        window,
+                                                        bounds,
+                                                        &notes,
+                                                        clip_start,
+                                                        &tempo,
+                                                        &view,
+                                                        &pitch_view,
+                                                        &theme,
+                                                    );
+                                                }
                                             }
                                             paint::playhead(
                                                 window,
@@ -1667,7 +1685,10 @@ impl AurisApp {
         // An ornament handle is asked before the notes are: it usually floats outside every
         // note's rectangle, where a press would otherwise draw a brand-new note right under
         // the hand.
+        // Only while it is drawn: a hidden handle that still took the press would turn a click
+        // meant for a note into an ornament edit nobody could see.
         if self.editing_a_singer_clip()
+            && self.panels.sung_pitch
             && let Some((index, handle)) = self.grabbed_ornament_at(
                 clip_id,
                 clip_start,
@@ -3577,20 +3598,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_roll_keeps_both_contours_and_refreshes_after_take_and_note_edits(
+    fn the_roll_draws_the_pitch_the_backend_sings_and_refreshes_after_edits(
         cx: &mut gpui::TestAppContext,
     ) {
         let (app, cx, track, clip) = crate::harness::with_a_singer_clip(cx);
         app.update(cx, |this, cx| {
-            let path = this.session.project_folder().unwrap().join("pitch.voicevox.json");
-            std::fs::write(&path, r#"{"format_version":1,"url":"http://127.0.0.1:1","styles":[{"name":"Test","query_style_id":6000,"decode_style_id":3001}]}"#).unwrap();
-            this.session.set_singer_voice(track, Some(&path)).unwrap();
             this.session.add_note(clip, Note::new(69, Ticks::ZERO, Ticks::QUARTER)).unwrap();
             this.session.add_note(clip, Note::new(72, Ticks::QUARTER * 2, Ticks::QUARTER)).unwrap();
             this.selected_clip = Some(clip);
-            let before = this.singer_sung_geometry().unwrap();
-            assert!(!before.contour.is_empty());
-            assert!(before.backend_contour.is_empty());
+            // No voice yet, so nothing predicts pitch: the host's curve is the one sung.
+            let host = this.singer_sung_geometry().unwrap();
+            assert!(!host.contour.is_empty());
+
+            // VOICEVOX predicts its own pitch, so the host's is not drawn in its place: the
+            // roll shows nothing until a take says what the voice did.
+            let path = this.session.project_folder().unwrap().join("pitch.voicevox.json");
+            std::fs::write(&path, r#"{"format_version":1,"url":"http://127.0.0.1:1","styles":[{"name":"Test","query_style_id":6000,"decode_style_id":3001}]}"#).unwrap();
+            this.session.set_singer_voice(track, Some(&path)).unwrap();
+            assert!(this.singer_sung_geometry().unwrap().contour.is_empty());
             let plan = this.session.sing_plan(track, None).unwrap();
             let render = auris_session::SingingRender {
                 provenance: None,
@@ -3602,25 +3627,22 @@ mod tests {
             };
             this.session.land_singer_render(&plan, &render).unwrap();
             let after = this.singer_sung_geometry().unwrap();
-            assert_eq!(before.contour, after.contour);
-            assert!(!after.backend_contour.is_empty());
-            assert_ne!(after.contour, after.backend_contour);
+            assert!(!after.contour.is_empty());
+            assert_ne!(after.contour, host.contour, "the backend's curve, not the host's");
             let selected = this.selected_midi_clip().unwrap();
             let spans = note_pitch_spans(&selected.notes, selected.start, selected.start + selected.length);
-            assert!(after.backend_contour.iter().flatten().any(|(tick, _)| {
+            assert!(after.contour.iter().flatten().any(|(tick, _)| {
                 *tick > Ticks::QUARTER && *tick < Ticks::QUARTER * 2
             }), "the backend supplies pitch even in the rest");
-            for contour in [&after.contour, &after.backend_contour] {
-                let drawn = note_pitch_contour(contour, &spans);
-                assert!(drawn.len() >= 2, "both notes retain their pitch curves");
-                assert!(drawn.iter().all(|run| spans.iter().any(|&(from, to)| {
-                    run.first().unwrap().0 >= from && run.last().unwrap().0 <= to
-                })), "neither curve may cross the rest or leave the written notes");
-            }
+            let drawn = note_pitch_contour(&after.contour, &spans);
+            assert!(drawn.len() >= 2, "both notes retain their pitch curves");
+            assert!(drawn.iter().all(|run| spans.iter().any(|&(from, to)| {
+                run.first().unwrap().0 >= from && run.last().unwrap().0 <= to
+            })), "the curve may not cross the rest or leave the written notes");
             this.session.transpose_notes(clip, &[0], 1).unwrap();
-            assert!(this.singer_sung_geometry().unwrap().backend_contour.is_empty());
+            assert!(this.singer_sung_geometry().unwrap().contour.is_empty());
             this.session.undo();
-            assert_eq!(this.singer_sung_geometry().unwrap().backend_contour, after.backend_contour);
+            assert_eq!(this.singer_sung_geometry().unwrap().contour, after.contour);
             cx.notify();
         });
         crate::harness::paint(&app, cx);
@@ -5505,6 +5527,62 @@ mod window_tests {
             let note = &this.session.midi_clip(clip).unwrap().notes[0];
             assert_eq!(note.scoop, Some(Scoop::default()));
         });
+    }
+
+    /// The header switch puts the sung pitch away, and the scoop's handle goes with it: a
+    /// press where the hidden corner sits leaves the scoop alone. The switch brings both back.
+    #[gpui::test]
+    fn the_pitch_switch_hides_the_curve_and_its_handles(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = with_a_singer_clip(cx);
+        app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.session
+                .add_note(clip, Note::new(MIDDLE_C, Ticks::ZERO, BEAT * 2))
+                .unwrap();
+            this.session
+                .set_note_scoop(clip, 0, Some(Scoop::default()))
+                .unwrap();
+            this.open_clip_in_editor(clip);
+        });
+        paint(&app, cx);
+        show_pitch(&app, cx, MIDDLE_C);
+        assert!(app.read_with(cx, |this, _| this.panels.sung_pitch));
+
+        crate::harness::click("roll-sung-pitch", cx);
+        paint(&app, cx);
+        assert!(!app.read_with(cx, |this, _| this.panels.sung_pitch));
+
+        let (from, to) = app.read_with(cx, |this, _| {
+            let origin = this.roll_origin();
+            let tempo = &this.project().tempo_map;
+            let row = this.pitch.row_height;
+            let centre = origin.y
+                + gpui::px((this.pitch.top_pitch as f32 - f32::from(MIDDLE_C)) * row + row / 2.0);
+            let scoop = Scoop::default();
+            let x_at = |seconds: f64| {
+                origin.x
+                    + this
+                        .roll_timeline
+                        .tick_to_x(tempo.seconds_to_ticks(Seconds(seconds)))
+            };
+            (
+                gpui::point(x_at(scoop.seconds), centre + gpui::px(scoop.depth * row)),
+                gpui::point(x_at(0.3), centre + gpui::px(2.0 * row)),
+            )
+        });
+        drag(cx, from, to);
+        app.read_with(cx, |this, _| {
+            let note = &this.session.midi_clip(clip).unwrap().notes[0];
+            assert_eq!(
+                note.scoop,
+                Some(Scoop::default()),
+                "a hidden handle takes no press"
+            );
+        });
+
+        crate::harness::click("roll-sung-pitch", cx);
+        paint(&app, cx);
+        assert!(app.read_with(cx, |this, _| this.panels.sung_pitch));
     }
 
     /// The note menu dresses and undresses a note: a toggle row adds a default ornament,

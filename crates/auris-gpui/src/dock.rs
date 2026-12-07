@@ -329,6 +329,12 @@ pub struct PanelLayout {
     /// Off until asked for, like the curve strips: most editing is done on the grid, and the
     /// list takes a few hundred pixels of it whenever it is open.
     pub event_list: bool,
+    /// Whether the roll draws a singer's sung pitch over the notes.
+    ///
+    /// On until hidden: the curve is how a drawn slide is checked against what the voice does,
+    /// but it runs straight through the lyric written at the head of every note, so reading
+    /// which syllable a note sings means putting it away for a moment.
+    pub sung_pitch: bool,
 }
 
 impl PanelLayout {
@@ -408,6 +414,7 @@ impl Default for PanelLayout {
             bend_lane: false,
             controller_lanes: Vec::new(),
             event_list: false,
+            sung_pitch: true,
         }
     }
 }
@@ -685,6 +692,9 @@ struct StoredLayout {
     controller_lanes: Vec<u8>,
     /// Whether it shows its event list.
     event_list: bool,
+    /// Whether it hides a singer's sung pitch: stored inverted, so a file from before the
+    /// switch existed loads with the curve shown, as it was.
+    hide_sung_pitch: bool,
 }
 
 impl From<&PanelLayout> for StoredLayout {
@@ -712,6 +722,7 @@ impl From<&PanelLayout> for StoredLayout {
             bend_lane: layout.bend_lane,
             controller_lanes: layout.controller_lanes.clone(),
             event_list: layout.event_list,
+            hide_sung_pitch: !layout.sung_pitch,
         }
     }
 }
@@ -733,6 +744,7 @@ impl From<StoredLayout> for PanelLayout {
         layout.lanes = stored.lanes;
         layout.bend_lane = stored.bend_lane;
         layout.event_list = stored.event_list;
+        layout.sung_pitch = !stored.hide_sung_pitch;
         // Through the setter, so a file naming the same controller twice, or naming them out of
         // order, still produces the stack the roll draws rather than a duplicate strip.
         for number in stored.controller_lanes {
@@ -1142,6 +1154,7 @@ mod tests {
         layout.header_width = px(220.0);
         layout.lanes.chords = false;
         layout.lanes.lyrics = false;
+        layout.sung_pitch = false;
 
         let text = serde_json::to_string(&StoredLayout::from(&layout)).unwrap();
         let restored = PanelLayout::from(serde_json::from_str::<StoredLayout>(&text).unwrap());
