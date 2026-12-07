@@ -3552,3 +3552,133 @@ fn a_low_bowed_string_comes_right_soon_after_its_attack_and_after_each_turn_of_t
         "{seconds:.2} s of eight not yet moving as it should"
     );
 }
+
+#[test]
+fn a_soft_note_let_go_at_once_is_a_dead_note() {
+    // The chk of a muted strum: played softly and let go within the Mute Length, the fretting
+    // finger relaxes onto the string and stops it within a couple of hundredths of a second.
+    // Anything harder, longer, or with the control at zero is let go as any note is.
+    for model in [Model::Guitar, Model::ElectricGuitar] {
+        let play = |velocity: f32, release: u32, mute_velocity: f32| {
+            let mut guitar = rig(model, 48_000.0);
+            guitar.instrument.set_param_by_key("finger_noise", 0.0);
+            guitar
+                .instrument
+                .set_param_by_key("mute_velocity", mute_velocity);
+            guitar.render(24_000, &[on(52, velocity), off(release, 52)])
+        };
+        let fall = |audio: &[f32], release: usize| {
+            level_db(&audio[release + 960..release + 2_880])
+                - level_db(&audio[release - 2_400..release])
+        };
+        let dead = play(0.2, 2_400, 0.3);
+        assert!(
+            fall(&dead, 2_400) < -60.0,
+            "{model:?}: a dead note fell {} dB",
+            fall(&dead, 2_400)
+        );
+        // Nothing is decided before the key comes up: until then it is a soft note.
+        assert_eq!(dead[..2_400], play(0.2, 2_400, 0.0)[..2_400]);
+        for (velocity, release, mute_velocity) in
+            [(0.8, 2_400, 0.3), (0.2, 19_200, 0.3), (0.2, 2_400, 0.0)]
+        {
+            let audio = play(velocity, release, mute_velocity);
+            let normal = fall(&audio, release as usize);
+            assert!(
+                (-30.0..-10.0).contains(&normal),
+                "{model:?} at {velocity}, let go after {release} samples, fell {normal} dB"
+            );
+        }
+    }
+}
+
+/// What the fretting hand adds to `key` played at `velocity` and let go after half a second:
+/// the same note rendered with Finger Noise at `noise` and at zero, subtracted.
+fn finger_noise(model: Model, key: u8, velocity: f32, noise: f32) -> Vec<f32> {
+    let render = |noise: f32| {
+        let mut guitar = rig(model, 48_000.0);
+        guitar.instrument.set_param_by_key("finger_noise", noise);
+        guitar.render(36_000, &[on(key, velocity), off(24_000, key)])
+    };
+    render(noise)
+        .iter()
+        .zip(render(0.0))
+        .map(|(with, without)| with - without)
+        .collect()
+}
+
+#[test]
+fn a_finger_sliding_off_a_wound_string_squeaks() {
+    for model in [Model::Guitar, Model::ElectricGuitar] {
+        // G2, at the third fret of the low E.
+        let noise = finger_noise(model, 43, 0.7, 1.0);
+        assert_eq!(
+            peak(&noise[..24_000]),
+            0.0,
+            "{model:?}: before the finger leaves"
+        );
+        let slide = &noise[24_000..];
+        let level = level_db(&slide[..4_800]);
+        assert!(level > -80.0, "{model:?}: the squeak is {level} dB");
+        // A knocking at the hand's speed over the windings: its power lies in the kilohertz,
+        // where the note's lies around its hundred.
+        let mean_hz = |audio: &[f32]| -> f64 {
+            let (mut weighted, mut total) = (0.0, 0.0);
+            for step in 0..60 {
+                let hz = 50.0 * 200.0_f64.powf(f64::from(step) / 59.0);
+                let power = goertzel(audio, 48_000.0, hz).powi(2);
+                weighted += power * hz;
+                total += power;
+            }
+            weighted / total
+        };
+        let (squeak, note) = (
+            mean_hz(&slide[..4_800]),
+            mean_hz(&rig(model, 48_000.0).render(4_800, &[on(43, 0.7)])),
+        );
+        assert!(
+            squeak > 1_000.0 && squeak > 4.0 * note,
+            "{model:?}: the squeak's power centres on {squeak} Hz, the note's on {note} Hz"
+        );
+    }
+}
+
+#[test]
+fn a_plain_or_open_string_or_a_dead_note_makes_no_squeak() {
+    for model in [Model::Guitar, Model::ElectricGuitar] {
+        // G4 at the third fret of the plain top string; A2, the open fifth string; and a dead
+        // note on the low E, whose finger stays on the string.
+        for (key, velocity) in [(67, 0.7), (45, 0.7)] {
+            assert_eq!(
+                peak(&finger_noise(model, key, velocity, 1.0)),
+                0.0,
+                "{model:?} {key}"
+            );
+        }
+        let mut guitar = rig(model, 48_000.0);
+        guitar.instrument.set_param_by_key("finger_noise", 1.0);
+        let dead = guitar.render(24_000, &[on(43, 0.2), off(2_400, 43)]);
+        assert!(
+            level_db(&dead[4_800..]) < -100.0,
+            "{model:?}: the dead note squeaked"
+        );
+    }
+}
+
+#[test]
+fn finger_noise_is_how_often_the_hand_squeaks() {
+    // Sixty notes on the low E, each let go before the next: a third or so squeak at the default.
+    let mut guitar = rig(Model::ElectricGuitar, 48_000.0);
+    let mut quiet = rig(Model::ElectricGuitar, 48_000.0);
+    quiet.instrument.set_param_by_key("finger_noise", 0.0);
+    let mut squeaks = 0;
+    for _ in 0..60 {
+        let events = [on(43, 0.7), off(4_800, 43)];
+        let with = guitar.render(9_600, &events);
+        let without = quiet.render(9_600, &events);
+        if with.iter().zip(&without).any(|(a, b)| a != b) {
+            squeaks += 1;
+        }
+    }
+    assert!((12..=30).contains(&squeaks), "{squeaks} of 60 squeaked");
+}
