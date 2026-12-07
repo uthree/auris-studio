@@ -597,7 +597,7 @@ context budget just like the standard prompt.
 
 ## Composition commands
 
-Four slash commands in the Agent panel start a production at a chosen phase. The transcript
+Five slash commands in the Agent panel start a production: four at a chosen phase of a song, and `/sfx` outside the phases. The transcript
 shows what was typed; the model receives an assignment built by
 `auris_toolbox::phase_commands`, followed by the user's text. The assignment names where
 the work starts and stops and sends the model through `enter_phase`, which returns that
@@ -609,9 +609,13 @@ phase's instructions, so the phase text lives in one place.
 | `/draft <brief>` | A demo: the score phase only, with the foreground melody over one plain chord part and roles registered. It stops there and asks whether to arrange or revise. |
 | `/mix [direction]` | The mix phase on the open song. Roles are registered from the song as it stands when there are none, and the phase lock keeps every note, sound and performance. A fix that needs an earlier phase is reported instead of made. |
 | `/review [direction]` | A read-only review: `lint_project` (score, then audio), the notes, `melody_shape` and `arrangement_shape`, and `inspect_audio` measurements. When the model can hear, it also listens to excerpts with `listen`. It then lists the problems, the findings it judges to be false positives, and a plan to fix the rest in phase order. |
+| `/sfx <brief>` | Sound effects or an ambience, outside the song's phases: no `enter_phase`, roles or `normalize_mix`. The assignment carries the procedure itself (`auris_toolbox::sound_design_workflow`): the brief and a source chosen by style (`design_sfx` only for retro, recordings first for realistic sounds), layers derived from physics, measurement with `sound_design`, and each effect in a section of its own rendered with `trim_silence`. Its technique index names the headings of [Sound design techniques](sound-design-techniques.md), which `search_documentation` returns. |
 
-`/compose` and `/draft` need a brief; sent without one, the panel asks for it and sends
-nothing. Completion and `/help` list all four.
+`/compose`, `/draft` and `/sfx` need a brief; sent without one, the panel asks for it and sends
+nothing. Completion and `/help` list all five.
+
+A sound effect asked for in plain words, without `/sfx`, is kept out of the phases by one line
+of the shared instructions, which points the model at the page's "Choosing the source".
 
 `/review` runs its whole turn in Plan mode, whatever mode is chosen and whatever allow rules
 exist. The worker receives that policy for the tools it runs itself, and the window refuses

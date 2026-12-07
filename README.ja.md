@@ -41,7 +41,7 @@ Windows でのビルドには Visual Studio C++ Build Tools と LLVM も必要�
 npx skills add uthree/auris-studio --skill auris-composition -a codex -g -y
 ```
 
-このコマンドはスキルを全プロジェクトで使えるようにします。現在のプロジェクトだけに入れる場合は、そのプロジェクトのディレクトリで `-g` を外して実行してください。スキルには Auris Studio のアプリや CLI は含まれません。アプリや CLI は上記の手順で別途インストールします。更新方法、実行ファイルのパス、MCP の設定は[エージェント用スキル](docs/agent-skills.ja.md)を参照してください。
+このコマンドはスキルを全プロジェクトで使えるようにします。現在のプロジェクトだけに入れる場合は、そのプロジェクトのディレクトリで `-g` を外して実行してください。スキルには Auris Studio のアプリや CLI は含まれません。アプリや CLI は上記の手順で別途インストールします。効果音と環境音を作る `auris-sound-design` スキルも、同じ方法で入れられます（`--skill auris-sound-design`）。更新方法、実行ファイルのパス、MCP の設定は[エージェント用スキル](docs/agent-skills.ja.md)を参照してください。
 
 <a id="documentation"></a>
 ## ドキュメント
@@ -50,7 +50,7 @@ npx skills add uthree/auris-studio --skill auris-composition -a codex -g -y
 - [自動作曲](docs/composition.ja.md)
 - [エージェントと MCP のワークフロー](docs/agent-workflows.ja.md)
 - [インストールとポータブル版](docs/installation.ja.md)
-- [作曲エージェント用スキルの導入](docs/agent-skills.ja.md)
+- [エージェント用スキルの導入](docs/agent-skills.ja.md)
 - [歌声合成バックエンド](docs/singing-backends.ja.md)
 - [開発](docs/development.ja.md)と[作曲の評価](docs/evaluation.ja.md)
 - [変更履歴と互換性ポリシー](CHANGELOG.md)
