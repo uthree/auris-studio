@@ -226,12 +226,15 @@ the bass hear a palm laid on the strings at the bridge. It shortens notes that a
 upper partials first, so at the bottom a note is its pick's click and a short, dark thump. It
 reaches notes already sounding, and the open strings too. Above the middle it does nothing.
 Letting a key go is the fretting hand easing off: the note stops within **Release**. On the
-two guitars a note played softer than **Mute Velocity** and let go within **Mute Length** is a
+guitars and the bass a note played softer than **Mute Velocity** and let go within **Mute Length** is a
 dead note instead: the finger relaxes onto the string without leaving it, and every partial is
-gone within a couple of hundredths of a second — the chk of a muted strum. Nothing about such a
+gone within a couple of hundredths of a second — the chk of a muted strum. A bass's finger
+takes a little longer, a cycle and a half of its low E, so its dead note keeps a thump of
+pitch; a slapped one is stopped the same way. Nothing about such a
 note is decided before its key comes up, since an instrument cannot know how long a note will
 be, so until then it is a soft pluck; write the chk short. **Mute Velocity** at zero turns this
-off. A finger that leaves a fretted note on one of the three wound strings may slide off it, and
+off. A finger that leaves a fretted note on a wound string (the lowest three of a guitar's, every
+string of a bass, whose heavier winding squeaks lower) may slide off it, and
 crosses the ridges of its winding as it goes: a squeak that rises with the hand's speed, a
 couple of kilohertz at the top, and stops short where the finger comes down. **Finger Noise**
 is how many of those notes squeak; the plain strings, open strings, harmonics and dead notes

@@ -13,10 +13,6 @@
 
 use std::f32::consts::TAU;
 
-/// Spacing of the ridges on a guitar's wound string: the diameter of the wire wrapped round its
-/// core, in metres. A wound E, A or D is wrapped with wire of about four tenths of a millimetre.
-pub(super) const WINDING: f32 = 4.0e-4;
-
 /// Most harmonics of the knocking that are summed; those past the band edge are left out.
 const HARMONICS: usize = 6;
 
@@ -56,11 +52,14 @@ impl Squeak {
         self.pan
     }
 
-    /// Begins a slide that reaches `speed` metres a second at its fastest and is over in
-    /// `seconds`, at `level` at its fastest. `seed` picks the friction's grain.
+    /// Begins a slide along ridges `winding` metres apart that reaches `speed` metres a second
+    /// at its fastest and is over in `seconds`, at `level` at its fastest. `seed` picks the
+    /// friction's grain.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn begin(
         &mut self,
         speed: f32,
+        winding: f32,
         seconds: f32,
         level: f32,
         pan: f32,
@@ -70,7 +69,7 @@ impl Squeak {
         *self = Self {
             at: 0.0,
             step: 1.0 / (seconds * rate).max(1.0),
-            peak: speed / WINDING / rate,
+            peak: speed / winding / rate,
             level,
             phase: 0.0,
             noise: seed | 1,
@@ -122,9 +121,12 @@ mod tests {
     use super::*;
     use crate::test_support::goertzel;
 
+    /// A guitar's winding, four tenths of a millimetre.
+    const WINDING: f32 = 4.0e-4;
+
     fn slide(speed: f32, seconds: f32, rate: f32) -> Vec<f32> {
         let mut squeak = Squeak::default();
-        squeak.begin(speed, seconds, 1.0, 0.0, 7, rate);
+        squeak.begin(speed, WINDING, seconds, 1.0, 0.0, 7, rate);
         let mut out = Vec::new();
         while squeak.is_sounding() {
             out.push(squeak.next());
@@ -154,7 +156,7 @@ mod tests {
         );
         let mut squeak = Squeak::default();
         assert_eq!(squeak.next(), 0.0);
-        squeak.begin(1.0, 0.01, 1.0, 0.0, 3, rate);
+        squeak.begin(1.0, WINDING, 0.01, 1.0, 0.0, 3, rate);
         squeak.rest();
         assert!(!squeak.is_sounding());
     }

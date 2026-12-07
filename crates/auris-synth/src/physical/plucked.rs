@@ -32,7 +32,7 @@
 //! a way of setting the partials going but something done to them while they ring, and it is
 //! in `slap`.
 //!
-//! The guitars hear the fretting hand as well as the plucking one. A note played softly and let
+//! The guitars and the bass hear the fretting hand as well as the plucking one. A note played softly and let
 //! go at once is a guitarist's dead note: the finger that stopped the string relaxes without
 //! leaving it, and every partial is gone within a couple of hundredths of a second — the "chk"
 //! of a muted strum. And a finger that leaves a wound string by sliding along it knocks on its
@@ -80,7 +80,7 @@ const fn technique_param(model: Model) -> u32 {
     }
 }
 
-/// The guitars' fretting-hand controls, after the technique: how much the hand squeaks, and the
+/// The fretting-hand controls, after the technique: how much the hand squeaks, and the
 /// velocity and the length under which a note is a dead note.
 const fn finger_noise_param(model: Model) -> u32 {
     technique_param(model) + 1
@@ -164,12 +164,18 @@ const MUTE_VELOCITY: f32 = 0.3;
 /// Default length, in seconds, under which a soft note is a dead note: a sixteenth at 100
 /// beats a minute, with room to spare for one played a little short.
 const MUTE_LENGTH: f32 = 0.15;
-/// How fast a dead note's fretting finger stops the string: the time every partial takes to
-/// lose sixty decibels once it lies on it. A finger is not a damper and stops the low partials
-/// a little less quickly than the high ones.
-const MUTE_GRIP: f32 = 0.02;
+/// How fast a guitar's dead note is stopped, in seconds to sixty decibels.
+const GUITAR_MUTE_GRIP: f32 = 0.02;
+/// A bass's: its fundamental takes a period of 24 ms on the open E, and a finger as quick as a
+/// guitarist's took a dead G1 down 27 dB in its first 10 ms, before one cycle of it was heard.
+/// Stopped over a cycle and a half, the dead note keeps the thump of its pitch.
+const BASS_MUTE_GRIP: f32 = 0.035;
 /// The strings of a guitar that are wound, from the lowest: the E, the A and the D.
-const WOUND: usize = 3;
+const GUITAR_WOUND: usize = 3;
+/// The ridge spacing of a guitar's wound strings, wire of about four tenths of a millimetre, and
+/// of a bass's roundwounds, wrapped with heavier wire.
+const GUITAR_WINDING: f32 = 4.0e-4;
+const BASS_WINDING: f32 = 5.5e-4;
 /// Loudness of a squeak at the hand's fastest, against a pluck's string force at full velocity.
 const SQUEAK_LEVEL: f32 = 0.05;
 /// The slowest and the fastest a hand leaves a note at, in metres a second, and the shortest and
@@ -335,10 +341,10 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
     descriptors
 }
 
-/// Whether the fretting hand is heard: on the two guitars. The bass's is not, and a harp has no
-/// frets to stop a string on.
+/// Whether the fretting hand is heard: on the guitars and the bass. A harp has no frets to stop
+/// a string on.
 const fn has_fretting_hand(model: Model) -> bool {
-    matches!(model, Model::Guitar | Model::ElectricGuitar)
+    matches!(model, Model::Guitar | Model::ElectricGuitar | Model::Bass)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -425,6 +431,14 @@ struct Build {
     /// corner for every string: its recordings could not tell a law from the combs its
     /// pickups hear.
     snap: (f32, f32),
+    /// How fast a dead note's fretting finger stops the string: the time every partial takes
+    /// to lose sixty decibels once it lies on it. A finger is not a damper and stops the low
+    /// partials a little less quickly than the high ones.
+    mute_grip: f32,
+    /// How many of the strings, from the lowest, are wound, and the spacing of the ridges their
+    /// winding makes: the diameter of the wire wrapped round the core, in metres.
+    wound_strings: usize,
+    winding: f32,
 }
 
 impl Build {
@@ -441,6 +455,9 @@ impl Build {
                 wound: (1.0, 1.0),
                 drive: 1.0,
                 snap: (1.4, 0.0),
+                mute_grip: GUITAR_MUTE_GRIP,
+                wound_strings: GUITAR_WOUND,
+                winding: GUITAR_WINDING,
             },
             // Gut and nylon over a long soundboard: no frets, a string for every note, and the
             // higher ones dying faster, as a shorter string meets its ends more often.
@@ -454,6 +471,9 @@ impl Build {
                 wound: (1.0, 1.0),
                 drive: 1.0,
                 snap: (0.9, 1.5),
+                mute_grip: GUITAR_MUTE_GRIP,
+                wound_strings: 0,
+                winding: GUITAR_WINDING,
             },
             Model::Bass => Self {
                 strings: &BASS_STRINGS,
@@ -465,6 +485,9 @@ impl Build {
                 wound: (5.5, 0.66),
                 drive: 1.0,
                 snap: (0.0, 0.0),
+                mute_grip: BASS_MUTE_GRIP,
+                wound_strings: BASS_STRINGS.len(),
+                winding: BASS_WINDING,
             },
             _ => Self {
                 strings: &GUITAR_STRINGS,
@@ -476,6 +499,9 @@ impl Build {
                 wound: (1.0, 1.0),
                 drive: 1.0,
                 snap: (1.175, 2.25),
+                mute_grip: GUITAR_MUTE_GRIP,
+                wound_strings: GUITAR_WOUND,
+                winding: GUITAR_WINDING,
             },
         }
     }
@@ -673,6 +699,7 @@ impl Plucked {
         let release = self.settings.release;
         let lets_ring = self.model == Model::Harp && release >= super::LET_RING;
         let (palm, palm_at) = (self.performance.palm(), self.palm_at());
+        let mute_grip = decay_rate(self.build.mute_grip);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -699,7 +726,7 @@ impl Plucked {
                 nepers += decay_rate(TOUCH_GRIP) * touched(order);
             }
             if voice.choked {
-                nepers += decay_rate(MUTE_GRIP) * (0.75 + 0.25 * (order / 4.0).min(1.0));
+                nepers += mute_grip * (0.75 + 0.25 * (order / 4.0).min(1.0));
             }
             if n < voice.paired
                 && let Some(slot) = voice.nepers.get_mut(across + 1)
@@ -801,7 +828,7 @@ impl Plucked {
             return;
         };
         let fretted = voice.fret > 1.03;
-        let wound = voice.course < WOUND;
+        let wound = voice.course < self.build.wound_strings;
         if voice.choked || voice.harmonic || !fretted || !wound || self.squeak.is_sounding() {
             return;
         }
@@ -813,8 +840,9 @@ impl Plucked {
         let speed = between(SQUEAK_SPEED, seeded(seed, 41));
         let seconds = between(SQUEAK_TIME, seeded(seed, 42));
         let level = SQUEAK_LEVEL * (0.5 + 0.5 * seeded(seed, 43));
+        let winding = self.build.winding;
         self.squeak
-            .begin(speed, seconds, level, voice.pan, seed, self.rate);
+            .begin(speed, winding, seconds, level, voice.pan, seed, self.rate);
     }
 }
 
