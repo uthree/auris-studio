@@ -234,6 +234,7 @@ impl AurisApp {
             }
             Rule::LongLyricLine => Key::LintLongLyricLine,
             Rule::PitchMismatch => Key::LintPitchMismatch,
+            Rule::SilentNote => Key::LintSilentNote,
             Rule::Unpitched if diagnostic.pitches.is_empty() => Key::LintUnpitchedTrack,
             Rule::Unpitched => Key::LintUnpitched,
             Rule::PhaseCancellation => Key::LintPhaseCancellation,
@@ -525,6 +526,7 @@ impl AurisApp {
             Rule::TooQuiet => Key::LintNameTooQuiet,
             Rule::OffTargetLoudness => Key::LintNameOffTargetLoudness,
             Rule::SilentTrack => Key::LintNameSilentTrack,
+            Rule::SilentNote => Key::LintNameSilentNote,
         })
     }
 
