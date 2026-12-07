@@ -75,6 +75,7 @@ pub use plugin_worker::{
     handle_plugin_discovery_worker,
 };
 pub mod delivery;
+pub mod diff;
 pub mod guide;
 pub mod history;
 pub mod library;
@@ -96,6 +97,7 @@ pub use sounds::{
 };
 pub mod singer_portrait;
 pub mod transient_id;
+pub mod versions;
 pub mod video;
 pub use video::{
     BackgroundImage, Ffmpeg, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, VideoCodec,
@@ -140,7 +142,7 @@ pub use auris_io::IoError;
 pub use error::SessionError;
 mod audition;
 pub use audition::{AuditionNote, AuditionSection, AuditionTimeline, AuditionTrack};
-pub use history::{Edit, History};
+pub use history::{BranchSummary, Edit, History};
 pub use library::{
     DICTIONARY_DIR_VAR, DICTIONARY_FOLDER, GENERAL_MIDI, JAPANESE_DICTIONARY, LIBRARY_DIR_VAR,
     LIBRARY_FOLDER, ShelfStyle, ShelfVoice, ShippedDictionary, ShippedFont, VOICES_DIR_VAR,

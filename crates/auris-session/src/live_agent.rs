@@ -37,6 +37,13 @@ pub enum HistoryOperation {
         /// Numeric revision returned by history.
         expected_revision: u64,
     },
+    /// Return to the end of an undone branch as one new Undo step.
+    Branch {
+        /// An id from history.branches.
+        id: u64,
+        /// Numeric revision returned by history.
+        expected_revision: u64,
+    },
 }
 mod vocals;
 pub use vocals::{VocalJob, VocalResult, VocalStep};
@@ -216,16 +223,16 @@ pub enum Command {
         #[schemars(length(min = 1, max = 80))]
         status: String,
     },
-    /// Read or undo/redo one complete user request in the live session. First use operation {"kind":"read"}; then supply its available_group and numeric revision. Human edits and open gestures are boundaries. Use this for "undo that change" instead of rewriting old notes. Does not save. Session-local; unavailable for saved-project calls.
+    /// Read or undo/redo one complete user request in the live session, or return to an undone branch. First use operation {"kind":"read"}; then supply its available_group and numeric revision. Human edits and open gestures are boundaries. Use this for "undo that change" instead of rewriting old notes. Does not save. Session-local; unavailable for saved-project calls.
     History {
         /// Read, undo or redo; reversal requires the exact group and revision.
         operation: HistoryOperation,
     },
-    /// List/create named snapshots, or explicitly restore one as a single Undo edit. Read inspect_project and pass expected_revision for restoration; concurrent edits invalidate worker results. Keeps the current project path. Checkpoints retain asset references, not independent audio copies.
+    /// List the saved project's versions (each save, each agent request before and after, named ones), name the current song, compare two or one with the current song, or restore one as a single Undo edit. Restore needs expected_revision from inspect_project and keeps the project path; concurrent edits invalidate worker results. Versions hold asset references, not audio copies.
     Checkpoints {
-        /// Bounded listing, new snapshot or restoration.
+        /// Listing, naming, comparison or restoration.
         operation: crate::CheckpointOperation,
-        /// Current revision required for restore; omitted for list/create.
+        /// Current revision, required for restore only.
         expected_revision: Option<String>,
     },
     /// Find local or online audio, inspect web pages for direct audio links, measure URLs before importing, and trim or reverse clips. Use inspect_page on a search result, then preview_url and import_url on the selected audio link. import_url can verify the preview's SHA-256 and store source credits. Processing preserves original files, uses one Undo and checks the revision. Use mixer_graph for track EQ.
@@ -2652,7 +2659,7 @@ mod tests {
         let empty = session.project().clone();
         let track = session.add_default_instrument_track("Lead").unwrap();
         let before = session.project().clone();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         session
             .agent_command(Command::RenameTrack {
                 track: track.0,

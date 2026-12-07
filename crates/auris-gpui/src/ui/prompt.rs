@@ -42,6 +42,8 @@ pub enum PromptTarget {
     },
     /// Name of the agent conversation captured when the prompt opened.
     AgentConversationName,
+    /// A name to keep the current song under as a version.
+    VersionName,
     /// Chord reference using the key and meter captured when the sheet opened.
     AgentChordReference {
         key: MusicalKey,
@@ -271,6 +273,7 @@ impl PromptTarget {
             | PromptTarget::WorkshopThreadName { .. }
             | PromptTarget::WorkshopFeedback { .. }
             | PromptTarget::AgentConversationName
+            | PromptTarget::VersionName
             | PromptTarget::RenameSound
             | PromptTarget::DuplicateSound
             | PromptTarget::Track(_)
@@ -1080,6 +1083,7 @@ impl AurisApp {
                 self.rename_agent_conversation(text);
                 Ok(())
             }
+            PromptTarget::VersionName => self.name_version(&text),
             PromptTarget::RenameSound | PromptTarget::DuplicateSound => {
                 let result = prompt
                     .sound
@@ -1445,6 +1449,8 @@ impl AurisApp {
                 Key::PerformPresetSave
             } else if matches!(target, PromptTarget::DuplicateSound) {
                 Key::DuplicateSound
+            } else if matches!(target, PromptTarget::VersionName) {
+                Key::CmdNameVersion
             } else {
                 Key::Rename
             };
@@ -2805,6 +2811,7 @@ mod tests {
                 PromptTarget::SaveSound(_)
                 | PromptTarget::SavePerformancePreset { .. }
                 | PromptTarget::AgentConversationName
+                | PromptTarget::VersionName
                 | PromptTarget::AgentChordReference { .. }
                 | PromptTarget::WorkshopFeedback { .. }
                 | PromptTarget::WorkshopThreadName { .. }

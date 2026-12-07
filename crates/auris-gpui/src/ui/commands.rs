@@ -3284,7 +3284,7 @@ impl AurisApp {
     /// indistinguishable from silence on the timeline, and a count in a status line that the
     /// next command overwrites left the log as the only way to find out. When that is "enough"
     /// is [`wants_notice`]'s decision.
-    fn show_missing_notice(&mut self, missing: &[auris_session::MissingAsset]) {
+    pub(crate) fn show_missing_notice(&mut self, missing: &[auris_session::MissingAsset]) {
         if !wants_notice(missing) {
             return;
         }

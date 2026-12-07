@@ -29,6 +29,7 @@ pub mod drums;
 pub mod envelope;
 pub mod event_list;
 pub(crate) mod expression;
+pub mod history_panel;
 pub mod icons;
 pub(crate) mod inline_edit;
 pub mod inspector;

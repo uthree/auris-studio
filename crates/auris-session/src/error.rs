@@ -72,11 +72,17 @@ pub enum SessionError {
     /// An automation batch has an unavailable target or invalid points.
     #[error("invalid automation: {0}")]
     InvalidAutomation(String),
-    /// A checkpoint name is empty, too long, or contains a path separator or punctuation.
+    /// A version name is empty, too long, or contains a space or punctuation.
     #[error(
-        "checkpoint names need 1-80 bytes of letters, digits, hyphens or underscores, with no spaces or punctuation"
+        "version names need 1-80 bytes of letters, digits, hyphens or underscores, with no spaces or punctuation"
     )]
-    InvalidCheckpointName,
+    InvalidVersionName,
+    /// A version of the project already has this name; names are never moved to another.
+    #[error("a version is already called {0}")]
+    VersionNameTaken(String),
+    /// No version of the project has this name or number.
+    #[error("no version is called {0}; list the versions for their names and numbers")]
+    UnknownVersion(String),
     /// Another editor changed the saved document after this session read it.
     #[error("the project changed on disk: {0}; reload its changes or save your work elsewhere")]
     ExternalChanges(PathBuf),

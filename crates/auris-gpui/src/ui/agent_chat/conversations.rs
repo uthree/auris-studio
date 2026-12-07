@@ -1284,7 +1284,9 @@ fn conversation_title(info: &ConversationInfo, language: auris_i18n::Language) -
     }
 }
 
-fn relative_time(at: u64, language: auris_i18n::Language) -> String {
+/// How long ago `at`, in milliseconds since the Unix epoch, was: "now", or minutes, hours or
+/// days.
+pub(crate) fn relative_time(at: u64, language: auris_i18n::Language) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

@@ -610,7 +610,7 @@ mod tests {
         let lock = Lock::Arrangement {
             foreground: vec![lead.0],
         };
-        session.begin_agent_request();
+        session.begin_agent_request("");
         let add: Command = serde_json::from_value(
             serde_json::json!({"action":"add_track","name":"Bass","kind":"instrument"}),
         )

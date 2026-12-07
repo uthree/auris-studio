@@ -1385,6 +1385,19 @@ running Auris process are locked and never appear in this list.
 
 Autosave is on by default. **Settings → General → Autosave** turns it off.
 
+## History
+
+**View → History** (⌘⌥Z, or Ctrl+Alt+Z on Windows) opens a panel listing the song's past. At
+the top are the edits an Undo walked back from: a new edit after Undo keeps those steps instead of
+discarding them, and **Restore** returns to them. Below are the saved versions, newest first: one
+at every save, one before and one after every agent request, with the request's words underneath,
+and any you name with **File → Name Version…**. Choosing a version shows what has changed since
+it, in tracks, clips, notes and bars. **Restore** brings it back as a single edit, which Undo takes
+back. **Listen** plays the version in the song's place without changing it, so you can switch
+between the two while the song plays; press it again, or **Hear Current Song**, to go back. Any
+edit, or hiding the panel, also goes back to the song. Before the first save the versions are kept in the session's working folder, and Save As
+carries them into the new project folder.
+
 ## The project folder
 
 A project is a folder, not a lone file. **Save As** creates it: choosing `MySong.auris` writes
@@ -1790,10 +1803,13 @@ unchanged. Both frontends return the absolute local WAV path and measurements; t
 can open the file in a local player or attach it in the panel. Both export paths
 warn when the rendered signal would clip in an integer WAV.
 
-Editing tools preserve the preceding document in `.auris-history/`. The `checkpoints` tool
-lists these snapshots, creates named alternatives and restores one while keeping the current
-version as another snapshot. Snapshots share the project's assets; they do not duplicate audio
-or replace collecting assets for an archive.
+A saved project keeps its versions in `.auris-history/`: one at every save, one on either side
+of every agent request with the words the user typed, and any version someone names. Each
+lists who made it and how many tracks, clips and notes changed. Save As carries the history to
+the new folder. The `checkpoints` tool lists versions, names the current song, compares two
+versions or one with the current song in tracks, clips, notes and bars, and restores one as a
+single Undo step. Versions share the project's assets; they do not duplicate audio or replace
+collecting assets for an archive.
 
 Registering the server with a client is one line:
 

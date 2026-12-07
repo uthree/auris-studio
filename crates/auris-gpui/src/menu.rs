@@ -249,6 +249,11 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
             actions::SaveProjectAs,
             "file.save_as",
         ),
+        command(
+            t(Key::MenuNameVersionItem),
+            actions::NameVersion,
+            "file.name_version",
+        ),
         MenuRow::Separator,
         command(
             t(Key::MenuImportAudioItem),
@@ -598,6 +603,12 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                 actions::ToggleAgent,
                 "view.agent",
                 panels.is_open(Panel::Agent),
+            ),
+            toggle(
+                t(Key::CmdShowHistory),
+                actions::ToggleHistory,
+                "view.history",
+                panels.is_open(Panel::History),
             ),
             MenuRow::Separator,
             toggle(

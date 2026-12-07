@@ -105,7 +105,7 @@ are zero-based storage indices. Read again after edits. Use input {kind:inline,e
 Use discover_tools for enabled names and tool_help for exact fields before an unfamiliar call or after an
 argument error. Correct the named field before retrying; never invent tools, IDs, paths or successful results.
 Shared session commands use the same arguments in every backend, with project added for saved execution.
-Changed saved commands create one checkpoint; live commands use one Undo and remain unsaved.
+Changed saved commands keep one version; live commands use one Undo and remain unsaved.
 
 For online SFX, use search_internet when offered, then audio_assets inspect_page for static audio links
 and credit claims. Use preview_url to measure a direct audio file before import, and pass its sha256
@@ -544,7 +544,7 @@ pub mod section_gain {
             if !session.clear_automation(target) {
                 return Err(format!("nothing is automated on '{label}'"));
             }
-            save_checkpointed(&mut session)?;
+            save_from_tool(&mut session)?;
             return Ok(format!(
                 "The gain lane on '{}' is gone; the fader rules everywhere again. Saved.",
                 label
@@ -628,7 +628,7 @@ pub mod section_gain {
                 strip.map_or_else(|| "master".to_owned(), |id| format!("track {}", id.0))
             ));
         }
-        save_checkpointed(&mut session)?;
+        save_from_tool(&mut session)?;
         text.push_str(
             "The fader keeps ruling outside the stretch. Saved — `analyze` will show the arc.",
         );
@@ -811,7 +811,7 @@ pub mod accompany {
         let report = session
             .accompany(id, &parts, args.seed.unwrap_or(0))
             .map_err(|error| error.to_string())?;
-        save_checkpointed(&mut session)?;
+        save_from_tool(&mut session)?;
 
         let band: Vec<String> = report
             .parts
@@ -848,11 +848,9 @@ pub mod accompany {
 }
 
 /// Saves one headless edit only after this request wins its cancellation/commit race.
-fn save_checkpointed(session: &mut Session) -> Result<(), String> {
+fn save_from_tool(session: &mut Session) -> Result<(), String> {
     cancellation::begin_commit()?;
-    session
-        .save_with_checkpoint()
-        .map_err(|error| error.to_string())
+    session.save_from_tool().map_err(|error| error.to_string())
 }
 
 /// A session with no audio device and no GPU, with the shipped SoundFonts.
