@@ -327,6 +327,14 @@ pub struct MidiClip {
     /// identity, and is what every clip carried before this field existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transforms: Vec<super::NoteTransform>,
+    /// Runs written as lines rather than as notes, in no particular order.
+    ///
+    /// Text, like the notes beside them: a glissando moves, copies and splits with the clip.
+    /// What it strikes is never stored — [`Self::source_notes`] produces it beside the written
+    /// notes, so the performance stack, playback and export hear it while the piano roll keeps
+    /// one line. See [`Glissando`](super::Glissando).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glissandi: Vec<super::Glissando>,
     /// Notes for the reader pinned inside the clip, in clip time; nothing plays them.
     ///
     /// On the clip for the reason the bend is: a comment about these notes moves, copies and
@@ -372,6 +380,7 @@ impl MidiClip {
             length_is_explicit: false,
             loop_end: Ticks::ZERO,
             transforms: Vec::new(),
+            glissandi: Vec::new(),
             comments: Vec::new(),
         }
     }
@@ -394,6 +403,15 @@ impl MidiClip {
         let mut voices = BTreeMap::new();
         for note in self.playable_notes() {
             *voices.entry(note.drum_voice).or_insert(0) += 1;
+        }
+        let struck: u128 = self
+            .glissandi
+            .iter()
+            .map(super::Glissando::note_bound)
+            .sum();
+        if struck > 0 {
+            let written: &mut u128 = voices.entry(String::new()).or_insert(0);
+            *written = (*written).saturating_add(struck);
         }
         let notes_per_pass = performed_note_bound(&mut voices, &self.transforms, self.length);
         let instances = notes_per_pass.saturating_mul(passes as u128);
@@ -445,6 +463,31 @@ impl MidiClip {
                     },
                 )
             })
+    }
+
+    /// The notes the clip's glissandi strike, each trimmed to the clip's length the way
+    /// [`Self::playable_notes`] trims a written one.
+    pub fn glissando_notes(&self) -> impl Iterator<Item = Note> + '_ {
+        self.glissandi
+            .iter()
+            .flat_map(super::Glissando::notes)
+            .filter(move |note| note.start >= Ticks::ZERO && note.start < self.length)
+            .map(move |note| Note {
+                length: note.end().min(self.length) - note.start,
+                ..note
+            })
+    }
+
+    /// What the performance stack is given: the playable written notes, then the notes the
+    /// glissandi strike.
+    ///
+    /// In that order, because freezing reads the first slots back as the written notes they
+    /// came from. Every reader that asks what the clip *plays* starts here; one that asks what
+    /// was *written* — a linter, an analysis — reads [`Self::playable_notes`] instead.
+    pub fn source_notes(&self) -> Vec<Note> {
+        self.playable_notes()
+            .chain(self.glissando_notes())
+            .collect()
     }
 
     /// Position just past the end of the clip's own content, repeats not counted.
@@ -500,7 +543,7 @@ impl MidiClip {
             .enumerate()
             .flat_map(move |(pass, (offset, span))| {
                 super::performed_notes(
-                    self.playable_notes().collect(),
+                    self.source_notes(),
                     &self.transforms,
                     super::PerformanceContext {
                         bpm,
@@ -615,6 +658,7 @@ impl MidiClip {
             .notes
             .iter()
             .map(Note::end)
+            .chain(self.glissandi.iter().map(super::Glissando::end))
             .max()
             .unwrap_or(Ticks::ZERO);
         if needed > self.length {
@@ -628,14 +672,15 @@ impl MidiClip {
 
     /// Lowest and highest pitch present, for auto-scrolling the piano roll.
     pub fn pitch_range(&self) -> Option<(u8, u8)> {
-        let mut iter = self.notes.iter();
-        let first = iter.next()?;
-        let mut range = (first.pitch, first.pitch);
-        for note in iter {
-            range.0 = range.0.min(note.pitch);
-            range.1 = range.1.max(note.pitch);
-        }
-        Some(range)
+        let lines = self.glissandi.iter().filter_map(|line| {
+            let (low, high) = line.pitch_range()?;
+            Some((low.floor() as u8, high.ceil() as u8))
+        });
+        self.notes
+            .iter()
+            .map(|note| (note.pitch, note.pitch))
+            .chain(lines)
+            .reduce(|range, next| (range.0.min(next.0), range.1.max(next.1)))
     }
 }
 
@@ -1274,6 +1319,12 @@ impl Project {
             }
             right.forget_empty_curves();
             right.loop_end = Ticks::ZERO;
+            // A glissando the cut passes through is cut with it; each half strikes its own keys.
+            right.glissandi = clip
+                .glissandi
+                .iter()
+                .filter_map(|line| line.after(offset))
+                .collect();
             // Each comment goes with the notes it sits among.
             right.comments.retain(|comment| comment.at >= offset);
             for comment in &mut right.comments {
@@ -1296,6 +1347,11 @@ impl Project {
             left.length = offset;
             left.loop_end = Ticks::ZERO;
             left.comments.retain(|comment| comment.at < offset);
+            left.glissandi = clip
+                .glissandi
+                .iter()
+                .filter_map(|line| line.before(offset))
+                .collect();
             self.track_mut(track_id)?.kind.note_clips_mut()?.push(right);
             return Some(new_id);
         }
@@ -1384,6 +1440,7 @@ impl Project {
             notes: Vec::new(),
             bend: Vec::new(),
             controllers: BTreeMap::new(),
+            glissandi: Vec::new(),
             comments: Vec::new(),
             recipe: None,
             length: end - start,
@@ -1416,6 +1473,23 @@ impl Project {
                         span,
                         released_value(*which),
                     );
+                }
+                // A glissando is heard on every pass, so it is laid once per pass, cut where the
+                // pass is, and numbered afresh in the joined clip.
+                for line in &piece.glissandi {
+                    let Some(heard) = line.before(span).and_then(|line| line.after(Ticks::ZERO))
+                    else {
+                        continue;
+                    };
+                    let mut laid = heard.shifted(at);
+                    laid.id.0 = joined
+                        .glissandi
+                        .iter()
+                        .map(|held| held.id.0)
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
+                    joined.glissandi.push(laid);
                 }
                 // A comment is about the text, so it is pinned once rather than once per repeat.
                 // Ids are unique only within a clip, so one the joined clip already holds is

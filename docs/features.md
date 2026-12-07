@@ -140,10 +140,10 @@ room at all while everything does. The thumb is as long a share of its track as 
 content; dragging it carries the panel, and pressing the track anywhere jumps there, because with
 forty channel strips the alternative is dragging the whole way.
 
-The piano roll has two tools, and the strip in its header says which one is in hand — as does the
-status line, when the key is used and the roll is not on screen to show it. **T** puts the next
-tool in hand, which with two tools is Logic's press-it-twice-to-swap-back; like every other
-binding it can be changed in the settings window. The pointer
+The piano roll has three tools on an instrument track and two elsewhere, and the strip in its
+header says which one is in hand — as does the status line, when the key is used and the roll is
+not on screen to show it. **T** puts the next tool in hand; like every other binding it can be
+changed in the settings window. The pointer
 selects, moves, resizes and creates — a note's end is a handle, and the pointer turns into a ↔
 over one, the same way a clip's edges do in the arrangement. The velocity tool does one thing:
 drag a note up or down and
@@ -154,6 +154,18 @@ than leaving the whole chord flat against the limit it was pushed into. One drag
 step, and Escape during it puts the notes back. Every note also carries a bar inside it showing
 the same value, because the colour ramp can say roughly where in the range a note sits but not
 the difference between 96 and 100, which is the difference the drag is being made to find.
+
+The glissando tool writes a run as one line rather than as its notes. Drag across empty grid to
+draw a line from one pitch to another; the keys it passes are struck where the line crosses them,
+drawn faintly under it and heard in playback and export, while the clip keeps the line alone. A
+line strikes the key it starts on and stops short of the one it arrives at, which is written as
+an ordinary note. Drag a point to move it, drag the line itself to bend it with a new point — a
+steep stretch runs fast and a shallow one slow — and use the delete gesture on a point or on the
+line to take it away. Right-click a line under any tool to choose which keys it strikes (the
+notes of the song's key, the white keys, the black keys or every key), how long each is held,
+how hard the run is struck, or to write it out as notes. The run goes through the clip's
+performance stack like a written note, so a transposition moves it; freezing the performance
+writes the runs out as well. Drum and singer clips have no glissando tool.
 
 After sweeping a note selection, drag the right edge of any selected note to resize the whole
 selection by the same amount, preserving its differences in length. Each note stops at one tick;

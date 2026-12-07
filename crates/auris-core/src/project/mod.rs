@@ -40,6 +40,7 @@ mod curve;
 pub mod drum;
 mod expression;
 mod ghost;
+mod glissando;
 mod groove;
 mod interpretation;
 mod layer;
@@ -55,6 +56,7 @@ mod performance_preset;
 mod pitch_performance;
 mod volume_contour;
 pub use ghost::{GhostNotes, GhostPattern};
+pub use glissando::{Glissando, GlissandoId, PitchClasses};
 pub use pitch_performance::PitchPerformance;
 pub use volume_contour::{VolumeContour, VolumeContourPreset};
 mod mixer_view;
@@ -320,6 +322,8 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 41 adds glissandi, runs written on a clip as a line; an older build would drop
+    /// the line and play the clip without its runs.
     /// Version 40 merges the SoundFont player and the audio sampler into one sampler, whose
     /// envelope controls add to the sound's own; an older build would find no instrument by
     /// that id and play the track silent.
@@ -337,7 +341,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 40;
+    pub const FORMAT_VERSION: u32 = 41;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";

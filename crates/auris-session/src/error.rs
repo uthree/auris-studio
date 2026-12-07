@@ -231,6 +231,14 @@ pub enum SessionError {
     #[error("a comment needs some text")]
     EmptyComment,
 
+    /// The clip holds no glissando with that id.
+    #[error("no glissando with id {0} on that clip")]
+    UnknownGlissando(u64),
+
+    /// A glissando was refused for what it is: a line with nothing to run across.
+    #[error("glissando: {0}")]
+    Glissando(String),
+
     /// Comments are pinned inside note clips only; an audio clip has no piano roll to hold one.
     #[error(
         "clip {0} is not a note clip, so it cannot hold comments; pin the comment on its track"

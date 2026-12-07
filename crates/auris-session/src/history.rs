@@ -297,6 +297,10 @@ pub enum Edit {
     SetComment,
     /// A comment moved.
     MoveComment,
+    /// A glissando was written, reshaped or taken off.
+    SetGlissando,
+    /// A glissando was written into its clip as notes.
+    BakeGlissando,
     /// A named progression was written across a range of bars.
     StampProgression,
     /// A clip was written from the harmony under it.

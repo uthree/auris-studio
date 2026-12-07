@@ -75,6 +75,7 @@ mod drum_assignments;
 mod drum_samples;
 mod files;
 mod generated;
+mod glissando;
 mod groove;
 mod harmony;
 mod hosted;

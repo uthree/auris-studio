@@ -305,6 +305,49 @@ pub enum MenuCommand {
         /// The note's index.
         index: usize,
     },
+    /// Sets which pitch classes a glissando strikes.
+    GlissandoSteps {
+        /// The clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+        /// The set it strikes from now on.
+        steps: PitchClasses,
+    },
+    /// Sets how long each key of a glissando is held.
+    GlissandoLegato {
+        /// The clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+        /// As a multiple of the time to the next key.
+        legato: f32,
+    },
+    /// Sets how hard a glissando's first and last keys are struck.
+    GlissandoVelocity {
+        /// The clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+        /// The first key's velocity.
+        from: f32,
+        /// The last key's velocity.
+        to: f32,
+    },
+    /// Writes a glissando into its clip as notes.
+    BakeGlissando {
+        /// The clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+    },
+    /// Takes a glissando off its clip.
+    RemoveGlissando {
+        /// The clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+    },
     /// Put a default scoop on one note, or take the one it wears off.
     SetScoop {
         /// The clip the note is in.
@@ -931,6 +974,11 @@ impl AurisApp {
                     | MenuCommand::EditPhonemes { .. }
                     | MenuCommand::ResetPhonemeTiming { .. }
                     | MenuCommand::SetScoop { .. }
+                    | MenuCommand::GlissandoSteps { .. }
+                    | MenuCommand::GlissandoLegato { .. }
+                    | MenuCommand::GlissandoVelocity { .. }
+                    | MenuCommand::BakeGlissando { .. }
+                    | MenuCommand::RemoveGlissando { .. }
                     | MenuCommand::SetFall { .. }
                     | MenuCommand::SetVibrato { .. }
                     | MenuCommand::ResetOrnaments { .. }
@@ -1185,6 +1233,28 @@ impl AurisApp {
                     let _ = self.session.clear_phoneme_timing(clip, index);
                 } else {
                     self.set_failed_status(self.t(Key::VoicevoxPhonemesHint).to_string());
+                }
+            }
+            MenuCommand::GlissandoSteps { clip, id, steps } => {
+                self.reshape_glissando(clip, id, |line| line.steps = steps);
+            }
+            MenuCommand::GlissandoLegato { clip, id, legato } => {
+                self.reshape_glissando(clip, id, |line| line.legato = legato);
+            }
+            MenuCommand::GlissandoVelocity { clip, id, from, to } => {
+                self.reshape_glissando(clip, id, |line| {
+                    line.velocity = from;
+                    line.velocity_end = to;
+                });
+            }
+            MenuCommand::BakeGlissando { clip, id } => {
+                if let Err(error) = self.session.bake_glissando(clip, id) {
+                    self.report_session_error(&error);
+                }
+            }
+            MenuCommand::RemoveGlissando { clip, id } => {
+                if let Err(error) = self.session.remove_glissando(clip, id) {
+                    self.report_session_error(&error);
                 }
             }
             MenuCommand::SetScoop { clip, index, on } => {
