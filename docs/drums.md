@@ -73,9 +73,12 @@ choices. MIDI Learn accepts the next note played through Musical Typing or the n
 in **All 128**. Double-click a lane name to rename it; its full name is also available in a
 tooltip when the fixed-width column truncates it.
 
-Clicking or dragging empty grid cells paints hits at the current grid interval, so one stroke can
-write a repeated pattern. Drag an existing hit to move it. The erase modifier paints an erase
-stroke, while the existing selection, velocity and keyboard commands remain available. Each
+The grid takes the piano roll's gestures and its snap. The create gesture (⌘-click, Ctrl-click on
+Windows, unless the setting says otherwise) adds a hit, and dragging on from it paints one at every
+grid step the pointer passes, so one stroke can write a repeated pattern; when the snap is finer than
+a hit's marker, the stroke skips steps so the markers never pile up. A plain
+drag on empty grid sweeps a selection, a drag on a hit moves it, ⌥-drag (Alt-drag) copies it, and
+the delete gesture removes it — dragging on from empty grid erases every hit the stroke crosses. Each
 stroke, lane reorder or mapping command is one undoable edit.
 
 Changing a lane's MIDI note has two explicit forms. **Mapping only** changes what future input and

@@ -2015,7 +2015,7 @@ impl AurisApp {
                 self.drag_clip_fade(clip, edge, tick);
             }
             Drag::DrumPaint { .. } => {
-                self.paint_drum_hits(event.position);
+                self.paint_drum_hits(event.position, event.modifiers);
             }
             Drag::DrumLaneReorder { track, lane } => {
                 self.reorder_drum_lane_at(track, lane, event.position.y - self.roll_origin().y);
@@ -2056,22 +2056,6 @@ impl AurisApp {
                     return;
                 };
                 let travel = tick - clip_start - origin_tick;
-                if self.editing_a_drum_clip() {
-                    let delta_ticks = if event.modifiers.secondary() {
-                        travel
-                    } else {
-                        self.snap(tick - clip_start) - self.snap(origin_tick)
-                    };
-                    self.drag_drum_notes(
-                        clip,
-                        origin_pitch,
-                        origins,
-                        delta_ticks,
-                        event.position.y - origin.y,
-                    );
-                    cx.notify();
-                    return;
-                }
                 let Some((_, start, _)) = origins.iter().find(|(index, _, _)| *index == grabbed)
                 else {
                     return;
@@ -2088,6 +2072,19 @@ impl AurisApp {
                 let delta_ticks = self
                     .note_snap(song_start + travel, event.modifiers, false)
                     .delta(song_start, travel);
+                // The kit moves through the same snap as the piano roll; only the vertical axis
+                // differs, counting the kit's rows rather than semitones.
+                if self.editing_a_drum_clip() {
+                    self.drag_drum_notes(
+                        clip,
+                        origin_pitch,
+                        origins,
+                        delta_ticks,
+                        event.position.y - origin.y,
+                    );
+                    cx.notify();
+                    return;
+                }
                 let delta_pitch = pitch as i32 - origin_pitch as i32;
                 let _ = self
                     .session

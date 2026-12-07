@@ -3,6 +3,11 @@
 //! Rows follow the instrument's explicit assignments, never a guessed General MIDI kit.
 //! Unassigned notes remain editable by MIDI address; a switch exposes every address when
 //! programming a new kit. All gestures use the session's ordinary note commands and history.
+//!
+//! A press on the grid means what it means in the piano roll: the configured create and delete
+//! gestures, plain drag to move a hit or sweep a selection, Alt-drag to copy, and the piano roll's
+//! snap. The kit's only additions are that create and delete keep going as the pointer drags,
+//! painting or erasing a run of hits in one stroke.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +19,7 @@ use gpui::{
 };
 
 use crate::app::{AurisApp, BandSurface, Drag};
+use crate::gestures::{EmptyPress, empty_press};
 use crate::theme::{Metrics, Theme};
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::paint;
@@ -129,6 +135,36 @@ fn sample_badge(names: &[String]) -> String {
         [] => String::new(),
         [only] => format!("♪ {only}"),
         [first, rest @ ..] => format!("♪ {first} +{}", rest.len()),
+    }
+}
+
+/// How far apart the hits of one painting stroke fall: the snap grid, or the smallest multiple of
+/// it that keeps a hit's marker clear of the next.
+///
+/// The piano roll's Smart grid follows the zoom down to seven pixels, which is fine for where a
+/// note *starts* and too fine for a stroke: every line it crossed would take a hit, and the
+/// markers would pile on top of one another.
+fn paint_step(grid: Ticks, pixels_per_tick: f32) -> Ticks {
+    let grid = grid.raw().max(1);
+    let width = grid as f32 * pixels_per_tick;
+    if width.is_nan() || width <= 0.0 {
+        return Ticks(grid);
+    }
+    let multiple = ((HIT_WIDTH + 2.0) / width).ceil().max(1.0) as i64;
+    Ticks(grid * multiple)
+}
+
+/// The cell of a painting stroke nearest `at`: a whole number of steps from where it began.
+fn stroke_cell(anchor: Ticks, step: Ticks, at: Ticks) -> Ticks {
+    (anchor + (at - anchor).snap_nearest(step)).max_zero()
+}
+
+/// The span a stroke has crossed since its last position, in order.
+fn swept(previous: Option<Ticks>, current: Ticks) -> (Ticks, Ticks) {
+    match previous {
+        Some(previous) if previous > current => (current, previous),
+        Some(previous) => (previous, current),
+        None => (current, current),
     }
 }
 
@@ -656,7 +692,7 @@ impl AurisApp {
         // Keep an unmapped source row in place for the entire gesture, including after its
         // last note has moved to a different row. Otherwise every following move would be
         // interpreted against a different vertical axis.
-        if let Some(Drag::NoteMove { origins, .. }) = &self.drag {
+        if let Some(Drag::NoteMove { origins, .. } | Drag::NoteCopy { origins, .. }) = &self.drag {
             pitches.extend(origins.iter().map(|(_, _, pitch)| *pitch));
         }
         rows_for(&map, pitches, self.drum_editor.mode)
@@ -889,12 +925,39 @@ impl AurisApp {
                         self.t(Key::ScorePerformedHint).to_string()
                     } else {
                         match self.tool {
-                            RollTool::Pointer => self.t(Key::DrumEditorHint).to_string(),
+                            RollTool::Pointer => messages::drum_editor_hint(
+                                self.language(),
+                                self.t(self.pointer.create.label()),
+                                self.t(self.pointer.delete.label()),
+                                if cfg!(target_os = "macos") {
+                                    "Option"
+                                } else {
+                                    "Alt"
+                                },
+                            ),
                             RollTool::Velocity => {
-                                messages::piano_roll_velocity_hint(self.language()).to_string()
+                                messages::piano_roll_velocity_hint(self.language())
                             }
                         }
                     }))
+                    .when(editable, |row| {
+                        row.child(
+                            button(
+                                "drum-snap",
+                                self.note_snap_label(),
+                                ButtonStyle::Ghost,
+                                self.menu
+                                    .as_ref()
+                                    .is_some_and(|menu| menu.title == self.t(Key::PianoRollSnap)),
+                                theme.accent_soft,
+                                &theme,
+                                Self::opens_menu(cx, |this, at| this.note_snap_menu(at)),
+                            )
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .tooltip(crate::ui::tooltip::text_tip(self.note_snap_tip())),
+                        )
+                    })
                     .child(button(
                         "drum-map-notes",
                         self.t(Key::DrumEditorMap),
@@ -978,7 +1041,6 @@ impl AurisApp {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .tooltip(crate::ui::tooltip::text_tip(self.t(Key::DrumRepeatPaint)))
                             .when(editable && self.tool == RollTool::Velocity, |this| {
                                 this.cursor(gpui::CursorStyle::ResizeUpDown)
                             })
@@ -1225,20 +1287,47 @@ impl AurisApp {
             return;
         };
         let under = self.drum_hit_at(event.position, pitch);
+        // The same order of questions the piano roll asks (`begin_note_drag`), so a gesture
+        // learnt in one editor means the same thing in the other. What the kit adds is only what
+        // a melody has no use for: the create and delete gestures keep going as the pointer
+        // drags, painting or erasing a run of hits in one stroke.
         if self.tool == RollTool::Velocity {
             if let Some(index) = under {
                 self.begin_velocity_drag(clip, index, event.position.y, event.modifiers);
             } else {
                 self.begin_rubber_band(BandSurface::Roll, event.position, event.modifiers.shift);
             }
-        } else if self.pointer.delete.matches(event) {
+        } else if let Some(index) = under
+            && event.modifiers.alt
+            && !event.modifiers.shift
+        {
+            // Alt waits for release: a click deletes when that is the delete gesture, and a drag
+            // copies the selection instead.
+            let selection_before = self.selected_notes.clone();
+            if !self.selected_notes.contains(&index) {
+                self.selected_notes.clear();
+                self.selected_notes.insert(index);
+            }
+            self.begin_drag(Drag::NoteCopy {
+                clip,
+                grabbed: index,
+                origin_tick: tick - clip_start,
+                origin_pitch: pitch,
+                origins: self.selected_note_origins(clip),
+                pressed_at: Some(event.position),
+                selection_before,
+                delete_on_click: self.pointer.delete.matches(event),
+            });
+        } else if let Some(index) = under
+            && self.pointer.delete.matches(event)
+            && !(event.modifiers.alt && event.modifiers.shift)
+        {
             let mut visited = BTreeSet::new();
-            if let Some(index) = under
-                && let Some(note) = self
-                    .session
-                    .midi_clip(clip)
-                    .and_then(|clip| clip.notes.get(index))
-                    .cloned()
+            if let Some(note) = self
+                .session
+                .midi_clip(clip)
+                .and_then(|clip| clip.notes.get(index))
+                .cloned()
             {
                 visited.insert((note.pitch, note.start));
             }
@@ -1246,14 +1335,11 @@ impl AurisApp {
                 clip,
                 erase: true,
                 visited,
-                last: None,
+                last: Some((pitch, tick - clip_start)),
+                anchor: None,
             });
-            if let Some(index) = under {
-                let _ = self.session.remove_notes(clip, &[index]);
-                self.selected_notes.clear();
-            } else {
-                self.paint_drum_hits(event.position);
-            }
+            let _ = self.session.remove_notes(clip, &[index]);
+            self.selected_notes.clear();
         } else if let Some(index) = under {
             if event.modifiers.shift && self.selected_notes.remove(&index) {
                 cx.notify();
@@ -1272,25 +1358,47 @@ impl AurisApp {
                 pressed_at: Some(event.position),
             });
             self.audition_note(index, pitch);
-        } else if event.modifiers.shift {
-            self.begin_rubber_band(BandSurface::Roll, event.position, true);
-        } else {
-            self.selected_notes.clear();
+        } else if self.pointer.delete.matches(event) {
             self.begin_drag(Drag::DrumPaint {
                 clip,
-                erase: false,
+                erase: true,
                 visited: BTreeSet::new(),
                 last: None,
+                anchor: None,
             });
-            self.paint_drum_hits(event.position);
+            self.paint_drum_hits(event.position, event.modifiers);
+        } else {
+            match empty_press(self.pointer, event) {
+                EmptyPress::Create => {
+                    self.selected_notes.clear();
+                    self.begin_drag(Drag::DrumPaint {
+                        clip,
+                        erase: false,
+                        visited: BTreeSet::new(),
+                        last: None,
+                        anchor: None,
+                    });
+                    self.paint_drum_hits(event.position, event.modifiers);
+                }
+                // A drag on empty grid sweeps a selection, as it does in the piano roll; a press
+                // that never moves selects nothing, which is the deselect it looks like.
+                EmptyPress::Band { extend } => {
+                    self.begin_rubber_band(BandSurface::Roll, event.position, extend);
+                }
+            }
         }
         cx.notify();
     }
 
-    /// Fills every grid cell crossed by the active drum paint stroke.
-    pub(crate) fn paint_drum_hits(&mut self, at: Point<Pixels>) {
+    /// Carries the active drum stroke to `at`: paints a hit on every step it has passed, or
+    /// erases every hit in the row that it has swept over.
+    pub(crate) fn paint_drum_hits(&mut self, at: Point<Pixels>, modifiers: gpui::Modifiers) {
         let Some(Drag::DrumPaint {
-            clip, erase, last, ..
+            clip,
+            erase,
+            last,
+            anchor,
+            ..
         }) = self.drag.clone()
         else {
             return;
@@ -1302,27 +1410,56 @@ impl AurisApp {
         let Some(clip_start) = self.session.midi_clip(clip).map(|clip| clip.start) else {
             return;
         };
-        let grid = Ticks(self.project().grid.raw().max(1));
         let tick = self.roll_timeline.x_to_tick(at.x - origin.x);
-        let current = (tick.snap_nearest(grid) - clip_start).max_zero();
-        let mut cells = Vec::new();
-        if let Some((last_pitch, previous)) = last
-            && last_pitch == pitch
-        {
-            let (from, to) = if previous <= current {
-                (previous, current)
-            } else {
-                (current, previous)
-            };
-            let mut at = from;
-            while at <= to {
-                cells.push(at);
-                at += grid;
+        let local = tick - clip_start;
+        // The row a stroke left is finished with; jumping back to it starts afresh there.
+        let previous = last.filter(|(row, _)| *row == pitch).map(|(_, at)| at);
+
+        if erase {
+            let reach = self.roll_timeline.width_to_duration(px(HIT_WIDTH + 2.0));
+            let (from, to) = swept(previous, local);
+            let indices = self
+                .session
+                .midi_clip(clip)
+                .map(|clip| {
+                    clip.notes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, note)| {
+                            note.pitch == pitch && note.start <= to && note.start + reach >= from
+                        })
+                        .map(|(index, _)| index)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !indices.is_empty() {
+                let _ = self.session.remove_notes(clip, &indices);
+                self.selected_notes.clear();
             }
-        } else {
-            cells.push(current);
+            if let Some(Drag::DrumPaint { last, .. }) = &mut self.drag {
+                *last = Some((pitch, local));
+            }
+            return;
         }
 
+        // The piano roll's snap, so a hit lands where a note drawn there would begin.
+        let snap = self.note_snap(tick, modifiers, true);
+        let step = paint_step(snap.grid, self.roll_timeline.pixels_per_tick());
+        let anchor = anchor.unwrap_or_else(|| (snap.position(tick) - clip_start).max_zero());
+        let current = stroke_cell(anchor, step, local);
+        let cells = match previous {
+            Some(previous) => {
+                let (from, to) = swept(Some(previous), current);
+                let mut cells = Vec::new();
+                let mut at = from;
+                while at <= to {
+                    cells.push(at);
+                    at += step;
+                }
+                cells
+            }
+            None => vec![current],
+        };
         for start in cells {
             let seen = matches!(
                 &self.drag,
@@ -1331,42 +1468,26 @@ impl AurisApp {
             if seen {
                 continue;
             }
-            if erase {
-                let indices = self
-                    .session
-                    .midi_clip(clip)
-                    .map(|clip| {
-                        clip.notes
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, note)| note.pitch == pitch && note.start == start)
-                            .map(|(index, _)| index)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if !indices.is_empty() {
-                    let _ = self.session.remove_notes(clip, &indices);
-                    self.selected_notes.clear();
-                }
-            } else {
-                let exists = self.session.midi_clip(clip).is_some_and(|clip| {
-                    clip.notes
-                        .iter()
-                        .any(|note| note.pitch == pitch && note.start == start)
-                });
-                if !exists
-                    && let Ok(index) = self.session.add_note(clip, Note::new(pitch, start, grid))
-                {
-                    self.selected_notes.insert(index);
-                    self.audition_note(index, pitch);
-                }
+            let exists = self.session.midi_clip(clip).is_some_and(|clip| {
+                clip.notes
+                    .iter()
+                    .any(|note| note.pitch == pitch && note.start == start)
+            });
+            if !exists && let Ok(index) = self.session.add_note(clip, Note::new(pitch, start, step))
+            {
+                self.selected_notes.insert(index);
+                self.audition_note(index, pitch);
             }
             if let Some(Drag::DrumPaint { visited, .. }) = &mut self.drag {
                 visited.insert((pitch, start));
             }
         }
-        if let Some(Drag::DrumPaint { last, .. }) = &mut self.drag {
+        if let Some(Drag::DrumPaint {
+            last, anchor: kept, ..
+        }) = &mut self.drag
+        {
             *last = Some((pitch, current));
+            *kept = Some(anchor);
         }
     }
 
@@ -1397,7 +1518,11 @@ impl AurisApp {
             self.selected_notes.clear();
             self.selected_notes.insert(index);
         }
-        let start = (tick.snap_nearest(self.project().grid) - clip_start).max_zero();
+        let start = (self
+            .note_snap(tick, gpui::Modifiers::none(), true)
+            .position(tick)
+            - clip_start)
+            .max_zero();
         self.open_menu(self.roll_menu(event.position, under, pitch, start));
         cx.notify();
     }
@@ -1598,6 +1723,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_never_paints_hits_closer_than_a_marker() {
+        // A sixteenth 30 pixels wide is wide enough on its own.
+        assert_eq!(paint_step(Ticks(240), 30.0 / 240.0), Ticks(240));
+        // Seven pixels a step, which Smart allows, would overlap a fourteen-pixel marker, so the
+        // stroke takes every second one.
+        assert_eq!(paint_step(Ticks(60), 7.0 / 60.0), Ticks(120));
+        // Free snap still spaces the stroke by the marker's width.
+        assert_eq!(paint_step(Ticks(1), 0.5), Ticks(28));
+        assert_eq!(paint_step(Ticks(0), 0.0), Ticks(1));
+    }
+
+    #[test]
+    fn a_stroke_keeps_to_whole_steps_from_where_it_began() {
+        let step = Ticks(120);
+        assert_eq!(stroke_cell(Ticks(60), step, Ticks(60)), Ticks(60));
+        assert_eq!(stroke_cell(Ticks(60), step, Ticks(170)), Ticks(180));
+        assert_eq!(stroke_cell(Ticks(60), step, Ticks(119)), Ticks(60));
+        assert_eq!(stroke_cell(Ticks(60), step, Ticks(-200)), Ticks::ZERO);
+        assert_eq!(
+            swept(Some(Ticks(300)), Ticks(100)),
+            (Ticks(100), Ticks(300))
+        );
+        assert_eq!(swept(None, Ticks(100)), (Ticks(100), Ticks(100)));
+    }
+
+    #[test]
     fn a_lane_badge_names_its_first_take_and_counts_the_rest() {
         assert_eq!(sample_badge(&[]), "");
         assert_eq!(sample_badge(&["Kick".into()]), "♪ Kick");
@@ -1633,7 +1784,7 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use super::*;
-    use crate::harness::{self, CLIP_LENGTH, click_at, deleting, drag, paint};
+    use crate::harness::{self, CLIP_LENGTH, click_at, creating, deleting, drag, paint};
     use crate::ui::context_menu::MenuCommand;
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
@@ -1760,7 +1911,7 @@ mod window_tests {
             assert!(this.score_preview_notes().unwrap().len() > 1);
         });
         let at = hit_point(&app, cx, Ticks::QUARTER * 2, 36);
-        click_at(cx, at, Modifiers::none());
+        click_at(cx, at, creating());
         paint(&app, cx);
         let after_overlay = app.read_with(cx, |this, _| {
             let notes = this.session.midi_clip(clip).unwrap().notes.clone();
@@ -1783,7 +1934,7 @@ mod window_tests {
         let from = hit_point(&app, cx, Ticks::ZERO, 91);
         let to = hit_point(&app, cx, Ticks::QUARTER * 2, 91);
         drag(cx, from, to);
-        click_at(cx, to, Modifiers::none());
+        click_at(cx, to, creating());
         harness::right_press(cx, from);
         cx.simulate_keystrokes("backspace");
         app.read_with(cx, |this, _| {
@@ -1794,7 +1945,7 @@ mod window_tests {
         harness::click("score-source", cx);
         paint(&app, cx);
         let at = hit_point(&app, cx, Ticks::QUARTER * 3, 36);
-        click_at(cx, at, Modifiers::none());
+        click_at(cx, at, creating());
         app.read_with(cx, |this, _| {
             assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 3)
         });
@@ -1831,7 +1982,7 @@ mod window_tests {
         });
 
         let at = hit_point(&app, cx, CLIP_LENGTH + Ticks::QUARTER * 2, 36);
-        click_at(cx, at, Modifiers::none());
+        click_at(cx, at, creating());
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert_eq!(
@@ -1852,7 +2003,7 @@ mod window_tests {
         });
 
         let back = hit_point(&app, cx, Ticks::QUARTER, 36);
-        click_at(cx, back, Modifiers::none());
+        click_at(cx, back, creating());
         app.read_with(cx, |this, _| {
             assert_eq!(this.selected_clip, Some(clip));
             assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 1);
@@ -1883,10 +2034,10 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn plain_click_creates_a_kit_hit_and_one_undo_removes_it(cx: &mut TestAppContext) {
+    fn the_create_gesture_adds_a_kit_hit_and_one_undo_removes_it(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = fixture(cx);
         let at = hit_point(&app, cx, Ticks::QUARTER, 36);
-        click_at(cx, at, Modifiers::none());
+        click_at(cx, at, creating());
         app.update(cx, |this, _| {
             let notes = &this.session.midi_clip(clip).unwrap().notes;
             assert_eq!(notes.len(), 1);
@@ -1904,14 +2055,99 @@ mod window_tests {
         });
     }
 
+    /// A press means what it means in the piano roll: a bare click on empty grid writes nothing,
+    /// and a bare drag there sweeps a selection rather than painting.
     #[gpui::test]
-    fn an_empty_grid_drag_paints_repeated_hits_as_one_edit(cx: &mut TestAppContext) {
+    fn a_plain_press_on_empty_grid_selects_as_the_piano_roll_does(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = fixture(cx);
-        app.update(cx, |this, _| this.session.set_grid(Ticks::QUARTER));
+        app.update(cx, |this, _| {
+            for start in [Ticks::QUARTER, Ticks::QUARTER * 2] {
+                this.session
+                    .add_note(clip, Note::new(36, start, Ticks::QUARTER))
+                    .unwrap();
+            }
+        });
+        paint(&app, cx);
+        let empty = hit_point(&app, cx, Ticks::QUARTER * 3, 38);
+        click_at(cx, empty, Modifiers::none());
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 2);
+        });
+
+        let from = hit_point(&app, cx, Ticks::ZERO, 38);
+        let to = hit_point(&app, cx, Ticks::QUARTER * 2, 36);
+        drag(cx, from, to);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 2);
+            assert_eq!(this.selected_notes, [0, 1].into_iter().collect());
+        });
+
+        click_at(cx, empty, Modifiers::none());
+        app.read_with(cx, |this, _| assert!(this.selected_notes.is_empty()));
+    }
+
+    /// The create gesture is the piano roll's setting, so choosing a bare click there gives the
+    /// kit a bare click too.
+    #[gpui::test]
+    fn the_kit_follows_the_create_gesture_setting(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = fixture(cx);
+        app.update(cx, |this, _| {
+            this.pointer.create = crate::gestures::PointerGesture::Click;
+        });
+        let at = hit_point(&app, cx, Ticks::QUARTER, 36);
+        click_at(cx, at, Modifiers::none());
+        app.read_with(cx, |this, _| {
+            let notes = &this.session.midi_clip(clip).unwrap().notes;
+            assert_eq!(
+                notes
+                    .iter()
+                    .map(|note| (note.pitch, note.start))
+                    .collect::<Vec<_>>(),
+                [(36, Ticks::QUARTER)]
+            );
+        });
+    }
+
+    /// Alt-drag copies a hit and leaves the original where it was, as it copies a note.
+    #[gpui::test]
+    fn an_alt_drag_copies_a_hit(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = fixture(cx);
+        app.update(cx, |this, _| {
+            this.settings.piano_roll_grid = auris_session::PianoRollGrid::Quarter;
+            this.session
+                .add_note(clip, Note::new(36, Ticks::QUARTER, Ticks::QUARTER))
+                .unwrap();
+        });
         paint(&app, cx);
         let from = hit_point(&app, cx, Ticks::QUARTER, 36);
         let to = hit_point(&app, cx, Ticks::QUARTER * 3, 36);
-        drag(cx, from, to);
+        harness::drag_with(cx, from, to, deleting());
+        app.update(cx, |this, _| {
+            let mut starts: Vec<Ticks> = this
+                .session
+                .midi_clip(clip)
+                .unwrap()
+                .notes
+                .iter()
+                .map(|note| note.start)
+                .collect();
+            starts.sort();
+            assert_eq!(starts, [Ticks::QUARTER, Ticks::QUARTER * 3]);
+            this.session.undo();
+            assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn a_create_drag_paints_repeated_hits_as_one_edit(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = fixture(cx);
+        app.update(cx, |this, _| {
+            this.settings.piano_roll_grid = auris_session::PianoRollGrid::Quarter;
+        });
+        paint(&app, cx);
+        let from = hit_point(&app, cx, Ticks::QUARTER, 36);
+        let to = hit_point(&app, cx, Ticks::QUARTER * 3, 36);
+        harness::drag_with(cx, from, to, creating());
         app.update(cx, |this, _| {
             assert_eq!(
                 this.session
@@ -1933,7 +2169,15 @@ mod window_tests {
             assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 3);
         });
         paint(&app, cx);
-        harness::drag_with(cx, from, to, deleting());
+        // An erase starts on empty grid: on a hit, Alt-drag is the copy.
+        let before = hit_point(&app, cx, Ticks::ZERO, 36);
+        let past = hit_point(
+            &app,
+            cx,
+            Ticks::QUARTER * 3 + Ticks(Ticks::QUARTER.raw() / 2),
+            36,
+        );
+        harness::drag_with(cx, before, past, deleting());
         app.update(cx, |this, _| {
             assert!(this.session.midi_clip(clip).unwrap().notes.is_empty());
             this.session.undo();
@@ -2184,7 +2428,7 @@ mod window_tests {
             assert_eq!(this.session.midi_clip(clip).unwrap().notes[0].pitch, 36);
         });
         let at = hit_point(&app, cx, Ticks::QUARTER, 73);
-        click_at(cx, at, Modifiers::none());
+        click_at(cx, at, creating());
         app.update(cx, |this, _| {
             assert_eq!(
                 this.session
