@@ -59,6 +59,7 @@ mod hammer;
 mod kettle;
 mod legato;
 mod piano_radiation;
+mod piano_table;
 mod plucked;
 mod reeds;
 pub(crate) mod rotors;

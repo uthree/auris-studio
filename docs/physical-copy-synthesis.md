@@ -421,6 +421,68 @@ notes (A1, G2 and D4), constant damping scored 0.142686 and
 amplitude-dependent contact scored 0.142683. The absolute half-pedal
 log-mel errors were 0.038720 and 0.038689.
 
+### Per-key partial table
+
+The laws in `struck.rs` set every key's partials the same way, and the
+recorded Steinway does not: the error left after them follows the key
+(the same key at mf and ff agree) and not the frequency (other keys'
+partials at the same frequency do not). `piano_partials.py` is that
+measurement. The built-in Piano therefore lays a table over the laws,
+one row per key in `physical/piano_table.rs`: a gain on what the bridge
+hears of each partial and a loss added to how fast it dies. The table
+is generated, never edited.
+
+```sh
+lock=tools/eval/references/piano-steinway-b-all.json
+uv run tools/eval/piano_partial_table.py <calibration-worker> target/piano-table.json \
+  --takes target/piano-all "$lock" \
+  --write-table crates/auris-synth/src/physical/piano_table.rs
+```
+
+`target/piano-all` holds every mf and ff take of the Iowa Steinway B
+(174 takes; A0 and B-flat 0 have no mf); the lock gives each one's URL
+and hash. The worker must be built without a table of its own in force,
+since the tool fits on top of whatever the worker plays: regenerating
+from a worker that already carries the table fits only what is left.
+Each take's table is fitted in three rounds of render, measure, correct,
+on partial levels in three windows (5–105 ms, 0.3–0.7 s, 1.5–2.5 s). The
+gain is the difference at the blow, after the recording's own level is
+taken out as the difference in the partials' summed energy; the loss is
+the line from there through the later windows. A key's row is the mean
+of its mf and ff tables. pp takes make no table: they read too close to
+the recording's floor.
+
+Each table was judged on the same key's other dynamic, so no scored take
+was fitted on. On the 172 takes of the 86 keys recorded at both
+dynamics:
+
+| Keys | Attack | Body | Tail | Attack improvements |
+| --- | ---: | ---: | ---: | ---: |
+| All, before | 0.320 | 0.166 | 0.086 | |
+| All, other dynamic's table | 0.263 | 0.139 | 0.061 | 130 of 172 |
+| A0–B2 | 0.373 → 0.279 | 0.298 → 0.230 | 0.159 → 0.111 | 48 of 50 |
+| C3–E5 | 0.263 → 0.169 | 0.142 → 0.127 | 0.060 → 0.053 | 54 of 58 |
+| F5–C8 | 0.331 → 0.336 | 0.085 → 0.078 | 0.052 → 0.029 | 28 of 64 |
+
+The first 30 ms of 4–8 kHz share held (8.76 → 8.87 dB). Above E5 the
+attack does not move even with each take's own table, so what is wrong
+there is not the partials. A pp take gets worse at the attack with the
+mf and ff tables: the change of colour with touch is the hammer's, and
+the table does not hold it. In a blind A/B of nine notes from C2 to C6
+against the recording, the table was heard as the more like the piano.
+
+With the table built in, the three-second baseline on the 83 development
+takes went from 0.214 to 0.174 (attack 0.324 → 0.270, body 0.210 →
+0.173, tail 0.107 → 0.078), and the bass pulse error from 8.74 to 5.63 dB.
+Those takes' mf and ff are in the table, so this is not held out; the
+cross-dynamic table above is. The 2–4 kHz tail drop stayed 16 dB too deep
+(16.24 → 16.54 dB). `piano_character.py` held its total (1.11 → 1.12):
+balance, wobble and pulse closer, decay (1.07 → 1.15) and stages (1.60 →
+1.84) further. A straight line of loss per partial does not make a
+prompt sound and an aftersound. No key moved more than 3.2 dB from its
+neighbours at velocity 0.35, 0.65 or 0.95 (the largest, A-flat 3 at
+0.35), and no octave's level moved more than 0.8 dB.
+
 ## B♭ clarinet
 
 The [University of Iowa Bb Clarinet MIS page](https://theremin.music.uiowa.edu/MISBbclarinet.html)

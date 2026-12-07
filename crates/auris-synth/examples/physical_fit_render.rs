@@ -529,11 +529,12 @@ mod tests {
             "gain moved the tone by {drop} dB"
         );
         let faster = render(&request(60, 0.0, 30.0)).unwrap();
-        let early = db(&plain, 0.1, 0.3) - db(&faster, 0.1, 0.3);
-        let late = db(&plain, 1.2, 1.5) - db(&faster, 1.2, 1.5);
-        // 30 dB/s more, read 1.15 s apart: about 34 dB more fall.
+        let early = db(&plain, 0.1, 0.15) - db(&faster, 0.1, 0.15);
+        let late = db(&plain, 0.3, 0.35) - db(&faster, 0.3, 0.35);
+        // 30 dB/s more, read 0.2 s apart: 6 dB more fall. Read later, what the table does not
+        // touch is all that is left of the faster note, and the fall reads short.
         assert!(
-            (28.0..40.0).contains(&(late - early)),
+            (5.0..7.0).contains(&(late - early)),
             "loss added {} dB",
             late - early
         );

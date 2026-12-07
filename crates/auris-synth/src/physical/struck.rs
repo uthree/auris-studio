@@ -42,6 +42,7 @@ use super::calibration::dial;
 use super::coupled::{ContactMode, CoupledHammer};
 use super::hammer::{Blow, Hammer, across_keys, grand};
 use super::piano_radiation::{Blend, PianoRadiation, Sends};
+use super::piano_table;
 use super::rotors::{NEPERS_PER_DB, Rotor, Rotors, decay_rate, pole};
 use super::stretch::{self, Stretch};
 use super::strings::{Losses, material, partial_ratio};
@@ -278,6 +279,21 @@ fn longitudinal(key: f32) -> (f32, f32) {
 }
 
 /// How much of the longitudinal ring `key` keeps, from one in the bass to none above it.
+/// The table's correction to partial `order` (zero for the fundamental) of the key at MIDI
+/// `pitch`: decibels on what the bridge hears of it and decibels per second on its loss.
+fn measured_partial(pitch: u8, order: usize) -> (f32, f32) {
+    let Some(key) = usize::from(pitch).checked_sub(21) else {
+        return (0.0, 0.0);
+    };
+    let read = |rows: &[&[f32]; 88]| {
+        rows.get(key)
+            .and_then(|row| row.get(order))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    (read(&piano_table::GAIN_DB), read(&piano_table::LOSS_DB))
+}
+
 fn stretch_fade(key: f32) -> f32 {
     let (full, gone) = STRETCH_FADE;
     (1.0 - (key - full) / (gone - full)).clamp(0.0, 1.0)
@@ -1344,7 +1360,6 @@ impl Struck {
         };
         let (key, fundamental, stiffness) =
             (f32::from(voice.key), voice.fundamental, voice.stiffness);
-        #[cfg(feature = "physical-calibration")]
         let pitch = voice.key;
         let (partials, contact, damped) = (voice.partials, voice.contact, voice.damped);
         let stringing = self.stringing(fundamental, voice.uneven, voice.shifted);
@@ -1380,10 +1395,16 @@ impl Struck {
             let own = self.own_loss(key, fundamental, hz, order, stiffness) + damper;
             let bridge = self.bridge_loss(key, order, hz);
             let give = self.give(key, fundamental, order);
-            // A measured table, per key and per partial, laid over the laws above.
-            #[cfg(feature = "physical-calibration")]
+            // The measured table, per key and per partial, laid over the laws above: what the
+            // laws give every key alike, the table gives back to each key as the Steinway has
+            // it. A calibration run may lay a correction of its own over the table.
             let (own, give) = if self.is_piano() {
-                let (gain, loss) = super::calibration::partial(pitch, n);
+                let (gain, loss) = measured_partial(pitch, n);
+                #[cfg(feature = "physical-calibration")]
+                let (gain, loss) = {
+                    let (more_gain, more_loss) = super::calibration::partial(pitch, n);
+                    (gain + more_gain, loss + more_loss)
+                };
                 (
                     (own + loss * NEPERS_PER_DB).max(0.0),
                     give * 10.0_f32.powf(gain / 20.0),
