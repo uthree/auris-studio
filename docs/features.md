@@ -846,7 +846,7 @@ Deliberately simple chiptune voices, enough to hear the engine working:
 | `auris.synth.chiptune` | Chiptune | Sine / square / saw / triangle / LFSR noise with pulse width, ADSR, glide, vibrato, unison and bit-crush |
 | `auris.synth.fm2` | FM 2-Op | A two-operator FM voice, included to show a different synthesis method dropping in unchanged |
 | `auris.synth.noisedrum` | Noise Drum | Pitch-swept noise through a band-pass, for percussion |
-| `auris.synth.sfx` | Sound Effects | One oscillator under a pitch program, sweeps and a crusher, for game sound effects |
+| `auris.synth.sfx` | Sound Effects | Retro 8-bit game sound effects (sfxr style): one chiptune oscillator under a pitch program, sweeps and a crusher |
 | `auris.synth.drumkit` | Drum Kit | One polyphonic kit with kicks, snares, hats, cymbals and toms; shared hat choking |
 
 Square and saw are PolyBLEP band-limited, so high notes stay clean instead of aliasing.
@@ -906,7 +906,10 @@ so a pluck is seen closing from a saw to a sine.
 
 **Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
 explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
-register — under a small program that moves after the key is struck:
+register — under a small program that moves after the key is struck. What it makes is the
+retro, 8-bit sound of sfxr and its descendants: right for chiptune and pixel-art games, wrong
+for realistic or cinematic ones, which want recorded sounds instead.
+
 
 * **Pitch Slide** moves the pitch at a constant rate in semitones per second, with **Slide
   Acceleration** on top; **Pitch Jump** steps it once by an interval after **Jump Time**, which
@@ -1629,6 +1632,11 @@ export dialog of every audio export but stems offers the shaping: *Trim Silence*
 *Normalize* preset (peak at -1 or -3 dBFS, or -16 or -23 LUFS). The choices are kept for the
 next export, like the format. Stems leave them out, since a stem trimmed or normalised on its
 own no longer lines up with the others.
+
+The mix export's dialog also offers *Intro + Loop* in WAV and Ogg: the same file as
+`--intro-loop`, suggested as `Name (loop).ogg`. It is enabled only while looping is on and the
+cycle region holds the whole song, takes *Trim Silence* away while it is on, and starts off on
+every export, since it belongs to the song rather than to the habit.
 
 Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
 destination, the shaping fields and `intro_loop` (see

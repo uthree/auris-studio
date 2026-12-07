@@ -1226,6 +1226,23 @@ pub(crate) struct ExportDialog {
     pub target: AudioExportTarget,
     /// The tentative audio choices shown in the dialog.
     pub settings: ExportPreferences,
+    /// Whether the mix is written as its lead-in and one warm cycle, with loop points: `None`
+    /// when the song does not loop (looping off, or a cycle region short of the music), so it
+    /// cannot be. Not a preference: it belongs to this song, so it starts off every time.
+    pub intro_loop: Option<bool>,
+}
+
+impl ExportDialog {
+    /// Whether the dialog shows the intro-and-loop choice: on a mix, in a format that carries
+    /// loop points.
+    pub(crate) fn offers_intro_loop(&self) -> bool {
+        self.target == AudioExportTarget::Mix && self.settings.format.carries_loop_points()
+    }
+
+    /// Whether the export will be written as an intro and loop.
+    pub(crate) fn writes_intro_loop(&self) -> bool {
+        self.offers_intro_loop() && self.intro_loop == Some(true)
+    }
 }
 
 /// Progress of a running export.

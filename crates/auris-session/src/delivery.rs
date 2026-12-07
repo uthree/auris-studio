@@ -212,6 +212,14 @@ pub struct SectionCut {
     pub options: OfflineOptions,
 }
 
+/// Whether `project` can be written as an intro and loop: looping on and a cycle region holding
+/// all the music, the same test the audition loops by.
+///
+/// A frontend asks before offering the choice; [`RenderJob::render_intro_loop`] refuses anyway.
+pub fn intro_loop_possible(project: &auris_core::project::Project) -> bool {
+    crate::audition::audition_loop(project).is_some()
+}
+
 impl RenderJob {
     /// Renders, shapes and writes one delivery file.
     ///

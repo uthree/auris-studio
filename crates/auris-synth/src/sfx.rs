@@ -1,5 +1,9 @@
 //! The `auris.synth.sfx` instrument: game sound effects from one oscillator and a pitch program.
 //!
+//! The palette is the chiptune voice's — pulse, saw, triangle and register noise — so what it
+//! makes is the retro, 8-bit sound of sfxr and its descendants. It suits chiptune and pixel-art
+//! games; realistic or cinematic effects want recordings (`audio_assets`) or other instruments.
+//!
 //! A sound effect is not a note. A coin is two notes a fourth apart and nothing else, a laser is
 //! a pitch falling a couple of octaves in a fifth of a second, an explosion is noise clocked
 //! slowly and swept down. What they share is that the *shape over time* is the sound — where
@@ -721,7 +725,7 @@ impl Instrument for Sfx {
         PluginDescriptor::instrument(
             Self::ID,
             "Sound Effects",
-            "One oscillator under a pitch program, sweeps and a crusher, for game sound effects",
+            "Retro 8-bit game sound effects (sfxr style): one chiptune oscillator under a pitch program, sweeps and a crusher",
             PluginCategory::Synth,
         )
     }
