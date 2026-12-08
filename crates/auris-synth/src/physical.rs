@@ -57,6 +57,7 @@ mod coupled;
 mod flutes;
 mod hammer;
 mod kettle;
+mod keywork;
 mod legato;
 mod piano_radiation;
 mod plucked;

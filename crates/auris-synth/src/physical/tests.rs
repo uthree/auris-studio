@@ -3455,8 +3455,14 @@ fn an_oboe_outlasts_a_flute() {
 fn a_soft_brass_note_sounds_until_the_breath_it_stops_for() {
     // A breath on its way out that fell under what the buzz needs would leave seconds of
     // nothing before the player breathed in.
+    // The breath drawn in the gap is heard, and beside a soft note it fills the gap the dips
+    // are found by; without breath noise the gap is silent again.
     for (instrument, pitch) in [(0.0, 70), (1.0, 55), (2.0, 53)] {
-        let audio = held_breath(instrument, pitch, 0.2, 1.0, 30);
+        let mut horn = brass(instrument);
+        horn.set_param("breathing", 1.0);
+        horn.set_param("lung_capacity", 1.0);
+        horn.set_param("breath_noise", 0.0);
+        let audio = horn.render(48_000 * 30, &[on(pitch, 0.2)]);
         let mut breaths = dips(&audio, 18.0);
         breaths.retain(|(at, _)| *at > 1.0);
         assert!(
@@ -3699,4 +3705,150 @@ fn finger_noise_is_how_often_the_hand_squeaks() {
         }
     }
     assert!((12..=30).contains(&squeaks), "{squeaks} of 60 squeaked");
+}
+
+/// What the keys add to a line on `model` set by `settings`: `first` then `second` a fifth of a
+/// second later under a slur, rendered with Key Noise at one and at zero, subtracted.
+fn keys_heard(model: Model, settings: &[(&str, f32)], first: u8, second: u8) -> Vec<f32> {
+    let render = |noise: f32| {
+        let mut wind = rig(model, 48_000.0);
+        for (key, value) in settings {
+            wind.instrument.set_param_by_key(key, *value);
+        }
+        wind.instrument.set_param_by_key("legato", 1.0);
+        wind.instrument.set_param_by_key("key_noise", noise);
+        wind.render(
+            24_000,
+            &[
+                NoteEvent::note_on(0, first, 0.6),
+                NoteEvent::note_on(9_600, second, 0.6),
+                off(9_700, first),
+                off(19_200, second),
+            ],
+        )
+    };
+    render(1.0)
+        .iter()
+        .zip(render(0.0))
+        .map(|(with, without)| with - without)
+        .collect()
+}
+
+#[test]
+fn a_change_of_fingering_knocks_the_keys_or_the_valves() {
+    // A fifth down under a slur closes holes: a little flurry of pads landing within a few
+    // hundredths of a second of the change, high and short, and nothing before it.
+    for (model, settings) in [
+        (Model::Clarinet, &[][..]),
+        (Model::Clarinet, &[("instrument", 3.0)][..]),
+        (Model::TinWhistle, &[("instrument", 1.0)][..]),
+        (Model::Brass, &[("instrument", 0.0)][..]),
+        (Model::Brass, &[("instrument", 3.0)][..]),
+    ] {
+        let heard = keys_heard(model, settings, 67, 60);
+        assert_eq!(peak(&heard[..9_600]), 0.0, "{model:?} {settings:?}: before");
+        let knocks = &heard[9_600..11_520];
+        let level = level_db(knocks);
+        assert!(
+            (-90.0..-30.0).contains(&level),
+            "{model:?} {settings:?}: the keys are {level:.1} dB"
+        );
+        assert!(
+            level_db(&heard[12_000..]) < level - 40.0,
+            "{model:?} {settings:?}: the knocks ring on"
+        );
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for step in 0..60 {
+            let hz = 100.0 * 100.0_f64.powf(f64::from(step) / 59.0);
+            let power = goertzel(knocks, 48_000.0, hz).powi(2);
+            weighted += power * hz;
+            total += power;
+        }
+        let centre = weighted / total;
+        assert!(
+            (800.0..5_000.0).contains(&centre),
+            "{model:?} {settings:?}: the knocks centre on {centre:.0} Hz"
+        );
+    }
+    // Lifting the pads off their holes going up is softer than driving them down.
+    let down = level_db(&keys_heard(Model::Clarinet, &[], 67, 60)[9_600..11_520]);
+    let up = level_db(&keys_heard(Model::Clarinet, &[], 60, 67)[9_600..11_520]);
+    assert!(up < down - 3.0, "up {up:.1} dB, down {down:.1} dB");
+}
+
+#[test]
+fn a_whistle_a_trombone_and_a_chord_knock_no_keys() {
+    // A whistle's holes are under the fingers and a trombone's notes are on its slide. The notes
+    // of a chord are each a player's first and move no fingers at all.
+    for (model, settings) in [
+        (Model::TinWhistle, &[("instrument", 0.0)][..]),
+        (Model::Brass, &[("instrument", 2.0)][..]),
+    ] {
+        assert_eq!(
+            peak(&keys_heard(model, settings, 67, 60)),
+            0.0,
+            "{model:?} {settings:?}"
+        );
+    }
+    let chord = |noise: f32| {
+        let mut brass = rig(Model::Brass, 48_000.0);
+        brass.instrument.set_param_by_key("key_noise", noise);
+        let mut events: Vec<NoteEvent> = [60, 64, 67]
+            .into_iter()
+            .map(|key| NoteEvent::note_on(0, key, 0.6))
+            .collect();
+        events.extend([60, 64, 67].into_iter().map(|key| off(9_600, key)));
+        brass.render(14_400, &events)
+    };
+    assert_eq!(chord(1.0), chord(0.0));
+}
+
+/// A tuba with a one-litre chest playing `seconds` of a loud note and resting, with Breathing
+/// on, and the same with it off.
+fn breathing_tuba(seconds: f32) -> (Vec<f32>, Vec<f32>) {
+    let render = |breathing: f32| {
+        let mut tuba = rig(Model::Brass, 48_000.0);
+        tuba.instrument.set_param_by_key("instrument", 3.0);
+        tuba.instrument.set_param_by_key("breathing", breathing);
+        tuba.instrument.set_param_by_key("lung_capacity", 1.0);
+        let release = (seconds * 48_000.0) as u32;
+        tuba.render(
+            release as usize + 72_000,
+            &[NoteEvent::note_on(0, 41, 0.9), off(release, 41)],
+        )
+    };
+    (render(1.0), render(0.0))
+}
+
+#[test]
+fn a_player_who_has_spent_the_chest_is_heard_breathing_in_during_the_rest() {
+    // Half a second of a loud low note takes a good part of a litre; in the rest after it the
+    // player draws a breath, a hiss around 3 kHz that starts once the tongue's gap is past and
+    // is over within the second the chest takes to fill.
+    let (breathing, holding) = breathing_tuba(0.5);
+    let rest = 24_000 + 14_400;
+    let heard: Vec<f32> = breathing[rest..rest + 9_600]
+        .iter()
+        .zip(&holding[rest..rest + 9_600])
+        .map(|(a, b)| a - b)
+        .collect();
+    let level = level_db(&heard);
+    let note = level_db(&holding[4_800..19_200]);
+    assert!(
+        (note - 60.0..note - 20.0).contains(&level),
+        "the breath is {level:.1} dB beside a note of {note:.1} dB"
+    );
+    let low = goertzel(&heard, 48_000.0, 300.0);
+    let high = goertzel(&heard, 48_000.0, 3_000.0);
+    assert!(high > 2.0 * low, "{high} at 3 kHz, {low} at 300 Hz");
+    let tail = level_db(&breathing[breathing.len() - 9_600..]);
+    assert!(tail < note - 90.0, "still breathing at {tail:.1} dB");
+    // A short soft note takes next to nothing, and its rest goes by without a sound.
+    let render = |breathing: f32| {
+        let mut tuba = rig(Model::Brass, 48_000.0);
+        tuba.instrument.set_param_by_key("instrument", 3.0);
+        tuba.instrument.set_param_by_key("breathing", breathing);
+        tuba.render(48_000, &[NoteEvent::note_on(0, 41, 0.3), off(2_400, 41)])
+    };
+    assert_eq!(render(1.0), render(0.0));
 }
