@@ -30,6 +30,8 @@ pub enum Edit {
     SetDrumAssignment,
     /// Whole-document changes from an external editor or a grouped live-agent request.
     ExternalChanges,
+    /// The document was returned to the far end of an undone branch.
+    RestoreBranch,
     /// Cycle playback was turned on or off.
     ToggleLoop,
     /// The cycle region was moved.
@@ -361,14 +363,55 @@ impl Edit {
 /// edit. It is a proxy, and named as one.
 const NOTE_BUDGET: usize = 2_000_000;
 
+/// Branches a history keeps at once; the oldest goes first.
+///
+/// A branch is one whole document, like an undo step, so the bound is the same kind of bound as
+/// the step limit. Sixteen is a session's worth of changing one's mind; it is also small beside
+/// sixty-four steps, which is what keeps the branches from deciding how much undo there is.
+const BRANCH_LIMIT: usize = 16;
+
 /// A bounded undo/redo stack of project snapshots.
+///
+/// Undo then a new edit used to throw the undone steps away, as every linear editor does. They
+/// are kept instead as a branch: the state at the far end of the line that was left, which
+/// [`Session::restore_undo_branch`](crate::Session::restore_undo_branch) returns to as one
+/// ordinary edit. Undo and Redo themselves stay linear — a key that sometimes chose a branch
+/// would be a key nobody could predict — so a branch is reached only by asking for it.
 pub struct History {
     past: VecDeque<Snapshot>,
     future: VecDeque<Snapshot>,
+    branches: VecDeque<Branch>,
     limit: usize,
     pub(crate) recording_agent: Option<AgentGroup>,
     /// Snapshots ever appended to `past`, so a [`Mark`] knows how many to take back off.
     appended: u64,
+    /// The id the next branch gets; ids are never reused, so a [`Mark`] can tell new from old.
+    next_branch: u64,
+}
+
+/// A line of edits Undo walked back from and a new edit then left behind.
+#[derive(Clone)]
+struct Branch {
+    id: u64,
+    /// The document at the branch's far end: the newest state reached on it.
+    tip: Project,
+    /// The steps that were undone, oldest first.
+    edits: Vec<Edit>,
+    /// Whether an agent's request made any of them.
+    agent: bool,
+}
+
+/// A kept branch as a frontend or an agent is told about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchSummary {
+    /// What [`Session::restore_undo_branch`](crate::Session::restore_undo_branch) is given.
+    pub id: u64,
+    /// How many steps were undone to leave it.
+    pub steps: usize,
+    /// The newest of those steps: the edit that made the state the branch keeps.
+    pub last_edit: Edit,
+    /// Whether an agent's request made any of the steps.
+    pub agent: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -384,6 +427,7 @@ pub(crate) struct AgentGroup {
 /// history be put back exactly as it was, with the redo branch the edit cleared.
 pub(crate) struct Mark {
     appended: u64,
+    next_branch: u64,
     last_agent: Option<Option<AgentGroup>>,
     future: Option<VecDeque<Snapshot>>,
 }
@@ -424,7 +468,9 @@ impl History {
         self.past
             .iter()
             .chain(&self.future)
-            .any(|snapshot| snapshot.project.audio_sources.contains_key(&id))
+            .map(|snapshot| &snapshot.project)
+            .chain(self.branches.iter().map(|branch| &branch.tip))
+            .any(|project| project.audio_sources.contains_key(&id))
     }
 
     /// A history holding at most `limit` undo steps.
@@ -432,9 +478,11 @@ impl History {
         Self {
             past: VecDeque::new(),
             future: VecDeque::new(),
+            branches: VecDeque::new(),
             limit: limit.max(1),
             recording_agent: None,
             appended: 0,
+            next_branch: 0,
         }
     }
 
@@ -445,6 +493,7 @@ impl History {
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             appended: self.appended,
+            next_branch: self.next_branch,
             last_agent: self.past.back().map(|snapshot| snapshot.agent),
             future: (!self.future.is_empty()).then(|| self.future.clone()),
         }
@@ -465,6 +514,9 @@ impl History {
         if let Some(future) = mark.future {
             self.future = future;
         }
+        // The redo branch just put back is the branch the withdrawn edit had kept.
+        self.branches.retain(|branch| branch.id < mark.next_branch);
+        self.next_branch = mark.next_branch;
     }
 
     /// Records the state *before* `edit`.
@@ -472,7 +524,7 @@ impl History {
     /// Call this immediately before mutating the project. Recording a new edit discards the
     /// redo stack, which is what every editor does after diverging from an undone branch.
     pub fn push(&mut self, edit: Edit, project: &Project) {
-        self.future.clear();
+        self.keep_branch();
         if let Some(group) = self.recording_agent
             && let Some(last) = self.past.back_mut()
             && last.agent.is_some_and(|held| held.id == group.id)
@@ -494,20 +546,82 @@ impl History {
         while self.past.len() > self.limit {
             self.past.pop_front();
         }
-        // And a second bound, on how much those steps hold rather than how many there are. The
-        // newest step is never dropped: an undo that could not go back one step would be worse
-        // than the memory.
+        // And a second bound, on how much those steps hold rather than how many there are.
+        // Branches go first: they are the history nobody is walking. The newest step is never
+        // dropped: an undo that could not go back one step would be worse than the memory.
+        while !self.branches.is_empty() && self.held_notes() > NOTE_BUDGET {
+            self.branches.pop_front();
+        }
         while self.past.len() > 1 && self.held_notes() > NOTE_BUDGET {
             self.past.pop_front();
         }
     }
 
-    /// Notes every snapshot on both branches is holding, which is what [`NOTE_BUDGET`] bounds.
+    /// Moves a redo stack that is about to be discarded into a branch.
+    ///
+    /// A branch whose far end is a state another branch already keeps replaces it rather than
+    /// joining it: undoing to the same place twice and editing on is one change of mind, not
+    /// two copies of the document.
+    fn keep_branch(&mut self) {
+        if self.future.is_empty() {
+            return;
+        }
+        let steps = std::mem::take(&mut self.future);
+        // The back of the redo stack is the next step Redo would reapply, so the oldest; the
+        // front is where Undo started from.
+        let edits: Vec<Edit> = steps.iter().rev().map(|snapshot| snapshot.edit).collect();
+        let agent = steps.iter().any(|snapshot| snapshot.agent.is_some());
+        let tip = steps
+            .into_iter()
+            .next()
+            .expect("a non-empty redo stack")
+            .project;
+        self.branches.retain(|branch| branch.tip != tip);
+        self.branches.push_back(Branch {
+            id: self.next_branch,
+            tip,
+            edits,
+            agent,
+        });
+        self.next_branch += 1;
+        while self.branches.len() > BRANCH_LIMIT {
+            self.branches.pop_front();
+        }
+    }
+
+    /// The kept branches, newest first.
+    pub fn branches(&self) -> Vec<BranchSummary> {
+        self.branches
+            .iter()
+            .rev()
+            .map(|branch| BranchSummary {
+                id: branch.id,
+                steps: branch.edits.len(),
+                last_edit: *branch.edits.last().expect("a branch holds a step"),
+                agent: branch.agent,
+            })
+            .collect()
+    }
+
+    /// The document a kept branch ends in, without removing the branch.
+    ///
+    /// Returning to a branch is an ordinary edit, and an edit can be withdrawn or undone; the
+    /// branch staying where it was is what lets either happen without losing it.
+    pub fn branch_tip(&self, id: u64) -> Option<&Project> {
+        self.branches
+            .iter()
+            .find(|branch| branch.id == id)
+            .map(|branch| &branch.tip)
+    }
+
+    /// Notes every snapshot and kept branch is holding, which is what [`NOTE_BUDGET`] bounds.
     fn held_notes(&self) -> usize {
         self.past
             .iter()
             .chain(&self.future)
-            .map(|snapshot| snapshot_notes(&snapshot.project))
+            .map(|snapshot| &snapshot.project)
+            .chain(self.branches.iter().map(|branch| &branch.tip))
+            .map(snapshot_notes)
             .sum()
     }
 
@@ -515,6 +629,9 @@ impl History {
     pub(crate) fn for_each_project_mut(&mut self, mut apply: impl FnMut(&mut Project)) {
         for snapshot in self.past.iter_mut().chain(self.future.iter_mut()) {
             apply(&mut snapshot.project);
+        }
+        for branch in &mut self.branches {
+            apply(&mut branch.tip);
         }
     }
 
@@ -624,6 +741,7 @@ impl History {
     pub fn clear(&mut self) {
         self.past.clear();
         self.future.clear();
+        self.branches.clear();
     }
 }
 
@@ -714,14 +832,98 @@ mod tests {
     }
 
     #[test]
-    fn a_new_edit_discards_the_redo_branch() {
+    fn a_new_edit_ends_redo_and_keeps_what_was_undone_as_a_branch() {
         let mut history = History::default();
         history.push(Edit::AddClip, &project_named("a"));
         let _ = history.undo(&project_named("b"));
         assert!(history.can_redo());
 
-        history.push(Edit::AddNote, &project_named("c"));
+        history.push(Edit::AddNote, &project_named("a"));
         assert!(!history.can_redo());
+        let branches = history.branches();
+        assert_eq!(
+            branches,
+            [BranchSummary {
+                id: 0,
+                steps: 1,
+                last_edit: Edit::AddClip,
+                agent: false
+            }]
+        );
+        assert_eq!(history.branch_tip(0).unwrap().name, "b");
+    }
+
+    #[test]
+    fn a_branch_keeps_its_newest_state_and_its_steps_oldest_first() {
+        // s0 -rename-> s1 -move-> s2, undo both, redo one, then edit: the branch reaches s2.
+        let mut history = History::default();
+        history.push(Edit::RenameTrack, &project_named("s0"));
+        history.push(Edit::MoveClip, &project_named("s1"));
+        let s1 = history.undo(&project_named("s2")).unwrap();
+        let s0 = history.undo(&s1).unwrap();
+        let s1 = history.redo(&s0).unwrap();
+        history.push(Edit::AddNote, &s1);
+        let branch = &history.branches()[0];
+        assert_eq!((branch.steps, branch.last_edit), (1, Edit::MoveClip));
+        assert_eq!(history.branch_tip(branch.id).unwrap().name, "s2");
+
+        let mut history = History::default();
+        history.push(Edit::RenameTrack, &project_named("s0"));
+        history.push(Edit::MoveClip, &project_named("s1"));
+        let s1 = history.undo(&project_named("s2")).unwrap();
+        let s0 = history.undo(&s1).unwrap();
+        history.push(Edit::AddNote, &s0);
+        let branch = &history.branches()[0];
+        assert_eq!((branch.steps, branch.last_edit), (2, Edit::MoveClip));
+        assert_eq!(history.branch_tip(branch.id).unwrap().name, "s2");
+    }
+
+    #[test]
+    fn the_same_state_left_twice_is_one_branch_and_branches_are_bounded() {
+        let mut history = History::default();
+        history.push(Edit::AddClip, &project_named("base"));
+        for _ in 0..2 {
+            let base = history.undo(&project_named("take")).unwrap();
+            history.push(Edit::AddNote, &base);
+            let base = history.undo(&project_named("other")).unwrap();
+            let _ = history.redo(&base);
+            let base = history.undo(&project_named("other")).unwrap();
+            history.push(Edit::AddClip, &base);
+        }
+        let tips: Vec<String> = history
+            .branches()
+            .iter()
+            .map(|branch| history.branch_tip(branch.id).unwrap().name.clone())
+            .collect();
+        assert_eq!(tips.len(), 2, "{tips:?}");
+
+        let mut history = History::default();
+        for index in 0..BRANCH_LIMIT + 4 {
+            history.push(Edit::AddNote, &project_named("base"));
+            let base = history
+                .undo(&project_named(&format!("take {index}")))
+                .unwrap();
+            history.push(Edit::AddNote, &base);
+        }
+        let branches = history.branches();
+        assert_eq!(branches.len(), BRANCH_LIMIT);
+        let newest = history.branch_tip(branches[0].id).unwrap();
+        assert_eq!(newest.name, format!("take {}", BRANCH_LIMIT + 3));
+    }
+
+    #[test]
+    fn a_withdrawn_edit_gives_back_its_redo_stack_and_not_a_branch() {
+        let mut history = History::default();
+        history.push(Edit::AddClip, &project_named("a"));
+        let a = history.undo(&project_named("b")).unwrap();
+        let mark = history.mark();
+        history.push(Edit::AddNote, &a);
+        assert_eq!(history.branches().len(), 1);
+        history.rollback(mark);
+        assert!(history.branches().is_empty());
+        assert_eq!(history.redo(&a).unwrap().name, "b");
+        history.clear();
+        assert!(history.branches().is_empty());
     }
 
     #[test]

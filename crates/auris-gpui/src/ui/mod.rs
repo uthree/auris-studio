@@ -30,6 +30,7 @@ pub mod envelope;
 pub mod event_list;
 pub(crate) mod expression;
 pub(crate) mod glissando;
+pub mod history_panel;
 pub mod icons;
 pub(crate) mod inline_edit;
 pub mod inspector;

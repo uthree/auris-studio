@@ -125,7 +125,7 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                         .as_ref()
                         .is_some_and(|before| session.project() != before)
                     {
-                        crate::save_checkpointed(&mut session)?;
+                        crate::save_from_tool(&mut session)?;
                     }
                     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text)
                         && let Some(object) = value.as_object_mut()

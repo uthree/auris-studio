@@ -33,6 +33,7 @@ use crate::ui::widgets::{
 pub(crate) mod chat_view;
 pub(crate) mod controls;
 mod conversations;
+pub(crate) use conversations::relative_time;
 pub(crate) mod midi;
 mod midi_record;
 pub(super) mod model_search;
@@ -2884,7 +2885,7 @@ impl AurisApp {
         self.agent_chat.controls.read_only_turn = read_only;
         // Typed here, so it is something the user asked for. Restored turns are not, which is
         // why automatic review reads this list rather than the transcript.
-        self.session.begin_agent_request();
+        self.session.begin_agent_request(&message.text);
         self.agent_chat
             .controls
             .typed_requests

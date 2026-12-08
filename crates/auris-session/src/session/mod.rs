@@ -497,6 +497,10 @@ pub struct Session {
     history: History,
     agent_request: Option<agent_history::AgentRequest>,
     agent_request_serial: u64,
+    /// Keeps versions in the project's history off this thread; see [`crate::versions`].
+    versions: crate::versions::Writer,
+    /// A version being heard in place of the song; see [`Self::audition_version`].
+    audition: Option<checkpoints::Audition>,
     transaction: Option<Transaction>,
     /// Counts every change to the document: edits, undo, redo, another document entirely.
     ///
@@ -852,6 +856,8 @@ impl Session {
             history: History::default(),
             agent_request: None,
             agent_request_serial: 0,
+            versions: Default::default(),
+            audition: None,
             transaction: None,
             revision: 0,
             lint_audio: None,
@@ -1306,6 +1312,15 @@ impl Session {
         if rebuild_vst3 {
             self.invalidate_graph();
         }
+        // Hearing a version lasts until the song changes: an edit nobody can hear is worse than
+        // an audition that ends by itself.
+        if self
+            .audition
+            .as_ref()
+            .is_some_and(|audition| audition.revision != self.revision)
+        {
+            self.end_audition();
+        }
         if self.graph_deferred_since.is_some() {
             self.rebuild_graph();
         }
@@ -1736,6 +1751,39 @@ impl Session {
         }
     }
 
+    /// The branches Undo walked back from and a later edit left behind, newest first.
+    pub fn undo_branches(&self) -> Vec<crate::BranchSummary> {
+        self.history.branches()
+    }
+
+    /// Returns the document to the far end of a kept branch, as one undoable edit.
+    ///
+    /// `false` when no branch has that id, or while a gesture is open, for the reasons under
+    /// [`Self::can_undo`]. The branch stays kept: undoing the return, or an agent's return being
+    /// withdrawn, must not lose it. The state being left is an ordinary undo step, and the redo
+    /// stack a new edit discards becomes a branch of its own, so nothing on either side is lost.
+    pub fn restore_undo_branch(&mut self, id: u64) -> bool {
+        self.trace_edit_boundary("restore_undo_branch");
+        if self.transaction.is_some() {
+            return false;
+        }
+        let Some(project) = self.history.branch_tip(id).cloned() else {
+            return false;
+        };
+        // The step being recorded must hold the plugins' live state, as Undo's does.
+        if self.collect_hosted_state().is_err() {
+            return false;
+        }
+        self.record(Edit::RestoreBranch);
+        // Either side may reuse a slot id for a different native patch; fresh slots restore the
+        // branch's own, as Undo does after a compose.
+        self.hosted.clear();
+        self.vst3.clear();
+        self.replace_project(project);
+        self.dirty = self.project != self.saved_edit_project;
+        true
+    }
+
     /// `true` when there is something to redo, and no gesture is open. See [`Self::can_undo`].
     pub fn can_redo(&self) -> bool {
         self.transaction.is_none() && self.history.can_redo()
@@ -1874,9 +1922,21 @@ impl Session {
             self.render_bank = bank_at_rate(&self.bank, rate);
             self.render_bank_rate = rate;
         }
+        // A version being heard is played in the song's place until the song changes.
+        if self
+            .audition
+            .as_ref()
+            .is_some_and(|audition| audition.revision != self.revision)
+        {
+            self.audition = None;
+        }
         // Every rebuild, not only after a rate change: what a clip's stretch is depends on the
         // tempo and on the clip, and both of those are edits that land here.
-        fill_stretches(&self.project, &mut self.render_bank);
+        let sounding = match &self.audition {
+            Some(audition) => &*audition.project,
+            None => &self.project,
+        };
+        fill_stretches(sounding, &mut self.render_bank);
         // The audio sampler reads the project-rate copy and resamples as it plays, so a change of
         // device rate costs it nothing.
         self.samples.replace_all(self.bank.iter());
@@ -1890,19 +1950,18 @@ impl Session {
             self.engine.max_block(),
             auris_engine::RENDER_CHANNELS,
         );
+        let project = match &self.audition {
+            Some(audition) => &*audition.project,
+            None => &self.project,
+        };
         let trust = &mut self.plugin_trust;
-        let mut placed = self.hosted.place(&self.project, &prepare, trust);
-        placed.extend(self.vst3.place(&self.project, &prepare, trust, false));
-        let mut instruments = self
-            .hosted
-            .place_instruments(&self.project, &prepare, trust);
-        instruments.extend(
-            self.vst3
-                .place_instruments(&self.project, &prepare, trust, false),
-        );
+        let mut placed = self.hosted.place(project, &prepare, trust);
+        placed.extend(self.vst3.place(project, &prepare, trust, false));
+        let mut instruments = self.hosted.place_instruments(project, &prepare, trust);
+        instruments.extend(self.vst3.place_instruments(project, &prepare, trust, false));
 
         let mut graph = RenderGraph::build_with(
-            &self.project,
+            project,
             &self.render_bank,
             &self.registry,
             &mut placed,

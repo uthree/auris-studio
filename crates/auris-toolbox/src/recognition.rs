@@ -58,7 +58,7 @@ pub mod analyze_chords {
             session
                 .apply_chord_analysis(&report)
                 .map_err(|e| e.to_string())?;
-            save_checkpointed(&mut session)?;
+            save_from_tool(&mut session)?;
         }
         Ok(response)
     }

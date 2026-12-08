@@ -148,6 +148,12 @@ pub fn concise_description(text: &str) -> String {
 /// Only JSON Schema positions are visited, preserving literal const payloads and properties
 /// whose names happen to be description or default.
 ///
+/// Validation is unchanged but for one bound. An unsigned integer's `"minimum": 0` is dropped
+/// from the transmitted schema: it appears a couple of hundred times across the live catalog,
+/// close to a thousand tokens of a local model's default context, and it says nothing the
+/// arguments' own deserialization does not enforce — a negative count is still refused, as an
+/// error the model reads. Help keeps the bound.
+///
 /// An argument the caller may omit also loses `null` from its type. Every such argument is an
 /// `Option` that serde fills with `None` from omission and from `null` alike, so the session
 /// accepts exactly what it did; the schema only stops spending bytes on a second way to say
@@ -282,6 +288,9 @@ fn compact_annotations(value: &mut serde_json::Value, keep_defaults: bool) {
     schema.remove("description");
     if !keep_defaults {
         schema.remove("default");
+        if schema.get("minimum").is_some_and(|bound| bound == 0) && is_integer(schema) {
+            schema.remove("minimum");
+        }
     }
     for key in SCHEMA_MAPS {
         if let Some(entries) = schema
@@ -309,6 +318,18 @@ fn compact_annotations(value: &mut serde_json::Value, keep_defaults: bool) {
         }
     }
 }
+/// Whether a schema admits integers only, alone or beside `null`.
+fn is_integer(schema: &serde_json::Map<String, serde_json::Value>) -> bool {
+    match schema.get("type") {
+        Some(serde_json::Value::String(kind)) => kind == "integer",
+        Some(serde_json::Value::Array(kinds)) => {
+            kinds.iter().any(|kind| kind == "integer")
+                && kinds.iter().all(|kind| kind == "integer" || kind == "null")
+        }
+        _ => false,
+    }
+}
+
 /// Bounded discovery without loading every tool schema.
 pub mod discover_tools {
     use super::*;
@@ -389,6 +410,46 @@ mod tests {
             _ => {}
         }
     }
+    fn without_unsigned_bounds(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(o) => {
+                if o.get("minimum").is_some_and(|bound| bound == 0) && is_integer(o) {
+                    o.remove("minimum");
+                }
+                for child in o.values_mut() {
+                    without_unsigned_bounds(child);
+                }
+            }
+            serde_json::Value::Array(a) => {
+                for child in a {
+                    without_unsigned_bounds(child);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn only_the_unsigned_bound_leaves_the_transmitted_schema() {
+        let mut schema = serde_json::json!({"type":"object","properties":{
+            "count":{"type":"integer","minimum":0},
+            "maybe":{"type":["integer","null"],"minimum":0},
+            "bars":{"type":"integer","minimum":1},
+            "gain":{"type":"number","minimum":0}
+        }});
+        let mut help = schema.clone();
+        compact_help_parameters(&mut help);
+        assert_eq!(help["properties"]["count"]["minimum"], 0);
+        compact_parameters(&mut schema);
+        assert_eq!(
+            schema["properties"]["count"],
+            serde_json::json!({"type":"integer"})
+        );
+        assert!(schema["properties"]["maybe"].get("minimum").is_none());
+        assert_eq!(schema["properties"]["bars"]["minimum"], 1);
+        assert_eq!(schema["properties"]["gain"]["minimum"], 0);
+    }
+
     #[test]
     fn compact_schema_preserves_named_description_fields_and_literal_payloads() {
         let literal =
@@ -493,6 +554,7 @@ mod tests {
             without_descriptions(&mut original);
             drop_optional_nulls(&mut original);
             without_descriptions(&mut compact);
+            without_unsigned_bounds(&mut original);
             assert_eq!(original, compact, "{}", tool.name);
         }
         assert_eq!(

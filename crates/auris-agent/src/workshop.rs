@@ -2105,7 +2105,7 @@ fn compose_guided(
     {
         return Err("Protected track is not present in the parent candidate".into());
     }
-    session.begin_agent_request();
+    session.begin_agent_request(&candidate.direction.instructions);
     let _ = sender.send(JobEvent::Progress(candidate.id, "planning".into()));
     let assignment = json!({"assignment":candidate.direction.instructions,
     "budget":budget_brief(prefs.tool_call_limit()),

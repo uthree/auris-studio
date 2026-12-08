@@ -39,6 +39,8 @@ actions!(
         SaveProject,
         /// Save the current project under a new name.
         SaveProjectAs,
+        /// Keep the current song as a version under a name.
+        NameVersion,
         /// Import an audio file onto a new audio track.
         ImportAudio,
         /// Import a SoundFont, making its sounds available to every track.
@@ -216,6 +218,8 @@ actions!(
         ToggleLog,
         /// Show or hide the agent conversation.
         ToggleAgent,
+        /// Show or hide the song's history.
+        ToggleHistory,
         /// Show or hide the strip of section names above the arrangement.
         ToggleStructureLane,
         /// Show or hide the strip of key changes above the chords.
@@ -296,6 +300,8 @@ pub mod context {
     pub const LOG: &str = "AurisLog";
     /// The agent conversation.
     pub const AGENT: &str = "AurisAgent";
+    /// The history of versions and undone edits.
+    pub const HISTORY: &str = "AurisHistory";
     /// Added to the window's context while the computer keyboard is being played as an
     /// instrument. Nothing is bound *here*; what it does is take bindings away. See
     /// [`reachable_from`](super::reachable_from).
@@ -505,6 +511,7 @@ bindable! {
         "file.open",            GroupFile,      CmdOpenProject,        "secondary-o" => OpenProject;
         "file.save",            GroupFile,      CmdSave,               "secondary-s" => SaveProject;
         "file.save_as",         GroupFile,      CmdSaveAs,             "secondary-shift-s" => SaveProjectAs;
+        "file.name_version",    GroupFile,      CmdNameVersion,        ""            => NameVersion;
         "file.import",          GroupFile,      CmdImportAudio,        "secondary-i" => ImportAudio;
         "file.import_soundfont", GroupFile,     CmdImportSoundFont,    "secondary-shift-i" => ImportSoundFont;
         // No keystrokes. They were ⌘M and ⌥⌘M, which on a Mac are Minimise and Minimise All —
@@ -589,6 +596,9 @@ bindable! {
         // the conversation is typed into, a panel whose key is a letter would be a panel that
         // reopens itself while somebody writes about it.
         "view.agent",           GroupView,      CmdShowAgent,          "secondary-alt-a" => ToggleAgent;
+        // Z for the arrow Undo turns on: this is where the edits it walked back from, and every
+        // version before them, are found again.
+        "view.history",         GroupView,      CmdShowHistory,        "secondary-alt-z" => ToggleHistory;
         "view.about",           GroupHelp,      CmdAbout,              "" => ShowAbout;
         "help.report_problem",  GroupHelp,      IssueReport,           "" => ReportProblem;
         "help.open_logs",       GroupHelp,      CmdOpenLogFolder,      "" => OpenLogFolder;

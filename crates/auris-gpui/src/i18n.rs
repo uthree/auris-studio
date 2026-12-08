@@ -187,6 +187,7 @@ pub fn audio_export_format_key(format: AudioExportFormat) -> Key {
 pub fn edit_key(edit: Edit) -> Key {
     match edit {
         Edit::ExternalChanges => Key::EditExternalChanges,
+        Edit::RestoreBranch => Key::EditRestoreBranch,
         Edit::ApplyDrumMap => Key::EditApplyDrumMap,
         Edit::SetDrumAssignment => Key::EditSetDrumAssignment,
         Edit::ToggleLoop => Key::EditToggleLoop,
@@ -420,7 +421,9 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         | SessionError::PluginDiscovery(detail)
         | SessionError::MusicAnalysis(detail) => with(Key::ErrorDocument, detail.clone()),
         SessionError::InvalidAutomation(detail) => with(Key::ErrorDocument, detail.clone()),
-        SessionError::InvalidCheckpointName => Key::ErrorCheckpointName.get(language).to_string(),
+        SessionError::InvalidVersionName => Key::ErrorVersionName.get(language).to_string(),
+        SessionError::VersionNameTaken(name) => with(Key::ErrorVersionNameTaken, name.clone()),
+        SessionError::UnknownVersion(name) => with(Key::ErrorUnknownVersion, name.clone()),
         SessionError::ExternalChanges(_) => Key::ExternalChangeConflict.get(language).to_string(),
         SessionError::UnsafeExportDestination { path, .. } => match language {
             Language::English => error.to_string(),

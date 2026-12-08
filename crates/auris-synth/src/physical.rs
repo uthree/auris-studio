@@ -63,6 +63,7 @@ mod plucked;
 mod reeds;
 pub(crate) mod rotors;
 mod slap;
+mod squeak;
 mod stretch;
 pub(crate) mod strings;
 mod struck;

@@ -548,7 +548,8 @@ pub(crate) const HANG_GUARD: std::time::Duration = std::time::Duration::from_sec
 /// Saving or opening a project points the conversation store at its folder, and the store
 /// writes on a thread of its own. Removing the folder while that write is still running races
 /// it: on Windows the removal fails with `DirectoryNotEmpty`, and only when the suite is loaded
-/// enough that the write is late. So the write is waited for, not outrun.
+/// enough that the write is late. So the write is waited for, not outrun. The session keeps
+/// the project's versions the same way, on a thread of its own, and is waited for as well.
 pub(crate) fn remove_project_folder(
     app: &Entity<AurisApp>,
     cx: &mut VisualTestContext,
@@ -563,6 +564,7 @@ pub(crate) fn remove_project_folder(
         );
         std::thread::yield_now();
     }
+    app.update(cx, |this, _| this.session.wait_for_versions());
     std::fs::remove_dir_all(root).unwrap();
 }
 

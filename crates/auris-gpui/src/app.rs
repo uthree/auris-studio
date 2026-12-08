@@ -177,11 +177,13 @@ pub enum Pane {
     Log,
     /// The agent conversation.
     Agent,
+    /// The song's versions and undone edits.
+    History,
 }
 
 impl Pane {
     /// Every pane, in tab order.
-    pub const ALL: [Pane; 7] = [
+    pub const ALL: [Pane; 8] = [
         Pane::Library,
         Pane::Arrangement,
         Pane::PianoRoll,
@@ -189,6 +191,7 @@ impl Pane {
         Pane::Inspector,
         Pane::Log,
         Pane::Agent,
+        Pane::History,
     ];
 
     /// Where this pane sits in the tab order.
@@ -216,6 +219,7 @@ pub struct PaneFocus {
     inspector: FocusHandle,
     log: FocusHandle,
     agent: FocusHandle,
+    history: FocusHandle,
 }
 
 impl PaneFocus {
@@ -237,6 +241,7 @@ impl PaneFocus {
             inspector: stop(cx, Pane::Inspector),
             log: stop(cx, Pane::Log),
             agent: stop(cx, Pane::Agent),
+            history: stop(cx, Pane::History),
         }
     }
 
@@ -250,6 +255,7 @@ impl PaneFocus {
             Pane::Inspector => &self.inspector,
             Pane::Log => &self.log,
             Pane::Agent => &self.agent,
+            Pane::History => &self.history,
         }
     }
 }
@@ -1735,6 +1741,10 @@ pub struct AurisApp {
     pub(crate) inspector_collapsed: [bool; 5],
     /// The same, for the log's lines.
     pub(crate) log_scroll: gpui::ScrollHandle,
+    /// Where the history panel is scrolled to.
+    pub(crate) history_scroll: gpui::ScrollHandle,
+    /// The history panel's copy of the version list, its selection and its comparison.
+    pub(crate) history: crate::ui::history_panel::HistoryPanel,
     /// The viewport of the open custom menu-bar dropdown.
     ///
     /// Kept beside the menu state so keyboard movement can reveal the highlighted command and
@@ -2318,6 +2328,8 @@ impl AurisApp {
             inspector_scroll: gpui::ScrollHandle::new(),
             inspector_collapsed: [false; 5],
             log_scroll: gpui::ScrollHandle::new(),
+            history_scroll: gpui::ScrollHandle::new(),
+            history: Default::default(),
             menu_bar_scroll: gpui::ScrollHandle::new(),
             menu: None,
             menu_focus_return: None,
@@ -2550,6 +2562,7 @@ impl AurisApp {
             Pane::Inspector => actions::context::INSPECTOR,
             Pane::Log => actions::context::LOG,
             Pane::Agent => actions::context::AGENT,
+            Pane::History => actions::context::HISTORY,
         })
     }
 

@@ -152,7 +152,7 @@ authored manually or generated; neither is rewritten by this tool.
 Each operation prepares an owned snapshot on a worker and publishes only if its originating
 document is unchanged and the request has not been cancelled. Generation failure changes
 neither the live document nor its Undo/Redo history. Harmony and all selected backing changes
-form one Undo step; saved execution checkpoints the change. Retrying a completed generation
+form one Undo step; saved execution keeps a version of the change. Retrying a completed generation
 with its old revision is rejected, and occupied target ranges are refused.
 
 Limits: 1–16 protected clips and 1–16 parts or distinct regeneration targets; at most 64 bars

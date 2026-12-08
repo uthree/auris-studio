@@ -29,6 +29,8 @@ pub(crate) enum ScrollPanel {
     Inspector,
     /// The message log along the bottom.
     Log,
+    /// The song's versions and undone edits.
+    History,
     /// The arrangement's clip lanes, which carry the track headers beside them.
     Lanes,
     /// The channel strips, the one panel that scrolls sideways.
@@ -43,10 +45,11 @@ pub(crate) enum ScrollPanel {
 
 impl ScrollPanel {
     /// Every panel there is, in the order that indexes the arrays keyed by one.
-    pub(crate) const ALL: [ScrollPanel; 8] = [
+    pub(crate) const ALL: [ScrollPanel; 9] = [
         ScrollPanel::Library,
         ScrollPanel::Inspector,
         ScrollPanel::Log,
+        ScrollPanel::History,
         ScrollPanel::Lanes,
         ScrollPanel::Mixer,
         ScrollPanel::TrackGrid,
@@ -87,6 +90,7 @@ impl ScrollPanel {
             ScrollPanel::Library => "library-scrollbar",
             ScrollPanel::Inspector => "inspector-scrollbar",
             ScrollPanel::Log => "log-scrollbar",
+            ScrollPanel::History => "history-scrollbar",
             ScrollPanel::Lanes => "lanes-scrollbar",
             ScrollPanel::Mixer => "mixer-scrollbar",
             ScrollPanel::TrackGrid => "track-grid-scrollbar",
@@ -159,6 +163,7 @@ impl AurisApp {
             ScrollPanel::Library => Some(&self.library_scroll),
             ScrollPanel::Inspector => Some(&self.inspector_scroll),
             ScrollPanel::Log => Some(&self.log_scroll),
+            ScrollPanel::History => Some(&self.history_scroll),
             ScrollPanel::Mixer => Some(&self.mixer_scroll),
             ScrollPanel::TrackGrid => Some(&self.track_grid.scroll),
             ScrollPanel::Lanes | ScrollPanel::ArrangementTime | ScrollPanel::EditorTime => None,

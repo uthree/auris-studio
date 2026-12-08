@@ -134,7 +134,7 @@ auris analyze-drums /path/to/Song.auris --track Drums --apply --remap-clips
 ```
 
 The first command prints a JSON report. `--apply` saves the computed map for future generation;
-`--remap-clips` also retargets existing generated drum notes, with a checkpoint before saving.
+`--remap-clips` also retargets existing generated drum notes, and the song before stays a version.
 Untagged manually authored notes keep their pitches. If a generated voice requires a role the
 scan did not find, remapping fails without changing the document. MCP and the agent expose
 `analyze_drum_kit` with the same options. Its default report summarizes each audible note's
@@ -144,7 +144,7 @@ musical controls.
 
 MCP and the agent also provide `set_drum_assignment`. Supply a project, drum track, role and
 `note` to add or change an assignment, or `remove: true` to clear it. Each actual change saves
-a checkpoint and preserves existing clips.
+a version and preserves existing clips.
 
 ## Evidence and assignment
 

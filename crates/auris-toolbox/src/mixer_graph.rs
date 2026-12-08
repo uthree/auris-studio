@@ -25,7 +25,7 @@ pub fn run(args: &Args) -> Result<String, String> {
     let mut session = opened(&args.project)?;
     let mut report = session.apply_mixer_graph(&args.operation)?;
     if report["changed"] == true {
-        save_checkpointed(&mut session)?;
+        save_from_tool(&mut session)?;
         report["saved"] = true.into();
     }
     Ok(report.to_string())
@@ -44,15 +44,17 @@ mod tests {
         let a = session.add_bus_track("A");
         let b = session.add_bus_track("B");
         session.save(&path).unwrap();
+        session.wait_for_versions();
         let project = path.to_string_lossy().into_owned();
         let request = |operation: Value| -> Result<Value, String> {
             run(&serde_json::from_value(json!({"project":project,"operation":operation})).unwrap())
                 .map(|reply| serde_json::from_str(&reply).unwrap())
         };
         let before = std::fs::read(&path).unwrap();
+        let kept = opened(&project).unwrap().versions().unwrap().len();
         request(json!({"action":"read"})).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert!(opened(&project).unwrap().checkpoints().unwrap().is_empty());
+        assert_eq!(opened(&project).unwrap().versions().unwrap().len(), kept);
         let operation = json!({"action":"connect","source":format!("track:{}",a.0),"target":format!("track:{}",b.0)});
         let live = session
             .agent_command(auris_session::live_agent::Command::MixerGraph {
@@ -69,14 +71,15 @@ mod tests {
         assert_eq!(file["node"]["id"], format!("track:{}", a.0));
         assert_eq!(file["node"]["edges"].as_array().unwrap().len(), 2);
         assert_eq!(file["saved"], true);
-        let checkpoints = opened(&project).unwrap().checkpoints().unwrap().len();
+        let versions = opened(&project).unwrap().versions().unwrap().len();
+        assert_eq!(versions, kept + 1);
         let saved = std::fs::read(&path).unwrap();
         assert_eq!(request(operation).unwrap()["changed"], false);
         assert!(request(json!({"action":"connect","source":format!("track:{}",b.0),"target":format!("track:{}",a.0)})).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         assert_eq!(
-            opened(&project).unwrap().checkpoints().unwrap().len(),
-            checkpoints
+            opened(&project).unwrap().versions().unwrap().len(),
+            versions
         );
         request(json!({"action":"connect","source":format!("track:{}",a.0),"target":format!("track:{}",b.0)})).unwrap();
         assert_eq!(
