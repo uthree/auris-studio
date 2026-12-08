@@ -114,6 +114,7 @@ pub fn tool_group(name: &str) -> &'static str {
         | "edit_clip"
         | "read_notes"
         | "edit_clip_curve"
+        | "edit_glissando"
         | "edit_timeline"
         | "inspect_performance"
         | "set_performance"
@@ -145,9 +146,129 @@ pub fn concise_description(text: &str) -> String {
 }
 /// Remove prose and default annotations from transmitted schemas; help retains defaults.
 /// Only JSON Schema positions are visited, preserving literal const payloads and properties
-/// whose names happen to be description or default. Validation is unchanged.
+/// whose names happen to be description or default.
+///
+/// An argument the caller may omit also loses `null` from its type. Every such argument is an
+/// `Option` that serde fills with `None` from omission and from `null` alike, so the session
+/// accepts exactly what it did; the schema only stops spending bytes on a second way to say
+/// "absent". That is about 850 tokens over the catalog, which a local model's default context
+/// needs. A required argument keeps its `null`, since there it is the only way to say "none".
+/// Help keeps the full schema.
 pub fn compact_parameters(value: &mut serde_json::Value) {
     compact_annotations(value, false);
+    drop_optional_nulls(value);
+}
+
+/// The subschema positions of a JSON Schema object that hold one schema, a map of them or a
+/// list of them, so a walk visits schemas and never a literal payload.
+const SINGLE_SCHEMAS: [&str; 11] = [
+    "items",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "if",
+    "then",
+    "else",
+    "not",
+    "contains",
+    "propertyNames",
+    "contentSchema",
+];
+const SCHEMA_MAPS: [&str; 4] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "dependentSchemas",
+];
+const SCHEMA_LISTS: [&str; 4] = ["oneOf", "allOf", "anyOf", "prefixItems"];
+
+fn drop_optional_nulls(value: &mut serde_json::Value) {
+    let Some(schema) = value.as_object_mut() else {
+        return;
+    };
+    let required: Vec<String> = schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(properties) = schema
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for (name, property) in properties.iter_mut() {
+            if !required.contains(name) {
+                without_null(property);
+            }
+        }
+    }
+    for key in SCHEMA_MAPS {
+        if let Some(entries) = schema
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            entries.values_mut().for_each(drop_optional_nulls);
+        }
+    }
+    for key in SINGLE_SCHEMAS {
+        if let Some(child) = schema.get_mut(key) {
+            drop_optional_nulls(child);
+        }
+    }
+    for key in SCHEMA_LISTS {
+        if let Some(branches) = schema
+            .get_mut(key)
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            branches.iter_mut().for_each(drop_optional_nulls);
+        }
+    }
+}
+
+/// One schema without its null alternative: `["number","null"]` becomes `"number"`, a `null`
+/// enum value goes, and an `anyOf`/`oneOf` whose other branch is the only one left is inlined.
+fn without_null(value: &mut serde_json::Value) {
+    let Some(schema) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(serde_json::Value::Array(kinds)) = schema.get_mut("type")
+        && kinds.len() > 1
+    {
+        kinds.retain(|kind| kind != "null");
+        if let [only] = kinds.as_slice() {
+            let only = only.clone();
+            schema.insert("type".into(), only);
+        }
+    }
+    if let Some(serde_json::Value::Array(values)) = schema.get_mut("enum")
+        && values.len() > 1
+    {
+        values.retain(|value| !value.is_null());
+    }
+    let is_null = |branch: &serde_json::Value| *branch == serde_json::json!({"type":"null"});
+    for key in ["anyOf", "oneOf"] {
+        let Some(serde_json::Value::Array(mut branches)) = schema.remove(key) else {
+            continue;
+        };
+        let had_null = branches.len() > 1 && branches.iter().any(is_null);
+        if had_null {
+            branches.retain(|branch| !is_null(branch));
+        }
+        match branches.as_slice() {
+            [serde_json::Value::Object(only)]
+                if had_null && only.keys().all(|name| !schema.contains_key(name)) =>
+            {
+                schema.extend(only.clone());
+            }
+            _ => {
+                schema.insert(key.into(), serde_json::Value::Array(branches));
+            }
+        }
+    }
 }
 
 pub(crate) fn compact_help_parameters(value: &mut serde_json::Value) {
@@ -162,12 +283,7 @@ fn compact_annotations(value: &mut serde_json::Value, keep_defaults: bool) {
     if !keep_defaults {
         schema.remove("default");
     }
-    for key in [
-        "properties",
-        "patternProperties",
-        "$defs",
-        "dependentSchemas",
-    ] {
+    for key in SCHEMA_MAPS {
         if let Some(entries) = schema
             .get_mut(key)
             .and_then(serde_json::Value::as_object_mut)
@@ -177,24 +293,12 @@ fn compact_annotations(value: &mut serde_json::Value, keep_defaults: bool) {
             }
         }
     }
-    for key in [
-        "items",
-        "additionalProperties",
-        "unevaluatedProperties",
-        "unevaluatedItems",
-        "if",
-        "then",
-        "else",
-        "not",
-        "contains",
-        "propertyNames",
-        "contentSchema",
-    ] {
+    for key in SINGLE_SCHEMAS {
         if let Some(child) = schema.get_mut(key) {
             compact_annotations(child, keep_defaults);
         }
     }
-    for key in ["oneOf", "allOf", "anyOf", "prefixItems"] {
+    for key in SCHEMA_LISTS {
         if let Some(branches) = schema
             .get_mut(key)
             .and_then(serde_json::Value::as_array_mut)
@@ -309,6 +413,73 @@ mod tests {
     }
 
     #[test]
+    fn an_optional_argument_loses_null_and_a_required_one_keeps_it() {
+        let mut schema = serde_json::json!({"type":"object","required":["kind","nullable"],"properties":{
+            "kind":{"const":"write","type":"string"},
+            "nullable":{"type":["integer","null"]},
+            "number":{"type":["number","null"],"minimum":0.0},
+            "choice":{"type":["string","null"],"enum":["a","b",null]},
+            "either":{"anyOf":[{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"integer"}}]},{"type":"null"}]},
+            "point":{"anyOf":[{"type":"object","required":["at"],"properties":{"at":{"type":"integer"},"label":{"type":["string","null"]}}},{"type":"null"}]},
+            "list":{"type":["array","null"],"items":{"type":["integer","null"]}}
+        }});
+        compact_parameters(&mut schema);
+        let properties = &schema["properties"];
+        assert_eq!(
+            properties["nullable"]["type"],
+            serde_json::json!(["integer", "null"])
+        );
+        assert_eq!(
+            properties["number"],
+            serde_json::json!({"type":"number","minimum":0.0})
+        );
+        assert_eq!(
+            properties["choice"],
+            serde_json::json!({"type":"string","enum":["a","b"]})
+        );
+        assert_eq!(
+            properties["either"],
+            serde_json::json!({"anyOf":[{"type":"string"},{"type":"array","items":{"type":"integer"}}]})
+        );
+        // Inlined, and the rule carries on inside it; an array's items are values, not arguments.
+        assert_eq!(properties["point"]["properties"]["label"]["type"], "string");
+        assert_eq!(properties["point"]["required"], serde_json::json!(["at"]));
+        assert_eq!(properties["list"]["type"], "array");
+        assert_eq!(
+            properties["list"]["items"]["type"],
+            serde_json::json!(["integer", "null"])
+        );
+
+        let mut help = schema_of("edit_comments");
+        compact_help_parameters(&mut help);
+        let mut sent = schema_of("edit_comments");
+        compact_parameters(&mut sent);
+        let bar = |schema: &serde_json::Value| {
+            schema["properties"]["operation"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|branch| branch["properties"]["kind"]["const"] == "add")
+                .unwrap()["properties"]["bar"]["type"]
+                .clone()
+        };
+        assert_eq!(bar(&sent), "integer");
+        assert_eq!(
+            bar(&help),
+            serde_json::json!(["integer", "null"]),
+            "help keeps the full contract"
+        );
+    }
+
+    fn schema_of(name: &str) -> serde_json::Value {
+        tool_catalog()
+            .into_iter()
+            .find(|tool| tool.name == name)
+            .unwrap()
+            .parameters
+    }
+
+    #[test]
     fn compact_schemas_keep_all_validation_and_required_units() {
         for tool in tool_catalog() {
             let mut original = tool.parameters.clone();
@@ -320,6 +491,7 @@ mod tests {
                 tool.name
             );
             without_descriptions(&mut original);
+            drop_optional_nulls(&mut original);
             without_descriptions(&mut compact);
             assert_eq!(original, compact, "{}", tool.name);
         }
