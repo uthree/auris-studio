@@ -108,8 +108,8 @@ SECONDS = 4.5
 LEVEL_WINDOW = (0.02, 0.35)
 LEVEL_VELOCITIES = (0.35, 0.65, 0.8, 0.95)
 LEVEL_ROUNDS = 6
-# A gain moves some keys' level by more than itself: the full shift overshot, 9.5 dB to
-# -3.5 dB.
+# A gain does not move every key's level by just itself: given back whole, three rounds
+# left the largest key at 9.5, -3.5 and -2.0 dB; at 0.7 of it, six rounds leave 1.0 dB.
 LEVEL_STEP = 0.7
 
 
