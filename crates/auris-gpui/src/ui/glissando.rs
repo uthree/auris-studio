@@ -132,29 +132,38 @@ fn distance_to_segment(at: Point<Pixels>, from: Point<Pixels>, to: Point<Pixels>
     )
 }
 
-/// The line with point `index` moved to `at` and `pitch`.
+/// The line with point `index` moved to `at` and `pitch`, and the index the point has now.
 ///
-/// A point cannot pass its neighbours: a line goes forward in time, and a drag that carried a
-/// point past the next one would turn the run back on itself. It stops a tick short of them.
-pub(crate) fn moved_point(line: &Glissando, index: usize, at: Ticks, pitch: f32) -> Glissando {
+/// A point may pass its neighbours. A line goes forward in time, so the points are taken in
+/// the order of their ticks again and the dragged one changes places: carrying the end of a
+/// rising line back past its start makes it the start of a falling one, as the line drawn on
+/// screen shows. Two points never share a tick, since a line keeps only one of them, so a
+/// point carried onto another's tick stays a tick to the side it came from.
+pub(crate) fn moved_point(
+    line: &Glissando,
+    index: usize,
+    at: Ticks,
+    pitch: f32,
+) -> (Glissando, usize) {
     let mut moved = line.clone();
-    let earliest = index
-        .checked_sub(1)
-        .and_then(|before| line.path.get(before))
-        .map(|p| p.at + Ticks(1));
-    let latest = line.path.get(index + 1).map(|p| p.at - Ticks(1));
+    if index >= moved.path.len() {
+        return (moved, index);
+    }
+    let was = moved.path.remove(index).at;
     let mut at = at;
-    if let Some(earliest) = earliest {
-        at = at.max(earliest);
+    let step = if at < was { Ticks(1) } else { Ticks(-1) };
+    while moved.path.iter().any(|p| p.at == at) {
+        at += step;
     }
-    if let Some(latest) = latest {
-        at = at.min(latest);
-    }
-    if let Some(spot) = moved.path.get_mut(index) {
-        spot.at = at;
-        spot.value = pitch.clamp(0.0, 127.0);
-    }
-    moved
+    let index = moved.path.partition_point(|p| p.at < at);
+    moved.path.insert(
+        index,
+        CurvePoint {
+            at,
+            value: pitch.clamp(0.0, 127.0),
+        },
+    );
+    (moved, index)
 }
 
 /// The line with a new point at `at` and `pitch` between point `after` and the next, and the new
@@ -393,9 +402,13 @@ impl AurisApp {
         let tick = self.roll_timeline.x_to_tick(event.position.x - origin.x);
         let at = self.note_snap(tick, event.modifiers, false).position(tick) - clip_start;
         let pitch = f32::from(self.pitch.y_to_pitch(event.position.y - origin.y));
-        let _ = self
-            .session
-            .set_glissando(clip, moved_point(&line, index, at, pitch));
+        let (moved, now) = moved_point(&line, index, at, pitch);
+        if self.session.set_glissando(clip, moved).is_ok()
+            && let Some(Drag::GlissandoPoint { index, .. }) = &mut self.drag
+        {
+            // The point may have passed a neighbour; the drag follows it, not its old place.
+            *index = now;
+        }
     }
 
     /// Takes a line off when a gesture on it has left it striking nothing.
@@ -573,16 +586,41 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_point_stops_short_of_its_neighbours() {
+    fn a_dragged_point_passes_its_neighbours_and_changes_places() {
         let run = line(&[(0, 60.0), (480, 66.0), (960, 72.0)]);
-        let pushed = moved_point(&run, 1, Ticks(2000), 70.0);
-        assert_eq!(pushed.path[1].at, Ticks(959));
-        assert_eq!(pushed.path[1].value, 70.0);
-        let pulled = moved_point(&run, 1, Ticks(-50), 50.0);
-        assert_eq!(pulled.path[1].at, Ticks(1));
-        let end = moved_point(&run, 2, Ticks(5000), 200.0);
-        assert_eq!(end.path[2].at, Ticks(5000));
-        assert_eq!(end.path[2].value, 127.0);
+        let (pushed, index) = moved_point(&run, 1, Ticks(2000), 70.0);
+        assert_eq!(index, 2);
+        let ticks: Vec<_> = pushed.path.iter().map(|p| p.at.0).collect();
+        assert_eq!(ticks, [0, 960, 2000]);
+        assert_eq!(pushed.path[2].value, 70.0);
+        let (pulled, index) = moved_point(&run, 1, Ticks(-50), 50.0);
+        assert_eq!(index, 0);
+        assert_eq!(pulled.path[0].at, Ticks(-50));
+        let (end, index) = moved_point(&run, 2, Ticks(5000), 200.0);
+        assert_eq!(
+            (index, end.path[2].at, end.path[2].value),
+            (2, Ticks(5000), 127.0)
+        );
+    }
+
+    #[test]
+    fn carrying_a_rising_lines_end_back_past_its_start_makes_it_fall() {
+        let run = line(&[(480, 60.0), (960, 72.0)]);
+        let (turned, index) = moved_point(&run, 1, Ticks(0), 72.0);
+        assert_eq!(index, 0);
+        assert_eq!(turned.start(), Ticks(0));
+        let pitches: Vec<u8> = turned.notes().iter().map(|n| n.pitch).collect();
+        assert!(pitches.first() > pitches.last(), "{pitches:?}");
+    }
+
+    #[test]
+    fn a_point_carried_onto_anothers_tick_stays_on_its_own_side() {
+        let run = line(&[(0, 60.0), (480, 66.0), (960, 72.0)]);
+        let (from_before, index) = moved_point(&run, 1, Ticks(960), 70.0);
+        assert_eq!((index, from_before.path[1].at), (1, Ticks(959)));
+        let (from_after, index) = moved_point(&run, 1, Ticks(0), 70.0);
+        assert_eq!((index, from_after.path[1].at), (1, Ticks(1)));
+        assert_eq!(from_after.path.len(), 3);
     }
 
     #[test]

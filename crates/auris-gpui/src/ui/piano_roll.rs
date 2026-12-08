@@ -5902,6 +5902,33 @@ mod window_tests {
     }
 
     #[gpui::test]
+    fn a_runs_end_carried_back_past_its_start_turns_the_run_round(cx: &mut TestAppContext) {
+        let (app, cx, clip) = with_the_glissando_tool(cx);
+        let from = roll_point(&app, cx, BEAT * 2, MIDDLE_C);
+        let to = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        drag(cx, from, to);
+        paint(&app, cx);
+
+        let from = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        let to = roll_point(&app, cx, BEAT, MIDDLE_C + 5);
+        drag(cx, from, to);
+
+        let lines = glissandi(&app, cx);
+        let ends: Vec<_> = lines[0].path.iter().map(|p| (p.at, p.value)).collect();
+        assert_eq!(ends, [(BEAT, 65.0), (BEAT * 2, 60.0)]);
+        app.update(cx, |this, _| {
+            let heard: Vec<u8> = this
+                .session
+                .midi_clip(clip)
+                .unwrap()
+                .sounding_notes(120.0)
+                .map(|n| n.pitch)
+                .collect();
+            assert_eq!(heard, [65, 64, 62], "F down to, not including, C");
+        });
+    }
+
+    #[gpui::test]
     fn a_click_with_the_glissando_tool_leaves_nothing_behind(cx: &mut TestAppContext) {
         let (app, cx, clip) = with_the_glissando_tool(cx);
         let before = app.read_with(cx, |this, _| this.session.midi_clip(clip).unwrap().clone());
