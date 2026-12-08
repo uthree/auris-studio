@@ -278,12 +278,50 @@ fn longitudinal(key: f32) -> (f32, f32) {
     (last.1, gain(last.2))
 }
 
-/// How much of the longitudinal ring `key` keeps, from one in the bass to none above it.
-/// The table's correction to partial `order` (zero for the fundamental) of the key at MIDI
-/// `pitch`: decibels on what the bridge hears of it and decibels per second on its loss.
-fn measured_partial(pitch: u8, order: usize) -> (f32, f32) {
+/// One partial's entry in the table of partials: what is laid over the laws for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Partial {
+    /// Decibels on what the bridge hears of the partial.
+    pub gain_db: f32,
+    /// Decibels per second added to the loss of every motion of the partial.
+    pub loss_db: f32,
+    /// Decibels on what the bridge drains from the motion the unison shares: how fast the
+    /// prompt sound dies against the aftersound. A real bridge's give differs from one
+    /// partial to the next with the soundboard's modes under it, which no law across the
+    /// keys can follow.
+    pub bridge_db: f32,
+    /// Decibels on the aftersound against the prompt sound: on what the bridge hears of the
+    /// motions of the unison it drains slowly, against the one it drains fastest. A motion
+    /// takes the whole of it when the bridge leaves it alone and none of it when the bridge
+    /// drains it as fast as the fastest.
+    pub after_db: f32,
+}
+
+#[cfg(feature = "physical-calibration")]
+impl Partial {
+    fn add(self, other: Self) -> Self {
+        Self {
+            gain_db: self.gain_db + other.gain_db,
+            loss_db: self.loss_db + other.loss_db,
+            bridge_db: self.bridge_db + other.bridge_db,
+            after_db: self.after_db + other.after_db,
+        }
+    }
+
+    fn scale(self, by: f32) -> Self {
+        Self {
+            gain_db: self.gain_db * by,
+            loss_db: self.loss_db * by,
+            bridge_db: self.bridge_db * by,
+            after_db: self.after_db * by,
+        }
+    }
+}
+
+/// The table's entry for partial `order` (zero for the fundamental) of the key at MIDI `pitch`.
+fn measured_partial(pitch: u8, order: usize) -> Partial {
     let Some(key) = usize::from(pitch).checked_sub(21) else {
-        return (0.0, 0.0);
+        return Partial::default();
     };
     let read = |rows: &[&[f32]; 88]| {
         rows.get(key)
@@ -291,9 +329,30 @@ fn measured_partial(pitch: u8, order: usize) -> (f32, f32) {
             .copied()
             .unwrap_or(0.0)
     };
-    (read(&piano_table::GAIN_DB), read(&piano_table::LOSS_DB))
+    Partial {
+        gain_db: read(&piano_table::GAIN_DB),
+        loss_db: read(&piano_table::LOSS_DB),
+        bridge_db: read(&piano_table::BRIDGE_DB),
+        after_db: read(&piano_table::AFTER_DB),
+    }
 }
 
+/// Lays `after_db` of aftersound over the motions of one unison: each motion's weight at the
+/// bridge is raised by the share of `after_db` its decay leaves it, from the whole of it for
+/// a motion the bridge leaves alone to none for the one it drains fastest.
+fn lay_aftersound(found: &mut [Normal], after_db: f32) {
+    let fastest = found.iter().map(|normal| normal.decay).fold(0.0, f32::max);
+    if after_db == 0.0 || fastest <= 0.0 {
+        return;
+    }
+    for normal in found {
+        let share = (fastest - normal.decay) / fastest;
+        let scale = 10.0_f32.powf(after_db * share / 20.0);
+        normal.heard = (normal.heard.0 * scale, normal.heard.1 * scale);
+    }
+}
+
+/// How much of the longitudinal ring `key` keeps, from one in the bass to none above it.
 fn stretch_fade(key: f32) -> f32 {
     let (full, gone) = STRETCH_FADE;
     (1.0 - (key - full) / (gone - full)).clamp(0.0, 1.0)
@@ -1398,20 +1457,23 @@ impl Struck {
             // The measured table, per key and per partial, laid over the laws above: what the
             // laws give every key alike, the table gives back to each key as the Steinway has
             // it. A calibration run may lay a correction of its own over the table.
-            let (own, give) = if self.is_piano() {
-                let (gain, loss) = measured_partial(pitch, n);
+            let table = if self.is_piano() {
+                let table = measured_partial(pitch, n);
                 #[cfg(feature = "physical-calibration")]
-                let (gain, loss) = {
-                    let (more_gain, more_loss) = super::calibration::partial(pitch, n);
-                    (gain + more_gain, loss + more_loss)
-                };
-                (
-                    (own + loss * NEPERS_PER_DB).max(0.0),
-                    give * 10.0_f32.powf(gain / 20.0),
-                )
+                let table = table
+                    .scale(dial(dials::PIANO_TABLE, 1.0))
+                    .add(super::calibration::partial(pitch, n));
+                table
             } else {
-                (own, give)
+                Partial::default()
             };
+            // The table's loss may take away what the bridge drains as well as what the string
+            // loses itself: the slow motions of a unison die by the bridge, and a partial whose
+            // aftersound outlasts the laws' can only be given back there. Each motion's whole
+            // decay stays at or above zero.
+            let own = own + table.loss_db * NEPERS_PER_DB;
+            let give = give * 10.0_f32.powf(table.gain_db / 20.0);
+            let bridge = bridge * 10.0_f32.powf(table.bridge_db / 20.0);
             let detune: [f64; STRINGS] = std::array::from_fn(|string| {
                 let apart = ((stringing.cents[string] + scatter[string]) / 1200.0).exp2() - 1.0;
                 // A stiffer string's partial stands further sharp, by the share of its
@@ -1430,7 +1492,7 @@ impl Struck {
             } else {
                 detune
             };
-            let (found, count) = if stringing.planes {
+            let (mut found, count) = if stringing.planes {
                 planes(&detune, &stringing, f64::from(bridge))
             } else {
                 normals(
@@ -1440,6 +1502,7 @@ impl Struck {
                     f64::from(bridge),
                 )
             };
+            lay_aftersound(&mut found[..count], table.after_db);
             // The bridge is at the far end, where successive partials pull opposite ways.
             let sign = if n % 2 == 0 { give } else { -give };
             let struck = (PI * order * contact).sin() * drive;
@@ -1481,7 +1544,7 @@ impl Struck {
                     continue;
                 };
                 *hz_slot = hz + normal.shift / TAU;
-                *nepers_slot = own + normal.decay;
+                *nepers_slot = (own + normal.decay).max(0.0);
                 #[cfg(feature = "physical-calibration")]
                 if let Some(mass) = voice.coupled.modal_mass() {
                     // A positive approximation of each mode's collocated residue. Sum

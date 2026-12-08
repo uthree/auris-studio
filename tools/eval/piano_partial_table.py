@@ -7,47 +7,54 @@ the same key's other dynamics.
 
 `piano_partials.py` found the factory piano's colouring error to belong to each key (the
 same key at mf and ff agree, other keys at the same frequency do not). This builds the
-table that finding asks for: each partial's level, recording against render, in three
-windows (the blow, 0.3-0.7 s, 1.5-2.5 s), turned into a gain on what the bridge hears of
-that partial (the difference at the blow) and a loss on how fast it dies (the line from
-there through the later windows). The recording's own gain is taken out as the difference
-in the partials' summed energy, so a table moves the colouring and leaves the knock and
-the keybed where they stood. A first version took it out as the median partial and read
-the gain off the line's intercept; it cost 5 dB of 4-8 kHz share in the first 30 ms, and
-the two were changed together, so which one did is not known. The worker
-(built with `--features physical-calibration`) takes the table per request.
+table that finding asks for. Each partial's level, recording against render, is read in
+four windows: the blow, 0.3-0.7 s, and two points on a line fitted through 0.2 s slices
+from 0.8 to 3.4 s (a short window in the treble reads where the unison's beat stands, not
+how the partial dies). The recording's own gain is taken out as the difference in the
+partials' summed energy, so a table moves the colouring and leaves the knock and the
+keybed where they stood. From the residual each partial gets four columns: a loss (the
+slope between the two late points), a gain on what the bridge hears (what is left at the
+blow), and the prompt sound's fall against the aftersound. Below F5 that fall goes to the
+aftersound, raising the motions the bridge drains slowly; from F5 up it goes to the
+bridge's drain, since a treble partial has no slow motion to raise and the aftersound
+column there moved the wrong way as often as the right one. The worker (built with
+`--features physical-calibration`) takes the table per request; it renders with the
+shipped table's dial at zero, so what it fits is the whole table, not a residual.
 
 A table is fitted on a take in a few rounds (render, measure, correct the residual), and
 judged on the same key at another dynamic, so nothing it is scored on was fitted on. Only
 mf and ff takes make tables; pp takes read too near the floor, and a table that averaged
 them in broke the tail of C6. The candidates per take:
 
-factory      the piano as built
-gain_other   the gains fitted on the key's other dynamic, no loss
-table_other  gains and losses fitted on the key's other dynamic
-table_self   gains and losses fitted on this very take: a ceiling, not a candidate
+factory      the piano with no table
+table_other  the table fitted on the key's other dynamic
+table_self   the table fitted on this very take: a ceiling, not a candidate
 
-Scored with the log-mel phases of `piano_baseline.phase_errors` and the onset band shares.
-On every Iowa key at mf and ff (`piano-steinway-b-all.json`, 172 takes of 86 keys; A0 and
-Bb0 have no mf), table_other against factory, attack / body / tail:
+Scored with the log-mel phases of `piano_baseline.phase_errors`, the onset band shares and
+`piano_character`'s stages (how much more the first partials fall in their first second,
+and in the two after, than the recording's). On every Iowa key at mf and ff
+(`piano-steinway-b-all.json`, 172 takes of 86 keys; A0 and Bb0 have no mf), table_other
+against factory, attack / body / tail, then stages first / later in dB rms:
 
-all      0.320 / 0.166 / 0.086  ->  0.263 / 0.139 / 0.061   (attack better on 130 of 172)
-A0-B2    0.373 / 0.298 / 0.159  ->  0.279 / 0.230 / 0.111   (48 of 50)
-C3-E5    0.263 / 0.142 / 0.060  ->  0.169 / 0.127 / 0.053   (54 of 58)
-F5-C8    0.331 / 0.085 / 0.052  ->  0.336 / 0.078 / 0.029   (28 of 64)
+all      0.320 / 0.166 / 0.086, 4.45 / 9.42  ->  0.278 / 0.167 / 0.107, 5.34 / 7.38
+A0-B2    0.373 / 0.298 / 0.159, 2.84 / 3.91  ->  0.333 / 0.293 / 0.208, 4.71 / 2.54
+C3-E5    0.263 / 0.142 / 0.060, 5.03 / 11.61 ->  0.171 / 0.157 / 0.094, 5.76 / 8.16
+F5-C8    0.331 / 0.085 / 0.052, 5.58 / 14.65 ->  0.333 / 0.079 / 0.040, 5.52 / 16.35
 
-The 4-8 kHz share in the first 30 ms held (8.76 -> 8.87 dB). Above E5 the attack does not
-move even on table_self (0.329): what is wrong there is not the partials. On the 28 notes
-the soundboard test held out (`piano_board_ir.py`), attack 0.285 -> 0.178, where an EQ from
-the same key's other dynamic reached 0.241 and an EQ fitted on each note itself 0.226. A pp
-take judged with the mf and ff tables gets worse at the attack (0.447 -> 0.485 on 22 takes
-with the local cohort): the model's own change of colour with touch is not the piano's.
+The table before this one had a gain and a straight loss per partial and no aftersound;
+it reached 0.263 / 0.139 / 0.061 and stages 4.47 / 10.88. The two disagree: the later
+stage is nearer the recording with the aftersound, the log-mel body and tail further. A
+blind A/B of nine notes from C2 to C6 against the recording heard the aftersound table as
+the more like the piano, so that is the one shipped. Above E5 the attack does not move
+even on table_self: what is wrong there is not the partials. A pp take judged with the mf
+and ff tables gets worse at the attack: the model's own change of colour with touch is not
+the piano's.
 
-A blind A/B of nine notes from C2 to C6 heard the table as the more like the recording, and
-`--write-table` writes what the built-in piano now plays: each key's mean over its mf and ff
-tables, as `crates/auris-synth/src/physical/piano_table.rs`. A worker built since carries
-that table, and what this tool fits through it is the correction left on top of it; the
-table was generated from a worker built before it.
+`--write-table` writes what the built-in piano plays: each key's mean over its mf and ff
+tables, as `crates/auris-synth/src/physical/piano_table.rs`, with each row's gains moved
+so the table leaves the key's level where the piano without a table has it (`level`).
+Written as fitted, the aftersound table put B1 6.4 dB and E5 7.7 dB above their
+neighbours.
 """
 
 import argparse
@@ -65,38 +72,91 @@ from piano_radiation import locked_take, measure, summarize
 RATE = character.RATE
 PARTIALS = 96
 TOP = 12_000.0
-WINDOWS = ((0.005, 0.105), (0.3, 0.7), (1.5, 2.5))
+# The blow, the prompt sound's fall, a second on, and three seconds on: the last two hold the
+# aftersound, and the fit reads its level and slope from them. Those two are not read in
+# their own windows but off a line through LATE, read in SLICE-long pieces: a treble unison
+# beats about once a second, and a window a second long reads the beat's phase, not the
+# aftersound.
+WINDOWS = ((0.005, 0.105), (0.3, 0.7), (0.8, 1.4), (2.4, 3.4))
 TIMES = np.array([np.mean(w) for w in WINDOWS])
+LATE = (0.8, 3.4)
+SLICE = 0.2
 RANGE_DB = 45.0
+CLEAR_DB = 10.0
 GAIN_LIMIT = 24.0
 LOSS_LIMIT = (-20.0, 60.0)
+BRIDGE_LIMIT = 12.0
+AFTER_LIMIT = 24.0
+# The lowest key whose prompt sound the fit shapes with the bridge's drain rather than with
+# the aftersound. Below it the laws' bridge drains a unison's shared motion fast enough for a
+# prompt sound and an aftersound to stand apart, and raising one against the other does what
+# it says. Above it they drain it at 7 to 20 dB/s, there is no prompt sound to stand
+# against, and an aftersound raised or lowered moved a partial either way; there the
+# bridge's drain is what makes one, and an aftersound fitted on top of it fought the drain
+# and broke the tail (0.169 log-mel on five middle keys, against 0.037 without a table).
+BRIDGE_FROM = 77
+# Decibels of bridge drain per decibel of level a second on. Less than one: a bridge that
+# has taken the prompt sound away by then moves that level little, and a full step swung the
+# fit from one limit to the other between neighbouring partials.
+BRIDGE_STEP = 0.5
+# The calibration dial that scales the piano's built-in table; the fit starts without it.
+TABLE_DIAL = 140
 ROUNDS = 3
 SOURCES = ("mf", "ff")
 SECONDS = 4.5
+# Where `level` holds each key's level: the evenness check's window, at its velocities.
+LEVEL_WINDOW = (0.02, 0.35)
+LEVEL_VELOCITIES = (0.35, 0.65, 0.8, 0.95)
+LEVEL_ROUNDS = 6
+# A gain moves some keys' level by more than itself: the full shift overshot, 9.5 dB to
+# -3.5 dB.
+LEVEL_STEP = 0.7
 
 
-def peak_levels(f, power, centres, f0):
+def peak_levels(f, power, centres, f0, gated):
+    """Each partial's peak. Where `gated`, NaN where it stands less than CLEAR_DB above the
+    median of the spectrum around it: there the window holds the recording's noise, which a
+    table fitted to it would keep the partial ringing for."""
     width = max(0.25 * f0, 4.0)
     out = np.full(len(centres), np.nan)
     for n, centre in enumerate(centres):
         near = (f > centre - width) & (f < centre + width)
+        around = (f > centre - 0.5 * f0) & (f < centre + 0.5 * f0)
         if near.any():
-            out[n] = 10 * np.log10(power[near].max() + 1e-30)
+            peak = power[near].max()
+            if not gated or peak > np.median(power[around]) * 10 ** (CLEAR_DB / 10):
+                out[n] = 10 * np.log10(peak + 1e-30)
     return out
 
 
-def partials(audio, pitch):
-    """Each partial's level (dB) in each of WINDOWS, NaN where it is lost in the window."""
+def partials(audio, pitch, *, gated):
+    """Each partial's level (dB) in each of WINDOWS. A recording (`gated`) has NaN where the
+    partial is lost in the window; a render has no noise, and a partial it lets die is read
+    as low as it went, so that the fit sees it should have lived."""
     f0, b = character.fit_series(
         *character.spectrum(audio, 0.1, 0.6), character.hz(pitch)
     )
     centres = character.series(f0, b, TOP)[:PARTIALS]
-    levels = np.full((len(WINDOWS), PARTIALS), np.nan)
-    for row, window in enumerate(WINDOWS):
+
+    def read(window):
         f, power = character.spectrum(audio, *window, pad=8)
-        found = peak_levels(f, power, centres, f0)
-        found[found < np.nanmax(found) - RANGE_DB] = np.nan
-        levels[row, : len(found)] = found
+        found = np.full(PARTIALS, np.nan)
+        found[: len(centres)] = peak_levels(f, power, centres, f0, gated)
+        if gated:
+            found[found < np.nanmax(found) - RANGE_DB] = np.nan
+        return found
+
+    levels = np.full((len(WINDOWS), PARTIALS), np.nan)
+    for row in (0, 1):
+        levels[row] = read(WINDOWS[row])
+    starts = np.arange(LATE[0], LATE[1] - SLICE + 1e-9, SLICE)
+    slices = np.array([read((a, a + SLICE)) for a in starts])
+    middles = starts + SLICE / 2
+    for n in range(PARTIALS):
+        known = np.isfinite(slices[:, n])
+        if known.sum() >= len(starts) // 2 and known[0] and known[len(starts) // 2]:
+            line = np.polyfit(middles[known], slices[known, n], 1)
+            levels[2:, n] = np.polyval(line, TIMES[2:])
     return levels
 
 
@@ -109,26 +169,48 @@ def offset(recording, model):
     return total(recording[0]) - total(model[0])
 
 
-def correction(recording, model):
-    """What the table should change: dB of gain and dB/s of extra loss for each partial. The
-    gain is the difference at the blow; the loss is the line from it through the later
-    windows' differences, least squares."""
+def correction(recording, model, pitch):
+    """What the table should change for each partial: dB of gain, dB/s of extra loss, dB of
+    bridge drain and dB of aftersound. Where both aftersound windows are read, the loss is
+    the slope between them and the gain what is left at the blow. What is then left a second
+    on is the prompt sound's fall against the aftersound: below BRIDGE_FROM it goes to the
+    aftersound, decibel for decibel; from it up, to the bridge's drain, a partial the
+    recording holds louder there getting a gentler bridge, BRIDGE_STEP decibels for each.
+    Where the last window is lost, the loss is the line from the blow through what is read,
+    and the bridge and the aftersound stand."""
     apart = recording - model - offset(recording, model)
     gain, loss = np.zeros(PARTIALS), np.zeros(PARTIALS)
-    later = TIMES[1:] - TIMES[0]
+    bridge, after = np.zeros(PARTIALS), np.zeros(PARTIALS)
+    t_blow, _, t_on, t_late = TIMES
+    later = TIMES[1:] - t_blow
     for n in range(PARTIALS):
-        if not np.isfinite(apart[0, n]):
+        blow, _, on, late = apart[:, n]
+        if not np.isfinite(blow):
             continue
-        gain[n] = apart[0, n]
+        if np.isfinite(on) and np.isfinite(late):
+            loss[n] = (on - late) / (t_late - t_on)
+            gain[n] = blow + loss[n] * t_blow
+            held = on - gain[n] + loss[n] * t_on
+            if pitch < BRIDGE_FROM:
+                after[n] = held
+            else:
+                bridge[n] = -BRIDGE_STEP * held
+            continue
+        gain[n] = blow
         known = np.isfinite(apart[1:, n])
         if known.any():
             drop = apart[1:, n][known] - gain[n]
             loss[n] = -np.sum(later[known] * drop) / np.sum(later[known] ** 2)
-    return gain, loss
+    return gain, loss, bridge, after
 
 
-def clip(gain, loss):
-    return np.clip(gain, -GAIN_LIMIT, GAIN_LIMIT), np.clip(loss, *LOSS_LIMIT)
+def clip(gain, loss, bridge, after):
+    return (
+        np.clip(gain, -GAIN_LIMIT, GAIN_LIMIT),
+        np.clip(loss, *LOSS_LIMIT),
+        np.clip(bridge, -BRIDGE_LIMIT, BRIDGE_LIMIT),
+        np.clip(after, -AFTER_LIMIT, AFTER_LIMIT),
+    )
 
 
 def prepare(audio):
@@ -137,8 +219,9 @@ def prepare(audio):
 
 
 def render(renderer, captures, tables):
-    """One render per capture; `tables[i]` is (gain, loss) for capture i or None. Renders in
-    batches where each key appears once, since a request holds one table per key."""
+    """One render per capture, without the piano's built-in table; `tables[i]` is (gain,
+    loss, bridge, after) for capture i or None. Renders in batches where each key appears once,
+    since a request holds one table per key."""
     out = [None] * len(captures)
     pending = list(range(len(captures)))
     while pending:
@@ -151,6 +234,8 @@ def render(renderer, captures, tables):
             captures[i]["pitch"]: {
                 "gain": tables[i][0].tolist(),
                 "loss": tables[i][1].tolist(),
+                "bridge": tables[i][2].tolist(),
+                "after": tables[i][3].tolist(),
             }
             for i in batch
             if tables[i] is not None
@@ -162,6 +247,7 @@ def render(renderer, captures, tables):
             SECONDS,
             SECONDS,
             rate=baseline.RENDER_RATE,
+            dials={TABLE_DIAL: 0.0},
             piano_partials=table,
         )
         for i, row in zip(batch, audio, strict=True):
@@ -172,25 +258,56 @@ def render(renderer, captures, tables):
 
 def fit_tables(renderer, captures, recordings, factory):
     """Each take's own table, from rounds of render, measure, correct."""
-    targets = [partials(r, c["pitch"]) for r, c in zip(recordings, captures)]
-    models = [partials(a, c["pitch"]) for a, c in zip(factory, captures)]
-    tables = [clip(*correction(t, m)) for t, m in zip(targets, models)]
+    targets = [
+        partials(r, c["pitch"], gated=True) for r, c in zip(recordings, captures)
+    ]
+    models = [partials(a, c["pitch"], gated=False) for a, c in zip(factory, captures)]
+    pitches = [c["pitch"] for c in captures]
+    tables = [clip(*correction(t, m, p)) for t, m, p in zip(targets, models, pitches)]
     history = [residual(targets, models)]
     print("factory residual (dB per window):", history[0], flush=True)
     audio = factory
     for _ in range(ROUNDS):
         audio = render(renderer, captures, tables)
-        models = [partials(a, c["pitch"]) for a, c in zip(audio, captures)]
+        models = [partials(a, c["pitch"], gated=False) for a, c in zip(audio, captures)]
         history.append(residual(targets, models))
         tables = [
-            clip(g + dg, l + dl)
-            for (g, l), (dg, dl) in (
-                (table, correction(t, m))
-                for table, t, m in zip(tables, targets, models)
+            clip(
+                *(
+                    old + new
+                    for old, new in zip(table, correction(t, m, p), strict=True)
+                )
             )
+            for table, t, m, p in zip(tables, targets, models, pitches)
         ]
         print("fit residual (dB per window):", history[-1], flush=True)
     return tables, audio, history
+
+
+def stage_errors(reference, pitch, candidates):
+    """`piano_character`'s stages for each candidate, minus the recording's: how much more
+    the first partials fall in their first second and in the two after."""
+    recorded = character.measure(reference, pitch)["stages"]
+    return {
+        name: [
+            m - r
+            for m, r in zip(
+                character.measure(audio, pitch)["stages"], recorded, strict=True
+            )
+        ]
+        for name, audio in candidates.items()
+    }
+
+
+def stage_summary(rows):
+    """The rms over `rows` of each stage's error, per candidate, where both were read."""
+    out = {}
+    for name in rows[0]["stages"]:
+        columns = np.array([row["stages"][name] for row in rows], dtype=float).T
+        out[name] = [
+            float(np.sqrt(np.nanmean(np.square(column)))) for column in columns
+        ]
+    return out
 
 
 def residual(targets, models):
@@ -205,7 +322,7 @@ def residual(targets, models):
     return out
 
 
-def others(captures, tables, index, *, loss):
+def others(captures, tables, index):
     """The mean table of the same key's other takes, or None. Only mf and ff takes make
     tables: a pp take is read too close to the recording's floor."""
     pitch, dynamic = captures[index]["pitch"], captures[index]["dynamic"]
@@ -216,9 +333,7 @@ def others(captures, tables, index, *, loss):
     ]
     if not rows:
         return None
-    gain = np.mean([g for g, _ in rows], axis=0)
-    lost = np.mean([l for _, l in rows], axis=0) if loss else np.zeros(PARTIALS)
-    return gain, lost
+    return tuple(np.mean(column, axis=0) for column in zip(*rows, strict=True))
 
 
 def shipped(captures, tables):
@@ -228,12 +343,72 @@ def shipped(captures, tables):
         if capture["dynamic"] in SOURCES:
             keys.setdefault(capture["pitch"], []).append(table)
     return {
-        pitch: (
-            np.mean([g for g, _ in rows], axis=0),
-            np.mean([l for _, l in rows], axis=0),
-        )
+        pitch: tuple(np.mean(column, axis=0) for column in zip(*rows, strict=True))
         for pitch, rows in keys.items()
     }
+
+
+def level_shifts(renderer, keys):
+    """How many dB each key's table raises its note, read as the evenness check reads it
+    (`LEVEL_WINDOW` after the strike, at `LEVEL_VELOCITIES`): the decibel the gains should
+    give back. The fit holds each partial's level at the blow against the recording, but
+    nothing holds the key's level just after it, where the aftersound has already risen;
+    and the recording's own level is taken out before fitting, so a key's net level in a
+    table is no measurement of the piano's."""
+    pitches = sorted(keys)
+    notes = [{"pitch": p, "velocity": v} for v in LEVEL_VELOCITIES for p in pitches]
+    rows = {
+        p: {
+            "gain": keys[p][0].tolist(),
+            "loss": keys[p][1].tolist(),
+            "bridge": keys[p][2].tolist(),
+            "after": keys[p][3].tolist(),
+        }
+        for p in pitches
+    }
+    start, end = (round(t * baseline.RENDER_RATE) for t in LEVEL_WINDOW)
+
+    def levels(table):
+        out = []
+        for v in LEVEL_VELOCITIES:
+            batch = [n for n in notes if n["velocity"] == v]
+            audio = renderer.render(
+                "piano",
+                batch,
+                {},
+                LEVEL_WINDOW[1],
+                LEVEL_WINDOW[1],
+                rate=baseline.RENDER_RATE,
+                dials={TABLE_DIAL: 0.0},
+                piano_partials=table,
+            )
+            out.append(
+                [10 * np.log10(np.mean(np.square(row[start:end]))) for row in audio]
+            )
+        return np.mean(out, axis=0)
+
+    return dict(zip(pitches, levels(rows) - levels(None), strict=True))
+
+
+def level(renderer, keys):
+    """The keys' tables with each one's gains moved so the table leaves its level where
+    the piano without a table has it, in LEVEL_ROUNDS rounds of LEVEL_STEP of the shift."""
+    keys = {p: tuple(np.array(column) for column in table) for p, table in keys.items()}
+    for _ in range(LEVEL_ROUNDS):
+        shifts = level_shifts(renderer, keys)
+        print(
+            "table level, largest key shift:",
+            round(max(shifts.values(), key=abs), 2),
+            "dB",
+            flush=True,
+        )
+        for pitch, shift in shifts.items():
+            keys[pitch][0][:] -= LEVEL_STEP * shift
+    shifts = level_shifts(renderer, keys)
+    print(
+        "table level, left:", round(max(shifts.values(), key=abs), 2), "dB", flush=True
+    )
+    return keys
 
 
 def rust_rows(rows):
@@ -246,14 +421,14 @@ def rust_rows(rows):
     return "\n".join(out)
 
 
-def rust_table(captures, tables):
+def rust_table(keys):
     """The shipped table as a Rust module, one row per key from A0."""
-    keys = shipped(captures, tables)
     missing = [p for p in range(21, 109) if p not in keys]
     if missing:
         raise ValueError(f"no table for keys {missing}")
-    gains = [keys[p][0] for p in range(21, 109)]
-    losses = [keys[p][1] for p in range(21, 109)]
+    gains, losses, bridges, afters = (
+        [keys[p][column] for p in range(21, 109)] for column in range(4)
+    )
     return f"""//! The piano's partials, key by key, as the Iowa Steinway B plays them.
 //!
 //! Generated by `tools/eval/piano_partial_table.py --write-table` from every mf and ff take
@@ -271,6 +446,18 @@ pub(super) const GAIN_DB: [&[f32]; 88] = [
 #[rustfmt::skip]
 pub(super) const LOSS_DB: [&[f32]; 88] = [
 {rust_rows(losses)}
+];
+
+/// Decibels on what the bridge drains from each partial's shared motion.
+#[rustfmt::skip]
+pub(super) const BRIDGE_DB: [&[f32]; 88] = [
+{rust_rows(bridges)}
+];
+
+/// Decibels on each partial's aftersound against its prompt sound.
+#[rustfmt::skip]
+pub(super) const AFTER_DB: [&[f32]; 88] = [
+{rust_rows(afters)}
 ];
 """
 
@@ -323,16 +510,10 @@ def main():
             tables, fitted, history = fit_tables(
                 renderer, captures, references, factory
             )
-            gain_other = [
-                others(captures, tables, i, loss=False) for i in range(len(captures))
-            ]
-            table_other = [
-                others(captures, tables, i, loss=True) for i in range(len(captures))
-            ]
+            table_other = [others(captures, tables, i) for i in range(len(captures))]
             state = {
                 "factory": factory,
                 "table_self": fitted,
-                "gain_other": render(renderer, captures, gain_other),
                 "table_other": render(renderer, captures, table_other),
                 "tables": tables,
                 "history": history,
@@ -348,10 +529,10 @@ def main():
             capture=capture, recording=recordings[i], reference=references[i]
         )
         candidates = {
-            name: state[name][i]
-            for name in ("factory", "gain_other", "table_other", "table_self")
+            name: state[name][i] for name in ("factory", "table_other", "table_self")
         }
         row = measure(note, candidates)
+        row["stages"] = stage_errors(references[i], capture["pitch"], candidates)
         # A high note can sink into the recording's floor before the tail: such a take
         # cannot be scored on every phase, and is left out rather than scored on fewer.
         if all(
@@ -365,6 +546,7 @@ def main():
         "keys": len({row["pitch"] for row in rows}),
         "fit_history": state["history"],
         "all": summarize(rows),
+        "stages": stage_summary(rows),
         "rows": rows,
     }
     regions = {"bass": (21, 47), "middle": (48, 76), "treble": (77, 108)}
@@ -372,18 +554,24 @@ def main():
         subset = [r for r in rows if low <= r["pitch"] <= high]
         if subset:
             report[name] = summarize(subset)
+            report[f"{name}_stages"] = stage_summary(subset)
     report["tables"] = {
         f"{c['pitch']}_{c['dynamic']}": {
             "gain": state["tables"][i][0].round(2).tolist(),
             "loss": state["tables"][i][1].round(2).tolist(),
+            "bridge": state["tables"][i][2].round(2).tolist(),
+            "after": state["tables"][i][3].round(2).tolist(),
         }
         for i, c in enumerate(captures)
     }
     args.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
     if args.write_table:
-        args.write_table.write_text(
-            rust_table(captures, state["tables"]), encoding="utf-8"
-        )
+        renderer = Renderer(args.worker.resolve())
+        try:
+            keys = level(renderer, shipped(captures, state["tables"]))
+        finally:
+            renderer.close()
+        args.write_table.write_text(rust_table(keys), encoding="utf-8")
     for scope in ("all", *regions):
         if scope not in report:
             continue
@@ -396,6 +584,11 @@ def main():
                 f"tail {values['log_mel']['tail']:.5f} "
                 f"wins {values['attack_wins']:3d}/{len([r for r in rows if scope == 'all' or regions[scope][0] <= r['pitch'] <= regions[scope][1]])} "
                 f"4-8k@0-30 {bands['4000-8000Hz_0-30ms']:.2f} dB"
+            )
+        stages = report["stages" if scope == "all" else f"{scope}_stages"]
+        for name, (first, later) in stages.items():
+            print(
+                f"  {name:12s} stages rms: first second {first:5.2f} dB, two after {later:5.2f} dB"
             )
 
 

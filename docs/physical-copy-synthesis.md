@@ -428,60 +428,93 @@ recorded Steinway does not: the error left after them follows the key
 (the same key at mf and ff agree) and not the frequency (other keys'
 partials at the same frequency do not). `piano_partials.py` is that
 measurement. The built-in Piano therefore lays a table over the laws,
-one row per key in `physical/piano_table.rs`: a gain on what the bridge
-hears of each partial and a loss added to how fast it dies. The table
-is generated, never edited.
+one row per key in `physical/piano_table.rs`, with four columns per
+partial: a gain on what the bridge hears of it, a loss added to how fast
+it dies, a gain on what the bridge drains from the unison's shared
+motion, and a gain on the aftersound against the prompt sound. The
+aftersound column raises each slow motion by its share of the fastest
+motion's decay, so the blow is left where it was. The table is
+generated, never edited.
 
 ```sh
 lock=tools/eval/references/piano-steinway-b-all.json
-uv run tools/eval/piano_partial_table.py <calibration-worker> target/piano-table.json \
-  --takes target/piano-all "$lock" \
-  --write-table crates/auris-synth/src/physical/piano_table.rs
+uv run tools/eval/piano_partial_table.py <calibration-worker> target/piano-table.json   --takes target/piano-all "$lock"   --write-table crates/auris-synth/src/physical/piano_table.rs
 ```
 
 `target/piano-all` holds every mf and ff take of the Iowa Steinway B
 (174 takes; A0 and B-flat 0 have no mf); the lock gives each one's URL
-and hash. The worker must be built without a table of its own in force,
-since the tool fits on top of whatever the worker plays: regenerating
-from a worker that already carries the table fits only what is left.
-Each take's table is fitted in three rounds of render, measure, correct,
-on partial levels in three windows (5–105 ms, 0.3–0.7 s, 1.5–2.5 s). The
-gain is the difference at the blow, after the recording's own level is
-taken out as the difference in the partials' summed energy; the loss is
-the line from there through the later windows. A key's row is the mean
-of its mf and ff tables. pp takes make no table: they read too close to
-the recording's floor.
+and hash. The tool renders with the shipped table's dial (140) at zero,
+so it fits the whole table whatever the worker ships. Each take's table
+is fitted in three rounds of render, measure, correct, on partial levels
+at the blow (5–105 ms), at 0.3–0.7 s, and at two points on a line fitted
+through 0.2 s slices from 0.8 to 3.4 s. A short window there would read
+the phase of the unison's beat in the treble rather than the decay. The
+recording's own level is taken out as the difference in the partials'
+summed energy. The loss is the slope between the two late points and
+the gain what is left at the blow. What then remains a second on, the
+prompt sound's fall against the aftersound, goes to the aftersound
+column below F5 and to the bridge column from F5 up: a treble partial
+has no slow motion for the aftersound to raise, and raising it there
+moved the level the wrong way as often as the right one. A key's row is
+the mean of its mf and ff tables. pp takes make no table: they read too
+close to the recording's floor.
+
+The fit holds each partial at the blow against the recording, after the
+recording's own level is taken out, so nothing in it holds a key's level
+just after the blow, where the aftersound has already risen: written as
+fitted, B1 stood 6.4 dB and E5 7.7 dB above their neighbours in the first
+third of a second. The level a table gives a key is not a measurement of
+the piano, so `--write-table` gives it back: it renders every key at
+velocities 0.35, 0.65, 0.8 and 0.95 with and without the table, and moves
+each row's gains until its level over 20–350 ms is where the piano
+without a table has it (largest key left 1.0 dB off).
 
 Each table was judged on the same key's other dynamic, so no scored take
 was fitted on. On the 172 takes of the 86 keys recorded at both
-dynamics:
+dynamics, the log-mel phases and `piano_character`'s stages (how many dB
+more than the recording the first partials fall in their first second,
+and in the two after, as an rms):
 
-| Keys | Attack | Body | Tail | Attack improvements |
-| --- | ---: | ---: | ---: | ---: |
-| All, before | 0.320 | 0.166 | 0.086 | |
-| All, other dynamic's table | 0.263 | 0.139 | 0.061 | 130 of 172 |
-| A0–B2 | 0.373 → 0.279 | 0.298 → 0.230 | 0.159 → 0.111 | 48 of 50 |
-| C3–E5 | 0.263 → 0.169 | 0.142 → 0.127 | 0.060 → 0.053 | 54 of 58 |
-| F5–C8 | 0.331 → 0.336 | 0.085 → 0.078 | 0.052 → 0.029 | 28 of 64 |
+| Keys | Attack | Body | Tail | Stages, first | Stages, later |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All, no table | 0.320 | 0.166 | 0.086 | 4.45 | 9.42 |
+| All, gain and straight loss | 0.263 | 0.139 | 0.061 | 4.47 | 10.88 |
+| All, with aftersound (shipped) | 0.278 | 0.167 | 0.107 | 5.34 | 7.38 |
+| A0–B2, no table → shipped | 0.373 → 0.333 | 0.298 → 0.293 | 0.159 → 0.208 | 2.84 → 4.71 | 3.91 → 2.54 |
+| C3–E5, no table → shipped | 0.263 → 0.171 | 0.142 → 0.157 | 0.060 → 0.094 | 5.03 → 5.76 | 11.61 → 8.16 |
+| F5–C8, no table → shipped | 0.331 → 0.333 | 0.085 → 0.079 | 0.052 → 0.040 | 5.58 → 5.52 | 14.65 → 16.35 |
 
-The first 30 ms of 4–8 kHz share held (8.76 → 8.87 dB). Above E5 the
-attack does not move even with each take's own table, so what is wrong
-there is not the partials. A pp take gets worse at the attack with the
-mf and ff tables: the change of colour with touch is the hammer's, and
-the table does not hold it. In a blind A/B of nine notes from C2 to C6
-against the recording, the table was heard as the more like the piano.
+The measures disagree. A straight loss per partial makes no prompt sound
+and aftersound, and the later stage went further from the recording with
+it; the aftersound columns bring it closer, and take the log-mel body and
+tail further. Two blind A/Bs of nine notes from C2 to C6 against the
+recording decided: the straight table was heard as more like the piano
+than no table, and the aftersound table as more like it than the
+straight one. Above E5 the attack does not move even with each take's
+own table, so what is wrong there is not the partials, and the later
+stage in the treble is not recovered either. A pp take gets worse at the
+attack with the mf and ff tables: the change of colour with touch is the
+hammer's, and the table does not hold it.
 
-With the table built in, the three-second baseline on the 83 development
-takes went from 0.214 to 0.174 (attack 0.324 → 0.270, body 0.210 →
-0.173, tail 0.107 → 0.078), and the bass pulse error from 8.74 to 5.63 dB.
+With the aftersound table built in and levelled, the three-second
+baseline on the 83 development takes, against no table and the straight
+table before it:
+
+| | No table | Straight table | Aftersound table |
+| --- | ---: | ---: | ---: |
+| log-mel | 0.214 | 0.174 | 0.191 |
+| Attack | 0.324 | 0.270 | 0.260 |
+| Body | 0.210 | 0.173 | 0.193 |
+| Tail | 0.107 | 0.078 | 0.120 |
+| Bass pulse error (dB) | 8.74 | 5.63 | 7.41 |
+| 2–4 kHz tail drop error (dB) | 16.24 | 16.54 | 12.16 |
+
 Those takes' mf and ff are in the table, so this is not held out; the
-cross-dynamic table above is. The 2–4 kHz tail drop stayed 16 dB too deep
-(16.24 → 16.54 dB). `piano_character.py` held its total (1.11 → 1.12):
-balance, wobble and pulse closer, decay (1.07 → 1.15) and stages (1.60 →
-1.84) further. A straight line of loss per partial does not make a
-prompt sound and an aftersound. No key moved more than 3.2 dB from its
-neighbours at velocity 0.35, 0.65 or 0.95 (the largest, A-flat 3 at
-0.35), and no octave's level moved more than 0.8 dB.
+cross-dynamic table above is. `piano_character.py` went from 1.11 to
+1.08 in total (the straight table 1.12): decay 1.07 → 0.99 and stages
+1.60 → 1.36, where the straight table had taken them to 1.15 and 1.84;
+metal went the other way, 1.18 → 1.39. The levelled table passes the
+evenness check (no key more than 3 dB from its neighbours, C1 to E7).
 
 ## B♭ clarinet
 
