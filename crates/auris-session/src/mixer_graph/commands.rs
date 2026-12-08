@@ -36,7 +36,7 @@ pub enum GraphAction {
     SetSidechain {
         /// Effect ID (effect:N) from a track node's effects.
         effect: String,
-        /// Stable source track node; null clears the sidechain.
+        /// Stable source track node; omit it to clear the sidechain.
         source: Option<String>,
     },
     /// Set fader/pan/mute/solo on a stable track node. Supply at least one control; omitted controls stay unchanged. track:master accepts gain_db and pan. Static values may be overridden by automation. The edit is one undo step.

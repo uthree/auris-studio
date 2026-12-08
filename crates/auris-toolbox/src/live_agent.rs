@@ -474,19 +474,14 @@ mod tests {
             accompaniment_settings["groove"]["enum"],
             serde_json::Value::Array(grooves)
         );
+        // Optional settings are sent without null: omitting one says the same thing.
         assert_eq!(
             settings["subdivision"]["enum"],
-            serde_json::json!([
-                "eighth",
-                "sixteenth",
-                "eighth-triplet",
-                "sixteenth-triplet",
-                null
-            ])
+            serde_json::json!(["eighth", "sixteenth", "eighth-triplet", "sixteenth-triplet"])
         );
         assert_eq!(
             settings["strum"]["enum"],
-            serde_json::json!([0, 16, 32, 64, 128, null])
+            serde_json::json!([0, 16, 32, 64, 128])
         );
         assert!(settings["low_root"].is_object());
         assert!(accompaniment_settings["strum"].is_object());
