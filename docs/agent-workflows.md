@@ -124,6 +124,22 @@ Copy the returned revision to `expected_revision`, then use `merge`, `replace` o
 0..1; bend uses semitones. Positions must be unique and lie inside the clip.
 Derived performance and other authored lanes are preserved.
 
+`edit_glissando` reads or edits the scale-step runs written on an instrument clip
+as lines. A line's points are song `bar`/`beat` and a MIDI `pitch`, which may lie
+between keys; `steps` is `white`, `black`, `chromatic`, `key` (the song key where
+the line starts, stored as its pitch classes) or a list of pitch classes. The run
+strikes every step the line crosses, from each segment's start up to but not
+including its end, so the note the run lands on is written with `edit_notes`.
+
+```json
+{"clip":2,"operation":{"kind":"write","path":[{"bar":4,"beat":3,"pitch":84},{"bar":4,"beat":4.5,"pitch":60}],"steps":"white"},"expected_revision":"..."}
+```
+
+Writes take the revision from `read`. `write` without `glissando` draws a new
+line; with one it changes only the fields it names. `remove` takes a line off, and `bake` writes its run as ordinary notes and removes
+the line, sounding the same. The run plays and exports but is not in `read_notes`
+until it is baked. Drum and singer tracks refuse runs.
+
 `edit_timeline` reads or edits positioned tempo and meter points. Positions use
 absolute ticks and note positions stay unchanged. Read reports native BPM bounds.
 Meter numerator is 1..32 and denominator a power of two within 1..32. Use `set_loop`

@@ -3118,6 +3118,9 @@ pub mod harmony {
     //! a hundred notes nobody typed. [`bake_glissando`](crate::Session::bake_glissando) writes one
     //! run out; freezing the stack writes them all, since a line left beside its frozen run would
     //! strike it twice. Runs are refused on drum and singer tracks, whose notes are not a scale.
+    //! Agents reach the lines through `edit_glissando`, whose points are song bar and beat like
+    //! `edit_notes`; because `read_notes` reports what was written, a run shows there only once
+    //! it is baked.
     //!
     //! # Hearing it before anything plays it
     //!
