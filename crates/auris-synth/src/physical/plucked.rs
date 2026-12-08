@@ -30,13 +30,15 @@
 //!
 //! A bass can be slapped as well as plucked, and then the string meets its frets: that is not
 //! a way of setting the partials going but something done to them while they ring, and it is
-//! in `slap`.
+//! in `slap`. With **Fret Buzz** turned up, the action of any of the three is lowered and a
+//! hard pluck meets its frets as well: the buzz of a string played harder than its action allows.
 //!
 //! The guitars and the bass hear the fretting hand as well as the plucking one. A note played softly and let
 //! go at once is a guitarist's dead note: the finger that stopped the string relaxes without
 //! leaving it, and every partial is gone within a couple of hundredths of a second — the "chk"
 //! of a muted strum. And a finger that leaves a wound string by sliding along it knocks on its
-//! windings, which is the squeak of a hand changing position; it is in `squeak`.
+//! windings, which is the squeak of a hand changing position; it is in `squeak`. So does a finger
+//! that slides a held note up or down the neck, which a pitch bend that keeps going one way is.
 
 use std::f32::consts::PI;
 
@@ -48,8 +50,8 @@ use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 use super::dials;
 use super::rotors::{Rotor, Rotors, decay_rate, pole};
-use super::slap::{self, Blow, Slap, Stroke, Technique};
-use super::squeak::Squeak;
+use super::slap::{self, BASS_NECK, Blow, GUITAR_NECK, Slap, Stroke, Technique};
+use super::squeak::{Drag, Squeak};
 use super::strings::{
     BASS_STRINGS, GUITAR_STRINGS, HARP_STIFFNESS, HARP_STRINGS, Losses, fretted, material,
     partial_ratio, pluck_share, release_rolloff,
@@ -90,6 +92,10 @@ const fn mute_velocity_param(model: Model) -> u32 {
 }
 const fn mute_length_param(model: Model) -> u32 {
     technique_param(model) + 3
+}
+/// How low the action is, and so how readily a hard pluck buzzes on its frets.
+const fn fret_buzz_param(model: Model) -> u32 {
+    technique_param(model) + 4
 }
 
 /// The guitars' techniques, in parameter-value order.
@@ -183,6 +189,22 @@ const SQUEAK_LEVEL: f32 = 0.05;
 /// and 4 kHz.
 const SQUEAK_SPEED: (f32, f32) = (0.5, 1.6);
 const SQUEAK_TIME: (f32, f32) = (0.04, 0.12);
+/// How far, in cents, a bend must keep going one way before it is a slide rather than a bend
+/// or a vibrato: a wide vibrato swings a semitone from its top to its bottom and turns round,
+/// and a string pushed across its fret is not dragged along it.
+const SLIDE_FROM: f32 = 150.0;
+/// Scale lengths, nut to saddle, in metres: twenty-five and a half inches, and thirty-four.
+const GUITAR_SCALE: f32 = 0.648;
+const BASS_SCALE: f32 = 0.864;
+/// How long a slide's hand keeps moving after the last bend that moved it, as a share of the
+/// time between that bend and the one before it, and the least and most that can be.
+const SLIDE_HOLD: f32 = 1.5;
+const SLIDE_HOLD_SPAN: (f32, f32) = (0.03, 0.12);
+/// How much of a full pluck's motion is toward the board, as the velocity's share: a soft
+/// stroke moves the string along the board and a hard one digs it in.
+const BUZZ_TOWARD: f32 = 0.5;
+/// How far down Fret Buzz takes the action at its top, as a share of the neck's own.
+const BUZZ_LOWER: f32 = 0.75;
 
 /// Whether a note let go after `seconds` at `velocity` is a dead note: soft, and over almost as
 /// soon as it began. A player who means the chk of a muted strum plays it lightly and lifts at
@@ -337,6 +359,12 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
             )
             .with_unit(ParamUnit::Seconds),
         );
+        descriptors.push(ParamDescriptor::percent(
+            fret_buzz_param(model),
+            "fret_buzz",
+            "Fret Buzz",
+            0.0,
+        ));
     }
     descriptors
 }
@@ -369,6 +397,8 @@ struct Settings {
     /// The velocity and the length in seconds under which a note is a dead note.
     mute_velocity: f32,
     mute_length: f32,
+    /// How far down the action is: zero leaves a plucked string clear of its frets.
+    fret_buzz: f32,
 }
 
 /// What differs between the three instruments and is not a control.
@@ -439,6 +469,8 @@ struct Build {
     /// winding makes: the diameter of the wire wrapped round the core, in metres.
     wound_strings: usize,
     winding: f32,
+    /// The length from the nut to the saddle, in metres, along which a sliding hand moves.
+    scale: f32,
 }
 
 impl Build {
@@ -458,6 +490,7 @@ impl Build {
                 mute_grip: GUITAR_MUTE_GRIP,
                 wound_strings: GUITAR_WOUND,
                 winding: GUITAR_WINDING,
+                scale: GUITAR_SCALE,
             },
             // Gut and nylon over a long soundboard: no frets, a string for every note, and the
             // higher ones dying faster, as a shorter string meets its ends more often.
@@ -474,6 +507,7 @@ impl Build {
                 mute_grip: GUITAR_MUTE_GRIP,
                 wound_strings: 0,
                 winding: GUITAR_WINDING,
+                scale: GUITAR_SCALE,
             },
             Model::Bass => Self {
                 strings: &BASS_STRINGS,
@@ -488,6 +522,7 @@ impl Build {
                 mute_grip: BASS_MUTE_GRIP,
                 wound_strings: BASS_STRINGS.len(),
                 winding: BASS_WINDING,
+                scale: BASS_SCALE,
             },
             _ => Self {
                 strings: &GUITAR_STRINGS,
@@ -502,6 +537,7 @@ impl Build {
                 mute_grip: GUITAR_MUTE_GRIP,
                 wound_strings: GUITAR_WOUND,
                 winding: GUITAR_WINDING,
+                scale: GUITAR_SCALE,
             },
         }
     }
@@ -619,6 +655,23 @@ pub(super) struct Plucked {
     pan_step: f32,
     /// The fretting hand sliding off a wound string. There is one hand, so one slide at a time.
     squeak: Squeak,
+    /// The same hand sliding a held note along one, and the bends that say how it moves.
+    drag: Drag,
+    slide: Slide,
+}
+
+/// The bends heard so far, read as a hand that may be sliding along the neck.
+#[derive(Clone, Copy, Debug, Default)]
+struct Slide {
+    /// The bend last heard, in cents, and where the run of bends going one way began.
+    last: f32,
+    from: f32,
+    rising: bool,
+    /// How many bends that run is, and control ticks since the last of them.
+    steps: u32,
+    idle: u32,
+    /// Seconds the hand goes on moving after the last bend.
+    hold: f32,
 }
 
 impl Plucked {
@@ -635,6 +688,8 @@ impl Plucked {
             electronics: Default::default(),
             pan_step: 1.0,
             squeak: Squeak::default(),
+            drag: Drag::default(),
+            slide: Slide::default(),
         }
     }
 
@@ -844,6 +899,52 @@ impl Plucked {
         self.squeak
             .begin(speed, winding, seconds, level, voice.pan, seed, self.rate);
     }
+
+    /// Hears a new bend as the hand it may be. A run of bends that keeps going one way for more
+    /// than [`SLIDE_FROM`] is a held note slid along its string, and a fretted wound string under
+    /// it is dragged: at the speed the bend moves the finger along the neck, which is slower
+    /// the further up it is. One bend alone is a jump, not a slide, however far it goes.
+    fn follow_slide(&mut self) {
+        let cents = self.bend_cents();
+        let slide = &mut self.slide;
+        let moved = cents - slide.last;
+        let seconds = (slide.idle.max(1) as usize * TICK) as f32 / self.rate;
+        let rising = moved > 0.0;
+        if rising != slide.rising || slide.steps == 0 {
+            slide.from = slide.last;
+            slide.rising = rising;
+            slide.steps = 0;
+        }
+        slide.steps += 1;
+        slide.last = cents;
+        slide.idle = 0;
+        slide.hold = (SLIDE_HOLD * seconds).clamp(SLIDE_HOLD_SPAN.0, SLIDE_HOLD_SPAN.1);
+        let sliding = slide.steps >= 2 && (cents - slide.from).abs() >= SLIDE_FROM;
+        let wound = self.build.wound_strings;
+        let hand = self.voices.iter().find(|voice| {
+            voice.held
+                && voice.sounding
+                && !voice.harmonic
+                && !voice.choked
+                && voice.fret > 1.03
+                && voice.course < wound
+        });
+        let (Some(voice), true) = (hand, sliding && self.settings.finger_noise > 0.0) else {
+            self.drag.ease();
+            return;
+        };
+        // The finger is a fraction 2^(-s/12) of the scale from the saddle, s semitones over the
+        // open string; how fast that changes is how fast the hand moves.
+        let semitones = 12.0 * voice.fret.log2() + cents / 100.0;
+        let speed = self.build.scale * std::f32::consts::LN_2 / 1200.0
+            * (-semitones / 12.0).exp2()
+            * moved.abs()
+            / seconds;
+        let level = SQUEAK_LEVEL * (speed / SQUEAK_SPEED.1).min(1.0);
+        let (pan, seed, rate) = (voice.pan, voice.seed, self.rate);
+        self.drag
+            .steer(speed, self.build.winding, level, pan, seed, rate);
+    }
 }
 
 impl Engine for Plucked {
@@ -855,7 +956,7 @@ impl Engine for Plucked {
                 voice.rotors.prepare(ROTORS);
                 voice.hz = vec![0.0; ROTORS];
                 voice.nepers = vec![0.0; ROTORS];
-                if self.model == Model::Bass {
+                if has_fretting_hand(self.model) {
                     voice.slap.prepare(ROTORS);
                 }
                 voice
@@ -888,6 +989,11 @@ impl Engine for Plucked {
             voice.choked = false;
         }
         self.squeak.rest();
+        self.drag.rest();
+        self.slide = Slide {
+            last: self.bend_cents(),
+            ..Slide::default()
+        };
         self.body.reset();
         self.open.reset();
         for filter in &mut self.electronics {
@@ -933,6 +1039,7 @@ impl Engine for Plucked {
             finger_noise: self.fretting(params, finger_noise_param(self.model)),
             mute_velocity: self.fretting(params, mute_velocity_param(self.model)),
             mute_length: self.fretting(params, mute_length_param(self.model)),
+            fret_buzz: self.fretting(params, fret_buzz_param(self.model)),
         };
         if self.settings.tone > 0.0 {
             let coefficients = BiquadCoefficients::lowpass(
@@ -1091,6 +1198,21 @@ impl Engine for Plucked {
             hardness,
             frets: slap::frets(quality == Quality::Draft),
             rate,
+            neck: if self.model == Model::Bass {
+                BASS_NECK
+            } else {
+                GUITAR_NECK
+            },
+            toward: match stroke {
+                Stroke::Thumb | Stroke::Pop => 1.0,
+                _ if settings.fret_buzz > 0.0 => BUZZ_TOWARD * note.velocity,
+                _ => 0.0,
+            },
+            // A slap is calibrated on the bass as it is set up; the control is for plucks.
+            action: match stroke {
+                Stroke::Thumb | Stroke::Pop => 1.0,
+                _ => 1.0 - BUZZ_LOWER * settings.fret_buzz,
+            },
         });
         let mut partials = 0;
         while partials < budget
@@ -1207,6 +1329,9 @@ impl Engine for Plucked {
             self.tune_open_strings();
         }
         if bent {
+            if has_fretting_hand(self.model) {
+                self.follow_slide();
+            }
             let (cents, rate) = (self.bend_cents(), self.rate);
             for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
                 let glide = voice.glide * (voice.low_energy() / voice.energy).min(1.0);
@@ -1221,6 +1346,13 @@ impl Engine for Plucked {
         if tick {
             self.body.tick();
             self.open.tick();
+            // A hand no bend has moved for a while has stopped.
+            let slide = &mut self.slide;
+            slide.idle = slide.idle.saturating_add(1);
+            if slide.idle as f32 * TICK as f32 / rate > slide.hold {
+                self.drag.ease();
+                slide.steps = 0;
+            }
             for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
                 voice.moving = voice.rotors.settle(FLOOR);
                 if voice.slap.is_striking() {
@@ -1288,6 +1420,14 @@ impl Engine for Plucked {
                 let knock = self.squeak.next();
                 *to_mid += knock;
                 *to_side += knock * pan;
+            }
+        }
+        if self.drag.is_sounding() {
+            let pan = self.drag.pan() * width;
+            for (to_mid, to_side) in bus_mid.iter_mut().zip(bus_side.iter_mut()).take(frames) {
+                let rub = self.drag.next();
+                *to_mid += rub;
+                *to_side += rub * pan;
             }
         }
         let (bus_mid, bus_side) = (&mut bus_mid[..frames], &mut bus_side[..frames]);

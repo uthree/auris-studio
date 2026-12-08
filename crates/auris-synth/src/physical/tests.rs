@@ -3700,3 +3700,125 @@ fn finger_noise_is_how_often_the_hand_squeaks() {
     }
     assert!((12..=30).contains(&squeaks), "{squeaks} of 60 squeaked");
 }
+
+/// A held `key` at 0.7 with the bends `cents` at 20 ms apart from 0.1 s in, and what the
+/// fretting hand adds to it: the same rendered with Finger Noise at one and at zero, subtracted.
+fn dragged(model: Model, key: u8, cents: &[f32]) -> Vec<f32> {
+    let render = |noise: f32| {
+        let mut guitar = rig(model, 48_000.0);
+        guitar.instrument.set_param_by_key("finger_noise", noise);
+        let mut events = vec![on(key, 0.7)];
+        for (step, cents) in cents.iter().enumerate() {
+            events.push(NoteEvent::PitchBend {
+                frame: 4_800 + 960 * step as u32,
+                semitones: cents / 100.0,
+            });
+        }
+        guitar.render(36_000, &events)
+    };
+    render(1.0)
+        .iter()
+        .zip(render(0.0))
+        .map(|(with, without)| with - without)
+        .collect()
+}
+
+#[test]
+fn a_held_note_slid_along_a_wound_string_squeaks_as_it_goes() {
+    // G2 slid up five semitones in a fifth of a second: the finger runs from the third fret to
+    // the eighth, about 0.7 m/s on a guitar, which knocks its windings at about 1.7 kHz.
+    let up: Vec<f32> = (1..=10).map(|step| step as f32 * 50.0).collect();
+    for (model, key) in [
+        (Model::Guitar, 43),
+        (Model::ElectricGuitar, 43),
+        (Model::Bass, 31),
+    ] {
+        let noise = dragged(model, key, &up);
+        assert_eq!(peak(&noise[..5_760]), 0.0, "{model:?}: before it moves");
+        let sliding = &noise[6_720..13_440];
+        let level = level_db(sliding);
+        assert!(level > -80.0, "{model:?}: the slide is {level} dB");
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for step in 0..60 {
+            let hz = 50.0 * 200.0_f64.powf(f64::from(step) / 59.0);
+            let power = goertzel(sliding, 48_000.0, hz).powi(2);
+            weighted += power * hz;
+            total += power;
+        }
+        let centre = weighted / total;
+        assert!(
+            (500.0..4_000.0).contains(&centre),
+            "{model:?}: the slide's power centres on {centre} Hz"
+        );
+        // Once the bends stop, the hand has stopped, and so has its noise.
+        assert_eq!(peak(&noise[24_000..]), 0.0, "{model:?}: after it stops");
+    }
+}
+
+#[test]
+fn a_vibrato_a_jump_or_a_plain_string_drags_nothing() {
+    // A wide vibrato swings fifty cents either way and turns round; a jump is one bend, however
+    // far;
+    // and the plain top string has no windings to knock on.
+    let vibrato: Vec<f32> = (0..20)
+        .map(|step| 50.0 * (step as f32 * std::f32::consts::FRAC_PI_2).sin())
+        .collect();
+    for (model, key, cents) in [
+        (Model::ElectricGuitar, 43, &vibrato[..]),
+        (Model::ElectricGuitar, 43, &[300.0][..]),
+        (Model::ElectricGuitar, 67, &[50.0, 100.0, 150.0, 200.0][..]),
+        (Model::Bass, 31, &vibrato[..]),
+    ] {
+        assert_eq!(
+            peak(&dragged(model, key, cents)),
+            0.0,
+            "{model:?} {key} with {cents:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hard_pluck_on_a_low_action_buzzes_on_its_frets() {
+    // E3 fretted near the nut, where the frets lie closest under the string: with the action
+    // lowered half way a soft pluck still clears them, and a full one meets them — a few
+    // decibels taken from the note and given to the band over 2 kHz. With the control at zero
+    // nothing is held to the frets at all.
+    for (model, key) in [
+        (Model::Guitar, 52),
+        (Model::ElectricGuitar, 52),
+        (Model::Bass, 40),
+    ] {
+        let render = |buzz: f32, velocity: f32| {
+            let mut guitar = rig(model, 48_000.0);
+            guitar.instrument.set_param_by_key("finger_noise", 0.0);
+            guitar.instrument.set_param_by_key("fret_buzz", buzz);
+            guitar.render(9_600, &[on(key, velocity)])
+        };
+        let high = |audio: &[f32]| -> f64 {
+            (0..12)
+                .map(|step| {
+                    let hz = 2_000.0 * 3.0_f64.powf(f64::from(step) / 11.0);
+                    goertzel(&audio[..4_800], 48_000.0, hz).powi(2)
+                })
+                .sum::<f64>()
+        };
+        let (soft, soft_clear) = (render(0.5, 0.4), render(0.0, 0.4));
+        let apart = soft
+            .iter()
+            .zip(&soft_clear)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            apart < 1.0e-6 * peak(&soft_clear),
+            "{model:?}: a soft pluck moved {apart}"
+        );
+        let (hard, clear) = (render(0.5, 1.0), render(0.0, 1.0));
+        assert!(hard.iter().all(|x| x.is_finite()));
+        let brighter = 10.0 * (high(&hard) / high(&clear)).log10();
+        let level = level_db(&hard[..4_800]) - level_db(&clear[..4_800]);
+        assert!(
+            brighter > 2.0 && (-9.0..-0.3).contains(&level),
+            "{model:?}: {brighter:.1} dB brighter over 2 kHz, {level:.1} dB in level"
+        );
+    }
+}
