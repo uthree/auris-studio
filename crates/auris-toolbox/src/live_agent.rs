@@ -452,11 +452,18 @@ mod tests {
             .iter()
             .map(|groove| serde_json::Value::String(groove.name.to_owned()))
             .collect::<Vec<_>>();
-        grooves.push(serde_json::Value::Null);
+        // groove may be omitted like every other setting, so the sent schema drops its null.
         assert_eq!(
             settings["groove"]["enum"],
             serde_json::Value::Array(grooves.clone())
         );
+        assert!(
+            !patch["properties"]["settings"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|name| name == "groove")),
+            "groove is optional"
+        );
+        grooves.push(serde_json::Value::Null);
 
         let accompaniment = definitions()
             .into_iter()
@@ -470,9 +477,16 @@ mod tests {
             .unwrap();
         let accompaniment_settings =
             &generate["properties"]["parts"]["items"]["properties"]["settings"]["properties"];
+        // The full schema, as tool_help shows it, still names null.
         assert_eq!(
             accompaniment_settings["groove"]["enum"],
             serde_json::Value::Array(grooves)
+        );
+        assert!(
+            !generate["properties"]["parts"]["items"]["properties"]["settings"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|name| name == "groove")),
+            "groove is optional"
         );
         // Optional settings are sent without null: omitting one says the same thing.
         assert_eq!(
