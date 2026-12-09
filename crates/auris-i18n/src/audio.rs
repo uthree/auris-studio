@@ -636,6 +636,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Breath Noise", "息の雑音"),
     ("Breathing", "息継ぎ"),
     ("Lung Capacity (L)", "肺活量（L）"),
+    ("Key Noise", "キーノイズ"),
     ("Bow Changes", "弓の返し"),
     ("Hammer Hardness", "ハンマーの硬さ"),
     ("Strike Position", "打撃位置"),
