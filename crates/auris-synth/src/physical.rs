@@ -59,6 +59,7 @@ mod hammer;
 mod kettle;
 mod keywork;
 mod legato;
+mod pedals;
 mod piano_radiation;
 mod piano_table;
 mod plucked;

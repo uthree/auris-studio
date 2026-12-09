@@ -70,6 +70,21 @@ struct Knock {
     sounding: bool,
 }
 
+/// A concert harp's pedals: a steel rod moved by the foot from one notch of its slot to the
+/// next, knocking the wooden base. Lower and longer than a valve. Nothing about it is measured.
+pub(super) const HARP_PEDALS: Mechanism = Mechanism {
+    hz: 420.0,
+    ring: 0.05,
+    tick: 0.6,
+};
+
+/// A harpist's palm laid on a swinging string: a dull slap, gone at once. Not measured either.
+pub(super) const HARP_HAND: Mechanism = Mechanism {
+    hz: 260.0,
+    ring: 0.02,
+    tick: 0.25,
+};
+
 /// The knocks of a player's fingers on their keys or valves.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Keywork {
@@ -110,31 +125,59 @@ impl Keywork {
         let fingers = (1 + (apart / PER_FINGER) as usize).min(MOST_FINGERS);
         // Going down closes holes; going up opens them.
         let level = if to < from { level } else { level * OPENING };
+        for finger in 0..fingers {
+            let delay = seeded(seed, 60 + finger as u32) * SPREAD;
+            self.queue(mechanism, level, pan, seed, finger as u32, delay);
+        }
+    }
+
+    /// One part of the mechanism lands on its stop, at `level`, from `pan`, after `delay`
+    /// seconds. `seed` varies its pitch and strength a little, as no two knocks are alike.
+    pub(super) fn strike(
+        &mut self,
+        mechanism: Mechanism,
+        level: f32,
+        pan: f32,
+        seed: u32,
+        delay: f32,
+    ) {
+        if level <= 0.0 || self.rate <= 0.0 {
+            return;
+        }
+        self.queue(mechanism, level, pan, seed, 0, delay);
+    }
+
+    fn queue(
+        &mut self,
+        mechanism: Mechanism,
+        level: f32,
+        pan: f32,
+        seed: u32,
+        part: u32,
+        delay: f32,
+    ) {
         let keep = (-6.9 / (mechanism.ring * self.rate)).exp();
         let tick_keep = (-6.9 / (0.0015 * self.rate)).exp();
         self.keep = keep;
         self.tick_keep = tick_keep;
         let turn = std::f32::consts::TAU * mechanism.hz.min(self.rate * 0.45) / self.rate;
-        for finger in 0..fingers {
-            let Some(slot) = self.knocks.iter_mut().find(|knock| !knock.sounding) else {
-                return;
-            };
-            let draw = seeded(seed, 60 + finger as u32);
-            let detune = 1.0 + 0.15 * (seeded(seed, 70 + finger as u32) - 0.5);
-            *slot = Knock {
-                wait: 1 + (draw * SPREAD * self.rate) as u32,
-                level: level * (0.7 + 0.3 * seeded(seed, 80 + finger as u32)),
-                pan,
-                re: 0.0,
-                im: 0.0,
-                cosine: (turn * detune).cos() * keep,
-                sine: (turn * detune).sin() * keep,
-                tick: 0.0,
-                tick_level: mechanism.tick,
-                noise: seed.wrapping_add((finger as u32).wrapping_mul(0x9E37_79B9)) | 1,
-                sounding: true,
-            };
-        }
+        let Some(slot) = self.knocks.iter_mut().find(|knock| !knock.sounding) else {
+            return;
+        };
+        let detune = 1.0 + 0.15 * (seeded(seed, 70 + part) - 0.5);
+        *slot = Knock {
+            wait: 1 + (delay.max(0.0) * self.rate) as u32,
+            level: level * (0.7 + 0.3 * seeded(seed, 80 + part)),
+            pan,
+            re: 0.0,
+            im: 0.0,
+            cosine: (turn * detune).cos() * keep,
+            sine: (turn * detune).sin() * keep,
+            tick: 0.0,
+            tick_level: mechanism.tick,
+            noise: seed.wrapping_add(part.wrapping_mul(0x9E37_79B9)) | 1,
+            sounding: true,
+        };
     }
 
     /// Whether anything is still to land or ringing.

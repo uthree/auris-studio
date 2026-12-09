@@ -653,6 +653,8 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Mute Velocity", "ミュートになるベロシティ"),
     ("Mute Length", "ミュートになる長さ"),
     ("Fret Buzz", "フレットのビビり"),
+    ("Pedal Noise", "ペダルノイズ"),
+    ("Hand Noise", "手のノイズ"),
     ("Bass", "低域"),
     ("Middle", "中域"),
     ("Treble", "高域"),
