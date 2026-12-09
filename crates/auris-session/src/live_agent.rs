@@ -5,6 +5,7 @@ pub mod automation;
 pub mod comments;
 pub mod document_editing;
 pub mod file_jobs;
+pub mod glissando;
 pub mod harmony_suggestions;
 mod jobs;
 pub mod layers;
@@ -421,6 +422,15 @@ pub enum Command {
         /// Paged read, merge, replacement or clear.
         operation: document_editing::CurveOperation,
         /// Required for writes, returned by the latest lane read.
+        expected_revision: Option<String>,
+    },
+    /// Read, draw, reshape, remove or bake glissando lines on an instrument clip. A line is a run written through time and pitch; its notes are struck where it crosses its pitch classes, at playback rather than stored. Each segment strikes the keys from its start up or down to, not including, its end, so the note the run arrives at is written separately with edit_notes. Points are 1-based song bar/beat (not counted from the clip) and a MIDI pitch, which may lie between keys. steps names white, black, chromatic or key (the song key at the line's start, stored as its classes), or lists pitch classes C=0..B=11. read returns each line with how many notes it strikes and the revision writes need. bake writes one line's run into the clip as ordinary notes and removes the line, sounding the same; read_notes lists only written notes, never an unbaked run. Instrument tracks only. One Undo per write.
+    EditGlissando {
+        /// Stable MIDI clip ID on an instrument track.
+        clip: u64,
+        /// read, write, remove or bake.
+        operation: glissando::Operation,
+        /// Required for writes, returned by the latest read or write.
         expected_revision: Option<String>,
     },
     /// Discover instrument parameter keys, value_domain, units, steps, read_only flags, values and automation overrides. VST3 values are normalized 0..1, not display units such as Hz/dB. Follow next_offset.
@@ -856,6 +866,7 @@ impl Command {
             Self::EditRecipe { operation, .. } => !operation.is_read_only(),
             Self::MixerGraph { operation } => !operation.is_read_only(),
             Self::EditClipCurve { operation, .. } => !operation.is_read_only(),
+            Self::EditGlissando { operation, .. } => operation.is_mutating(),
             Self::EditTimeline { operation } => !operation.is_read_only(),
             Self::Layer { operation } => !operation.is_read_only(),
             Self::PerformancePresets { operation } => operation.is_mutating(),
@@ -1213,6 +1224,11 @@ impl Session {
                 operation,
                 expected_revision,
             } => self.agent_clip_curve(clip, curve, operation, expected_revision),
+            Command::EditGlissando {
+                clip,
+                operation,
+                expected_revision,
+            } => self.agent_edit_glissando(clip, operation, expected_revision),
             Command::InspectInstrument { track, offset } => {
                 let track = TrackId(track);
                 if self

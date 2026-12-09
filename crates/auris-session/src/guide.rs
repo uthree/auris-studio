@@ -3136,6 +3136,20 @@ pub mod harmony {
     //! duty every effect carries: changing how it sounds changes saved pieces, so its numbers
     //! are pinned by tests and re-measured when they move.
     //!
+    //! A [`Glissando`](auris_core::Glissando) sits between the two halves. It is text — a line
+    //! through time and pitch, and the pitch classes it may strike — and moves, copies, splits and
+    //! joins with its clip the way a note does. The run it stands for is never stored:
+    //! [`source_notes`](auris_core::MidiClip::source_notes) produces it beside the playable written
+    //! notes, after them so freezing still reads the first slots as the notes they came from, and
+    //! the stack performs both. Readers that ask what was *written* — the linter, the analyses —
+    //! keep reading [`playable_notes`](auris_core::MidiClip::playable_notes) and see the line, not
+    //! a hundred notes nobody typed. [`bake_glissando`](crate::Session::bake_glissando) writes one
+    //! run out; freezing the stack writes them all, since a line left beside its frozen run would
+    //! strike it twice. Runs are refused on drum and singer tracks, whose notes are not a scale.
+    //! Agents reach the lines through `edit_glissando`, whose points are song bar and beat like
+    //! `edit_notes`; because `read_notes` reports what was written, a run shows there only once
+    //! it is baked.
+    //!
     //! # Hearing it before anything plays it
     //!
     //! Writing the chords first is the workflow the lane exists for, and until this the result was

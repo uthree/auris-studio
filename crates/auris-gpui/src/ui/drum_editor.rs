@@ -920,12 +920,12 @@ impl AurisApp {
                             .truncate()
                             .child(format!("{} — {name}", self.t(Key::DrumEditor))),
                     )
-                    .when(editable, |row| row.child(self.tool_strip(cx)))
+                    .when(editable, |row| row.child(self.tool_strip(&RollTool::PLAIN, cx)))
                     .child(div().flex_1().min_w_0().truncate().child(if !editable {
                         self.t(Key::ScorePerformedHint).to_string()
                     } else {
-                        match self.tool {
-                            RollTool::Pointer => messages::drum_editor_hint(
+                        match self.tool.within(&RollTool::PLAIN) {
+                            RollTool::Pointer | RollTool::Glissando => messages::drum_editor_hint(
                                 self.language(),
                                 self.t(self.pointer.create.label()),
                                 self.t(self.pointer.delete.label()),

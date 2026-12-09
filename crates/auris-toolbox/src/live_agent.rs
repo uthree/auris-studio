@@ -452,11 +452,18 @@ mod tests {
             .iter()
             .map(|groove| serde_json::Value::String(groove.name.to_owned()))
             .collect::<Vec<_>>();
-        grooves.push(serde_json::Value::Null);
+        // groove may be omitted like every other setting, so the sent schema drops its null.
         assert_eq!(
             settings["groove"]["enum"],
             serde_json::Value::Array(grooves.clone())
         );
+        assert!(
+            !patch["properties"]["settings"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|name| name == "groove")),
+            "groove is optional"
+        );
+        grooves.push(serde_json::Value::Null);
 
         let accompaniment = definitions()
             .into_iter()
@@ -470,23 +477,25 @@ mod tests {
             .unwrap();
         let accompaniment_settings =
             &generate["properties"]["parts"]["items"]["properties"]["settings"]["properties"];
+        // The full schema, as tool_help shows it, still names null.
         assert_eq!(
             accompaniment_settings["groove"]["enum"],
             serde_json::Value::Array(grooves)
         );
+        assert!(
+            !generate["properties"]["parts"]["items"]["properties"]["settings"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|name| name == "groove")),
+            "groove is optional"
+        );
+        // Optional settings are sent without null: omitting one says the same thing.
         assert_eq!(
             settings["subdivision"]["enum"],
-            serde_json::json!([
-                "eighth",
-                "sixteenth",
-                "eighth-triplet",
-                "sixteenth-triplet",
-                null
-            ])
+            serde_json::json!(["eighth", "sixteenth", "eighth-triplet", "sixteenth-triplet"])
         );
         assert_eq!(
             settings["strum"]["enum"],
-            serde_json::json!([0, 16, 32, 64, 128, null])
+            serde_json::json!([0, 16, 32, 64, 128])
         );
         assert!(settings["low_root"].is_object());
         assert!(accompaniment_settings["strum"].is_object());
