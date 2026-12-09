@@ -716,6 +716,9 @@ fn the_pedal_holds_released_keys_and_catches_one_already_fading() {
     let mut piano = rig(Model::Piano, 48_000.0);
     piano.set_param("sympathetic", 0.0);
     piano.set_param("release", 0.05);
+    // The pedal's own knock as it comes up rings in the case for a third of a second; this is
+    // about the strings it lets go of.
+    piano.set_param("pedal_noise", 0.0);
     piano.render(
         4_000,
         &[on(60, 0.8), controller(100, 64, 1.0), off(2_000, 60)],
@@ -3973,4 +3976,144 @@ fn a_hard_pluck_on_a_low_action_buzzes_on_its_frets() {
             "{model:?}: {brighter:.1} dB brighter over 2 kHz, {level:.1} dB in level"
         );
     }
+}
+
+/// What of `audio` lies above `hz`, through four high-pass sections.
+fn above(audio: &[f32], hz: f32) -> Vec<f32> {
+    let mut sections: [_; 4] = std::array::from_fn(|_| {
+        auris_dsp::Biquad::new(auris_dsp::BiquadCoefficients::highpass(
+            48_000.0,
+            hz,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ))
+    });
+    audio
+        .iter()
+        .map(|x| {
+            sections
+                .iter_mut()
+                .fold(*x, |y, section| section.process_sample(y))
+        })
+        .collect()
+}
+
+/// The loudest ten milliseconds of `audio`, in decibels.
+fn loudest_db(audio: &[f32]) -> f64 {
+    audio.chunks(480).map(level_db).fold(f64::MIN, f64::max)
+}
+
+#[test]
+fn a_damper_landing_on_moving_strings_hisses_and_one_the_pedal_holds_off_does_not() {
+    let render = |noise: f32, events: &[NoteEvent]| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("sympathetic", 0.0);
+        piano.set_param("damper_noise", noise);
+        piano.render(48_000, events)
+    };
+    let released = [on(62, 0.65), off(24_000, 62)];
+    let (quiet, hissing) = (render(0.0, &released), render(0.5, &released));
+    assert!(
+        quiet[..24_000] == hissing[..24_000],
+        "the damper hissed before it fell"
+    );
+    let (quiet_top, hissing_top) = (above(&quiet, 8_000.0), above(&hissing, 8_000.0));
+    let landing = 24_000..28_800;
+    let hiss = loudest_db(&hissing_top[landing.clone()]);
+    let without = loudest_db(&quiet_top[landing]);
+    assert!(hiss > without + 10.0, "hiss {hiss} dB over {without} dB");
+    // Far under the note it stops, as on the recorded Steinway C.
+    let note = level_db(&hissing[21_120..23_520]);
+    assert!(
+        (-72.0..-48.0).contains(&(hiss - note)),
+        "hiss {} dB against the note",
+        hiss - note
+    );
+    // And it dies with the strings it rubs.
+    let later = loudest_db(&hissing_top[38_400..43_200]);
+    assert!(later < hiss - 30.0, "{later} dB 300 ms on, against {hiss}");
+
+    // Held off by the pedal, the damper does not fall and nothing hisses.
+    let pedalled = [controller(0, 64, 1.0), on(62, 0.65), off(24_000, 62)];
+    assert!(render(0.0, &pedalled) == render(0.5, &pedalled));
+}
+
+#[test]
+fn the_sustain_pedal_knocks_its_stops_and_the_free_strings_answer_its_dampers() {
+    let render = |noise: f32, sympathetic: f32, events: &[NoteEvent]| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("sympathetic", sympathetic);
+        piano.set_param("pedal_noise", noise);
+        piano.render(96_000, events)
+    };
+    let pedal = [controller(0, 64, 1.0), controller(48_000, 64, 0.0)];
+    assert!(
+        peak(&render(0.0, 0.3, &pedal)) == 0.0,
+        "a quiet pedal made a sound"
+    );
+    let knocked = render(0.5, 0.0, &pedal);
+    let (down, up) = (
+        loudest_db(&knocked[..9_600]),
+        loudest_db(&knocked[48_000..57_600]),
+    );
+    assert!(down > -90.0, "the pedal going down knocked at {down} dB");
+    assert!(
+        (1.0..6.0).contains(&(down - up)),
+        "down {down} dB, up {up} dB"
+    );
+    // A third of a second on, the case has stopped; the strings the dampers left go on.
+    let answered = render(0.5, 0.3, &pedal);
+    let ringing = level_db(&answered[24_000..48_000]);
+    let alone = level_db(&knocked[24_000..48_000]);
+    assert!(ringing > alone + 10.0, "{ringing} dB against {alone} dB");
+
+    // Let go because everything was, the pedal comes up without a sound.
+    let stopped = render(
+        0.5,
+        0.0,
+        &[
+            controller(0, 64, 1.0),
+            NoteEvent::AllNotesOff { frame: 48_000 },
+        ],
+    );
+    assert!(
+        peak(&stopped[57_600..]) < peak(&knocked[57_600..]) * 0.01,
+        "letting everything go knocked the case"
+    );
+}
+
+#[test]
+fn damper_and_pedal_noise_are_sample_exact_across_blocks() {
+    let render = |block: usize| {
+        let rate = 48_000.0;
+        let mut piano = Physical::new(Model::Piano);
+        piano.prepare(&PrepareContext::new(rate, block, 2));
+        let mut buffer = AudioBuffer::stereo(block, rate);
+        let mut output = Vec::new();
+        let length = 24_000;
+        let script = [
+            (0, controller(0, 64, 1.0)),
+            (0, on(60, 0.8)),
+            (2_000, off(0, 60)),
+            (6_000, controller(0, 64, 0.0)),
+            (9_000, on(55, 0.7)),
+            (12_000, off(0, 55)),
+        ];
+        for start in (0..length).step_by(block) {
+            let events: Vec<_> = script
+                .iter()
+                .filter(|(at, _)| (start..start + block).contains(at))
+                .map(|(at, event)| event.with_frame((at - start) as u32))
+                .collect();
+            piano.process(
+                &events,
+                &mut buffer,
+                &ProcessContext::realtime(rate, block, start as u64, 120.0, true),
+            );
+            output.extend_from_slice(&buffer.channel(0)[..block.min(length - start)]);
+        }
+        output
+    };
+    let reference = render(256);
+    assert!(peak(&reference) > 0.01);
+    assert_eq!(reference, render(100));
 }

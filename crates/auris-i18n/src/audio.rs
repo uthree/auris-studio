@@ -785,6 +785,8 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Players", "奏者の人数"),
     ("Resonator Tubes", "共鳴管"),
     ("Sympathetic Resonance", "共鳴弦の響き"),
+    ("Damper Noise", "ダンパーノイズ"),
+    ("Pedal Noise", "ペダルノイズ"),
     ("Tremolo", "トレモロ"),
     ("Tremolo Rate", "トレモロ速度"),
     ("Unison Detune", "ユニゾンの調律差"),

@@ -25,7 +25,7 @@ that wave sample by sample.
 
 | Instrument | What is modelled | What to turn |
 | --- | --- | --- |
-| Piano | A felt hammer that stiffens as it is driven in, thrown at one, two or three strings that share a bridge; dampers; every other string answering; a soundboard; the knock of the case | Contact hardness, excitation position, unison detune, sympathetic resonance, string stiffness, release (the dampers) |
+| Piano | A felt hammer that stiffens as it is driven in, thrown at one, two or three strings that share a bridge; dampers; every other string answering; a soundboard; the knock of the case | Contact hardness, excitation position, unison detune, sympathetic resonance, string stiffness, release (the dampers), damper noise, pedal noise |
 | Hammered Strings | A light hammer on courses of thin wire over a shallow box | Hammer hardness, strike position, course detune, bridge damping |
 | Guitar | Plucked strings moving in two directions at once, on a box with an air resonance and a top plate; the open strings nobody is playing answer through the bridge | Pick hardness, pluck position, damping, body, pickup blend (box to saddle), technique |
 | Electric Guitar | Steel strings under a magnet, before the amplifier | Pick and pickup position, tone, pickup Q, decay per octave, technique |
@@ -285,6 +285,15 @@ instrument's **Technique** control, automated like any other where a part change
 Pitch bend reaches sounding notes, up to two octaves either way. On the piano **Release** is
 the damper: the time it takes to remove 80 dB, longer in the bass, and the keys above F6 have
 none.
+A damper that lands on strings still moving hisses as its felt drags over the wire, for as long
+as they move: a tenth of a second or less, far under the note, and heard mostly above 8 kHz,
+where little of a released note is left. A damper only brushing them under a half pedal rubs
+more lightly for as long as it brushes. **Damper Noise** sets how loud; at its middle the 8–16
+kHz band stands about 60 dB under the note let go, where the unpedalled releases of a recorded
+Steinway C stand (52 to 67 dB on D4, A4, G3 and G2). The sustain pedal knocks the case as it
+goes down and as it comes up, and going down it lifts every damper at once, a brief rush the
+freed strings answer. **Pedal Noise** sets how loud; nothing of the pedal was measured, and at
+its middle it knocks like a soft key. A pedal let go because playback stopped makes no sound.
 
 With **Legato** on, the strings, reeds, whistles and brass play one line: overlapping notes reuse
 the sounding string or pipe without a new attack, and letting the newest key go returns to the
