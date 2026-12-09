@@ -150,6 +150,7 @@ edit_clip moves/copies/splits/resizes by stable ID and absolute ticks; resizing 
 FreezeRecipe drops a recipe; BakePerformance explicitly writes performance into the score and curves.
 edit_clip_curve reads/merges/replaces/clears authored bend or MIDI controllers; sustain is controller 64.
 Writes require the revision returned by the lane read. Controller values are 0..1; bend uses semitones.
+edit_glissando draws a scale-step run on an instrument clip as one line (song bar/beat and MIDI pitch points, steps white/black/chromatic/key or pitch classes); its notes sound but read_notes shows them only after bake.
 edit_timeline reads or edits tempo/meter points without moving existing notes.
 Arrangement bar ranges start at 1. Only notes use bar/beat; clip, timeline and import positions are
 absolute ticks (960 per quarter note), curve points are ticks from 0 relative to their clip.

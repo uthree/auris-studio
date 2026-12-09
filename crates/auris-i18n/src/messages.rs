@@ -146,6 +146,12 @@ messages! {
         ja: "ノートを上下にドラッグ: 強さを変更 · 右クリック: メニュー"
     }
 
+    /// The same line while the glissando tool is in hand.
+    fn piano_roll_glissando_hint(delete: &str) {
+        en: "drag on empty grid: draw a run · drag a point: move · drag the line: bend · {delete}: delete · right-click: keys and dynamics",
+        ja: "空白をドラッグ: グリッサンドを描く · 点をドラッグ: 移動 · 線をドラッグ: 曲げる · {delete}: 削除 · 右クリック: 音階と強弱"
+    }
+
 
 
 

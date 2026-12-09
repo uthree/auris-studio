@@ -350,6 +350,7 @@ pub mod prelude {
         Expression, GroovePoint, GrooveTemplate, PitchPerformance, Strum, StrumClock,
         VolumeContour, VolumeContourPreset,
     };
+    pub use auris_core::{Glissando, GlissandoId, PitchClasses};
     pub use auris_core::{PerformancePreset, PresetFamily, builtin_performance_presets};
     pub use auris_core::{Tuning, TuningError, TuningPreset};
     /// Offline source analysis, prepared through [`Session::spectrogram_job`].

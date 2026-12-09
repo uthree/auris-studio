@@ -2118,6 +2118,9 @@ impl AurisApp {
                     .session
                     .set_phoneme_duration(clip, index, phoneme, Some(seconds));
             }
+            Drag::GlissandoPoint { clip, id, index } => {
+                self.drag_glissando_point(clip, id, index, event);
+            }
             Drag::Ornament {
                 clip,
                 index,

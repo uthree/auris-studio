@@ -568,6 +568,15 @@ pub enum Drag {
         /// Timeline seconds where the note ends, which the boundary must stay short of.
         end_seconds: f64,
     },
+    /// Dragging one point of a glissando's line.
+    GlissandoPoint {
+        /// Clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+        /// Which point, counted from the start.
+        index: usize,
+    },
     /// Dragging one of a sung note's pitch ornament handles.
     Ornament {
         /// Clip the note lives in.
@@ -895,6 +904,7 @@ impl Drag {
                 phoneme,
                 ..
             } => Some(Edit::SetPhonemeDuration(*clip, *index, *phoneme)),
+            Drag::GlissandoPoint { .. } => Some(Edit::SetGlissando),
             Drag::Ornament {
                 clip,
                 index,
@@ -2783,6 +2793,10 @@ impl AurisApp {
             if joins > 0 {
                 self.set_status(messages::crossfaded_landings(self.language, joins));
             }
+        }
+        // Inside the gesture's step, so a click that drew nothing undoes as nothing.
+        if let Drag::GlissandoPoint { clip, id, .. } = &drag {
+            self.drop_silent_glissando(*clip, *id);
         }
         if drag.edit().is_some() {
             // A gesture that changed nothing records no undo step and triggers no rebuild.

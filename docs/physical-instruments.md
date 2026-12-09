@@ -250,7 +250,17 @@ string of a bass, whose heavier winding squeaks lower) may slide off it, and
 crosses the ridges of its winding as it goes: a squeak that rises with the hand's speed, a
 couple of kilohertz at the top, and stops short where the finger comes down. **Finger Noise**
 is how many of those notes squeak; the plain strings, open strings, harmonics and dead notes
-never do.
+never do. A held note slid along a wound string drags the same finger over the same ridges for
+as long as it moves: a pitch bend that keeps going one way for more than a semitone and a half
+is that slide, and the squeak follows the hand, higher the faster it goes and lower up the neck,
+where a semitone is a shorter move. A vibrato, which turns round inside that, and a bend sent
+all at once are not slides. Slides squeak whenever **Finger Noise** is above zero.
+**Fret Buzz** lowers the action, three quarters of the way at its top: a hard pluck then digs
+the string toward the board far enough to meet its frets, and the note loses a little of its
+level and gains a rattle above 2 kHz. A soft pluck moves the string along the board and still
+clears them. At a half, a guitar's low strings buzz only at full velocity, and a fretted note
+or a bass from about 0.7. It is off by default, since a string held to its frets is worked out
+sample by sample for as long as it reaches them.
 CC74, brightness, also rests at its middle; on the strings it is where the bow is drawn. Above
 the middle the bow is asked nearer the bridge, as near as a third of **Bow Position** (sul
 ponticello). It goes as near as the string still holds its note, which is about where a bow is
