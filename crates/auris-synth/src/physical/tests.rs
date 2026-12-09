@@ -3974,3 +3974,58 @@ fn a_hard_pluck_on_a_low_action_buzzes_on_its_frets() {
         );
     }
 }
+
+/// A violin slurring from `from` to `to` a half second in, with `finger_noise` as given.
+fn slurred(from: u8, to: u8, finger_noise: f32, block: usize) -> Vec<f32> {
+    let mut violin = Rig::new(Box::new(bare(Model::Violin)), 48_000.0, block, 2);
+    violin.set_param("legato", 1.0);
+    violin.set_param("instrument", 1.0);
+    violin.set_param("finger_noise", finger_noise);
+    violin.render(
+        36_000,
+        &[
+            on(from, 0.7),
+            NoteEvent::note_on(24_000, to, 0.7),
+            off(24_001, from),
+        ],
+    )
+}
+
+#[test]
+fn a_finger_is_heard_landing_and_leaving_under_a_slur() {
+    for (from, to) in [(55, 57), (57, 55), (50, 52), (52, 50)] {
+        let without = slurred(from, to, 0.0, 256);
+        let with = slurred(from, to, 0.5, 256);
+        let added: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+        // Nothing before the finger moves.
+        assert_eq!(peak(&added[..24_000]), 0.0, "{from} to {to}");
+        // A knock or a pluck well under the note, within the first thirty milliseconds.
+        let note = level_db(&without[12_000..24_000]);
+        let finger = level_db(&added[24_000..25_440]);
+        assert!(
+            (20.0..45.0).contains(&(note - finger)),
+            "{from} to {to}: the finger is {finger} dB, the note {note} dB"
+        );
+        // And the note goes on as it would have.
+        let (later, before) = (
+            level_db(&with[28_800..33_600]),
+            level_db(&without[28_800..33_600]),
+        );
+        assert!(
+            (later - before).abs() < 0.2,
+            "{from} to {to}: {later} against {before}"
+        );
+    }
+}
+
+#[test]
+fn a_slur_to_the_same_note_moves_no_finger() {
+    assert!(slurred(57, 57, 0.5, 256) == slurred(57, 57, 0.0, 256));
+}
+
+#[test]
+fn the_fingers_do_not_depend_on_the_block_size() {
+    let first = slurred(62, 64, 0.5, 64);
+    assert!(first == slurred(62, 64, 0.5, 250));
+    assert!(first == slurred(62, 64, 0.5, 1_024));
+}

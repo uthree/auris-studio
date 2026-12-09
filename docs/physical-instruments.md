@@ -30,7 +30,7 @@ that wave sample by sample.
 | Guitar | Plucked strings moving in two directions at once, on a box with an air resonance and a top plate; the open strings nobody is playing answer through the bridge | Pick hardness, pluck position, damping, body, pickup blend (box to saddle), technique |
 | Electric Guitar | Steel strings under a magnet, before the amplifier | Pick and pickup position, tone, pickup Q, decay per octave, technique |
 | Bass | Plucked bass strings under a pickup, or on an upright's body; slapped, a thumb thrown at the string and the frets the string comes down on | Hardness, position, body (zero is electric, one is upright), tone, technique |
-| Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes |
+| Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes, finger noise |
 | Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique |
 | Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
@@ -134,6 +134,13 @@ Some of what these do is worth knowing before you hear it.
   goes on. A tremolo's strokes are too short to come to an end. Off, the bow has no end. It is
   set for each instrument's own bow: 60 cm of usable hair on a violin and a viola, 57 on a
   cello, 50 on a bass.
+- **The other hand is heard under a slur.** The bow goes on and only a finger moves: going up,
+  a finger comes down on the string and knocks it against the fingerboard; going down, the
+  finger that stopped it comes off and plucks it a little as it goes, most of all onto an open
+  string. Each player of a section moves theirs in their own time, up to eight milliseconds
+  apart. **Finger Noise** is how hard; at its middle a violin's knock is 20 to 35 dB under the
+  note over the thirty milliseconds after it lands. It is a guess, not measured, and a slur to
+  the same note moves no finger.
 - **A clarinet is quiet until it speaks.** Breath is measured from the pressure at which the
   note begins to sound at all, so the softest breath still plays every note, nearly as a
   sine; half-way to shutting the reed it is nearly a square wave. A tongued note starts from
