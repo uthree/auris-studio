@@ -64,6 +64,9 @@ impl Session {
     /// Notes outside the clip's window retain their stored text; they cannot influence the
     /// frozen performance or be lost merely because an edge currently hides them.
     ///
+    /// The clip's glissandi are baked too: their runs were performed through the same stack, and
+    /// a line left behind would strike its run a second time, unperformed.
+    ///
     /// A clip with no transforms is left untouched and records no step — there is nothing to
     /// keep.
     pub fn freeze_clip_transforms(&mut self, clip: ClipId) -> Result<usize, SessionError> {
@@ -129,8 +132,10 @@ impl Session {
             );
             points
         });
+        // The runs are performed with the written notes and baked with them; their slots come
+        // after the written ones, so they land among the additions below.
         let performed = auris_core::performed_note_slots(
-            target.playable_notes().collect(),
+            target.source_notes(),
             &transforms,
             auris_core::PerformanceContext {
                 bpm,
@@ -174,6 +179,7 @@ impl Session {
             candidate.bend = bend;
         }
         candidate.transforms.clear();
+        candidate.glissandi.clear();
         candidate.looped_note_instances()?;
 
         self.record(Edit::FreezeClipTransforms);

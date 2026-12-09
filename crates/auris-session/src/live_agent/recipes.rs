@@ -27,6 +27,8 @@ pub struct RecipePatch {
     #[schemars(range(min = -2, max = 2))]
     pub octave: Option<i32>,
     /// Exact groove name from this schema or the recipe inspector.
+    // `schema_with` alone would list the field as required; the default says it may be omitted.
+    #[serde(default)]
     #[schemars(schema_with = "groove_schema")]
     pub groove: Option<String>,
     /// eighth, sixteenth, eighth-triplet or sixteenth-triplet.
@@ -91,6 +93,8 @@ pub struct PhraseSettings {
     pub rhythm: Option<String>,
     /// Drum and bass parts: the groove the kit plays, or whose kick the bass follows. Omitted,
     /// a kit plays basic-rock and a bass follows the generated drums under it.
+    // `schema_with` alone would list the field as required; the default says it may be omitted.
+    #[serde(default)]
     #[schemars(schema_with = "groove_schema")]
     pub groove: Option<String>,
     /// How hard it is played, 0..1. Omitted, a drum part takes its section's strength.

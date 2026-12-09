@@ -35,9 +35,9 @@ that wave sample by sample.
 | Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
-| Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
-| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
-| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
+| Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
 
 Every model also has **Level**, **Stereo Width**, **Live Quality** and **Render Quality**.
 
@@ -169,7 +169,19 @@ Some of what these do is worth knowing before you hear it.
   one's, and a line goes on being played by whoever was playing it. Playback that starts in the
   middle of a song starts with everybody rested. It is off until it is turned on, because a part
   written without breaths in it comes out with gaps. What a unit of each model's flow is in litres
-  is set by what playing takes — a tenth of a litre a second to one — and not measured.
+  is set by what playing takes — a tenth of a litre a second to one — and not measured. A breath
+  is heard: a player who has used more than a seventh of the chest draws the next one through the
+  corners of the mouth, a broad hiss around 3 kHz from just after the tongue's gap until the chest
+  is full or the next note comes, as loud as **Breath Noise** makes the air in the tone.
+- **The fingers are heard on the keys.** A change of note moves fingers, and on the clarinet,
+  the double reeds, the flute and the piccolo every finger that moves brings a pad down on its
+  hole or lifts it off: a knock high and short, a few milliseconds of a cup ringing near
+  2.4 kHz. A step moves one finger and a leap up to four, never quite together, and closing holes
+  on the way down is louder than opening them on the way up. A trumpet's, a horn's and a tuba's
+  valves knock lower and duller. **Key Noise** is how loud, from none to what a close microphone
+  hears; the tin whistle, whose holes are under the fingers, and the trombone, whose notes are on
+  its slide, make none. Each player keeps their own fingering, so the notes of a chord move
+  nobody's fingers but their own.
 - **An oboe, a cor anglais and a bassoon are cones, and a cone sounds every harmonic.** A
   clarinet's cylinder, closed at the reed, sounds mostly the odd ones. What makes a cone a cone
   at the reed is its missing tip, cut off where the reed goes, and the model drives a short

@@ -42,6 +42,7 @@ use auris_dsp::DcBlocker;
 
 use super::calibration::dial;
 use super::dials;
+use super::keywork::{Fingers, VALVES};
 use super::waveguide::{Decimator, Ear, Line, Noise, lowpass_pole};
 use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz};
 use crate::ParamBank;
@@ -58,6 +59,7 @@ const P_LEGATO: u32 = 7;
 const P_TECHNIQUE: u32 = 8;
 const P_BREATHING: u32 = 9;
 const P_LUNGS: u32 = 10;
+const P_KEY_NOISE: u32 = 11;
 
 /// The instruments, in parameter-value order.
 const INSTRUMENTS: &[std::borrow::Cow<'static, str>] = &[
@@ -214,13 +216,24 @@ impl Bore {
     }
 }
 
+/// The breath noise control's default, against which a breath drawn in is heard.
+const DEFAULT_NOISE: f32 = 0.1;
+/// How loud a piston reaching its stop is at the Key Noise control's top, and the control's
+/// default.
+const KEY_LEVEL: f32 = 0.012;
+const KEY_NOISE: f32 = 0.5;
+/// How loud a breath drawn in is at the default breath noise.
+const INHALE_LEVEL: f32 = 0.01;
+/// The instrument whose notes are changed by a slide rather than valves.
+const TROMBONE: usize = 2;
+
 pub(super) fn descriptors() -> Vec<ParamDescriptor> {
     vec![
         ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 3.0, 0.0)
             .with_choices(INSTRUMENTS),
         ParamDescriptor::percent(P_PRESSURE, "pressure", "Breath Pressure", 0.5),
         ParamDescriptor::percent(P_BRASSINESS, "brassiness", "Brassiness", 0.5),
-        ParamDescriptor::percent(P_NOISE, "breath_noise", "Breath Noise", 0.1),
+        ParamDescriptor::percent(P_NOISE, "breath_noise", "Breath Noise", DEFAULT_NOISE),
         ParamDescriptor::new(P_ATTACK, "attack", "Attack", 0.001, 0.3, 0.03)
             .with_unit(ParamUnit::Seconds),
         ParamDescriptor::new(P_RELEASE, "release", "Release", 0.01, 4.0, 0.15)
@@ -232,6 +245,7 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
             .with_choices(super::TONGUINGS),
         lungs::breathing(P_BREATHING, false),
         lungs::capacity(P_LUNGS),
+        ParamDescriptor::percent(P_KEY_NOISE, "key_noise", "Key Noise", KEY_NOISE),
     ]
 }
 
@@ -247,6 +261,8 @@ struct Settings {
     flutter: bool,
     /// Litres a chest holds that a player can use, when they have to breathe.
     lungs: Option<f32>,
+    /// How loud the keys or valves are heard, from none to all a close microphone hears.
+    key_noise: f32,
 }
 
 impl Settings {
@@ -592,6 +608,8 @@ pub(super) struct Brass {
     expression: f32,
     /// What air the players have.
     lungs: Lungs,
+    /// Their fingers on the keys, and their breaths.
+    fingers: Fingers,
 }
 
 /// The share of a sinusoid turning `turn` radians a sample that the bell's two low-pass stages
@@ -668,6 +686,7 @@ impl Brass {
             pan_step: 1.0,
             expression: 1.0,
             lungs: Lungs::default(),
+            fingers: Fingers::default(),
         }
     }
 
@@ -686,6 +705,16 @@ impl Brass {
             .blow(index, litres, settings.lungs, asked, seconds);
         voice.support = air.support;
         air.again
+    }
+
+    /// The player's fingers set `note`. A trombone's slide makes no knock; the others' valves
+    /// do.
+    fn finger(&mut self, index: usize, note: &Note) {
+        let valves = (self.settings.instrument != TROMBONE).then_some(VALVES);
+        let level = KEY_LEVEL * self.settings.key_noise;
+        let player = self.lungs.player(index);
+        self.fingers
+            .finger(player, note.pitch, valves, level, note.pan, note.seed);
     }
 
     fn oversampling(&self, quality: Quality) -> usize {
@@ -836,6 +865,7 @@ impl Engine for Brass {
             })
             .collect();
         self.lungs.prepare(voices);
+        self.fingers.prepare(rate, voices);
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -850,6 +880,7 @@ impl Engine for Brass {
             voice.noise = Noise::default();
         }
         self.lungs.reset();
+        self.fingers.reset();
         self.expression = self.performance.expression;
     }
 
@@ -864,6 +895,7 @@ impl Engine for Brass {
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
             lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
+            key_noise: params.at(P_KEY_NOISE),
         };
     }
 
@@ -872,6 +904,7 @@ impl Engine for Brass {
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
         let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
+        self.finger(index, note);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -916,6 +949,7 @@ impl Engine for Brass {
         voice.velocity = note.velocity;
         voice.held = true;
         self.lungs.slur(index, note.pitch);
+        self.finger(index, note);
         true
     }
 
@@ -947,6 +981,9 @@ impl Engine for Brass {
             self.expression += (self.performance.expression - self.expression) * follow;
             let seconds = TICK as f32 / self.rate;
             self.lungs.tick();
+            let breath = INHALE_LEVEL * self.settings.noise / DEFAULT_NOISE;
+            let (lungs, capacity) = (&self.lungs, self.settings.lungs);
+            self.fingers.tick(lungs, capacity, seconds, breath);
             for index in 0..self.voices.len() {
                 if !self.voices[index].sounding {
                     continue;
@@ -987,6 +1024,8 @@ impl Engine for Brass {
                 *to_side += heard * voice.pan_now;
             }
         }
+        self.fingers
+            .render(&mut mid[..frames], &mut side[..frames], width);
     }
 
     fn level(&self, index: usize) -> f32 {
