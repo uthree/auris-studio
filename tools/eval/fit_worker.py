@@ -32,7 +32,7 @@ class Renderer:
         self.process.stdout.close()
 
     def render(self, model, notes, params, seconds, hold, rate=RATE, effects=(), inputs=(),
-               dials=None, sustain=None):
+               dials=None, sustain=None, piano_partials=None):
         """One row of mono PCM per note, each `seconds` long at `rate`."""
         request = {"model": model, "notes": [{key: note[key] for key in
                     ("pitch", "velocity", "tuning_cents", "hold", "bends", "expression")
@@ -50,6 +50,13 @@ class Renderer:
         # Voicing dials need a worker built with `--features physical-calibration`.
         if dials:
             request["dials"] = {str(index): value for index, value in dials.items()}
+        # Per-key partial corrections, {pitch: {"gain": [dB...], "loss": [dB/s...]}}; the
+        # same calibration build.
+        if piano_partials:
+            request["piano_partials"] = {
+                str(pitch): {name: [float(v) for v in values] for name, values in row.items()}
+                for pitch, row in piano_partials.items()
+            }
         self.process.stdin.write((json.dumps(request, allow_nan=False) + "\n").encode())
         self.process.stdin.flush()
         header = self.process.stdout.read(4)

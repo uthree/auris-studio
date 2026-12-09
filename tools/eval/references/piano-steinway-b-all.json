@@ -1,0 +1,1571 @@
+{
+ "source": "University of Iowa Musical Instrument Samples, Steinway model B (Evan Mazunik), every key at mf and ff. https://theremin.music.uiowa.edu/MISpiano.html",
+ "captures": [
+  {
+   "path": "Piano.ff.A0.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A0.aiff",
+   "pitch": 21,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9484390,
+   "sha256": "74ccd37e4158e41956679512fb9ebe6ac543b4b98fdded5a83f9f67db6a8fdc0"
+  },
+  {
+   "path": "Piano.ff.Bb0.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb0.aiff",
+   "pitch": 22,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9872322,
+   "sha256": "7f209747226d485667b57840501ce8b76ccd099d1d6f094b47a3d9c2cb5b5edf"
+  },
+  {
+   "path": "Piano.mf.B0.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B0.aiff",
+   "pitch": 23,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5549218,
+   "sha256": "9812b67d929a7a2c84a032629ec2682ef9f683a7f74cba54ca2b189b176caa4e"
+  },
+  {
+   "path": "Piano.ff.B0.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B0.aiff",
+   "pitch": 23,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9661906,
+   "sha256": "9fc019215076150d5ace3af5df72e37ff40957995a641f7a06a5cd39c142daa9"
+  },
+  {
+   "path": "Piano.mf.C1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C1.aiff",
+   "pitch": 24,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5992554,
+   "sha256": "e30425350189828df0b989eb60e0624535efbb6ab353400f8f67992ff8f7f433"
+  },
+  {
+   "path": "Piano.ff.C1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C1.aiff",
+   "pitch": 24,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8783474,
+   "sha256": "c5520419144a1c0051bc8fa4c33323f36c0ace720663d5ea0fc80194454c96e5"
+  },
+  {
+   "path": "Piano.mf.Db1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db1.aiff",
+   "pitch": 25,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6271506,
+   "sha256": "491f782cd7f5817c8cd759a0d26a796ddeb67784a8fd94214f216e97de560ce0"
+  },
+  {
+   "path": "Piano.ff.Db1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db1.aiff",
+   "pitch": 25,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9889298,
+   "sha256": "f10caa2ff63279dfb57bdd6ad08d0d14fcaa43d6dcab61560ecf98e43002dd00"
+  },
+  {
+   "path": "Piano.mf.D1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D1.aiff",
+   "pitch": 26,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 8127926,
+   "sha256": "f6706a4becfd98a32594354bf5027362a83deed22391137f2237250156f77d78"
+  },
+  {
+   "path": "Piano.ff.D1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D1.aiff",
+   "pitch": 26,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9755578,
+   "sha256": "f097120cce1cf930c1d01bd964e35ce336ea3a94b7aface67781f01eda18970a"
+  },
+  {
+   "path": "Piano.mf.Eb1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb1.aiff",
+   "pitch": 27,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7688826,
+   "sha256": "eda8e62f763688b4b98529caae601cbdd8a1aa711a1f75099bbb9546bc377447"
+  },
+  {
+   "path": "Piano.ff.Eb1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb1.aiff",
+   "pitch": 27,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 10131734,
+   "sha256": "95d1f1ff1d9c34d1f0b845f9febdd41dd132426a2e168be674874d1a5df780a2"
+  },
+  {
+   "path": "Piano.mf.E1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E1.aiff",
+   "pitch": 28,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7776474,
+   "sha256": "4ba594120b76b6efdaaae622186cbf4ca345ade6c5e45079cd8b4570029cc8b4"
+  },
+  {
+   "path": "Piano.ff.E1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E1.aiff",
+   "pitch": 28,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9655318,
+   "sha256": "74fcf7024179a04d59739bce47eee573bb839123291c446cf3d2230473f4ddc4"
+  },
+  {
+   "path": "Piano.mf.F1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F1.aiff",
+   "pitch": 29,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 8281774,
+   "sha256": "69a044e6810dc20c825d3cac3492857f64fac9830874f18273e514d0dd35f394"
+  },
+  {
+   "path": "Piano.ff.F1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F1.aiff",
+   "pitch": 29,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 10542262,
+   "sha256": "59c00e2e2e3ad402bb39a04bce1e77fc366b17507bce1d8390b8964895ed6574"
+  },
+  {
+   "path": "Piano.mf.Gb1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb1.aiff",
+   "pitch": 30,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 11102422,
+   "sha256": "a1be756992d076530bc52b48d93439f129a40ca3e58600dc88d666fb7eabc8a7"
+  },
+  {
+   "path": "Piano.ff.Gb1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb1.aiff",
+   "pitch": 30,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 13533238,
+   "sha256": "c67d90e9f81d35369049db307da863dfcce14a52794aa05c193b4a91fcd74396"
+  },
+  {
+   "path": "Piano.mf.G1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G1.aiff",
+   "pitch": 31,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 10088498,
+   "sha256": "e796e52a0bf278751cc109bb0bbe24dd1e11fb12be326d4008d9b43d7b95e6c9"
+  },
+  {
+   "path": "Piano.ff.G1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G1.aiff",
+   "pitch": 31,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 11753394,
+   "sha256": "39a2c4377cd3af6bb090e9e48f475cfaf283035f5e72118bc1f1b420b93eea8d"
+  },
+  {
+   "path": "Piano.mf.Ab1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab1.aiff",
+   "pitch": 32,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9699654,
+   "sha256": "a3a36d8d34a550985368e283d5046ddb70afc28fb0ac6644a8d73478c4f94622"
+  },
+  {
+   "path": "Piano.ff.Ab1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab1.aiff",
+   "pitch": 32,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 10142054,
+   "sha256": "c76247e40978e217804f500f5e9530f062285f449f6de42a064d13490166c60e"
+  },
+  {
+   "path": "Piano.mf.A1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A1.aiff",
+   "pitch": 33,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9769770,
+   "sha256": "d14886420f9d94df12ba213062ed7068753876bde26539c72592a677deb789de"
+  },
+  {
+   "path": "Piano.ff.A1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A1.aiff",
+   "pitch": 33,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 10489602,
+   "sha256": "268c83e854f4081765fb30c7cd491d6a5803b5d47c9b4835db33309b0b06bba8"
+  },
+  {
+   "path": "Piano.mf.Bb1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb1.aiff",
+   "pitch": 34,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9884910,
+   "sha256": "aba006372d28a3b84bd107c4094557cb2aaf6c6c56e5a4e631f4d993d828d2b8"
+  },
+  {
+   "path": "Piano.ff.Bb1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb1.aiff",
+   "pitch": 34,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 11015274,
+   "sha256": "2989da6b0667bf8a78989088ef198dc03716480d0693f86b21e7107c2cc36fe2"
+  },
+  {
+   "path": "Piano.mf.B1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B1.aiff",
+   "pitch": 35,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9353238,
+   "sha256": "0cf73af35d8a96efe579ecdeba1ab4ef5acc1e0eeb9f5a0733d72b7178051fee"
+  },
+  {
+   "path": "Piano.ff.B1.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B1.aiff",
+   "pitch": 35,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 13567614,
+   "sha256": "900ac166a2185f59ce39df6e70426d4a5755eddcfc623b2bf4ce5a2afe9882b5"
+  },
+  {
+   "path": "Piano.mf.C2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C2.aiff",
+   "pitch": 36,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9033438,
+   "sha256": "a794e41d4a1f67265e6e67c1a91ef7e0ea5d85cf9cfebdb772c43c27c355ba5f"
+  },
+  {
+   "path": "Piano.ff.C2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C2.aiff",
+   "pitch": 36,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9257398,
+   "sha256": "647d72cdcc351e25e2f22048f2c04f35b833960af8d6f115f1d88ac220aec1cc"
+  },
+  {
+   "path": "Piano.mf.Db2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db2.aiff",
+   "pitch": 37,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 12957754,
+   "sha256": "990a559627499dd6a9ec887b2ce5ca39f9d6511159357aafed41f1c3146cb3f7"
+  },
+  {
+   "path": "Piano.ff.Db2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db2.aiff",
+   "pitch": 37,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 11690206,
+   "sha256": "8cb427428d340ae7e4cda216253f35d9dff9c5be7d4cd45256afb13128d7cc24"
+  },
+  {
+   "path": "Piano.mf.D2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D2.aiff",
+   "pitch": 38,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9921962,
+   "sha256": "678b51577d963b57d84584d8c5126c06cea90211dbc4dd7c0a518f0bcf50c4c0"
+  },
+  {
+   "path": "Piano.ff.D2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D2.aiff",
+   "pitch": 38,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 10173654,
+   "sha256": "39d228876da4b3e88095d74f16dbdff14953268aa9b03b8da2b0e6cb190cf44e"
+  },
+  {
+   "path": "Piano.mf.Eb2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb2.aiff",
+   "pitch": 39,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9773874,
+   "sha256": "c7a2271da48fff427c1cc60a98451dec0b5fb492c9ffae6815914cfdcb785b59"
+  },
+  {
+   "path": "Piano.ff.Eb2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb2.aiff",
+   "pitch": 39,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 10110462,
+   "sha256": "8ad68651c3a34b69a9c8dd19de84652d55f8bd46c8b965d83d49ba5070a93a85"
+  },
+  {
+   "path": "Piano.mf.E2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E2.aiff",
+   "pitch": 40,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9218546,
+   "sha256": "303393356166e70ffa5627efdf4f89b3c0cbf4d43e7a8e82d98223b7bae6ea18"
+  },
+  {
+   "path": "Piano.ff.E2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E2.aiff",
+   "pitch": 40,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9984086,
+   "sha256": "5093d92b9d749a053826cb2f5d096154d0c81e762898fb11974e79e4b9917c51"
+  },
+  {
+   "path": "Piano.mf.F2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F2.aiff",
+   "pitch": 41,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 9107482,
+   "sha256": "efc24b0fd24f9c923e0c53865d1c55136aaedaa337a6330eedfa95d9d88d2280"
+  },
+  {
+   "path": "Piano.ff.F2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F2.aiff",
+   "pitch": 41,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8720286,
+   "sha256": "cb2e3df2ad1aafe883322eeb7f91fdc5915c9895bff5dd7e68c578d5a22fcf7f"
+  },
+  {
+   "path": "Piano.mf.Gb2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb2.aiff",
+   "pitch": 42,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7640958,
+   "sha256": "832101f3b676520c916a92f13e4c07bbd5de6c86d0c2018af17181dc50168d07"
+  },
+  {
+   "path": "Piano.ff.Gb2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb2.aiff",
+   "pitch": 42,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8277958,
+   "sha256": "417a8ffa058433100969179fb4b94c2892dbdece492361772bb6218dabb23800"
+  },
+  {
+   "path": "Piano.mf.G2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G2.aiff",
+   "pitch": 43,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7079334,
+   "sha256": "a6f29e97b69797c81874cdc994888e392a1834497c63d99adfcc15b11b88ffc9"
+  },
+  {
+   "path": "Piano.ff.G2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G2.aiff",
+   "pitch": 43,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8214770,
+   "sha256": "82e7f1f652feb2230426a0be6527790e6e8e7568ff5fb0918ef5acacfdb2fda2"
+  },
+  {
+   "path": "Piano.mf.Ab2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab2.aiff",
+   "pitch": 44,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7673194,
+   "sha256": "13a0fa7887fa8c686238482c1aa65369c67528b3501880c1f5737237c6145539"
+  },
+  {
+   "path": "Piano.ff.Ab2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab2.aiff",
+   "pitch": 44,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8056794,
+   "sha256": "e3655a07ba54506ed6ee81c0303d7cceba546e333361eb37bf5c6b9b803b1e47"
+  },
+  {
+   "path": "Piano.mf.A2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A2.aiff",
+   "pitch": 45,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6923190,
+   "sha256": "3e43f1a8326c35c8df61f83dbe942ea0a469ab67a11c092ed266e9726a406259"
+  },
+  {
+   "path": "Piano.ff.A2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A2.aiff",
+   "pitch": 45,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8138518,
+   "sha256": "1d912a57c7e6c95d81199b7f50dd76845fce4fee0fe31e40f0561c912cd9ec8c"
+  },
+  {
+   "path": "Piano.mf.Bb2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb2.aiff",
+   "pitch": 46,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7590314,
+   "sha256": "8e64762d0f1d2660bf05698c7cb04348c1af4cfccb12d1f664a2f74d14e8afc8"
+  },
+  {
+   "path": "Piano.ff.Bb2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb2.aiff",
+   "pitch": 46,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8980482,
+   "sha256": "5f42c8fb1eaf5d5372e43bfb9db23d3af0c299749aa760b06964902871cbe609"
+  },
+  {
+   "path": "Piano.mf.B2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B2.aiff",
+   "pitch": 47,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 8197930,
+   "sha256": "156afd87ce8714edc92f7c81d40bc75d9de18fbbdd28ce385eefe9e80426254e"
+  },
+  {
+   "path": "Piano.ff.B2.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B2.aiff",
+   "pitch": 47,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9099426,
+   "sha256": "06cfb8d411d07099c67f3066e7fdf0a844d81441495f420f3e43e603cda10472"
+  },
+  {
+   "path": "Piano.mf.C3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C3.aiff",
+   "pitch": 48,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7293410,
+   "sha256": "b39ff5e129df5557996dbdbadd1f2622cf33425d33714d70af16fd4f209355b5"
+  },
+  {
+   "path": "Piano.ff.C3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C3.aiff",
+   "pitch": 48,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8001522,
+   "sha256": "98d381ee558d3ca77393d9596a7c88c580d2f75eed7b3e573108e815ab3afddf"
+  },
+  {
+   "path": "Piano.mf.Db3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db3.aiff",
+   "pitch": 49,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7145322,
+   "sha256": "b922931c3098c903a65978457720f9f5739c42e2c6166dda3bd64d10ed79d26e"
+  },
+  {
+   "path": "Piano.ff.Db3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db3.aiff",
+   "pitch": 49,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8044774,
+   "sha256": "aa57a9449ca90c8d2a0bf02184b4791cf7fffd8e942484bdc9818b05afbaffc2"
+  },
+  {
+   "path": "Piano.mf.D3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D3.aiff",
+   "pitch": 50,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7811718,
+   "sha256": "16d31f05f130cac5d057cb29c251989fb2f12047245eb33ec09427d07a16557b"
+  },
+  {
+   "path": "Piano.ff.D3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D3.aiff",
+   "pitch": 50,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 7958274,
+   "sha256": "d58cd53bdce789b8be30bf533e56006e77757f4405c11883a6dc3f1813a7f870"
+  },
+  {
+   "path": "Piano.mf.Eb3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb3.aiff",
+   "pitch": 51,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 7636430,
+   "sha256": "6e2894f842a53857ca64b9c8cf2d9b52b97af9be2c07eebc81cebecb06c9329c"
+  },
+  {
+   "path": "Piano.ff.Eb3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb3.aiff",
+   "pitch": 51,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8512626,
+   "sha256": "9386b9743a60742db5edd3d2a0a24d4d6c4853a54cf3ddd079d851f04c645bba"
+  },
+  {
+   "path": "Piano.mf.E3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E3.aiff",
+   "pitch": 52,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5947346,
+   "sha256": "f2221cb8e022ff67da8924c33c66fd5b5736f9766d64f17814f5f637f073d167"
+  },
+  {
+   "path": "Piano.ff.E3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E3.aiff",
+   "pitch": 52,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8395238,
+   "sha256": "0672ed869091f483c798f483fb4bae896187f6d5be1d58272c2c20dd06c8fb69"
+  },
+  {
+   "path": "Piano.mf.F3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F3.aiff",
+   "pitch": 53,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5768802,
+   "sha256": "c4ad875fa7b631a697ea681476fbca2f5dcfbbf254430d3d0a29fe872921c3b0"
+  },
+  {
+   "path": "Piano.ff.F3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F3.aiff",
+   "pitch": 53,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 7951862,
+   "sha256": "3df14fde5a4b24b852d7cf5f21f8992dcd8ddce96fe988c3b311636f9af34bc2"
+  },
+  {
+   "path": "Piano.mf.Gb3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb3.aiff",
+   "pitch": 54,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6725046,
+   "sha256": "38ec1792e412a380e5257601c8e935c6ae231e860931f95c79d122710b7b4e94"
+  },
+  {
+   "path": "Piano.ff.Gb3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb3.aiff",
+   "pitch": 54,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8575530,
+   "sha256": "0b2a6dc86b4b2d0aa221525e209df44dbd98874c6fd57655bb655453b6d11ede"
+  },
+  {
+   "path": "Piano.mf.G3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G3.aiff",
+   "pitch": 55,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6074234,
+   "sha256": "6ad72b234d9a33a8e04ed41f80e07a95defda1430552db66026898223b7a938e"
+  },
+  {
+   "path": "Piano.ff.G3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G3.aiff",
+   "pitch": 55,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6665554,
+   "sha256": "4807e125aaf8123b8c5ddfb562c8a3d21e3990046a4813639f4423e8af3a79db"
+  },
+  {
+   "path": "Piano.mf.Ab3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab3.aiff",
+   "pitch": 56,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6836472,
+   "sha256": "737d0acd21077ef0f399364c5ed2f8a8543dd264bb4333f25654fdf0574dafa5"
+  },
+  {
+   "path": "Piano.ff.Ab3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab3.aiff",
+   "pitch": 56,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 7562070,
+   "sha256": "858bd1bc79c516b0a610e8b59286472e5a31007952e7bfbd28fd76ac2073dedb"
+  },
+  {
+   "path": "Piano.mf.A3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A3.aiff",
+   "pitch": 57,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5699206,
+   "sha256": "2f71ffc089556dceec0544ab6d6767d22e361c440ff99f3659b7571e8a7fa03d"
+  },
+  {
+   "path": "Piano.ff.A3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A3.aiff",
+   "pitch": 57,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 7523094,
+   "sha256": "99c1f313be9e36fa705177c804c24cc5ac6f48fd6928943f708aceb01011a4e2"
+  },
+  {
+   "path": "Piano.mf.Bb3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb3.aiff",
+   "pitch": 58,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6324718,
+   "sha256": "4fa392b5fed75190e470cf1cc1295df2a65b4735b081ffad057e6ad5c1492359"
+  },
+  {
+   "path": "Piano.ff.Bb3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb3.aiff",
+   "pitch": 58,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6754438,
+   "sha256": "1e765a69e750b1c75912ef93b3f8bfeddf4930f3e475e766b313135da5a0799a"
+  },
+  {
+   "path": "Piano.mf.B3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B3.aiff",
+   "pitch": 59,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6301554,
+   "sha256": "14b9b21000cead5ae95c25e2c21d9a7920efcefbda2b860715b76ae5d9553221"
+  },
+  {
+   "path": "Piano.ff.B3.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B3.aiff",
+   "pitch": 59,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 9550014,
+   "sha256": "55ad2572a4bffe5a7cba68847ce0128f30a9aca5d4b79e2c335ba8dd66379e8f"
+  },
+  {
+   "path": "Piano.mf.C4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C4.aiff",
+   "pitch": 60,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5453058,
+   "sha256": "1a7d8ddea94a3639fa58d79ebcc0b09b170b9c324811d2b705f97e278fdefac2"
+  },
+  {
+   "path": "Piano.ff.C4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C4.aiff",
+   "pitch": 60,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6353718,
+   "sha256": "92f65bcbfb326257869017ea88da346bda98285183f13a78394f5d1c83218e0f"
+  },
+  {
+   "path": "Piano.mf.Db4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db4.aiff",
+   "pitch": 61,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5212702,
+   "sha256": "50e3b6201c01241abdd09fd914257e8a07a3712b5d29626a3b56975ab71de836"
+  },
+  {
+   "path": "Piano.ff.Db4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db4.aiff",
+   "pitch": 61,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6713922,
+   "sha256": "fd9e906447a0ba2b65a3a2464313bb3a2c34c513f0343f9822124720387d3833"
+  },
+  {
+   "path": "Piano.mf.D4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D4.aiff",
+   "pitch": 62,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5197374,
+   "sha256": "0f5264652334906338dca950f69b063f6617bcfcef725cf2734127c6cb683e19"
+  },
+  {
+   "path": "Piano.ff.D4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D4.aiff",
+   "pitch": 62,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6275758,
+   "sha256": "a7d53a061c8016549ee2cc03f154afa7cd982ac0d37aa79e65b4b15d16065b77"
+  },
+  {
+   "path": "Piano.mf.Eb4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb4.aiff",
+   "pitch": 63,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5212702,
+   "sha256": "97c2469f83e576084c3a602aa403c6fbfe259034820b48cf32b0cd159df4bf4c"
+  },
+  {
+   "path": "Piano.ff.Eb4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb4.aiff",
+   "pitch": 63,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6938406,
+   "sha256": "745fe29c9423a35968a552d6c94f1296938803a374cee847dbd35b16f3cc3da3"
+  },
+  {
+   "path": "Piano.mf.E4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E4.aiff",
+   "pitch": 64,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5141834,
+   "sha256": "3ee2ace7fd571c8868b3582b68417b1e456ef71169b136b732804d2f4eeabd9d"
+  },
+  {
+   "path": "Piano.ff.E4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E4.aiff",
+   "pitch": 64,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 8341658,
+   "sha256": "5fb51bb40124569e440c29cad17ed404634e63de2cee9ef80c4ba8852d221f8b"
+  },
+  {
+   "path": "Piano.mf.F4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F4.aiff",
+   "pitch": 65,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4911526,
+   "sha256": "588a2017e8f4e902ff9533112149c1899d2a77027a196d73778438096bedf68e"
+  },
+  {
+   "path": "Piano.ff.F4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F4.aiff",
+   "pitch": 65,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 7682522,
+   "sha256": "f05c1257f12398346173e1fe005adee1111c3b4f70629bec1729e0fb690a5407"
+  },
+  {
+   "path": "Piano.mf.Gb4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb4.aiff",
+   "pitch": 66,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4355518,
+   "sha256": "b96802b034a42c45cdca1af419330a03069136eb0149dbe19c6167998c71e0ea"
+  },
+  {
+   "path": "Piano.ff.Gb4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb4.aiff",
+   "pitch": 66,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6231086,
+   "sha256": "c60ade09cf1127881b781eee692d64250a9f06ee2118b1a7c539b193644c3c48"
+  },
+  {
+   "path": "Piano.mf.G4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G4.aiff",
+   "pitch": 67,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5537038,
+   "sha256": "0bf10e0279d77cec93fe3c6cc47c53c4bab6b650e342b7c4badfa9bc11b9c3e3"
+  },
+  {
+   "path": "Piano.ff.G4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G4.aiff",
+   "pitch": 67,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6677270,
+   "sha256": "069883bcdc5006b4eb80fee301ab3000f04cf2e64ec0e005bf68cf8130c38c54"
+  },
+  {
+   "path": "Piano.mf.Ab4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab4.aiff",
+   "pitch": 68,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4563750,
+   "sha256": "bc773104b9d8b3d5ed25a9c28081c95f7e1c05ad31a4c2f053807b7b2756e547"
+  },
+  {
+   "path": "Piano.ff.Ab4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab4.aiff",
+   "pitch": 68,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6372562,
+   "sha256": "b439589671a0d0a25e77a8a8e3949ddcfa6c98b0828474dabb3079fcd6af00cc"
+  },
+  {
+   "path": "Piano.mf.A4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A4.aiff",
+   "pitch": 69,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 5289358,
+   "sha256": "800a6be43a44125bda75f7907aba2f6299287b4060d67e85efcf32a226757563"
+  },
+  {
+   "path": "Piano.ff.A4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A4.aiff",
+   "pitch": 69,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6002902,
+   "sha256": "8139a061109ca2878273f69eaca2cae905e18b9660ec5a97ff0411d3c30f771d"
+  },
+  {
+   "path": "Piano.mf.Bb4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb4.aiff",
+   "pitch": 70,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4540954,
+   "sha256": "e5ed3ca8c3ed7cfb08ec58c66b497048834a9a95d3c88b0d20a56ba10863e61c"
+  },
+  {
+   "path": "Piano.ff.Bb4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb4.aiff",
+   "pitch": 70,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5262302,
+   "sha256": "2a7630b16fe9eb083365c7a6ad8e0ae595c43435f7060902bc00c82e1e1fb81f"
+  },
+  {
+   "path": "Piano.mf.B4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B4.aiff",
+   "pitch": 71,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 6023550,
+   "sha256": "9607371977074f8c2f926d3cf6bd4ad5f5d02ae988fcb1d2f308d15967ced2ca"
+  },
+  {
+   "path": "Piano.ff.B4.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B4.aiff",
+   "pitch": 71,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6314734,
+   "sha256": "9a2830004c958d5f94d170a9b050aab5a8d32b755cd53fb95a8a8d8447f2ab0c"
+  },
+  {
+   "path": "Piano.mf.C5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C5.aiff",
+   "pitch": 72,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4355518,
+   "sha256": "68c231a437a0d54004427c723d136814358deea8f913516bee6095ea6c407937"
+  },
+  {
+   "path": "Piano.ff.C5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C5.aiff",
+   "pitch": 72,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 6470654,
+   "sha256": "732d634c8cc9d57b3281e1bc0c57b8418d8bc3e7a6bd715ebaf4f7692814dfe1"
+  },
+  {
+   "path": "Piano.mf.Db5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db5.aiff",
+   "pitch": 73,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3803426,
+   "sha256": "26419b6307db09accb530073dc3a21fa60cbcc41719252794c785eb17c8b36a1"
+  },
+  {
+   "path": "Piano.ff.Db5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db5.aiff",
+   "pitch": 73,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5363442,
+   "sha256": "9fb07b55a4937cb31b41647e8cf977babe1f941c3bea45fd01c51ffbf2613069"
+  },
+  {
+   "path": "Piano.mf.D5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D5.aiff",
+   "pitch": 74,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3892178,
+   "sha256": "8ae26cd843c218e456bd51a4d4494b833e460d2409e36b4e8ed2e72001697bce"
+  },
+  {
+   "path": "Piano.ff.D5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D5.aiff",
+   "pitch": 74,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5379234,
+   "sha256": "ab13f4db0322566b4787921a0cb58dbec2bd85a3cf92d44128ecb112c4d775d0"
+  },
+  {
+   "path": "Piano.mf.Eb5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb5.aiff",
+   "pitch": 75,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4795690,
+   "sha256": "34c9c3afb8dab8b7dae93425e80bde2091714e4bd01b9f66d72a6aed62861a3d"
+  },
+  {
+   "path": "Piano.ff.Eb5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb5.aiff",
+   "pitch": 75,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5418214,
+   "sha256": "8bc1cbb02375ce67d316df0aa29807f3f7ca3ed108ee0b2f098bb8f3c174cbcb"
+  },
+  {
+   "path": "Piano.mf.E5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E5.aiff",
+   "pitch": 76,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 4610354,
+   "sha256": "bdec2a371b4d4ae11ee1b425e3de87c83d944bd77e2b8f97843de3707fe0a14c"
+  },
+  {
+   "path": "Piano.ff.E5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E5.aiff",
+   "pitch": 76,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5710706,
+   "sha256": "29031f89e3200d8047259446123b8a06f6d55580734d47cfcb872a69d4a45140"
+  },
+  {
+   "path": "Piano.mf.F5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F5.aiff",
+   "pitch": 77,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3197162,
+   "sha256": "7a2829a68db58b2ca042778acc76fdc47f2ec215df9a739dbaecd1feb090c50a"
+  },
+  {
+   "path": "Piano.ff.F5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F5.aiff",
+   "pitch": 77,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5127310,
+   "sha256": "3f332d817c1d77a39a4e0ae44845158eab77a50f44a08d31ffabea15f042a907"
+  },
+  {
+   "path": "Piano.mf.Gb5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb5.aiff",
+   "pitch": 78,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3313002,
+   "sha256": "15ddf2d73e4aee342ece10fb1139f2db65361b2cafaaf68571bd985be8ec4773"
+  },
+  {
+   "path": "Piano.ff.Gb5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb5.aiff",
+   "pitch": 78,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 4688794,
+   "sha256": "4d06aea98a735c03483ad4a4bc9271fffe96492217810d7e17acf0a3a675429d"
+  },
+  {
+   "path": "Piano.mf.G5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G5.aiff",
+   "pitch": 79,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3446422,
+   "sha256": "0afa1fbb5114bb254b7e03016aef2d3f93b38c60e92cea523c58979371303d17"
+  },
+  {
+   "path": "Piano.ff.G5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G5.aiff",
+   "pitch": 79,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5134114,
+   "sha256": "03943742567ae24d3c7bd46cebea508ce400666973bf44d19a85b7307b407e23"
+  },
+  {
+   "path": "Piano.mf.Ab5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab5.aiff",
+   "pitch": 80,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2652906,
+   "sha256": "bc4171cc8d4aac0d8da580088bfa3bc9f4ae947ac3d2a7c1677391f1630708aa"
+  },
+  {
+   "path": "Piano.ff.Ab5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab5.aiff",
+   "pitch": 80,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 4390642,
+   "sha256": "995fb2d7676953a817b7004e078464d31cfb3477f595d9f6ee6fbabfdf7b5d39"
+  },
+  {
+   "path": "Piano.mf.A5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A5.aiff",
+   "pitch": 81,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2756990,
+   "sha256": "e846a6c12058ec8b5fc74af7dc4ae0c9456ab49fa7a6d92b58292a39a95af2b6"
+  },
+  {
+   "path": "Piano.ff.A5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A5.aiff",
+   "pitch": 81,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 4047782,
+   "sha256": "7325ba24e7928a3339a7d689125ec8a481ca4fa48a7875cb2bdbca97997188ae"
+  },
+  {
+   "path": "Piano.mf.Bb5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb5.aiff",
+   "pitch": 82,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3266662,
+   "sha256": "996a4037195e1a89b61fa4ea123c98e85df846c17ee6876854c7e07a9582f119"
+  },
+  {
+   "path": "Piano.ff.Bb5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb5.aiff",
+   "pitch": 82,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 3664154,
+   "sha256": "ed6122b9ff9fefb11ffedd940a10d683a564183b2d1d8770f69d6fe6188b5930"
+  },
+  {
+   "path": "Piano.mf.B5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B5.aiff",
+   "pitch": 83,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2256126,
+   "sha256": "33878a15012702c0778a4b7f5143c3add9145eacad8dd0dd7c66343c222a4161"
+  },
+  {
+   "path": "Piano.ff.B5.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B5.aiff",
+   "pitch": 83,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 5963926,
+   "sha256": "b4c6e5245807f17ddd4502e0f97b94510dcf2ffe2d401685fb955537970ac4fe"
+  },
+  {
+   "path": "Piano.mf.C6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C6.aiff",
+   "pitch": 84,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 3020362,
+   "sha256": "897480810c72f06e4fc89cfe555925a344a7413230bd374d374a1796ae88acee"
+  },
+  {
+   "path": "Piano.ff.C6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C6.aiff",
+   "pitch": 84,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 4120198,
+   "sha256": "3c01f95dc0474531fd21db5294399a4568338fb953de9fbebd33d816772e3a17"
+  },
+  {
+   "path": "Piano.mf.Db6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db6.aiff",
+   "pitch": 85,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2614722,
+   "sha256": "f1964effc2ac19d61869891425320d442e6554c4bc942d5932c67f7615868db1"
+  },
+  {
+   "path": "Piano.ff.Db6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db6.aiff",
+   "pitch": 85,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 3532590,
+   "sha256": "925fe2f2193bc72bfaa531dfae14cdfed4e0dfbbd1a80b8e3029e49d4f14d6b6"
+  },
+  {
+   "path": "Piano.mf.D6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D6.aiff",
+   "pitch": 86,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2653746,
+   "sha256": "ea88c70c5289721d99702bd9ae655ddb7b4a3bee41d0c66ba47060aaffe66508"
+  },
+  {
+   "path": "Piano.ff.D6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D6.aiff",
+   "pitch": 86,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 3710490,
+   "sha256": "0f71ba44325f56967f75afaaeebcf98092d9f2a1e87090441d5d3904554ef0af"
+  },
+  {
+   "path": "Piano.mf.Eb6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb6.aiff",
+   "pitch": 87,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2653746,
+   "sha256": "f1a171425a185b02759bbe5eddeb720c89b40bb1e81924f37ca51d7366542f1c"
+  },
+  {
+   "path": "Piano.ff.Eb6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb6.aiff",
+   "pitch": 87,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 3040662,
+   "sha256": "e6ca3b3898a29a2fa9724e52cc0f03f55b9afa61542f21b2bb093b4c1a2fdc8a"
+  },
+  {
+   "path": "Piano.mf.E6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E6.aiff",
+   "pitch": 88,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2466706,
+   "sha256": "04994729611273ff665c2ba996e58dad0932257fb69fc4eca8ecfb9c98a0ed3c"
+  },
+  {
+   "path": "Piano.ff.E6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E6.aiff",
+   "pitch": 88,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 3440386,
+   "sha256": "f1a0682001f760950ee23cb5ec26ca4cf5cdfe3c935c8564315c8106029bc09d"
+  },
+  {
+   "path": "Piano.mf.F6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F6.aiff",
+   "pitch": 89,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2221214,
+   "sha256": "9bf41c88a0f632e8303cafe9ba7c0929a54e8fff55461fcbd93af259026607f4"
+  },
+  {
+   "path": "Piano.ff.F6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F6.aiff",
+   "pitch": 89,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2788910,
+   "sha256": "891c3e20acef9e2d4dbc102f88581a2fff002ba83da0e7de9759d3f666f8344c"
+  },
+  {
+   "path": "Piano.mf.Gb6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb6.aiff",
+   "pitch": 90,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2466706,
+   "sha256": "f62f4737b851749ab21a05f1bfc9df0a6426d34175cd91283201cf5378c25a52"
+  },
+  {
+   "path": "Piano.ff.Gb6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb6.aiff",
+   "pitch": 90,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2894950,
+   "sha256": "6021d64dca00fa27e315ce4566925b107211985ffc63bf2e61082ffe08d23528"
+  },
+  {
+   "path": "Piano.mf.G6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G6.aiff",
+   "pitch": 91,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2490086,
+   "sha256": "4ba2516bd67b315b8bbfa4c4e88aff14f1c492bcd24144c26b00843c19f1f8df"
+  },
+  {
+   "path": "Piano.ff.G6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G6.aiff",
+   "pitch": 91,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2654638,
+   "sha256": "2445edb5d17dd8b84762b6db26fab7d6d75472c9b5eac1d33c26160060d3770c"
+  },
+  {
+   "path": "Piano.mf.Ab6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab6.aiff",
+   "pitch": 92,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2116006,
+   "sha256": "f7787ea6c85975d118458848efcd4cd4726af2a172f5b5a56fd2a97a100ce2b0"
+  },
+  {
+   "path": "Piano.ff.Ab6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab6.aiff",
+   "pitch": 92,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2947874,
+   "sha256": "88b369ac2cf6953857216fd9a491b5c4f2f8a4d19460305f402f5bdb978c3990"
+  },
+  {
+   "path": "Piano.mf.A6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A6.aiff",
+   "pitch": 93,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2326426,
+   "sha256": "e5b2cc6e9894e7fbc4090bd961eb457362eda9d4e138d5fca7cf624b37d8b9d6"
+  },
+  {
+   "path": "Piano.ff.A6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A6.aiff",
+   "pitch": 93,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2491434,
+   "sha256": "14bcb6466ac0776318ddf44cb0b057930cea6ac32cbfe9947a9546c53f3e5f21"
+  },
+  {
+   "path": "Piano.mf.Bb6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb6.aiff",
+   "pitch": 94,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2630366,
+   "sha256": "04a3fcd6eaac27122017c1971158858a8e9b2236339bb7ede86f64bc57681a97"
+  },
+  {
+   "path": "Piano.ff.Bb6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb6.aiff",
+   "pitch": 94,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2612906,
+   "sha256": "3557ee8310e0af9082a6a2ec1b7d2a3852d496610524b48731f5c35036f989c4"
+  },
+  {
+   "path": "Piano.mf.B6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B6.aiff",
+   "pitch": 95,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2174454,
+   "sha256": "07a70813dcd0394760bc0d26d56fd4c03ea221e8fd09657516e500d7ade8a287"
+  },
+  {
+   "path": "Piano.ff.B6.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B6.aiff",
+   "pitch": 95,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2637698,
+   "sha256": "9682efb2f3a1b27cb08cd5c3e361df787cedfb6cb52ffc631a6d8f45cb147906"
+  },
+  {
+   "path": "Piano.mf.C7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C7.aiff",
+   "pitch": 96,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1882202,
+   "sha256": "dc6dbb6fde60ac3349330285a5467cc7a045d246615c713d96c409fe0ea5ada7"
+  },
+  {
+   "path": "Piano.ff.C7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C7.aiff",
+   "pitch": 96,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2382642,
+   "sha256": "b2c65f8508d53c9c8c2122cfa1ba08a08e96ec0f69e5f47ae980a599c2413d42"
+  },
+  {
+   "path": "Piano.mf.Db7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Db7.aiff",
+   "pitch": 97,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1718542,
+   "sha256": "00884d7ff5e7e4ea1bc49270b4d0f3579a4d0580f25858e16c5228f2c3c59980"
+  },
+  {
+   "path": "Piano.ff.Db7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Db7.aiff",
+   "pitch": 97,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2090678,
+   "sha256": "916530d834dfce50fdafbe2eac30d64f257b82259a9cf460b730352c886dcfe9"
+  },
+  {
+   "path": "Piano.mf.D7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.D7.aiff",
+   "pitch": 98,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1484742,
+   "sha256": "926ba4c69d524dd7b319bd22c6e55a235a030289232043f394d8dc3f8a33f670"
+  },
+  {
+   "path": "Piano.ff.D7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.D7.aiff",
+   "pitch": 98,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2434978,
+   "sha256": "73463c009fc4a2b6e56bcbeff3968eb2cc4893b179261b4e32c1b32e0d7c1182"
+  },
+  {
+   "path": "Piano.mf.Eb7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Eb7.aiff",
+   "pitch": 99,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1426290,
+   "sha256": "e5e36497b19442ef94ce7fbe29f4067c7e70a3f0d73f57efd229996e8be9843c"
+  },
+  {
+   "path": "Piano.ff.Eb7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Eb7.aiff",
+   "pitch": 99,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2366054,
+   "sha256": "abad8bec562240b617f52e477de88c86726b5fcb7a925c03a71ad445de9ecedb"
+  },
+  {
+   "path": "Piano.mf.E7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.E7.aiff",
+   "pitch": 100,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1741922,
+   "sha256": "7bade370ef37f110e2ab173b1ff457bf22edd9c0bfee748a0b90e18357c1583c"
+  },
+  {
+   "path": "Piano.ff.E7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.E7.aiff",
+   "pitch": 100,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2500374,
+   "sha256": "bd3f53c1c2fed6ee6d33b27ab3c25757261db50783fdd45e99b46581cc5977ce"
+  },
+  {
+   "path": "Piano.mf.F7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.F7.aiff",
+   "pitch": 101,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1508122,
+   "sha256": "dd508c770a0525d053f4cda0d14abfd0a886976e77c4e13e2a61069bea96cdb3"
+  },
+  {
+   "path": "Piano.ff.F7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.F7.aiff",
+   "pitch": 101,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2363790,
+   "sha256": "8571c14ef2e98c8167ba3ea69ef96690b9187f74c331e1ae5dec5506e07d8284"
+  },
+  {
+   "path": "Piano.mf.Gb7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Gb7.aiff",
+   "pitch": 102,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 2437730,
+   "sha256": "af8c679a97e8df1e194ffb5ca60884e5daf45209eceec37034e6ed61790c9a32"
+  },
+  {
+   "path": "Piano.ff.Gb7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Gb7.aiff",
+   "pitch": 102,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2437730,
+   "sha256": "af8c679a97e8df1e194ffb5ca60884e5daf45209eceec37034e6ed61790c9a32"
+  },
+  {
+   "path": "Piano.mf.G7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.G7.aiff",
+   "pitch": 103,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1589954,
+   "sha256": "fa88dec673ec5c08000c161fc04e875582ffc839cd83da0b21641f05a7709264"
+  },
+  {
+   "path": "Piano.ff.G7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.G7.aiff",
+   "pitch": 103,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2208010,
+   "sha256": "dd602b7e01480760e638fd327effe3524df00a3304ab4ab00311bd204d49361a"
+  },
+  {
+   "path": "Piano.mf.Ab7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Ab7.aiff",
+   "pitch": 104,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1508122,
+   "sha256": "42b311efa851359c867cb6774ead28a0a11a04bdd4deb4fde5fb3f8fe5ac6eb0"
+  },
+  {
+   "path": "Piano.ff.Ab7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Ab7.aiff",
+   "pitch": 104,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2379430,
+   "sha256": "cf803732b37b21589a80216f061a9cf3f310014d73726f092d0089359e0670bb"
+  },
+  {
+   "path": "Piano.mf.A7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.A7.aiff",
+   "pitch": 105,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1379534,
+   "sha256": "0632cf6f140c40c70ac91a78264a831e05d708a8526a5d9fc37c434322c1922f"
+  },
+  {
+   "path": "Piano.ff.A7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.A7.aiff",
+   "pitch": 105,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2392826,
+   "sha256": "83291a6b0a161d0497efb1c7f58107f13622e68821f6d2d2d849d73fc8f76aa3"
+  },
+  {
+   "path": "Piano.mf.Bb7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.Bb7.aiff",
+   "pitch": 106,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1332770,
+   "sha256": "3c6db231c9287a8a96397207e328d6747ac482d36597f9ec3bd7c964057dd5d7"
+  },
+  {
+   "path": "Piano.ff.Bb7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.Bb7.aiff",
+   "pitch": 106,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2028430,
+   "sha256": "528729bfde691558963c3ab3e0bf5807c3625ec8311946df573fb731b80b178f"
+  },
+  {
+   "path": "Piano.mf.B7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.B7.aiff",
+   "pitch": 107,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1414602,
+   "sha256": "035fa4571d299c4f279a5a46efbbf59ccef1a202f5e2358c085e72ecb4baaced"
+  },
+  {
+   "path": "Piano.ff.B7.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.B7.aiff",
+   "pitch": 107,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 2309374,
+   "sha256": "9240a7cb84aa7ce35a59cd1e4cb81e40bad5ce4c26356f59886045453c7b7f2c"
+  },
+  {
+   "path": "Piano.mf.C8.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.mf.C8.aiff",
+   "pitch": 108,
+   "dynamic": "mf",
+   "velocity": 0.65,
+   "bytes": 1960138,
+   "sha256": "4b32b00da510fc38359a98061b99334acb4d53b39d7fd0413d26ee9fed5034ef"
+  },
+  {
+   "path": "Piano.ff.C8.aiff",
+   "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/piano/Piano.ff.C8.aiff",
+   "pitch": 108,
+   "dynamic": "ff",
+   "velocity": 0.95,
+   "bytes": 1647674,
+   "sha256": "1aef3a8d865749e0ef258628fc8881477bab970b0ee2f1aa3e37177a5a22ec75"
+  }
+ ]
+}
