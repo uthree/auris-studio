@@ -48,7 +48,7 @@ pub enum StepSet {
 pub enum Steps {
     /// white, black, chromatic or key.
     Named(StepSet),
-    /// Pitch classes, C=0 .. B=11, such as [0,2,4,7,9] for a C major pentatonic run.
+    /// Pitch classes, C=0 .. B=11, such as `[0, 2, 4, 7, 9]` for a C major pentatonic run.
     Classes(#[schemars(length(min = 1, max = 12))] Vec<u8>),
 }
 
