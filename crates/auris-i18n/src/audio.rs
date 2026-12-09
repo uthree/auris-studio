@@ -787,6 +787,8 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Sympathetic Resonance", "共鳴弦の響き"),
     ("Tremolo", "トレモロ"),
     ("Tremolo Rate", "トレモロ速度"),
+    ("Pedal Noise", "ペダルノイズ"),
+    ("Motor Noise", "モーターノイズ"),
     ("Unison Detune", "ユニゾンの調律差"),
     ("Warble", "うなり"),
     ("Technique", "奏法"),
