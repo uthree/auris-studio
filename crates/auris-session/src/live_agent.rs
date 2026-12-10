@@ -689,13 +689,13 @@ pub enum Command {
         #[serde(default)]
         bands: crate::modulation::Bands,
     },
-    /// Hear the open song yourself: renders 1..8 bars of the unsaved mix (at most 30 seconds, inside the arrangement) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. To hear an edit, call it again on the same bars with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision and exact WAV measurements; four IDs are retained. Judge only what you actually hear. No save or Undo.
+    /// Hear the open song yourself: renders bars of the unsaved mix (as many as fit in ten minutes, starting inside the arrangement) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. To hear an edit, call it again on the same bars with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision and exact WAV measurements; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
     Listen {
         /// First bar, starting at 1.
         #[schemars(range(min = 1))]
         start_bar: u32,
-        /// Number of bars, 1..8, fitting at most thirty seconds.
-        #[schemars(range(min = 1, max = 8))]
+        /// Number of bars, at least 1, fitting at most ten minutes.
+        #[schemars(range(min = 1))]
         bars: u32,
         /// Opaque audition_id from this open document, with the same bars and timing.
         compare_to: Option<String>,

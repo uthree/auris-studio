@@ -28,8 +28,8 @@ Output is stereo float32 WAV, with no gain change, clipping, normalization or
 dither. Finite samples outside full scale are retained. Each range is at most
 300 seconds; seconds can be used as `{"unit":"seconds","start":1.025,"end":2.5}`.
 Seconds round to the nearest output frame. Frame indices use the requested output
-rate and the end is exclusive. The output is not subject to `listen`'s short bar
-limits. All requested frames are emitted, including silence beyond the score.
+rate and the end is exclusive. The output is not subject to `listen`'s ten-minute
+limit. All requested frames are emitted, including silence beyond the score.
 Do not also supply the ordinary bar `range`, `include_tail`, or a delivery ceiling.
 
 `track` selects an existing source or bus through its solo routing, inserts,
