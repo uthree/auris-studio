@@ -100,7 +100,7 @@ impl PianoRoll {
         note.is_some()
     }
 
-    fn suspend_audio(&mut self) -> Result<()> {
+    pub(super) fn suspend_audio(&mut self) -> Result<()> {
         self.audio.poll.take();
         self.release_audition();
         self.audio.audition = None;

@@ -61,8 +61,15 @@ for checking session and audio behavior.
 
 ## GPUI Mobile experiment
 
-The **Auris GPUI** APK opens a separate local sketch. The piano roll opens
-with one bar in view. Tap an empty grid cell to add a note or tap an existing
+The **Auris GPUI** APK keeps its projects in private storage. An existing
+sketch remains available as **Sketch**. Open **Projects** to create a new
+project, open an existing one, rename it, or use **Save As** to save a
+separate copy with the session's project-folder and asset rules. Switching
+projects saves the previous project. The app reopens the last open
+project on launch. **Delete** moves a project and its folder to
+**Recently Deleted**, where **Restore** returns it to the list.
+
+The piano roll opens with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Tap a piano key or drum lane label to hear that sound,
 or tap a grid cell to hear the note you add or select. Audition uses the
 selected track's instrument and mixer, and works with playback stopped.

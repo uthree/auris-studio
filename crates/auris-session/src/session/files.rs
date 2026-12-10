@@ -1063,6 +1063,42 @@ impl Session {
         Ok(())
     }
 
+    /// Renames a saved document within its current project folder.
+    ///
+    /// Assets and the undo history stay with the open session. The caller saves any pending
+    /// edits first. Another document at the destination is never replaced.
+    pub fn rename_saved_document(&mut self, destination: &Path) -> Result<(), SessionError> {
+        let source = self.path.clone().ok_or(SessionError::NoPath)?;
+        let destination = document_path(destination);
+        if source == destination {
+            return Ok(());
+        }
+        if source.parent() != destination.parent() {
+            let error = std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a project name must stay inside its current folder",
+            );
+            return Err(IoError::from_fs(&destination, error).into());
+        }
+        if self.dirty || self.transaction.is_some() {
+            return Err(SessionError::EditInProgress);
+        }
+        let _lock = project_write_lock(&source)?;
+        if load_project(&source)? != self.saved_project {
+            return Err(SessionError::ExternalChanges(source));
+        }
+        if destination
+            .try_exists()
+            .map_err(|error| IoError::from_fs(&destination, error))?
+        {
+            return Err(SessionError::WouldReplace(destination));
+        }
+        std::fs::rename(&source, &destination).map_err(|error| IoError::from_fs(&source, error))?;
+        self.path = Some(destination);
+        self.mark_saved();
+        Ok(())
+    }
+
     /// Saves to a new location, creating the project folder and collecting the audio into it.
     ///
     /// `chosen` is whatever a save dialog returned; the document lands at the path this returns,

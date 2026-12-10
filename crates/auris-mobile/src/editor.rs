@@ -139,18 +139,29 @@ pub(super) struct Editor {
 
 impl Editor {
     pub(super) fn open(root: &Path, options: SessionOptions) -> Result<Self> {
-        let mut session = Session::new(options)?;
         let document = root.join("Sketch/Sketch.auris");
-        if !document.try_exists()? {
-            std::fs::create_dir_all(root)?;
-            let track = session.add_default_instrument_track("Piano")?;
-            session.add_midi_clip(track, "Piano", Ticks::ZERO, BAR)?;
-            session.set_loop_region(Ticks::ZERO, BAR);
-            session.set_loop_enabled(true);
-            session.save_as(&root.join("Sketch.auris"))?;
+        if document.try_exists()? {
+            return Self::open_document(&document, options);
         }
+        std::fs::create_dir_all(root)?;
+        Self::new_document(&root.join("Sketch.auris"), options)
+    }
+
+    pub(super) fn new_document(chosen: &Path, options: SessionOptions) -> Result<Self> {
+        let mut session = Session::new(options)?;
+        let track = session.add_default_instrument_track("Piano")?;
+        session.add_midi_clip(track, "Piano", Ticks::ZERO, BAR)?;
+        session.set_loop_region(Ticks::ZERO, BAR);
+        session.set_loop_enabled(true);
+        let document = session.save_as(chosen)?.document;
+        session.forget_history();
+        Ok(Self::with_document(session, document, track))
+    }
+
+    pub(super) fn open_document(document: &Path, options: SessionOptions) -> Result<Self> {
+        let mut session = Session::new(options)?;
         if session
-            .open(&document)?
+            .open(document)?
             .iter()
             .any(|asset| asset.kind != auris_session::MissingAssetKind::SoundFont)
         {
@@ -175,14 +186,47 @@ impl Editor {
             }
         }
         let selected = tracks[0].id;
-        Ok(Self {
+        let document = session
+            .path()
+            .expect("opened session has a path")
+            .to_owned();
+        Ok(Self::with_document(session, document, selected))
+    }
+
+    fn with_document(session: Session, document: PathBuf, selected: TrackId) -> Self {
+        Self {
             session,
             selected,
             selected_clip: None,
             document,
             #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             clipped_strips: Default::default(),
-        })
+        }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn document(&self) -> &Path {
+        &self.document
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn save_document_as(&mut self, path: &Path) -> Result<usize> {
+        self.save()?;
+        let report = self.session.save_as(path)?;
+        self.document = report.document;
+        Ok(report.uncollected.len())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn rename_document(&mut self, path: &Path) -> Result<()> {
+        self.save()?;
+        self.session.rename_saved_document(path)?;
+        self.document = self
+            .session
+            .path()
+            .expect("renamed session has a path")
+            .to_owned();
+        Ok(())
     }
 
     /// The selected track, falling back to the first when an undo removed it.
@@ -1256,15 +1300,6 @@ impl Editor {
                 self.clipped_strips.insert(Some(track.id));
             }
         }
-    }
-
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn agent_settings_path(&self) -> PathBuf {
-        self.document
-            .ancestors()
-            .nth(2)
-            .expect("sketch storage root")
-            .join("AgentConnection.json")
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

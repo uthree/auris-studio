@@ -5,7 +5,7 @@ use gpui_mobile::{
     packages::path_provider,
 };
 
-use crate::{editor::Editor, gpui_roll::PianoRoll};
+use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
@@ -15,7 +15,7 @@ fn android_main(app: android_activity::AndroidApp) {
     let platform = jni::shared_platform().expect("initialized Android platform");
 
     Application::with_platform(platform.into_rc()).run(move |cx| {
-        let editor = (|| {
+        let projects = (|| -> Result<ProjectLibrary> {
             let root = app
                 .internal_data_path()
                 .ok_or("App storage is unavailable")?;
@@ -27,10 +27,14 @@ fn android_main(app: android_activity::AndroidApp) {
                 SessionOptions::headless().with_soundfont_library(root.join("soundfonts.json"));
             options.audio = true;
             options.audio_suspended = true;
-            Editor::open(&root, options)
+            Ok(ProjectLibrary::new(root, options))
         })();
+        let (editor, projects) = match projects {
+            Ok(projects) => (projects.startup(), Some(projects)),
+            Err(error) => (Err(error), None),
+        };
         cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| PianoRoll::new(editor, safe_area, window, cx))
+            cx.new(|cx| PianoRoll::new(editor, projects, safe_area, window, cx))
         })
         .expect("open Android piano roll");
     });

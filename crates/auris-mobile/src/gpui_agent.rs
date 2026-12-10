@@ -281,7 +281,7 @@ impl AgentPanel {
         self.approved = None;
     }
 
-    fn stop(&mut self, editor: &mut Editor) {
+    pub(super) fn stop(&mut self, editor: &mut Editor) {
         self.worker = None;
         self.finish(editor);
     }

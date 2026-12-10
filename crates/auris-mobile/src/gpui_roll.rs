@@ -10,6 +10,10 @@ use crate::{
     gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb},
 };
 
+#[cfg(target_os = "android")]
+#[path = "gpui_projects.rs"]
+mod projects;
+
 #[path = "gpui_controls.rs"]
 mod controls;
 #[path = "../../auris-gpui/src/ui/meter_widget.rs"]
@@ -64,6 +68,10 @@ pub(super) struct PianoRoll {
     pub(super) agent: crate::gpui_agent::AgentPanel,
     #[cfg(target_os = "android")]
     pub(super) agent_poll: Option<Task<()>>,
+    #[cfg(target_os = "android")]
+    projects: Option<crate::projects::ProjectLibrary>,
+    #[cfg(target_os = "android")]
+    project_browser: projects::ProjectBrowser,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -84,6 +92,7 @@ pub(super) struct PianoRoll {
 impl PianoRoll {
     pub(super) fn new(
         editor: Result<Editor>,
+        #[cfg(target_os = "android")] projects: Option<crate::projects::ProjectLibrary>,
         insets: fn() -> (f32, f32, f32, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -94,15 +103,26 @@ impl PianoRoll {
             }
         })
         .detach();
+        #[cfg(target_os = "android")]
+        let message = editor.as_ref().err().map(|error| error.to_string().into());
         Self {
             #[cfg(target_os = "android")]
             agent: crate::gpui_agent::AgentPanel::new(
-                editor.as_ref().ok().map(Editor::agent_settings_path),
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::agent_settings_path),
             ),
             #[cfg(target_os = "android")]
             agent_poll: None,
+            #[cfg(target_os = "android")]
+            project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            projects,
             editor,
             insets,
+            #[cfg(target_os = "android")]
+            message,
+            #[cfg(not(target_os = "android"))]
             message: None,
             audio: audio::AudioState::default(),
             playhead: None,
@@ -200,9 +220,15 @@ impl Render for PianoRoll {
             .pb(px(bottom + 12.))
             .pl(px(left + 10.))
             .pr(px(right + 10.));
-        if let Err(error) = &self.editor {
-            return panel.child(error.to_string());
+        #[cfg(target_os = "android")]
+        if self.projects.is_some() && (self.project_browser.open || self.editor.is_err()) {
+            return panel
+                .children(self.message.clone())
+                .child(self.render_projects(cx));
         }
+        let Ok(_editor) = &self.editor else {
+            return panel.children(self.editor.as_ref().err().map(ToString::to_string));
+        };
 
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
         #[cfg(target_os = "android")]
@@ -257,6 +283,25 @@ impl Render for PianoRoll {
                         view.show_panel(tab, cx);
                     }))
             }));
+        #[cfg(target_os = "android")]
+        let panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pb(px(4.))
+                .child(
+                    button("projects", "Projects").on_click(cx.listener(|view, _, _, cx| {
+                        view.show_projects(cx);
+                    })),
+                )
+                .child(div().min_w_0().truncate().child(
+                    _editor.document().file_stem().map_or_else(
+                        || "Project".into(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                )),
+        );
         let panel = panel
             .child(toolbar)
             .children(self.transport_open.then(|| self.transport_controls(cx)))
