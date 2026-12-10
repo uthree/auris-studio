@@ -79,6 +79,7 @@ pub(crate) mod silent_export;
 pub mod singer;
 pub(crate) mod singer_portrait;
 pub(crate) mod song_workshop;
+mod soundfont_picker;
 pub(crate) mod spectrogram;
 pub mod status_bar;
 pub(crate) mod strum;

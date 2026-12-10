@@ -19,6 +19,7 @@ pub(super) enum Panel {
     Timing,
     Tracks,
     Sound,
+    SoundFonts,
     Parameters,
     Mixer,
     Effects,
@@ -40,6 +41,7 @@ impl Panel {
             Self::Timing => "Timing",
             Self::Tracks => "Tracks",
             Self::Sound => "Sound",
+            Self::SoundFonts => "SoundFonts",
             Self::Parameters => "Parameters",
             Self::Mixer => "Mixer",
             Self::Effects => "Effects",
@@ -123,6 +125,16 @@ impl PianoRoll {
                 .child(history_controls(cx)),
             Panel::Sound => {
                 let current = editor.current_instrument();
+                let content = content
+                    .child(
+                        button("show-soundfonts", "SoundFonts")
+                            .on_click(cx.listener(|view, _, _, cx| view.show_soundfonts(cx))),
+                    )
+                    .children(editor.selected_preset().map(|_| {
+                        editor
+                            .selected_preset_name()
+                            .unwrap_or_else(|| "SoundFont preset unavailable".into())
+                    }));
                 content.children(editor.instruments().into_iter().enumerate().map(
                     |(index, (id, name))| {
                         let selected = current == Some(id.as_str());
@@ -136,6 +148,7 @@ impl PianoRoll {
                     },
                 ))
             }
+            Panel::SoundFonts => self.soundfonts.controls(content, editor, cx),
             Panel::Parameters => {
                 let track = editor.track();
                 let parameters = editor.instrument_parameters();

@@ -25,7 +25,8 @@ fn main() {
         PathBuf::from,
     );
     Application::new().run(move |cx| {
-        let mut options = SessionOptions::headless();
+        let mut options =
+            SessionOptions::headless().with_soundfont_library(root.join("soundfonts.json"));
         options.audio = true;
         options.audio_suspended = true;
         let editor = editor::Editor::open(&root, options);

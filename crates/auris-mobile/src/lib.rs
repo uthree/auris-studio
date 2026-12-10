@@ -15,6 +15,9 @@ mod gpui_agent;
 mod gpui_android;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_soundfont_picker;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

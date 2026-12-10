@@ -146,7 +146,11 @@ impl Editor {
             session.set_loop_enabled(true);
             session.save_as(&root.join("Sketch.auris"))?;
         }
-        if !session.open(&document)?.is_empty() {
+        if session
+            .open(&document)?
+            .iter()
+            .any(|asset| asset.kind != auris_session::MissingAssetKind::SoundFont)
+        {
             return Err("The sketch has missing assets".into());
         }
         let tracks = &session.project().tracks;
@@ -981,7 +985,7 @@ impl Editor {
 
     /// The built-in instruments the selected track may switch to, as id and name.
     ///
-    /// Samplers are left out: each needs files the sketch has no way to choose yet.
+    /// File-based instruments have their own picker, where a sound can be chosen with its source.
     pub(super) fn instruments(&self) -> Vec<(String, String)> {
         let wanted = if self.is_drum() {
             PluginCategory::Drum
@@ -1005,6 +1009,54 @@ impl Editor {
         }
         self.session.set_track_instrument(self.track(), id)?;
         Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn soundfonts(&self) -> impl Iterator<Item = &auris_session::prelude::SoundFontRef> {
+        self.session.soundfonts()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn soundfont_presets(
+        &self,
+        font: auris_session::prelude::SoundFontId,
+    ) -> Vec<auris_session::prelude::SoundFontPreset> {
+        self.session.soundfont_presets(font)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn selected_preset(&self) -> Option<auris_session::prelude::PresetRef> {
+        self.session.track_preset(self.track())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn selected_preset_name(&self) -> Option<String> {
+        self.session.track_preset_name(self.track())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_soundfont_preset(
+        &mut self,
+        preset: auris_session::prelude::PresetRef,
+    ) -> Result<()> {
+        if self.selected_preset() != Some(preset) {
+            self.session.set_track_preset(self.track(), preset)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn soundfont_shelf(&self) -> Option<PathBuf> {
+        self.session.soundfont_shelf()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn install_soundfont(
+        &mut self,
+        path: &Path,
+        font: auris_session::LoadedFont,
+    ) -> Result<auris_session::prelude::SoundFontId> {
+        Ok(self.session.install_soundfont(path, font)?)
     }
 
     /// Sets the selected track's fader, in whole decibels.

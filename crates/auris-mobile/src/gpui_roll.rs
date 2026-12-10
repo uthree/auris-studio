@@ -36,6 +36,10 @@ mod roll_grid;
 mod roll_note;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
+#[path = "../../auris-gpui/src/ui/soundfont_picker.rs"]
+mod soundfont_picker;
+#[path = "gpui_soundfonts.rs"]
+mod soundfonts;
 #[allow(dead_code)]
 #[path = "../../auris-gpui/src/ui/time_axis.rs"]
 mod time_axis;
@@ -61,6 +65,7 @@ pub(super) struct PianoRoll {
     count_in_beats: u32,
     transport_open: bool,
     panel: Panel,
+    soundfonts: soundfonts::SoundFontBrowser,
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
     arrangement: arrangement::ArrangementState,
@@ -97,6 +102,7 @@ impl PianoRoll {
             count_in_beats: 0,
             transport_open: false,
             panel: Panel::Roll,
+            soundfonts: soundfonts::SoundFontBrowser::default(),
             lane_page: None,
             grid: note_grid::GridState::default(),
             arrangement: arrangement::ArrangementState::default(),
@@ -230,11 +236,15 @@ impl Render for PianoRoll {
             .pb(px(6.))
             .children(Panel::ALL.map(|tab| {
                 button(("panel", tab as usize), tab.label())
-                    .bg(rgb(if self.panel == tab {
-                        0x26635f
-                    } else {
-                        0x354760
-                    }))
+                    .bg(rgb(
+                        if self.panel == tab
+                            || (tab == Panel::Sound && self.panel == Panel::SoundFonts)
+                        {
+                            0x26635f
+                        } else {
+                            0x354760
+                        },
+                    ))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.show_panel(tab, cx);
                     }))

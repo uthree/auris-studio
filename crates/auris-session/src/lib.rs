@@ -273,6 +273,8 @@ pub fn supported_soundfont_extensions() -> &'static [&'static str] {
     auris_io::soundfont_extensions()
 }
 
+pub use auris_io::MAX_SOUNDFONT_FILE_BYTES;
+
 /// Standard MIDI File extensions, for a file-picker filter.
 pub fn midi_extensions() -> &'static [&'static str] {
     auris_io::midi_extensions()

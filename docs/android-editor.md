@@ -139,6 +139,17 @@ bar to set a continuous value. The same parameter curves, stepped values,
 and formatting are used on desktop. **Save** writes the track, instrument,
 and parameter changes together with the notes.
 
+Open **Sound** → **SoundFonts** → **Import SoundFont** and choose an
+`.sf2` file in the Android file picker. Expand the font and bank, then
+tap a preset to apply it to the selected track. The piano keys and drum
+lanes can audition it from **Roll**. The app keeps one copy on its
+SoundFonts shelf. A sketch stores the font reference, bank and patch
+using the desktop project format. It can reopen after the original
+download or document is removed. If a font on the shelf is unavailable,
+the sketch opens and its affected track stays silent until the font is
+imported again or a different sound is chosen. SoundFonts are installed
+separately from the APK. [Android file selection](https://developer.android.com/training/data-storage/shared/documents-files#open-file)
+
 **Mixer** on the Tracks tab adjusts the selected track's volume, pan, mute,
 and solo. **Master** switches to the master bus. Open **Effects** on
 either strip to add, bypass, reorder or remove a built-in effect. Select

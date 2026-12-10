@@ -57,6 +57,17 @@ pub fn decode_audio(path: &Path, sample_rate: f64) -> Result<AudioBuffer, Sessio
 /// library is to list instead of the one the font was picked from.
 pub struct LoadedFont(pub(crate) Arc<SoundFont>, pub(crate) Option<PathBuf>);
 
+impl LoadedFont {
+    /// Places a validated import on the library shelf before the session adopts it.
+    ///
+    /// Use with a private staging file that has stayed unchanged since it was read. Placement
+    /// can copy or compare large files and belongs on the same worker as the parse.
+    pub fn place_on_shelf(self, shelf: &Path, staging_file: &Path) -> Result<Self, SessionError> {
+        let placed = crate::library::soundfonts::place(shelf, staging_file)?;
+        Ok(Self(self.0, Some(placed)))
+    }
+}
+
 /// Reads a SoundFont into memory, without a session and without touching a document.
 ///
 /// [`decode_audio`]'s counterpart and for its reason, only more so: a font is often hundreds of
