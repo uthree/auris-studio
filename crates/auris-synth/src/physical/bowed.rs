@@ -37,6 +37,12 @@
 //! a dozen times a second, each player in their own time, and the string caught afresh on
 //! every stroke.
 //!
+//! The other hand is heard too. Under a slur the bow goes on and only a finger moves: going up,
+//! a finger comes down on the string and knocks it against the fingerboard; going down, the
+//! finger that stopped it comes off, and pulls the string a little aside as it goes, which is
+//! a small pluck. Both are a short push on the string at the finger's end, and the string
+//! answers them at its new length. **Finger Noise** is how hard.
+//!
 //! One string is a soloist. A section is several, and no two players have the same vibrato,
 //! bow or tuning, so each player here is a string of their own, a few cents and a few
 //! milliseconds from the next, a seat apart. And a section is not one instrument: a low note
@@ -44,7 +50,7 @@
 //! violin's scaled down.
 
 use std::borrow::Cow;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use auris_core::motion::{MOTION_BODY, MOTION_POINTS, MOTION_SCOPE, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
@@ -71,6 +77,18 @@ const P_PLAYERS: u32 = 9;
 const P_INSTRUMENT: u32 = 10;
 const P_TECHNIQUE: u32 = 11;
 const P_CHANGES: u32 = 12;
+const P_FINGER_NOISE: u32 = 13;
+
+/// How hard a finger coming down under a slur knocks the string, and one coming off plucks
+/// it, at the Finger Noise control's middle, in the string's units of velocity. Not measured.
+const FINGER_TAP: f32 = 0.3;
+const FINGER_LIFT: f32 = 0.2;
+/// How long each pushes on the string, in seconds: a fingertip meeting the fingerboard is
+/// stopped at once, and one coming off rolls away over a millisecond.
+const TAP_SECONDS: f32 = 4.0e-4;
+const LIFT_SECONDS: f32 = 1.0e-3;
+/// How far apart, at most, the players of a section move their fingers, in seconds.
+const FINGER_SPREAD: f32 = 0.008;
 
 /// Most players on one note.
 const PLAYERS: usize = 4;
@@ -323,6 +341,7 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 2.0, 0.0)
             .with_choices(TECHNIQUES),
         ParamDescriptor::toggle(P_CHANGES, "bow_changes", "Bow Changes", true),
+        ParamDescriptor::percent(P_FINGER_NOISE, "finger_noise", "Finger Noise", 0.5),
     ]
 }
 
@@ -341,6 +360,8 @@ struct Settings {
     instrument: usize,
     technique: Technique,
     changes: bool,
+    /// How hard a finger knocks or plucks the string under a slur, as its tap's push.
+    finger: f32,
 }
 
 /// The force rosin puts on a string, in the string's own units of velocity.
@@ -460,6 +481,12 @@ struct Player {
     taking_up: f32,
     /// How hard the player leans when nothing has just been turned: what `press` comes back to.
     settled: f32,
+    /// A finger of the other hand landing on the string or leaving it: internal samples before
+    /// it does, how many it pushes for and how many of those are gone, and how hard.
+    finger_wait: u32,
+    finger_length: u32,
+    finger_at: u32,
+    finger: f32,
 }
 
 impl Player {
@@ -491,6 +518,29 @@ impl Player {
         self.turning = 0.0;
         self.taking_up = 0.0;
         self.settled = 1.0;
+        self.finger = 0.0;
+        self.finger_wait = 0;
+        self.finger_at = 0;
+        self.finger_length = 0;
+    }
+
+    /// What the finger is pushing the string with this internal sample: half a sine, from
+    /// when it lands until it is done.
+    fn finger_push(&mut self) -> f32 {
+        if self.finger == 0.0 {
+            return 0.0;
+        }
+        if self.finger_wait > 0 {
+            self.finger_wait -= 1;
+            return 0.0;
+        }
+        let at = self.finger_at;
+        if at >= self.finger_length {
+            self.finger = 0.0;
+            return 0.0;
+        }
+        self.finger_at += 1;
+        self.finger * (PI * (at as f32 + 0.5) / self.finger_length as f32).sin()
     }
 
     /// Draws the bow for a control tick of `seconds`, and turns it round where `hair` ends.
@@ -604,7 +654,10 @@ impl Player {
         // Both ends send a wave back upside down; the bridge takes the top off it as well.
         self.low += (1.0 - bow.pole) * (to_bridge - self.low);
         self.bridge.write(-bow.bridge * self.low);
-        self.nut.write(-bow.nut * to_nut);
+        // A finger of the other hand pushes at the string's far end, toward which this wave
+        // is going.
+        let finger = self.finger_push();
+        self.nut.write(-bow.nut * to_nut + finger);
         to_bridge
     }
 }
@@ -1147,6 +1200,10 @@ impl Engine for Bowed {
             instrument: params.at(P_INSTRUMENT).round().clamp(0.0, 4.0) as usize,
             technique: Technique::from_value(params.at(P_TECHNIQUE)),
             changes: params.at(P_CHANGES) >= 0.5,
+            finger: {
+                let control = 2.0 * params.at(P_FINGER_NOISE);
+                FINGER_TAP * control * control
+            },
         };
         let at = self.bowed_at();
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
@@ -1282,6 +1339,26 @@ impl Engine for Bowed {
         // A plucked note cannot be slurred to: the next one is plucked.
         if !voice.sounding || voice.technique == Technique::Pizzicato {
             return false;
+        }
+        // Going up a finger comes down on the string; going down one comes off it and plucks
+        // it, more gently. Each player moves theirs in their own time.
+        let apart = note.pitch - voice.key;
+        let level = self.settings.finger;
+        if apart.abs() >= 0.5 && level > 0.0 {
+            let (seconds, push) = if apart > 0.0 {
+                (TAP_SECONDS, level)
+            } else {
+                (LIFT_SECONDS, -level * FINGER_LIFT / FINGER_TAP)
+            };
+            let internal = self.rate * voice.oversampling as f32;
+            let push = push * (0.5 + 0.5 * note.velocity);
+            for (number, player) in voice.players.iter_mut().enumerate().take(voice.count) {
+                let salt = 90 + 4 * number as u32;
+                player.finger_wait = (seeded(note.seed, salt) * FINGER_SPREAD * internal) as u32;
+                player.finger_length = ((seconds * internal) as u32).max(1);
+                player.finger_at = 0;
+                player.finger = push * (0.8 + 0.4 * seeded(note.seed, salt + 1));
+            }
         }
         voice.key = note.pitch;
         voice.velocity = note.velocity;
