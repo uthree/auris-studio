@@ -1,0 +1,188 @@
+use auris_session::prelude::Ticks;
+
+use crate::{
+    editor::Editor,
+    gpui::{Context, Div, div, prelude::*, px, rgb},
+};
+
+use super::{
+    Panel, PianoRoll, button, controls::history_controls, transport_position::format_position,
+};
+
+#[cfg(target_os = "android")]
+use {super::transport_position::parse_position, auris_session::prelude::TimeSignature};
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy)]
+enum TimingKind {
+    Tempo,
+    Meter,
+}
+
+pub(super) fn timing_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
+    let signatures = editor.signatures();
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button("timing-back", "Arrangement")
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx))),
+        )
+        .child(history_controls(cx));
+    let tempo_title = div().flex().items_center().justify_between().child("Tempo");
+    let meter_title = div().flex().items_center().justify_between().child("Meter");
+    #[cfg(target_os = "android")]
+    let tempo_title = tempo_title.child(
+        button("add-tempo", "+ Tempo")
+            .on_click(cx.listener(|view, _, _, cx| view.add_timing_point(TimingKind::Tempo, cx))),
+    );
+    #[cfg(target_os = "android")]
+    let meter_title = meter_title.child(
+        button("add-meter", "+ Meter")
+            .on_click(cx.listener(|view, _, _, cx| view.add_timing_point(TimingKind::Meter, cx))),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(actions)
+        .child(tempo_title)
+        .children(
+            editor
+                .tempo_map()
+                .points()
+                .iter()
+                .enumerate()
+                .map(|(index, point)| {
+                    let at = point.tick;
+                    let ramp = point.ramp;
+                    let value = button(("tempo", index), format!("{} BPM", point.bpm));
+                    #[cfg(target_os = "android")]
+                    let value = {
+                        let initial = point.bpm.to_string();
+                        value.on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_timing_point(TimingKind::Tempo, at, &initial, true, cx);
+                        }))
+                    };
+                    timing_row(format_position(at, signatures))
+                        .child(value)
+                        .child(
+                            button(("tempo-ramp", index), if ramp { "Glide" } else { "Hold" })
+                                .bg(rgb(if ramp { 0x26635f } else { 0x354760 }))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.set_tempo_ramp(at, !ramp), cx);
+                                })),
+                        )
+                        .children((at != Ticks::ZERO).then(|| {
+                            button(("remove-tempo", index), "Remove").on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.edit(|editor| editor.remove_tempo_point(at), cx)
+                                },
+                            ))
+                        }))
+                }),
+        )
+        .child(meter_title)
+        .children(
+            signatures
+                .points()
+                .iter()
+                .enumerate()
+                .map(|(index, point)| {
+                    let at = point.tick;
+                    let value = button(("meter", index), point.signature.to_string());
+                    #[cfg(target_os = "android")]
+                    let value = {
+                        let initial = point.signature.to_string();
+                        value.on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_timing_point(TimingKind::Meter, at, &initial, true, cx);
+                        }))
+                    };
+                    timing_row(signatures.bar_of(at).to_string())
+                        .child(value)
+                        .children((at != Ticks::ZERO).then(|| {
+                            button(("remove-meter", index), "Remove").on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.edit(|editor| editor.remove_signature_point(at), cx)
+                                },
+                            ))
+                        }))
+                }),
+        )
+}
+
+fn timing_row(position: String) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(6.))
+        .child(div().min_w(px(70.)).child(position))
+}
+
+#[cfg(target_os = "android")]
+impl PianoRoll {
+    fn add_timing_point(&mut self, kind: TimingKind, cx: &mut Context<Self>) {
+        let title = match kind {
+            TimingKind::Tempo => "Tempo position (bar.beat)",
+            TimingKind::Meter => "Meter position (bar)",
+        };
+        let first_bar = self.arrangement.first_bar().max(2).to_string();
+        self.request_text(
+            title,
+            &first_bar,
+            move |view, text, cx| {
+                let Ok(editor) = &view.editor else {
+                    return;
+                };
+                let Some(at) = parse_position(text, editor.signatures()) else {
+                    view.message = Some("Enter a valid bar or bar.beat position".into());
+                    cx.notify();
+                    return;
+                };
+                let initial = match kind {
+                    TimingKind::Tempo => editor.tempo_map().bpm_at(at).to_string(),
+                    TimingKind::Meter => {
+                        if at != editor.signatures().bar_floor(at) {
+                            view.message = Some("Choose the start of a bar for a new meter".into());
+                            cx.notify();
+                            return;
+                        }
+                        editor.signatures().signature_at(at).to_string()
+                    }
+                };
+                view.edit_timing_point(kind, at, &initial, false, cx);
+            },
+            cx,
+        );
+    }
+
+    fn edit_timing_point(
+        &mut self,
+        kind: TimingKind,
+        at: Ticks,
+        initial: &str,
+        existing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let title = match kind {
+            TimingKind::Tempo => "Tempo (BPM)",
+            TimingKind::Meter => "Time signature (beats/note value)",
+        };
+        self.request_editor_text(
+            title,
+            initial,
+            move |editor, text| match kind {
+                TimingKind::Tempo => {
+                    editor.set_tempo_point(at, text.trim().parse::<f64>()?, existing)
+                }
+                TimingKind::Meter => {
+                    editor.set_signature_point(at, text.trim().parse::<TimeSignature>()?)
+                }
+            },
+            cx,
+        );
+    }
+}

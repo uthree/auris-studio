@@ -1,12 +1,12 @@
-use std::rc::Rc;
+use std::{ops::RangeInclusive, rc::Rc};
 
 use auris_session::{
     PianoRollGrid,
-    prelude::{Quantize, Ticks},
+    prelude::{Quantize, Ticks, TimeSignature},
 };
 
 use crate::{
-    editor::{BAR, ROLL_OCTAVES, RollEdit, RollNote},
+    editor::{ROLL_OCTAVES, RollEdit, RollNote},
     gpui::{
         Bounds, Context, Div, Hsla, Pixels, Point, Window, canvas, div, fill, point, prelude::*,
         px, rgb, size,
@@ -91,7 +91,8 @@ impl NoteDrag {
             return None;
         }
         let travel = (self.current.x - self.origin.x) / grid.area.size.width.max(px(1.));
-        let delta = Ticks((travel * BAR.raw() as f32).round() as i64).snap_nearest(grid.cell);
+        let delta =
+            Ticks((travel * grid.length.raw() as f32).round() as i64).snap_nearest(grid.cell);
         match self.action {
             DragAction::Create => None,
             DragAction::Move(note) => Some((
@@ -118,21 +119,18 @@ impl NoteDrag {
 #[derive(Clone, Copy)]
 struct Grid<'a> {
     area: Bounds<Pixels>,
-    bar: usize,
+    start: Ticks,
+    length: Ticks,
     cell: Ticks,
     pitches: &'a [u8],
 }
 
-fn tick_in_bar(area: Bounds<Pixels>, x: Pixels) -> Ticks {
+fn tick_in_bar(area: Bounds<Pixels>, x: Pixels, length: Ticks) -> Ticks {
     let fraction = ((x - area.origin.x) / area.size.width.max(px(1.))).clamp(0., 1.);
-    Ticks((fraction * BAR.raw() as f32).floor() as i64)
+    Ticks((fraction * length.raw() as f32).floor() as i64)
 }
 
 impl Grid<'_> {
-    fn bar_start(self) -> Ticks {
-        BAR * self.bar as i64
-    }
-
     fn row_height(self) -> Pixels {
         self.area.size.height / self.pitches.len().max(1) as f32
     }
@@ -145,19 +143,18 @@ impl Grid<'_> {
     }
 
     fn tick(self, x: Pixels) -> Ticks {
-        self.bar_start() + tick_in_bar(self.area, x)
+        self.start + tick_in_bar(self.area, x, self.length)
     }
 
     fn cell_start(self, x: Pixels) -> Ticks {
-        let start = self.bar_start();
-        start
-            + (self.tick(x) - start)
-                .snap_floor(self.cell)
-                .min(BAR - self.cell)
+        self.tick(x)
+            .min(self.start + self.length - Ticks(1))
+            .snap_floor(self.cell)
+            .max_zero()
     }
 
     fn x(self, tick: Ticks) -> Pixels {
-        let fraction = (tick - self.bar_start()).raw() as f32 / BAR.raw() as f32;
+        let fraction = (tick - self.start).raw() as f32 / self.length.raw() as f32;
         self.area.origin.x + self.area.size.width * fraction
     }
 
@@ -175,18 +172,12 @@ impl Grid<'_> {
     }
 }
 
-fn loop_span(bar: usize, a: i64, b: i64) -> (Ticks, Ticks) {
-    let start = BAR * bar as i64;
-    let beat = Ticks::QUARTER;
-    (start + beat * a.min(b), start + beat * (a.max(b) + 1))
-}
-
 impl PianoRoll {
     pub(super) fn render_grid(&self, cx: &Context<Self>) -> Div {
         let Ok(editor) = &self.editor else {
             return div();
         };
-        if editor.bars() == 0 {
+        let Some(bars) = editor.roll_bars() else {
             return div()
                 .flex()
                 .flex_col()
@@ -195,8 +186,14 @@ impl PianoRoll {
                 .child(button("arrangement", "Arrangement").on_click(
                     cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
                 ));
-        }
-        let bar = self.grid.bar.min(editor.bars().saturating_sub(1));
+        };
+        let bar_count = (bars.end() - bars.start() + 1) as usize;
+        let bar = self.grid.bar.min(bar_count - 1);
+        let number = *bars.start() + bar as u32;
+        let signatures = editor.signatures();
+        let bar_start = signatures.bar_start(number);
+        let signature = signatures.signature_at(bar_start);
+        let bar_length = signature.ticks_per_bar();
         let (grid_label, cell) = fixed_note_grid(self.grid.division).expect("mobile roll division");
         let drum = editor.is_drum();
         let octave = self.grid.octave;
@@ -217,6 +214,7 @@ impl PianoRoll {
         let drag = self.grid.note_drag;
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
+        let local_start = bar_start - clip_start;
         let playhead = self.playhead.map(|position| position - clip_start);
         let pitches: Rc<[u8]> = rows.iter().map(|row| row.pitch).collect::<Vec<_>>().into();
         let row_count = rows.len();
@@ -253,17 +251,20 @@ impl PianoRoll {
                     move |area, (), window, _| {
                         let grid = Grid {
                             area,
-                            bar,
+                            start: local_start,
+                            length: bar_length,
                             cell,
                             pitches: &pitches,
                         };
-                        paint_grid(window, grid, &dark, playhead);
+                        paint_grid(window, grid, &dark, signature.ticks_per_beat(), playhead);
+                        let mask = rgb(0x20242c).into();
+                        region_tint(window, area, area.origin.x, grid.x(Ticks::ZERO), mask);
                         region_tint(
                             window,
                             area,
                             grid.x(clip_length),
                             area.origin.x + area.size.width,
-                            rgb(0x20242c).into(),
+                            mask,
                         );
                         let preview = drag.and_then(|drag| drag.note_edit(grid));
                         for &note in notes.iter() {
@@ -284,7 +285,8 @@ impl PianoRoll {
         let grid = pointer_input(grid, cx, move |view, area, phase, position, cx| {
             let grid = Grid {
                 area,
-                bar,
+                start: local_start,
+                length: bar_length,
                 cell,
                 pitches: &hit_pitches,
             };
@@ -294,7 +296,7 @@ impl PianoRoll {
                         return;
                     };
                     let tick = grid.tick(position.x);
-                    if tick >= clip_length {
+                    if tick < Ticks::ZERO || tick >= clip_length {
                         return;
                     }
                     let held = hit_notes
@@ -362,9 +364,9 @@ impl PianoRoll {
             .flex_1()
             .min_h_0()
             .gap(px(4.))
-            .child(self.roll_actions(bar, editor.bars(), selected, cx))
+            .child(self.roll_actions(bar, &bars, selected, cx))
             .child(self.roll_tools(page_controls, grid_label, cell, selected, cx))
-            .child(self.roll_ruler(bar, clip_start, key_width, editor.loop_region(), cx))
+            .child(self.roll_ruler(bar_start, signature, key_width, editor.loop_region(), cx))
             .child(
                 div()
                     .flex()
@@ -513,7 +515,7 @@ impl PianoRoll {
     fn roll_actions(
         &self,
         bar: usize,
-        bars: usize,
+        bars: &RangeInclusive<u32>,
         selected: Option<RollNote>,
         cx: &Context<Self>,
     ) -> Div {
@@ -525,6 +527,13 @@ impl PianoRoll {
             }))
         };
         let velocity_mode = self.grid.velocity;
+        let bar_number = *bars.start() + bar as u32;
+        let bar_count = (bars.end() - bars.start() + 1) as usize;
+        let position = if *bars.start() == 1 {
+            format!("Bar {bar_number} / {bar_count}")
+        } else {
+            format!("Bar {bar_number}")
+        };
         let undo = button("roll-undo", "Undo").on_click(cx.listener(|view, _, _, cx| {
             view.edit(
                 |editor| {
@@ -555,13 +564,13 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(bar.checked_sub(1).map(|previous| step("Prev", previous)))
-                    .child(format!("Bar {} / {bars}", bar + 1))
-                    .children((bar + 1 < bars).then(|| step("Next", bar + 1)))
+                    .child(position)
+                    .children((bar + 1 < bar_count).then(|| step("Next", bar + 1)))
                     .child(button("add-bar", "+ Bar").on_click(cx.listener(
                         move |view, _, _, cx| {
                             view.edit(|editor| editor.extend_clip(), cx);
                             if view.message.is_none() {
-                                view.grid.bar = bars;
+                                view.grid.bar = bar_count;
                             }
                         },
                     )))
@@ -597,8 +606,8 @@ impl PianoRoll {
 
     fn roll_ruler(
         &self,
-        bar: usize,
-        clip_start: Ticks,
+        bar_start: Ticks,
+        signature: TimeSignature,
         key_width: Pixels,
         region: Option<(Ticks, Ticks)>,
         cx: &Context<Self>,
@@ -607,16 +616,20 @@ impl PianoRoll {
             .editor
             .as_ref()
             .map_or(Ticks::ZERO, |editor| editor.timeline_end());
-        let span = move |a, b| {
-            let (start, end) = loop_span(bar, a, b);
-            (start + clip_start, (end + clip_start).min(end_of_song))
+        let beat_length = signature.ticks_per_beat();
+        let beats = i64::from(signature.numerator);
+        let span = move |a: i64, b: i64| {
+            (
+                bar_start + beat_length * a.min(b),
+                (bar_start + beat_length * (a.max(b) + 1)).min(end_of_song),
+            )
         };
         let shown = self.grid.loop_drag.map(|(a, b)| span(a, b)).or(region);
-        let beat_at = |area, x| {
-            tick_in_bar(area, x)
+        let beat_at = move |area, x| {
+            tick_in_bar(area, x, signature.ticks_per_bar())
                 .raw()
-                .div_euclid(Ticks::QUARTER.raw())
-                .clamp(0, 3)
+                .div_euclid(beat_length.raw())
+                .clamp(0, beats - 1)
         };
         let ruler = div()
             .id("loop-ruler")
@@ -624,11 +637,13 @@ impl PianoRoll {
             .flex_1()
             .h(px(30.))
             .flex()
-            .children((0..4).map(|beat| {
+            .children((0..beats).map(|beat| {
                 let (start, end) = span(beat, beat);
                 let active = start < end && shown.is_some_and(|(a, b)| a < end && b > start);
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .border_l_1()
                     .border_color(rgb(0x161922))
                     .pl(px(4.))
@@ -683,7 +698,13 @@ impl PianoRoll {
     }
 }
 
-fn paint_grid(window: &mut Window, grid: Grid<'_>, dark: &[bool], playhead: Option<Ticks>) {
+fn paint_grid(
+    window: &mut Window,
+    grid: Grid<'_>,
+    dark: &[bool],
+    beat: Ticks,
+    playhead: Option<Ticks>,
+) {
     for (row, black_key) in dark.iter().enumerate() {
         let y = grid.area.origin.y + grid.row_height() * row as f32;
         let area = Bounds {
@@ -698,7 +719,7 @@ fn paint_grid(window: &mut Window, grid: Grid<'_>, dark: &[bool], playhead: Opti
             rgb(if *black_key { 0x292e39 } else { 0x343b49 }),
         ));
     }
-    let start = grid.bar_start();
+    let start = grid.start;
     let mut line = |position, width, color| {
         let area = Bounds {
             origin: point(grid.x(position), grid.area.origin.y),
@@ -706,15 +727,20 @@ fn paint_grid(window: &mut Window, grid: Grid<'_>, dark: &[bool], playhead: Opti
         };
         window.paint_quad(fill(area, rgb(color)));
     };
-    for offset in (0..BAR.raw()).step_by(grid.cell.raw() as usize) {
-        let color = if offset % Ticks::QUARTER.raw() == 0 {
-            0x75859c
-        } else {
-            0x1c2029
-        };
-        line(start + Ticks(offset), 1., color);
+    // Editing and quantizing count subdivisions from the clip, while beat lines follow the song.
+    let first = start.snap_floor(grid.cell);
+    let end = start + grid.length;
+    for at in (first.raw()..end.raw()).step_by(grid.cell.raw() as usize) {
+        if Ticks(at) >= start {
+            line(Ticks(at), 1., 0x1c2029);
+        }
     }
-    if let Some(position) = playhead.filter(|position| (start..start + BAR).contains(position)) {
+    for offset in (0..grid.length.raw()).step_by(beat.raw() as usize) {
+        line(start + Ticks(offset), 1., 0x75859c);
+    }
+    if let Some(position) =
+        playhead.filter(|position| (start..start + grid.length).contains(position))
+    {
         line(position, 2., 0xffbe63);
     }
 }

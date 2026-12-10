@@ -83,10 +83,20 @@ another compatible track. Select a clip and open **Roll** to edit its
 notes. **+ Bar** extends the selected clip.
 
 Drag across the arrangement's **Loop** ruler for a range spanning several
-bars. **Overview** shows all 32 bars and **4 bars** returns to the
-detailed view. Clip positions and loop ranges are part of the saved
+bars. **Overview** shows at least 32 bars and expands with the song.
+**4 bars** returns to the detailed view, where **Next** advances to more
+bars. Clip positions and loop ranges are part of the saved
 project and can be undone and redone. The arrangement shares the desktop
 MIDI thumbnail, clip title strip and loop shading.
+
+Open **Timing** from **Arrangement** to edit the tempo and time signature.
+**+ Tempo** takes a bar and beat, such as "2.3", followed by the BPM.
+**+ Meter** takes a bar number followed by a time signature such as "7/8".
+Tap an existing value to edit it. **Hold** or **Glide** determines whether
+the tempo stays constant or changes gradually up to the next point. Use
+**Remove** to delete a change, or **Undo** and **Redo** to review edits.
+The arrangement and piano roll follow the saved signature map, including
+for beat snapping, loop selection, and **+ Bar**.
 
 The desktop application and the sketch share the note body, velocity bar,
 resize hit area, and velocity gesture calculations. The sketch routes

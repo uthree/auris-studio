@@ -10,13 +10,14 @@ use auris_session::prelude::{
 };
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-use auris_session::prelude::{ParamDescriptor, ParamId, Quantize};
+use auris_session::prelude::{ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature};
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
 pub(super) const BAR: Ticks = Ticks(4 * TICKS_PER_QUARTER);
-pub(super) const MAX_BARS: i64 = 32;
+#[cfg(any(test, target_os = "android"))]
+const LEGACY_MAX_BARS: i64 = 32;
 const MAX_TRACKS: usize = 8;
 // The native sketch shows one fixed octave. GPUI pages through the MIDI range.
 const PIANO_KEYS: std::ops::RangeInclusive<u8> = 60..=71;
@@ -123,12 +124,14 @@ impl Editor {
             let Some(instrument) = track.kind.as_instrument() else {
                 return Err("Every sketch track must play an instrument".into());
             };
-            if instrument.clips.iter().any(|clip| {
-                clip.start < Ticks::ZERO
-                    || clip.length <= Ticks::ZERO
-                    || clip.sounding_end() > BAR * MAX_BARS
-            }) {
-                return Err("Clips must fit inside the 32-bar sketch".into());
+            if instrument
+                .clips
+                .iter()
+                .any(|clip| clip.start < Ticks::ZERO || clip.length <= Ticks::ZERO)
+            {
+                return Err(
+                    "Clips must have a positive length and start inside the timeline".into(),
+                );
             }
         }
         let selected = tracks[0].id;
@@ -322,11 +325,7 @@ impl Editor {
             .session
             .quantize_notes(note.clip, &[note.index], grid, mode)
         {
-            Ok(_) if self.timeline_end() <= BAR * MAX_BARS => self.finish_timeline_edit(follow),
-            Ok(_) => {
-                self.session.revert_transaction();
-                return Err("The note must fit inside the 32-bar sketch".into());
-            }
+            Ok(_) => self.finish_timeline_edit(follow),
             Err(error) => {
                 self.session.revert_transaction();
                 return Err(error.into());
@@ -336,8 +335,20 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn bars(&self) -> usize {
-        ((self.length().raw().max(0) + BAR.raw() - 1) / BAR.raw()) as usize
+    pub(super) fn roll_bars(&self) -> Option<std::ops::RangeInclusive<u32>> {
+        let clip = self.clip()?;
+        let signatures = self.signatures();
+        Some(signatures.bar_of(clip.start)..=signatures.bar_of(clip.end() - Ticks(1)))
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn signatures(&self) -> &SignatureMap {
+        &self.session.project().signatures
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn tempo_map(&self) -> &TempoMap {
+        &self.session.project().tempo_map
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -420,7 +431,7 @@ impl Editor {
             .flat_map(|instrument| &instrument.clips)
             .map(|clip| clip.sounding_end())
             .max()
-            .unwrap_or(BAR)
+            .unwrap_or_else(|| self.session.signature_at(Ticks::ZERO).ticks_per_bar())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -463,8 +474,8 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn add_clip(&mut self, track: TrackId, start: Ticks, end: Ticks) -> Result<()> {
-        if start < Ticks::ZERO || end > BAR * MAX_BARS || end <= start {
-            return Err("The clip must fit inside the 32-bar sketch".into());
+        if start < Ticks::ZERO || end <= start {
+            return Err("Choose a positive clip length inside the timeline".into());
         }
         let name = self
             .session
@@ -507,8 +518,13 @@ impl Editor {
         if clip.start != origin {
             return Err("The clip moved during this gesture".into());
         }
-        if start < Ticks::ZERO || start + clip.sounding_length() > BAR * MAX_BARS {
-            return Err("The clip must fit inside the 32-bar sketch".into());
+        if start < Ticks::ZERO
+            || start
+                .raw()
+                .checked_add(clip.sounding_length().raw())
+                .is_none()
+        {
+            return Err("Choose a clip position inside the timeline".into());
         }
         if !self.clip_fits_track(id, track) {
             return Err("Drop on a compatible track".into());
@@ -539,10 +555,8 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn extend_clip(&mut self) -> Result<()> {
         let clip = self.clip().ok_or("Select a MIDI clip first")?;
-        let end = clip.end() + BAR;
-        if end > BAR * MAX_BARS {
-            return Err("The clip is already at the end of the sketch".into());
-        }
+        let signatures = self.signatures();
+        let end = signatures.bar_start(signatures.bar_of(clip.end()).saturating_add(1));
         let id = clip.id;
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::ResizeClip);
@@ -573,7 +587,7 @@ impl Editor {
     pub(super) fn add_bar(&mut self) -> Result<()> {
         let length = self.length();
         let timeline_end = self.timeline_end();
-        if timeline_end + BAR > BAR * MAX_BARS {
+        if timeline_end + BAR > BAR * LEGACY_MAX_BARS {
             return Err("The sketch is already 32 bars long".into());
         }
         let end = length + BAR;
@@ -607,7 +621,9 @@ impl Editor {
         if count >= MAX_TRACKS {
             return Err(format!("The sketch already has {MAX_TRACKS} tracks").into());
         }
-        let length = self.length().max(BAR);
+        let length = self
+            .length()
+            .max(self.session.signature_at(Ticks::ZERO).ticks_per_bar());
         let name = if drum {
             "Drums".to_string()
         } else {
@@ -1028,6 +1044,15 @@ impl Editor {
 
     pub(super) fn set_tempo(&mut self, bpm: i32) -> Result<()> {
         let bpm = f64::from(bpm);
+        Self::validate_tempo(bpm)?;
+        self.session
+            .begin_transaction(Edit::ChangeTempo(Ticks::ZERO));
+        self.session.set_tempo_at(Ticks::ZERO, bpm);
+        self.session.end_transaction();
+        Ok(())
+    }
+
+    fn validate_tempo(bpm: f64) -> Result<()> {
         if !(TempoMap::MIN_BPM..=TempoMap::MAX_BPM).contains(&bpm) {
             return Err(format!(
                 "Tempo must be {} to {} BPM",
@@ -1036,10 +1061,47 @@ impl Editor {
             )
             .into());
         }
-        self.session
-            .begin_transaction(Edit::ChangeTempo(Ticks::ZERO));
-        self.session.set_tempo_at(Ticks::ZERO, bpm);
-        self.session.end_transaction();
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_tempo_point(&mut self, at: Ticks, bpm: f64, existing: bool) -> Result<()> {
+        Self::validate_tempo(bpm)?;
+        if existing {
+            self.session.begin_transaction(Edit::ChangeTempo(at));
+            self.session.set_tempo_at(at, bpm);
+            self.session.end_transaction();
+        } else {
+            self.session.set_tempo_point(at, bpm);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_tempo_point(&mut self, at: Ticks) -> Result<()> {
+        self.session.remove_tempo_point(at);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_tempo_ramp(&mut self, at: Ticks, ramp: bool) -> Result<()> {
+        self.session.set_tempo_ramp(at, ramp);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_signature_point(
+        &mut self,
+        at: Ticks,
+        signature: TimeSignature,
+    ) -> Result<()> {
+        self.session.set_signature_point(at, signature);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_signature_point(&mut self, at: Ticks) -> Result<()> {
+        self.session.remove_signature_point(at);
         Ok(())
     }
 
@@ -1188,7 +1250,7 @@ impl Editor {
             "add_effect": self.chain().len() < MAX_EFFECTS,
             "notes": self.notes().collect::<Vec<_>>(),
             "bars": self.length().raw() / BAR.raw(),
-            "add_bar": self.timeline_end() + BAR <= BAR * MAX_BARS,
+            "add_bar": self.timeline_end() + BAR <= BAR * LEGACY_MAX_BARS,
             "bpm": project.tempo_map.initial_bpm(),
             "undo": self.session.can_undo(),
             "redo": self.session.can_redo(),
@@ -1264,7 +1326,7 @@ mod tests {
         editor.add_clip(track, start, start + length).unwrap();
         let drawn = editor.clip().unwrap().id;
         assert_ne!(original, drawn);
-        assert_eq!(editor.bars(), 1);
+        assert_eq!(editor.roll_bars(), Some(3..=3));
         assert!(editor.toggle(5, 60).is_err());
         editor.toggle(4, 60).unwrap();
         assert_eq!(
@@ -1295,11 +1357,7 @@ mod tests {
         editor.extend_clip().unwrap();
         editor.undo();
         editor.add_track(false).unwrap();
-        assert!(
-            editor
-                .move_clip(id, Ticks::ZERO, track, BAR * MAX_BARS)
-                .is_err()
-        );
+        assert!(editor.move_clip(id, Ticks::ZERO, track, Ticks(-1)).is_err());
         editor.move_clip(id, Ticks::ZERO, track, BAR).unwrap();
         assert_eq!(editor.timeline_end(), BAR + BAR);
         assert_eq!(editor.loop_region(), Some((Ticks::ZERO, BAR + BAR)));
@@ -1388,7 +1446,7 @@ mod tests {
         let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert_eq!(reopened.roll_notes().next(), Some(moved));
         assert_eq!(reopened.loop_region(), Some(region));
-        assert_eq!(reopened.bars(), 3);
+        assert_eq!(reopened.roll_bars(), Some(1..=3));
     }
 
     #[test]
@@ -1444,6 +1502,81 @@ mod tests {
         assert!(editor.notes().any(|note| note == (0, pitch)));
         editor.undo();
         assert_eq!(editor.rows().last().unwrap().label, "Tambourine");
+    }
+
+    #[test]
+    fn mixed_meter_uses_song_bars_for_clips_and_preserves_tempo_on_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let three_four = TimeSignature::new(3, 4);
+        editor.set_signature_point(BAR, three_four).unwrap();
+        editor.extend_clip().unwrap();
+        let third_bar = BAR + three_four.ticks_per_bar();
+        assert_eq!(editor.length(), third_bar);
+        assert_eq!(editor.roll_bars(), Some(1..=2));
+
+        let tempo_at = BAR + Ticks::QUARTER;
+        editor.set_tempo_point(tempo_at, 72.5, false).unwrap();
+        assert_eq!(
+            editor.session.project().tempo_map.change_at(tempo_at),
+            tempo_at
+        );
+        editor.undo();
+        assert_eq!(
+            editor.session.project().tempo_map.change_at(tempo_at),
+            Ticks::ZERO
+        );
+        editor.redo();
+
+        let track = editor.track();
+        let eighth = TimeSignature::new(7, 8).ticks_per_beat();
+        editor
+            .set_signature_point(third_bar, TimeSignature::new(7, 8))
+            .unwrap();
+        let start = third_bar + eighth;
+        editor.add_clip(track, start, start + eighth).unwrap();
+        assert_eq!(editor.roll_bars(), Some(3..=3));
+        editor
+            .set_roll_loop(BAR + Ticks::QUARTER * 2, start + eighth)
+            .unwrap();
+        editor.save().unwrap();
+
+        let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.signatures().bar_start(3), third_bar);
+        assert_eq!(
+            reopened.signatures().signature_at(start),
+            TimeSignature::new(7, 8)
+        );
+        assert_eq!(reopened.session.project().tempo_map.bpm_at(tempo_at), 72.5);
+        assert_eq!(
+            reopened.loop_region(),
+            Some((BAR + Ticks::QUARTER * 2, start + eighth))
+        );
+        let wave = temp.path().join("Mixed tempo.wav");
+        reopened.export_wave(&wave).unwrap();
+        let wav = hound::WavReader::open(wave).unwrap();
+        let seconds = 5.0 * 60.0 / 120.0 + 3.0 * 60.0 / 72.5;
+        let expected = (seconds * f64::from(wav.spec().sample_rate)).round() as u32;
+        assert!(wav.duration().abs_diff(expected) <= 1, "{}", wav.duration());
+    }
+
+    #[test]
+    fn changing_meter_preserves_clips_beyond_the_old_arrangement_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let start = BAR * LEGACY_MAX_BARS;
+        editor
+            .add_clip(editor.track(), start, start + Ticks::QUARTER)
+            .unwrap();
+        assert_eq!(editor.roll_bars(), Some(33..=33));
+        editor
+            .set_signature_point(Ticks::ZERO, TimeSignature::new(3, 4))
+            .unwrap();
+        assert_eq!(editor.clip_start(), start);
+        assert_eq!(editor.roll_bars(), Some(43..=43));
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.timeline_end(), start + Ticks::QUARTER);
     }
 
     #[test]

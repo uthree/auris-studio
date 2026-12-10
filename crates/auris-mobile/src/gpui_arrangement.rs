@@ -1,7 +1,9 @@
-use auris_session::prelude::{ClipId, Ticks, TrackId, loop_passes};
+use std::rc::Rc;
+
+use auris_session::prelude::{ClipId, SignatureMap, Ticks, TrackId, loop_passes};
 
 use crate::{
-    editor::{BAR, ClipRow, MAX_BARS},
+    editor::ClipRow,
     gpui::{
         Bounds, ContentMask, Context, Corners, Div, Hsla, Pixels, canvas, div, fill, point,
         prelude::*, px, relative, rgb, size,
@@ -9,27 +11,37 @@ use crate::{
 };
 
 use super::{
-    PianoRoll,
+    Panel, PianoRoll,
     arrangement_paint::{clip_notes, clip_title_strip, region_tint},
     button,
     controls::history_controls,
     pointer_input::{Pointer, pointer_input},
 };
 
-const PAGE_BARS: i64 = 4;
-const BEAT: Ticks = Ticks::QUARTER;
+const PAGE_BARS: u32 = 4;
+const MIN_OVERVIEW_BARS: u32 = 32;
 const TITLE_HEIGHT: Pixels = px(17.);
 const LANE_HEIGHT: Pixels = px(42.);
 const LANE_GAP: Pixels = px(6.);
 
 #[derive(Default)]
 pub(super) struct ArrangementState {
-    page: i64,
+    page: u32,
     overview: bool,
     draw_mode: bool,
     draft: Option<ClipDraft>,
     clip_drag: Option<ClipDrag>,
     loop_drag: Option<(Ticks, Ticks)>,
+}
+
+impl ArrangementState {
+    pub(super) fn first_bar(&self) -> u32 {
+        if self.overview {
+            1
+        } else {
+            self.page * PAGE_BARS + 1
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -38,7 +50,6 @@ struct ClipDrag {
     source: TrackId,
     destination: TrackId,
     start: Ticks,
-    length: Ticks,
     at: Pixels,
     target: Ticks,
 }
@@ -48,33 +59,44 @@ struct ClipDraft {
     track: TrackId,
     anchor: Ticks,
     edge: Ticks,
+    at: Pixels,
 }
 
 impl ClipDraft {
-    fn span(self) -> (Ticks, Ticks) {
+    fn span(self, signatures: &SignatureMap) -> (Ticks, Ticks) {
         let start = self.anchor.min(self.edge);
         let end = if self.anchor == self.edge {
-            start + BAR
+            start + signatures.signature_at(start).ticks_per_bar()
         } else {
             self.anchor.max(self.edge)
         };
-        (start, end.min(BAR * MAX_BARS))
+        (start, end)
+    }
+
+    fn move_edge(
+        &mut self,
+        range: Range,
+        area: Bounds<Pixels>,
+        x: Pixels,
+        signatures: &SignatureMap,
+    ) {
+        self.edge = if (x - self.at).abs() < px(3.) {
+            self.anchor
+        } else {
+            range.snapped_tick(area, x, signatures)
+        };
     }
 }
 
 #[derive(Clone, Copy)]
 struct Range {
     start: Ticks,
-    bars: i64,
+    end: Ticks,
 }
 
 impl Range {
-    fn end(self) -> Ticks {
-        self.start + BAR * self.bars
-    }
-
     fn fraction(self, tick: Ticks) -> f32 {
-        (tick - self.start).raw() as f32 / (self.end() - self.start).raw() as f32
+        (tick - self.start).raw() as f32 / (self.end - self.start).raw() as f32
     }
 
     fn x(self, area: Bounds<Pixels>, tick: Ticks) -> Pixels {
@@ -83,28 +105,52 @@ impl Range {
 
     fn tick(self, area: Bounds<Pixels>, x: Pixels) -> Ticks {
         let at = ((x - area.origin.x) / area.size.width.max(px(1.))).clamp(0., 1.);
-        self.start + Ticks((at * (self.end() - self.start).raw() as f32).round() as i64)
+        self.start + Ticks((at * (self.end - self.start).raw() as f32).round() as i64)
     }
 
-    fn beat(self, area: Bounds<Pixels>, x: Pixels) -> Ticks {
-        let tick = self.tick(area, x).min(self.end() - Ticks(1));
-        Ticks(tick.raw() / BEAT.raw() * BEAT.raw())
+    fn beat(self, area: Bounds<Pixels>, x: Pixels, signatures: &SignatureMap) -> Ticks {
+        let tick = self.tick(area, x).min(self.end - Ticks(1));
+        beat_floor(tick, signatures)
     }
 
-    fn snapped_tick(self, area: Bounds<Pixels>, x: Pixels) -> Ticks {
-        let tick = self.tick(area, x);
-        Ticks((tick.raw() + BEAT.raw() / 2) / BEAT.raw() * BEAT.raw())
+    fn snapped_tick(self, area: Bounds<Pixels>, x: Pixels, signatures: &SignatureMap) -> Ticks {
+        snap_beat(self.tick(area, x), signatures)
     }
 
-    fn drag_target(self, area: Bounds<Pixels>, drag: ClipDrag, x: Pixels) -> Ticks {
+    fn drag_target(
+        self,
+        area: Bounds<Pixels>,
+        drag: ClipDrag,
+        x: Pixels,
+        signatures: &SignatureMap,
+    ) -> Ticks {
         let delta = self.tick(area, x) - self.tick(area, drag.at);
-        let beats = (delta.raw() as f32 / BEAT.raw() as f32).round() as i64;
-        (drag.start + BEAT * beats).clamp(Ticks::ZERO, (BAR * MAX_BARS - drag.length).max_zero())
+        if drag.start + delta <= Ticks::ZERO {
+            return Ticks::ZERO;
+        }
+        let origin = beat_floor(drag.start, signatures);
+        let offset = drag.start - origin;
+        let target = snap_beat((origin + delta).max_zero(), signatures) + offset;
+        target.min(self.end.max(drag.start))
     }
 }
 
-fn loop_span(a: Ticks, b: Ticks, end: Ticks) -> (Ticks, Ticks) {
-    (a.min(b), (a.max(b) + BEAT).min(end))
+fn beat_floor(tick: Ticks, signatures: &SignatureMap) -> Ticks {
+    let start = signatures.bar_floor(tick);
+    start + (tick - start).snap_floor(signatures.signature_at(start).ticks_per_beat())
+}
+
+fn snap_beat(tick: Ticks, signatures: &SignatureMap) -> Ticks {
+    let start = signatures.bar_floor(tick);
+    start + (tick - start).snap_nearest(signatures.signature_at(start).ticks_per_beat())
+}
+
+fn loop_span(a: Ticks, b: Ticks, end: Ticks, signatures: &SignatureMap) -> (Ticks, Ticks) {
+    let last = a.max(b);
+    (
+        a.min(b),
+        (last + signatures.signature_at(last).ticks_per_beat()).min(end),
+    )
 }
 
 impl PianoRoll {
@@ -113,21 +159,33 @@ impl PianoRoll {
             return div();
         };
         let state = &self.arrangement;
-        let range = if state.overview {
-            Range {
-                start: Ticks::ZERO,
-                bars: MAX_BARS,
-            }
-        } else {
-            Range {
-                start: BAR * (state.page * PAGE_BARS),
-                bars: PAGE_BARS,
-            }
-        };
+        let signatures = editor.signatures();
         let timeline_end = editor.timeline_end();
+        let first = state.first_bar();
+        let count = if state.overview {
+            signatures
+                .bar_of(timeline_end - Ticks(1))
+                .max(MIN_OVERVIEW_BARS)
+        } else {
+            PAGE_BARS
+        };
+        let range = Range {
+            start: signatures.bar_start(first),
+            end: signatures.bar_start(first.saturating_add(count)),
+        };
+        let stride = if state.overview {
+            count.div_ceil(32).next_power_of_two()
+        } else {
+            1
+        };
+        let lines: Rc<[(u32, Ticks)]> = (first..first.saturating_add(count))
+            .step_by(stride as usize)
+            .map(|bar| (bar, signatures.bar_start(bar)))
+            .collect::<Vec<_>>()
+            .into();
         let region = state
             .loop_drag
-            .map(|(a, b)| loop_span(a, b, timeline_end))
+            .map(|(a, b)| loop_span(a, b, timeline_end, signatures))
             .or(editor.loop_region());
         let key_width = px(76.);
         let controls = div()
@@ -146,19 +204,26 @@ impl PianoRoll {
                 })),
             )
             .child(history_controls(cx))
+            .child(
+                button("timing", "Timing")
+                    .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),
+            )
             .children((!state.overview && state.page > 0).then(|| {
                 button("arrangement-prev", "Prev").on_click(cx.listener(|view, _, _, cx| {
                     view.arrangement.page -= 1;
                     cx.notify();
                 }))
             }))
-            .children((!state.overview && range.end() < BAR * MAX_BARS).then(|| {
-                button("arrangement-next", "Next").on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.page += 1;
-                    cx.notify();
-                }))
-            }));
+            .children(
+                (!state.overview && state.page < u32::MAX / PAGE_BARS - 1).then(|| {
+                    button("arrangement-next", "Next").on_click(cx.listener(|view, _, _, cx| {
+                        view.arrangement.page += 1;
+                        cx.notify();
+                    }))
+                }),
+            );
 
+        let ruler_lines = lines.clone();
         let ruler = div()
             .id("arrangement-ruler")
             .relative()
@@ -169,28 +234,30 @@ impl PianoRoll {
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, _| {
-                        paint_timeline(window, area, range, region, 0.6);
+                        paint_timeline(window, area, range, &ruler_lines, region, 0.6);
                     },
                 )
                 .absolute()
                 .size_full(),
             )
             .children(
-                (0..range.bars)
-                    .filter(|bar| range.bars <= PAGE_BARS || bar % 4 == 0)
-                    .map(|bar| {
-                        let number = range.start.raw() / BAR.raw() + bar + 1;
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !state.overview || index % 4 == 0)
+                    .map(|(_, (number, tick))| {
                         div()
                             .absolute()
-                            .left(relative(bar as f32 / range.bars as f32))
+                            .left(relative(range.fraction(*tick)))
                             .pl(px(3.))
                             .pt(px(5.))
                             .text_size(px(12.))
                             .child(number.to_string())
                     }),
             );
+        let ruler_signatures = signatures.clone();
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
-            let beat = range.beat(area, position.x);
+            let beat = range.beat(area, position.x, &ruler_signatures);
             let state = &mut view.arrangement;
             match phase {
                 Pointer::Start if beat < timeline_end => state.loop_drag = Some((beat, beat)),
@@ -204,7 +271,7 @@ impl PianoRoll {
                     let Some((start, _)) = state.loop_drag.take() else {
                         return;
                     };
-                    let (start, end) = loop_span(start, beat, timeline_end);
+                    let (start, end) = loop_span(start, beat, timeline_end, &ruler_signatures);
                     view.edit(|editor| editor.set_roll_loop(start, end), cx);
                 }
                 Pointer::Cancel => state.loop_drag = None,
@@ -262,15 +329,20 @@ impl PianoRoll {
                         clip.start = drag.target;
                         Some(clip)
                     });
-                self.arrangement_lane(
+                Self::arrangement_lane(
                     track.color,
                     existing.chain(moved),
                     range,
+                    lines.clone(),
                     region,
                     playhead,
-                    state.draft.filter(|draft| draft.track == track.id),
+                    state
+                        .draft
+                        .filter(|draft| draft.track == track.id)
+                        .map(|draft| draft.span(signatures)),
                 )
             }));
+        let lane_signatures = signatures.clone();
         let lanes = pointer_input(lanes, cx, move |view, area, phase, position, cx| {
             let lane = ((position.y - area.origin.y) / (LANE_HEIGHT + LANE_GAP)).floor();
             let track = if lane >= 0. {
@@ -289,14 +361,13 @@ impl PianoRoll {
                         .clip_rows(track)
                         .rev()
                         .find(|clip| tick >= clip.start && tick < clip.start + clip.length)
-                        .map(|clip| (clip.id, clip.start, clip.length, clip.selected));
-                    if let Some((id, start, length, selected)) = hit {
+                        .map(|clip| (clip.id, clip.start, clip.selected));
+                    if let Some((id, start, selected)) = hit {
                         state.clip_drag = Some(ClipDrag {
                             id,
                             source: track,
                             destination: track,
                             start,
-                            length,
                             at: position.x,
                             target: start,
                         });
@@ -305,19 +376,20 @@ impl PianoRoll {
                         }
                         view.edit(|editor| editor.select_clip(id), cx);
                     } else if state.draw_mode {
-                        let anchor = range.beat(area, position.x);
+                        let anchor = range.beat(area, position.x, &lane_signatures);
                         state.draft = Some(ClipDraft {
                             track,
                             anchor,
                             edge: anchor,
+                            at: position.x,
                         });
                     }
                 }
                 Pointer::Move => {
                     if let Some(draft) = &mut state.draft {
-                        draft.edge = range.snapped_tick(area, position.x);
+                        draft.move_edge(range, area, position.x, &lane_signatures);
                     } else if let Some(drag) = &mut state.clip_drag {
-                        drag.target = range.drag_target(area, *drag, position.x);
+                        drag.target = range.drag_target(area, *drag, position.x, &lane_signatures);
                         if let (Some(track), Ok(editor)) = (track, &view.editor)
                             && editor.clip_fits_track(drag.id, track)
                         {
@@ -329,15 +401,15 @@ impl PianoRoll {
                 }
                 Pointer::End => {
                     if let Some(mut draft) = state.draft.take() {
-                        draft.edge = range.snapped_tick(area, position.x);
-                        let (start, end) = draft.span();
+                        draft.move_edge(range, area, position.x, &lane_signatures);
+                        let (start, end) = draft.span(&lane_signatures);
                         view.edit(|editor| editor.add_clip(draft.track, start, end), cx);
                         if view.message.is_none() {
                             view.arrangement.draw_mode = false;
                             view.grid.bar = 0;
                         }
                     } else if let (Some(drag), Some(track)) = (state.clip_drag.take(), track) {
-                        let target = range.drag_target(area, drag, position.x);
+                        let target = range.drag_target(area, drag, position.x, &lane_signatures);
                         view.edit(
                             |editor| editor.move_clip(drag.id, drag.start, track, target),
                             cx,
@@ -385,13 +457,13 @@ impl PianoRoll {
     }
 
     fn arrangement_lane<'a>(
-        &self,
         tint: u32,
         clips: impl Iterator<Item = ClipRow<'a>>,
         range: Range,
+        lines: Rc<[(u32, Ticks)]>,
         region: Option<(Ticks, Ticks)>,
         playhead: Option<Ticks>,
-        draft: Option<ClipDraft>,
+        draft: Option<(Ticks, Ticks)>,
     ) -> Div {
         let color: Hsla = rgb(tint & 0xffffff).into();
         div()
@@ -405,13 +477,12 @@ impl PianoRoll {
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, _| {
-                        paint_timeline(window, area, range, region, 0.18);
+                        paint_timeline(window, area, range, &lines, region, 0.18);
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
                             region_tint(window, area, x, x + px(1.), rgb(0xffbe63).into());
                         }
-                        if let Some(draft) = draft {
-                            let (start, end) = draft.span();
+                        if let Some((start, end)) = draft {
                             region_tint(
                                 window,
                                 area,
@@ -534,6 +605,7 @@ fn paint_timeline(
     window: &mut crate::gpui::Window,
     area: Bounds<Pixels>,
     range: Range,
+    lines: &[(u32, Ticks)],
     region: Option<(Ticks, Ticks)>,
     alpha: f32,
 ) {
@@ -542,8 +614,8 @@ fn paint_timeline(
         tint.a = alpha;
         region_tint(window, area, range.x(area, start), range.x(area, end), tint);
     }
-    for bar in 0..range.bars {
-        let x = range.x(area, range.start + BAR * bar);
+    for &(_, tick) in lines {
+        let x = range.x(area, tick);
         region_tint(window, area, x, x + px(1.), rgb(0x566278).into());
     }
 }

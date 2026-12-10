@@ -31,6 +31,12 @@ mod pointer_input;
 mod roll_grid;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
 mod roll_note;
+#[path = "gpui_timing.rs"]
+mod timing;
+// The desktop probe renders the timing list without opening Android text dialogs.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[path = "../../auris-gpui/src/ui/transport_position.rs"]
+mod transport_position;
 
 pub(super) struct PianoRoll {
     pub(super) editor: Result<Editor>,
@@ -107,6 +113,24 @@ impl PianoRoll {
         commit: impl FnOnce(&mut Editor, &str) -> Result<()> + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.request_text(
+            title,
+            initial,
+            move |view, value, cx| {
+                view.edit(|editor| commit(editor, value), cx);
+            },
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    fn request_text(
+        &mut self,
+        title: &str,
+        initial: &str,
+        commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let receiver = match crate::gpui_text_input::request_text(title, initial, false) {
             Ok(receiver) => receiver,
             Err(error) => {
@@ -122,7 +146,7 @@ impl PianoRoll {
                 match receiver.try_recv() {
                     Ok(Some(value)) => {
                         let _ = view.update(cx, |view, cx| {
-                            view.edit(|editor| commit(editor, &value), cx);
+                            commit(view, &value, cx);
                         });
                         break;
                     }

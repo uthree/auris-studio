@@ -16,6 +16,7 @@ use super::{
 pub(super) enum Panel {
     Roll,
     Arrangement,
+    Timing,
     Tracks,
     Sound,
     Parameters,
@@ -36,6 +37,7 @@ impl Panel {
         match self {
             Self::Roll => "Roll",
             Self::Arrangement => "Arrangement",
+            Self::Timing => "Timing",
             Self::Tracks => "Tracks",
             Self::Sound => "Sound",
             Self::Parameters => "Parameters",
@@ -167,6 +169,7 @@ impl PianoRoll {
             Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
             #[cfg(target_os = "android")]
             Panel::Agent => content,
+            Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
             Panel::Roll | Panel::Arrangement => content,
         };
         content.into_any_element()
