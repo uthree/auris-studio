@@ -62,6 +62,8 @@ const P_RELEASE: u32 = 5;
 const P_STIFFNESS: u32 = 6;
 const P_DETUNE: u32 = 7;
 const P_SYMPATHETIC: u32 = 8;
+const P_DAMPER_NOISE: u32 = 9;
+const P_PEDAL_NOISE: u32 = 10;
 
 /// Most partials of one string of three. A hammer that strikes one string or two leaves room
 /// in the same pool for half as many again, which is where a wound bass string needs them:
@@ -110,6 +112,34 @@ const CASE_FLOOR: f32 = 320.0;
 /// lifts the damper and nothing else, which is how a pianist takes a note silently to let
 /// its strings answer others.
 const SILENT: f32 = 0.012;
+
+/// How loud a damper's felt hisses on strings it lands on while they move, against what they
+/// are doing. Felt dragged across wire is a broad hiss, and the recorded Steinway C shows it
+/// only above 8 kHz, where nothing of a note a second old is left to cover it: there its peak
+/// stood 52 to 67 dB under the note just before, on the D4, A4, G3 and G2 that were let go
+/// with the pedal up, and was lost in the room's noise on the wound A1 and C1. With the pedal
+/// held it was not there. This is set so that the same band stands as far under on this
+/// piano, at the control's middle.
+const DAMPER_HISS: f32 = 0.05;
+/// Where the hiss is cut off below, in hertz: under it the strings themselves cover it.
+const HISS_FROM: f32 = 4_000.0;
+/// How quickly the hiss follows the swing of the strings it rubs, in seconds.
+const HISS_FOLLOW: f32 = 0.004;
+/// The touch whose knock on the keybed a sustain pedal knocks the case as hard as, sent all
+/// the way down: the pedal, its rod and the damper tray landing on their stops. Nothing here
+/// was measured; it is as hard as a soft key.
+const PEDAL_TOUCH: f32 = 0.4;
+/// How hard the trapwork knocks as the pedal comes back up, against as it goes down.
+const PEDAL_UP: f32 = 0.7;
+/// How loud the felt of every damper is as it comes off the strings together, against the
+/// knock of the pedal: a brief rush of air and felt that the strings, freed by it, answer.
+/// Not measured either.
+const SWOOSH: f32 = 0.002;
+/// How long that rush takes to come up and to die, in seconds.
+const SWOOSH_RISE: f32 = 0.008;
+const SWOOSH_FALL: f32 = 0.040;
+/// Where the rush is cut off above and below, in hertz.
+const SWOOSH_BAND: (f32, f32) = (400.0, 5_000.0);
 
 /// The strings' own loss at the fundamental, in decibels per second, for each C from C1 to C8:
 /// the rate of the aftersound.
@@ -493,8 +523,27 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
             "Sympathetic Resonance",
             0.3,
         ));
+        descriptors.push(ParamDescriptor::percent(
+            P_DAMPER_NOISE,
+            "damper_noise",
+            "Damper Noise",
+            0.5,
+        ));
+        descriptors.push(ParamDescriptor::percent(
+            P_PEDAL_NOISE,
+            "pedal_noise",
+            "Pedal Noise",
+            0.5,
+        ));
     }
     descriptors
+}
+
+/// A noise control's gain: its middle is the level the instrument was set to, its top four
+/// times that, twelve decibels up.
+fn noise_gain(control: f32) -> f32 {
+    let doubled = 2.0 * control.max(0.0);
+    doubled * doubled
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -508,6 +557,9 @@ struct Settings {
     stiffness: f32,
     detune: f32,
     sympathetic: f32,
+    /// Gains of the dampers' hiss and of the pedal's knock, from [`noise_gain`].
+    damper_noise: f32,
+    pedal_noise: f32,
 }
 
 /// The strings one hammer strikes: how many, how far apart they are tuned, how each pulls on
@@ -608,6 +660,8 @@ struct Voice {
     stretch: Stretch,
     /// How loud this blow makes the longitudinal motion against the square of its swing.
     stretched: f32,
+    /// Its damper's felt, heard while it rubs strings that are still moving.
+    felt: Felt,
 }
 
 impl Voice {
@@ -1128,6 +1182,11 @@ impl Case {
         knock * (1.0 - blend)
     }
 
+    /// Knocks the case with `impulse`, as the keybed does, from something other than a key.
+    fn knock(&mut self, impulse: f32) {
+        self.keybed.strike(impulse);
+    }
+
     /// Adds both kinds of knock to `out`. The caller has filled `force` with the hammer share.
     fn process(&mut self, force: &mut [f32], struck: bool, out: &mut [f32]) {
         let landed = self.keybed.drain(force);
@@ -1147,6 +1206,143 @@ impl Case {
     }
 }
 
+/// A noise source and the two filters every felt here is heard through: a white noise, and
+/// one-pole high-pass and low-pass stages.
+#[derive(Clone, Copy, Debug, Default)]
+struct Hiss {
+    noise: u32,
+    high: [f32; 2],
+    before: [f32; 2],
+    low: f32,
+}
+
+impl Hiss {
+    fn reset(&mut self, seed: u32) {
+        *self = Self {
+            noise: seed | 1,
+            ..Self::default()
+        };
+    }
+
+    /// One sample of noise through two high-pass stages at `high` and one low-pass at `low`,
+    /// each the pole of its stage; `low` at zero leaves the top open.
+    fn next(&mut self, high: f32, low: f32) -> f32 {
+        self.noise = self
+            .noise
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let mut sample = (self.noise >> 8) as f32 / (1 << 23) as f32 - 1.0;
+        for (state, before) in self.high.iter_mut().zip(self.before.iter_mut()) {
+            let out = high * (*state + sample - *before);
+            *before = sample;
+            *state = out;
+            sample = out;
+        }
+        self.low += (1.0 - low) * (sample - self.low);
+        self.low
+    }
+}
+
+/// The felt of a damper on strings that are still moving.
+///
+/// A damper stops its strings by friction, and felt dragged over wire hisses for as long as
+/// the wire moves under it: as loud as the strings swing, so it dies with them, in the tenth
+/// of a second a damper takes. A damper that only brushes them — a half pedal — rubs for as
+/// long as it brushes, more lightly.
+#[derive(Clone, Copy, Debug, Default)]
+struct Felt {
+    hiss: Hiss,
+    swing: f32,
+}
+
+impl Felt {
+    fn reset(&mut self, seed: u32) {
+        self.hiss.reset(seed);
+        self.swing = 0.0;
+    }
+
+    /// Adds to `strings` the hiss of a damper pressing `pressure` of its weight on them.
+    fn rub(&mut self, strings: &mut [f32], pressure: f32, follow: f32, high: f32) {
+        for sample in strings {
+            self.swing += follow * (sample.abs() - self.swing);
+            *sample += pressure * self.swing * self.hiss.next(high, 0.0);
+        }
+    }
+}
+
+/// The sustain pedal's trapwork: the pedal, its rod and the tray that lifts every damper.
+///
+/// Pressed, it knocks on its stops and lifts the dampers off all the strings at once, which
+/// is a brief rush of felt that the strings, freed by it, answer. Let up, it knocks again and
+/// lets them fall; what the falling dampers do to strings that are still sounding is each
+/// voice's own [`Felt`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Trapwork {
+    hiss: Hiss,
+    /// What the rush still has to give, and how loud it is now.
+    charge: f32,
+    level: f32,
+    rise: f32,
+    fall: f32,
+    high: f32,
+    low: f32,
+    /// The case's knock for a pedal sent all the way down.
+    knock: f32,
+}
+
+impl Trapwork {
+    fn prepare(&mut self, rate: f32) {
+        let pole = |seconds: f32| (-1.0 / (seconds * rate)).exp();
+        let corner = |hz: f32| (-TAU * hz / rate).exp();
+        let middle = across_keys(grand::MASS, 60.0) * 3.0;
+        let speed = GRAND_SPEED * 10.0_f32.powf(TOUCH * (PEDAL_TOUCH - 1.0) / 20.0);
+        *self = Self {
+            rise: 1.0 - pole(SWOOSH_RISE),
+            fall: pole(SWOOSH_FALL),
+            high: corner(SWOOSH_BAND.0),
+            low: corner(SWOOSH_BAND.1),
+            knock: middle * speed * KNOCK,
+            ..Self::default()
+        };
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.hiss.reset(0x00BE_DA15);
+        self.charge = 0.0;
+        self.level = 0.0;
+    }
+
+    /// The pedal moved `travel` of the way between its dampers resting and their clearing the
+    /// strings, up when positive. Returns the impulse it knocks the case with.
+    fn moved(&mut self, travel: f32, gain: f32) -> f32 {
+        if travel > 0.0 {
+            self.charge += SWOOSH * travel * gain;
+            self.knock * travel * gain
+        } else {
+            self.knock * PEDAL_UP * -travel * gain
+        }
+    }
+
+    /// Adds the rush to `bus`, ahead of the strings that hear it.
+    fn process(&mut self, bus: &mut [f32]) {
+        if self.charge == 0.0 && self.level == 0.0 {
+            return;
+        }
+        for sample in bus {
+            self.level += self.rise * (self.charge - self.level);
+            self.charge *= self.fall;
+            *sample += self.level * self.hiss.next(self.high, self.low);
+            // Decided sample by sample, so that where a block ends changes nothing.
+            if self.charge < 1.0e-9 && self.level < 1.0e-9 {
+                self.charge = 0.0;
+                self.level = 0.0;
+                break;
+            }
+        }
+    }
+}
+
 /// A piano or a hammered dulcimer.
 pub(super) struct Struck {
     model: Model,
@@ -1158,6 +1354,12 @@ pub(super) struct Struck {
     radiation: Option<PianoRadiation>,
     sympathetic: Sympathetic,
     case: Case,
+    trapwork: Trapwork,
+    /// The step the dampers' hiss follows its strings with, and its high-pass pole.
+    hiss_follow: f32,
+    hiss_high: f32,
+    /// Set while the pedals are let go because everything was, which they do in silence.
+    letting_go: bool,
     #[cfg(feature = "physical-calibration")]
     damper_gap: f32,
     /// Cents each key is tuned from equal temperament, and the stiffness that was worked out for.
@@ -1184,6 +1386,10 @@ impl Struck {
             radiation: None,
             sympathetic: Sympathetic::default(),
             case: Case::default(),
+            trapwork: Trapwork::default(),
+            hiss_follow: 0.0,
+            hiss_high: 0.0,
+            letting_go: false,
             #[cfg(feature = "physical-calibration")]
             damper_gap: 0.0,
             stretch: [0.0; 128],
@@ -1734,7 +1940,10 @@ impl Engine for Struck {
         if self.is_piano() {
             self.sympathetic.prepare(rate);
             self.case.prepare(rate);
+            self.trapwork.prepare(rate);
         }
+        self.hiss_follow = 1.0 - (-1.0 / (HISS_FOLLOW * rate)).exp();
+        self.hiss_high = (-TAU * HISS_FROM / rate).exp();
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -1757,6 +1966,7 @@ impl Engine for Struck {
         }
         if self.is_piano() {
             self.case.reset();
+            self.trapwork.reset();
             self.sympathetic.reset();
             self.sympathetic
                 .tune(&self.stretch, self.settings.stiffness, self.rate);
@@ -1777,6 +1987,16 @@ impl Engine for Struck {
             detune: params.at(P_DETUNE),
             sympathetic: if self.is_piano() {
                 params.at(P_SYMPATHETIC)
+            } else {
+                0.0
+            },
+            damper_noise: if self.is_piano() {
+                noise_gain(params.at(P_DAMPER_NOISE))
+            } else {
+                0.0
+            },
+            pedal_noise: if self.is_piano() {
+                noise_gain(params.at(P_PEDAL_NOISE))
             } else {
                 0.0
             },
@@ -1920,6 +2140,7 @@ impl Engine for Struck {
         voice.moving = 0.0;
         voice.loudest = 0.0;
         voice.stretch.reset();
+        voice.felt.reset(note.seed ^ 0x00DA_3BE2);
         voice.stretched = if piano {
             dial(dials::STRETCH, STRETCH)
                 * (speed / GRAND_SPEED).powf(-dial(dials::STRETCH_TOUCH, STRETCH_TOUCH))
@@ -2035,6 +2256,12 @@ impl Engine for Struck {
         }
     }
 
+    fn let_go(&mut self, performance: &Performance) {
+        self.letting_go = true;
+        self.perform(performance);
+        self.letting_go = false;
+    }
+
     fn silence(&mut self, index: usize) {
         let rate = self.rate;
         if let Some(voice) = self.voices.get_mut(index) {
@@ -2046,6 +2273,12 @@ impl Engine for Struck {
 
     fn perform(&mut self, performance: &Performance) {
         let bent = performance.bend != self.performance.bend;
+        let travel = performance.lift() - self.performance.lift();
+        let gain = self.settings.pedal_noise;
+        if self.is_piano() && travel != 0.0 && gain > 0.0 && !self.letting_go {
+            let impulse = self.trapwork.moved(travel, gain);
+            self.case.knock(impulse);
+        }
         let pedalled = performance.lift() != self.performance.lift()
             || performance.sostenuto != self.performance.sostenuto;
         if performance.sostenuto && !self.performance.sostenuto {
@@ -2116,6 +2349,11 @@ impl Engine for Struck {
         let mut knocked = false;
         let mut sends = Sends::default();
         let route = self.radiation.is_some();
+        let (hiss, follow, high) = (
+            self.settings.damper_noise * DAMPER_HISS,
+            self.hiss_follow,
+            self.hiss_high,
+        );
         #[cfg(feature = "physical-calibration")]
         let tap = dial(dials::PIANO_TAP, 0.0) as u8;
         #[cfg(feature = "physical-calibration")]
@@ -2138,6 +2376,9 @@ impl Engine for Struck {
                 voice.rotors.ring_with(strings, |im| stretch.step(im));
             } else {
                 voice.rotors.ring(strings);
+            }
+            if hiss > 0.0 && voice.damped > 0.0 && !voice.held {
+                voice.felt.rub(strings, hiss * voice.damped, follow, high);
             }
             #[cfg(feature = "physical-calibration")]
             if tap == 1 {
@@ -2171,6 +2412,7 @@ impl Engine for Struck {
             signal[..frames].copy_from_slice(bus_mid);
         }
         if self.is_piano() {
+            self.trapwork.process(bus_mid);
             let amount = self.free_amount();
             self.sympathetic
                 .process(bus_mid, amount, route.then_some(&mut sends));

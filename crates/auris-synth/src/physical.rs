@@ -624,6 +624,13 @@ pub(crate) trait Engine: Send {
     /// The player's bend, expression, modulation, pedal or width changed.
     fn perform(&mut self, performance: &Performance);
 
+    /// The pedals were let go because everything was — playback stopped, or a panic — rather
+    /// than by the player's foot. An instrument whose pedal makes a sound of its own takes
+    /// them to where `performance` has them without it.
+    fn let_go(&mut self, performance: &Performance) {
+        self.perform(performance);
+    }
+
     /// Adds every voice to `mid` and `side`, at most [`TICK`] samples of them. `tick` marks a
     /// block that starts on the control clock.
     fn render(&mut self, mid: &mut [f32], side: &mut [f32], tick: bool);
@@ -1314,7 +1321,7 @@ impl Physical {
         if pedals != (0.0, false) {
             self.performance.pedal = 0.0;
             self.performance.sostenuto = false;
-            self.engine.perform(&self.performance);
+            self.engine.let_go(&self.performance);
         }
         for index in self.allocator.release_all() {
             if at_once {
