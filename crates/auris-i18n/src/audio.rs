@@ -789,6 +789,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Pedal Noise", "ペダルノイズ"),
     ("Tremolo", "トレモロ"),
     ("Tremolo Rate", "トレモロ速度"),
+    ("Motor Noise", "モーターノイズ"),
     ("Unison Detune", "ユニゾンの調律差"),
     ("Warble", "うなり"),
     ("Technique", "奏法"),
