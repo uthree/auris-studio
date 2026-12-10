@@ -1,15 +1,15 @@
-use std::{ops::RangeInclusive, rc::Rc};
+use std::{ops::RangeInclusive, rc::Rc, time::Duration};
 
 use auris_session::{
     PianoRollGrid,
-    prelude::{Quantize, Ticks, TimeSignature},
+    prelude::{ClipId, Quantize, SignatureMap, TICKS_PER_QUARTER, Ticks},
 };
 
 use crate::{
-    editor::{ROLL_OCTAVES, RollEdit, RollNote},
+    editor::{ROLL_OCTAVES, RollEdit, RollNote, roll_translation},
     gpui::{
-        Bounds, Context, Div, Hsla, Pixels, Point, Window, canvas, div, fill, point, prelude::*,
-        px, rgb, size,
+        Bounds, Context, Div, Hsla, Pixels, Point, Task, Window, canvas, div, fill, point,
+        prelude::*, px, relative, rgb, size,
     },
 };
 
@@ -17,11 +17,13 @@ use super::{
     Panel, PianoRoll,
     arrangement_paint::region_tint,
     button, drum_page, drum_page_controls,
-    pointer_input::{Pointer, pointer_input},
+    pointer_input::{Pointer, pointer_input, pointer_input_with_kind},
     roll_grid::fixed_note_grid,
     roll_note::{
         dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
     },
+    selection_geometry::{band_bounds, spans_overlap},
+    time_axis::TimelineView,
 };
 
 const MOBILE_GRIDS: [PianoRollGrid; 6] = [
@@ -45,9 +47,13 @@ pub(super) struct GridState {
     division: PianoRollGrid,
     menu: Option<RollMenu>,
     velocity: bool,
-    selected: Option<RollNote>,
+    selected: Vec<RollNote>,
     note_drag: Option<NoteDrag>,
-    loop_drag: Option<(i64, i64)>,
+    hold: Option<Task<()>>,
+    loop_drag: Option<(Ticks, Ticks)>,
+    timeline: Option<(ClipId, TimelineView)>,
+    #[cfg(target_os = "android")]
+    pinch_center: Option<Pixels>,
 }
 
 impl Default for GridState {
@@ -58,9 +64,13 @@ impl Default for GridState {
             division: PianoRollGrid::Sixteenth,
             menu: None,
             velocity: false,
-            selected: None,
+            selected: Vec::new(),
             note_drag: None,
+            hold: None,
             loop_drag: None,
+            timeline: None,
+            #[cfg(target_os = "android")]
+            pinch_center: None,
         }
     }
 }
@@ -70,11 +80,14 @@ struct NoteDrag {
     origin: Point<Pixels>,
     current: Point<Pixels>,
     action: DragAction,
+    scroll_origin: Ticks,
 }
 
 #[derive(Clone, Copy)]
 enum DragAction {
     Create,
+    Band,
+    Pan,
     Move(RollNote),
     Resize(RollNote),
     Velocity(RollNote),
@@ -94,7 +107,7 @@ impl NoteDrag {
         let delta =
             Ticks((travel * grid.length.raw() as f32).round() as i64).snap_nearest(grid.cell);
         match self.action {
-            DragAction::Create => None,
+            DragAction::Create | DragAction::Band | DragAction::Pan => None,
             DragAction::Move(note) => Some((
                 note,
                 RollEdit::Move {
@@ -123,6 +136,11 @@ struct Grid<'a> {
     length: Ticks,
     cell: Ticks,
     pitches: &'a [u8],
+}
+
+fn constrain_timeline(timeline: &mut TimelineView, width: Pixels, (start, end): (Ticks, Ticks)) {
+    let max_left = (end - timeline.width_to_duration(width).max(Ticks(1))).max(start);
+    timeline.scroll_ticks = timeline.scroll_ticks.clamp(start, max_left);
 }
 
 fn tick_in_bar(area: Bounds<Pixels>, x: Pixels, length: Ticks) -> Ticks {
@@ -170,10 +188,34 @@ impl Grid<'_> {
             size: size(width.max(px(2.)), (self.row_height() - px(2.)).max(px(2.))),
         })
     }
+
+    fn notes_in_band(
+        self,
+        notes: &[RollNote],
+        a: Point<Pixels>,
+        b: Point<Pixels>,
+    ) -> Vec<RollNote> {
+        let row_at = |position: Pixels| {
+            ((position - self.area.origin.y) / self.row_height()).floor() as usize
+        };
+        let low = row_at(a.y.min(b.y));
+        let high = row_at(a.y.max(b.y)).min(self.pitches.len().saturating_sub(1));
+        let Some(pitches) = self.pitches.get(low..=high) else {
+            return Vec::new();
+        };
+        let ticks = (self.tick(a.x), self.tick(b.x));
+        notes
+            .iter()
+            .copied()
+            .filter(|note| {
+                pitches.contains(&note.pitch) && spans_overlap(note.start, note.length, ticks)
+            })
+            .collect()
+    }
 }
 
 impl PianoRoll {
-    pub(super) fn render_grid(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_grid(&self, width: Pixels, cx: &Context<Self>) -> Div {
         let Ok(editor) = &self.editor else {
             return div();
         };
@@ -189,13 +231,35 @@ impl PianoRoll {
         };
         let bar_count = (bars.end() - bars.start() + 1) as usize;
         let bar = self.grid.bar.min(bar_count - 1);
+        let Some(clip) = editor.roll_clip() else {
+            return div();
+        };
+        let drum = editor.is_drum();
+        let key_width = px(if drum { 93. } else { 39. });
+        let body_width = (width - key_width).max(px(1.));
         let number = *bars.start() + bar as u32;
-        let signatures = editor.signatures();
+        let signatures = Rc::new(editor.signatures().clone());
         let bar_start = signatures.bar_start(number);
         let signature = signatures.signature_at(bar_start);
-        let bar_length = signature.ticks_per_bar();
+        let base_length = signature.ticks_per_bar();
+        let clip_bars = (
+            signatures.bar_start(*bars.start()),
+            signatures.bar_start(bars.end().saturating_add(1)),
+        );
+        let custom = self.grid.timeline.as_ref().filter(|(id, _)| *id == clip);
+        let mut timeline = custom.map_or_else(
+            || TimelineView {
+                pixels_per_beat: f32::from(body_width) * TICKS_PER_QUARTER as f32
+                    / base_length.raw() as f32,
+                scroll_ticks: bar_start,
+            },
+            |(_, timeline)| timeline.clone(),
+        );
+        constrain_timeline(&mut timeline, body_width, clip_bars);
+        let (start, end) = timeline.visible_range(body_width);
+        let view_length = (end - start).max(Ticks(1));
+        let visible_bar = (signatures.bar_of(start) - bars.start()) as usize;
         let (grid_label, cell) = fixed_note_grid(self.grid.division).expect("mobile roll division");
-        let drum = editor.is_drum();
         let octave = self.grid.octave;
         let rows = editor.octave_rows(octave);
         let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
@@ -205,16 +269,22 @@ impl PianoRoll {
             Some(Self::octave_controls(octave, cx))
         };
         let rows: Vec<_> = rows.into_iter().skip(page * 12).take(12).collect();
-        let key_width = px(if drum { 93. } else { 39. });
         let notes: Rc<[RollNote]> = editor.roll_notes().collect::<Vec<_>>().into();
-        let selected = self
+        let selected: Rc<[RollNote]> = self
             .grid
             .selected
-            .filter(|note| notes.get(note.index) == Some(note));
+            .iter()
+            .copied()
+            .filter(|note| notes.get(note.index) == Some(note))
+            .collect::<Vec<_>>()
+            .into();
+        let drawn_selection = selected.clone();
         let drag = self.grid.note_drag;
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
-        let local_start = bar_start - clip_start;
+        let local_start = start - clip_start;
+        let beats = musical_beats(&signatures, start, end);
+        let drawn_beats = beats.clone();
         let playhead = self.playhead.map(|position| position - clip_start);
         let pitches: Rc<[u8]> = rows.iter().map(|row| row.pitch).collect::<Vec<_>>().into();
         let row_count = rows.len();
@@ -252,11 +322,11 @@ impl PianoRoll {
                         let grid = Grid {
                             area,
                             start: local_start,
-                            length: bar_length,
+                            length: view_length,
                             cell,
                             pitches: &pitches,
                         };
-                        paint_grid(window, grid, &dark, signature.ticks_per_beat(), playhead);
+                        paint_grid(window, grid, &dark, &drawn_beats, clip_start, playhead);
                         let mask = rgb(0x20242c).into();
                         region_tint(window, area, area.origin.x, grid.x(Ticks::ZERO), mask);
                         region_tint(
@@ -267,96 +337,183 @@ impl PianoRoll {
                             mask,
                         );
                         let preview = drag.and_then(|drag| drag.note_edit(grid));
+                        let translation = match preview {
+                            Some((note, RollEdit::Move { delta, pitch }))
+                                if drawn_selection.len() > 1 && drawn_selection.contains(&note) =>
+                            {
+                                let pitch = if drum {
+                                    0
+                                } else {
+                                    i32::from(pitch) - i32::from(note.pitch)
+                                };
+                                Some(roll_translation(
+                                    &drawn_selection,
+                                    clip_length,
+                                    delta,
+                                    pitch,
+                                ))
+                            }
+                            _ => None,
+                        };
                         for &note in notes.iter() {
-                            let chosen = selected == Some(note);
-                            let drawn = preview
-                                .filter(|(origin, _)| *origin == note)
-                                .map_or(note, |(_, edit)| edit.preview(note, clip_length));
+                            let chosen = drawn_selection.contains(&note);
+                            let drawn = if let Some((delta, pitch)) = translation.filter(|_| chosen)
+                            {
+                                RollNote {
+                                    start: note.start + delta,
+                                    pitch: (i32::from(note.pitch) + pitch) as u8,
+                                    ..note
+                                }
+                            } else {
+                                preview
+                                    .filter(|(origin, _)| *origin == note)
+                                    .map_or(note, |(_, edit)| edit.preview(note, clip_length))
+                            };
                             if drawn.start < clip_length {
                                 let mut visible = drawn;
                                 visible.length = visible.length.min(clip_length - visible.start);
                                 paint_note(window, grid, visible, chosen);
                             }
                         }
+                        if let Some(drag) =
+                            drag.filter(|drag| matches!(drag.action, DragAction::Band))
+                        {
+                            let tint = Hsla {
+                                a: 0.24,
+                                ..rgb(0x52c9bc).into()
+                            };
+                            window.paint_quad(fill(band_bounds(drag.origin, drag.current), tint));
+                        }
                     },
                 )
                 .size_full(),
             );
-        let grid = pointer_input(grid, cx, move |view, area, phase, position, cx| {
-            let grid = Grid {
-                area,
-                start: local_start,
-                length: bar_length,
-                cell,
-                pitches: &hit_pitches,
-            };
-            match phase {
-                Pointer::Start => {
-                    let Some(pitch) = grid.pitch(position.y) else {
-                        return;
-                    };
-                    let tick = grid.tick(position.x);
-                    if tick < Ticks::ZERO || tick >= clip_length {
-                        return;
-                    }
-                    let held = hit_notes
-                        .iter()
-                        .rev()
-                        .find(|note| {
-                            note.pitch == pitch
-                                && tick >= note.start
-                                && tick < note.start + note.length
-                        })
-                        .copied();
-                    view.grid.selected = held;
-                    let action = held.map_or(DragAction::Create, |note| {
-                        if view.grid.velocity {
-                            DragAction::Velocity(note)
-                        } else {
-                            let end = grid.x((note.start + note.length).min(clip_length));
-                            if position.x >= end - px(resize_grab(end - grid.x(note.start))) {
-                                DragAction::Resize(note)
+        #[cfg(target_os = "android")]
+        let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
+        let grid =
+            pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
+                let grid = Grid {
+                    area,
+                    start: local_start,
+                    length: view_length,
+                    cell,
+                    pitches: &hit_pitches,
+                };
+                match phase {
+                    Pointer::Start => {
+                        let Some(pitch) = grid.pitch(position.y) else {
+                            return;
+                        };
+                        let tick = grid.tick(position.x);
+                        let held = hit_notes
+                            .iter()
+                            .rev()
+                            .find(|note| {
+                                note.pitch == pitch
+                                    && tick >= note.start
+                                    && tick < note.start + note.length
+                            })
+                            .copied();
+                        if let Some(note) = held
+                            && !view.grid.selected.contains(&note)
+                        {
+                            view.grid.selected = vec![note];
+                        }
+                        let action = held.map_or(DragAction::Create, |note| {
+                            if view.grid.velocity {
+                                DragAction::Velocity(note)
                             } else {
-                                DragAction::Move(note)
+                                let end = grid.x((note.start + note.length).min(clip_length));
+                                if position.x >= end - px(resize_grab(end - grid.x(note.start))) {
+                                    DragAction::Resize(note)
+                                } else {
+                                    DragAction::Move(note)
+                                }
+                            }
+                        });
+                        view.grid.note_drag = Some(NoteDrag {
+                            origin: position,
+                            current: position,
+                            action,
+                            scroll_origin: timeline.scroll_ticks,
+                        });
+                        if touch {
+                            let executor = cx.background_executor().clone();
+                            view.grid.hold = Some(cx.spawn(async move |view, cx| {
+                                executor.timer(Duration::from_millis(500)).await;
+                                let _ = view.update(cx, |view, cx| {
+                                    if let Some(drag) = view.grid.note_drag.as_mut()
+                                        && !drag.moved()
+                                    {
+                                        drag.action = DragAction::Band;
+                                        view.grid.selected.clear();
+                                        cx.notify();
+                                    }
+                                });
+                            }));
+                        }
+                    }
+                    Pointer::Move => {
+                        let Some(drag) = &mut view.grid.note_drag else {
+                            return;
+                        };
+                        drag.current = position;
+                        if drag.moved() {
+                            view.grid.hold.take();
+                            if matches!(drag.action, DragAction::Create) {
+                                drag.action = if touch {
+                                    DragAction::Pan
+                                } else {
+                                    DragAction::Band
+                                };
                             }
                         }
-                    });
-                    view.grid.note_drag = Some(NoteDrag {
-                        origin: position,
-                        current: position,
-                        action,
-                    });
-                }
-                Pointer::Move => {
-                    let Some(drag) = &mut view.grid.note_drag else {
-                        return;
-                    };
-                    drag.current = position;
-                }
-                Pointer::End => {
-                    let Some(mut drag) = view.grid.note_drag.take() else {
-                        return;
-                    };
-                    drag.current = position;
-                    if let Some((note, operation)) = drag.note_edit(grid) {
-                        view.apply_roll_edit(note, operation, cx);
-                    } else if matches!(drag.action, DragAction::Create)
-                        && !drag.moved()
-                        && !view.grid.velocity
-                        && let Some(pitch) = grid.pitch(position.y)
-                    {
-                        let start = grid.cell_start(position.x);
-                        view.edit(|editor| editor.toggle_roll_note(start, cell, pitch), cx);
+                        match drag.action {
+                            DragAction::Band => {
+                                view.grid.selected =
+                                    grid.notes_in_band(&hit_notes, drag.origin, position);
+                            }
+                            DragAction::Pan => {
+                                let mut moved = timeline.clone();
+                                moved.scroll_ticks = drag.scroll_origin;
+                                moved.scroll_by(drag.origin.x - position.x);
+                                constrain_timeline(&mut moved, area.size.width, clip_bars);
+                                view.grid.timeline = Some((clip, moved));
+                            }
+                            _ => {}
+                        }
+                    }
+                    Pointer::End => {
+                        view.grid.hold.take();
+                        let Some(mut drag) = view.grid.note_drag.take() else {
+                            return;
+                        };
+                        drag.current = position;
+                        if matches!(drag.action, DragAction::Band) {
+                            view.grid.selected =
+                                grid.notes_in_band(&hit_notes, drag.origin, position);
+                        } else if let Some((note, operation)) = drag.note_edit(grid) {
+                            view.apply_roll_edit(note, operation, drum, cx);
+                        } else if matches!(drag.action, DragAction::Create)
+                            && !drag.moved()
+                            && !view.grid.velocity
+                            && (Ticks::ZERO..clip_length).contains(&grid.tick(position.x))
+                            && let Some(pitch) = grid.pitch(position.y)
+                        {
+                            let start = grid.cell_start(position.x);
+                            view.grid.selected.clear();
+                            view.edit(|editor| editor.toggle_roll_note(start, cell, pitch), cx);
+                        }
+                    }
+                    Pointer::Cancel => {
+                        view.grid.hold.take();
+                        if view.grid.note_drag.take().is_none() {
+                            return;
+                        }
                     }
                 }
-                Pointer::Cancel => {
-                    if view.grid.note_drag.take().is_none() {
-                        return;
-                    }
-                }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            });
 
         div()
             .flex()
@@ -364,9 +521,16 @@ impl PianoRoll {
             .flex_1()
             .min_h_0()
             .gap(px(4.))
-            .child(self.roll_actions(bar, &bars, selected, cx))
+            .child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
             .child(self.roll_tools(page_controls, grid_label, cell, selected, cx))
-            .child(self.roll_ruler(bar_start, signature, key_width, editor.loop_region(), cx))
+            .child(self.roll_ruler(
+                (start, end),
+                beats,
+                signatures,
+                key_width,
+                editor.loop_region(),
+                cx,
+            ))
             .child(
                 div()
                     .flex()
@@ -387,7 +551,7 @@ impl PianoRoll {
                     view.on_click(cx.listener(move |view, _, _, cx| {
                         view.grid.octave = target;
                         view.grid.note_drag = None;
-                        view.grid.selected = None;
+                        view.grid.selected.clear();
                         cx.notify();
                     }))
                 })
@@ -412,7 +576,7 @@ impl PianoRoll {
         page_controls: Option<Div>,
         grid_label: &'static str,
         cell: Ticks,
-        selected: Option<RollNote>,
+        selected: Rc<[RollNote]>,
         cx: &Context<Self>,
     ) -> Div {
         let toggle = |menu| {
@@ -449,15 +613,16 @@ impl PianoRoll {
                     .into_iter()
                     .map(|(label, mode)| {
                         button(label, label)
-                            .when(selected.is_none(), |view| view.opacity(0.45))
-                            .when_some(selected, |view, note| {
+                            .when(selected.is_empty(), |view| view.opacity(0.45))
+                            .when(!selected.is_empty(), |view| {
+                                let selection = selected.clone();
                                 view.on_click(cx.listener(move |view, _, _, cx| {
                                     view.grid.menu = None;
                                     view.edit(
-                                        |editor| editor.quantize_roll_note(note, cell, mode),
+                                        |editor| editor.quantize_roll_notes(&selection, cell, mode),
                                         cx,
                                     );
-                                    view.refresh_selected_note(note.index);
+                                    view.refresh_selected_notes();
                                 }))
                             })
                     }),
@@ -485,9 +650,9 @@ impl PianoRoll {
                     .child(
                         button("quantize", "Quantize")
                             .px(px(9.))
-                            .when(selected.is_none(), |view| view.opacity(0.45))
+                            .when(selected.is_empty(), |view| view.opacity(0.45))
                             .when(
-                                selected.is_some() || self.grid.menu == Some(RollMenu::Quantize),
+                                !selected.is_empty() || self.grid.menu == Some(RollMenu::Quantize),
                                 |view| view.on_click(toggle(RollMenu::Quantize)),
                             ),
                     ),
@@ -495,34 +660,57 @@ impl PianoRoll {
             .children(children)
     }
 
-    fn apply_roll_edit(&mut self, note: RollNote, operation: RollEdit, cx: &mut Context<Self>) {
-        self.edit(|editor| editor.edit_roll_note(note, operation), cx);
-        if matches!(operation, RollEdit::Remove) {
-            self.grid.selected = None;
+    fn apply_roll_edit(
+        &mut self,
+        note: RollNote,
+        operation: RollEdit,
+        drum: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let RollEdit::Move { delta, pitch } = operation
+            && self.grid.selected.len() > 1
+            && self.grid.selected.contains(&note)
+        {
+            let selected = self.grid.selected.clone();
+            let pitch = if drum {
+                0
+            } else {
+                i32::from(pitch) - i32::from(note.pitch)
+            };
+            self.edit(|editor| editor.move_roll_notes(&selected, delta, pitch), cx);
         } else {
-            self.refresh_selected_note(note.index);
+            self.edit(|editor| editor.edit_roll_note(note, operation), cx);
         }
+        self.refresh_selected_notes();
     }
 
-    fn refresh_selected_note(&mut self, index: usize) {
-        self.grid.selected = self
-            .editor
-            .as_ref()
-            .ok()
-            .and_then(|editor| editor.roll_notes().nth(index));
+    fn refresh_selected_notes(&mut self) {
+        let Ok(editor) = &self.editor else { return };
+        let active: Vec<_> = editor.roll_notes().collect();
+        self.grid.selected.retain_mut(|note| {
+            let Some(current) = active
+                .get(note.index)
+                .filter(|current| current.clip == note.clip)
+            else {
+                return false;
+            };
+            *note = *current;
+            true
+        });
     }
 
     fn roll_actions(
         &self,
         bar: usize,
         bars: &RangeInclusive<u32>,
-        selected: Option<RollNote>,
+        selected: Rc<[RollNote]>,
         cx: &Context<Self>,
     ) -> Div {
         let step = |label, target| {
             button(label, label).on_click(cx.listener(move |view, _, _, cx| {
                 view.grid.bar = target;
-                view.grid.selected = None;
+                view.grid.timeline = None;
+                view.grid.selected.clear();
                 cx.notify();
             }))
         };
@@ -571,6 +759,7 @@ impl PianoRoll {
                             view.edit(|editor| editor.extend_clip(), cx);
                             if view.message.is_none() {
                                 view.grid.bar = bar_count;
+                                view.grid.timeline = None;
                             }
                         },
                     )))
@@ -594,10 +783,13 @@ impl PianoRoll {
                     )
                     .child(undo)
                     .child(redo)
-                    .children(selected.map(|note| {
+                    .children((!selected.is_empty()).then(|| {
                         button("delete-note", "Delete").on_click(cx.listener(
                             move |view, _, _, cx| {
-                                view.apply_roll_edit(note, RollEdit::Remove, cx);
+                                view.edit(|editor| editor.remove_roll_notes(&selected), cx);
+                                if view.message.is_none() {
+                                    view.grid.selected.clear();
+                                }
                             },
                         ))
                     })),
@@ -606,8 +798,9 @@ impl PianoRoll {
 
     fn roll_ruler(
         &self,
-        bar_start: Ticks,
-        signature: TimeSignature,
+        visible: (Ticks, Ticks),
+        beats: Rc<[Beat]>,
+        signatures: Rc<SignatureMap>,
         key_width: Pixels,
         region: Option<(Ticks, Ticks)>,
         cx: &Context<Self>,
@@ -616,32 +809,30 @@ impl PianoRoll {
             .editor
             .as_ref()
             .map_or(Ticks::ZERO, |editor| editor.timeline_end());
-        let beat_length = signature.ticks_per_beat();
-        let beats = i64::from(signature.numerator);
-        let span = move |a: i64, b: i64| {
-            (
-                bar_start + beat_length * a.min(b),
-                (bar_start + beat_length * (a.max(b) + 1)).min(end_of_song),
-            )
-        };
-        let shown = self.grid.loop_drag.map(|(a, b)| span(a, b)).or(region);
-        let beat_at = move |area, x| {
-            tick_in_bar(area, x, signature.ticks_per_bar())
-                .raw()
-                .div_euclid(beat_length.raw())
-                .clamp(0, beats - 1)
-        };
+        let length = (visible.1 - visible.0).max(Ticks(1));
+        let fraction =
+            |tick: Ticks| ((tick - visible.0).raw() as f32 / length.raw() as f32).clamp(0., 1.);
+        let shown = self
+            .grid
+            .loop_drag
+            .map(|(a, b)| loop_span(a, b, end_of_song, &signatures))
+            .or(region);
         let ruler = div()
             .id("loop-ruler")
             .relative()
             .flex_1()
             .h(px(30.))
-            .flex()
-            .children((0..beats).map(|beat| {
-                let (start, end) = span(beat, beat);
-                let active = start < end && shown.is_some_and(|(a, b)| a < end && b > start);
+            .overflow_hidden()
+            .bg(rgb(0x292e39))
+            .children(beats.iter().map(|beat| {
+                let from = fraction(beat.start);
+                let to = fraction(beat.end);
+                let active = shown.is_some_and(|(a, b)| a < beat.end && b > beat.start);
                 div()
-                    .flex_1()
+                    .absolute()
+                    .left(relative(from))
+                    .w(relative(to - from))
+                    .h_full()
                     .min_w_0()
                     .overflow_hidden()
                     .border_l_1()
@@ -650,18 +841,14 @@ impl PianoRoll {
                     .text_size(px(12.))
                     .pt(px(6.))
                     .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
-                    .child((beat + 1).to_string())
+                    .children((to - from > 0.035).then(|| beat.number.to_string()))
             }));
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
-            let beat = beat_at(area, position.x);
+            let tick =
+                (visible.0 + tick_in_bar(area, position.x, length)).min(visible.1 - Ticks(1));
+            let (beat, _) = beat_at(&signatures, tick);
             match phase {
-                Pointer::Start => {
-                    let (start, end) = span(beat, beat);
-                    if start >= end {
-                        return;
-                    }
-                    view.grid.loop_drag = Some((beat, beat));
-                }
+                Pointer::Start if beat < end_of_song => view.grid.loop_drag = Some((beat, beat)),
                 Pointer::Move => {
                     let Some((_, end)) = &mut view.grid.loop_drag else {
                         return;
@@ -672,14 +859,11 @@ impl PianoRoll {
                     let Some((start, _)) = view.grid.loop_drag.take() else {
                         return;
                     };
-                    let (start, end) = span(start, beat);
+                    let (start, end) = loop_span(start, beat, end_of_song, &signatures);
                     view.edit(|editor| editor.set_roll_loop(start, end), cx);
                 }
-                Pointer::Cancel => {
-                    if view.grid.loop_drag.take().is_none() {
-                        return;
-                    }
-                }
+                Pointer::Cancel => view.grid.loop_drag = None,
+                Pointer::Start => return,
             }
             cx.notify();
         });
@@ -698,11 +882,105 @@ impl PianoRoll {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Beat {
+    start: Ticks,
+    end: Ticks,
+    number: u32,
+}
+
+fn beat_at(signatures: &SignatureMap, tick: Ticks) -> (Ticks, Ticks) {
+    let start = signatures.bar_floor(tick);
+    let length = signatures.signature_at(start).ticks_per_beat();
+    (start + (tick - start).snap_floor(length), length)
+}
+
+fn musical_beats(signatures: &SignatureMap, start: Ticks, end: Ticks) -> Rc<[Beat]> {
+    let (mut at, _) = beat_at(signatures, start);
+    let mut beats = Vec::new();
+    while at < end {
+        let bar = signatures.bar_floor(at);
+        let length = signatures.signature_at(bar).ticks_per_beat();
+        beats.push(Beat {
+            start: at,
+            end: at + length,
+            number: ((at - bar).raw() / length.raw()) as u32 + 1,
+        });
+        at += length;
+    }
+    beats.into()
+}
+
+fn loop_span(a: Ticks, b: Ticks, end: Ticks, signatures: &SignatureMap) -> (Ticks, Ticks) {
+    let (last, length) = beat_at(signatures, a.max(b));
+    (a.min(b), (last + length).min(end))
+}
+
+#[cfg(target_os = "android")]
+fn pinch_input(
+    surface: crate::gpui::Stateful<Div>,
+    clip: ClipId,
+    timeline: TimelineView,
+    clip_bars: (Ticks, Ticks),
+    cx: &Context<PianoRoll>,
+) -> crate::gpui::Stateful<Div> {
+    use crate::gpui::{DispatchPhase, PinchEvent, TouchPhase};
+
+    let gesture = Rc::new(cx.listener(
+        move |view, &(area, ref event): &(Bounds<Pixels>, PinchEvent), _, cx| {
+            match event.phase {
+                TouchPhase::Started if area.contains(&event.position) => {
+                    view.grid.pinch_center = Some(event.position.x);
+                    view.grid.note_drag = None;
+                    view.grid.hold.take();
+                }
+                TouchPhase::Moved => {
+                    let Some(previous) = view.grid.pinch_center.replace(event.position.x) else {
+                        view.grid.pinch_center = None;
+                        return;
+                    };
+                    let mut scaled = view
+                        .grid
+                        .timeline
+                        .as_ref()
+                        .filter(|(id, _)| *id == clip)
+                        .map_or_else(|| timeline.clone(), |(_, timeline)| timeline.clone());
+                    scaled.zoom_by((1. + event.delta).max(0.01), previous - area.origin.x);
+                    scaled.scroll_by(previous - event.position.x);
+                    constrain_timeline(&mut scaled, area.size.width, clip_bars);
+                    view.grid.timeline = Some((clip, scaled));
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => view.grid.pinch_center = None,
+                _ => return,
+            }
+            cx.notify();
+        },
+    ));
+    surface.child(
+        canvas(
+            |_, _, _| {},
+            move |area, (), window, _| {
+                let gesture = gesture.clone();
+                window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        gesture(&(area, event.clone()), window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+}
+
 fn paint_grid(
     window: &mut Window,
     grid: Grid<'_>,
     dark: &[bool],
-    beat: Ticks,
+    beats: &[Beat],
+    clip_start: Ticks,
     playhead: Option<Ticks>,
 ) {
     for (row, black_key) in dark.iter().enumerate() {
@@ -735,8 +1013,11 @@ fn paint_grid(
             line(Ticks(at), 1., 0x1c2029);
         }
     }
-    for offset in (0..grid.length.raw()).step_by(beat.raw() as usize) {
-        line(start + Ticks(offset), 1., 0x75859c);
+    for beat in beats {
+        let local = beat.start - clip_start;
+        if local >= start {
+            line(local, 1., 0x75859c);
+        }
     }
     if let Some(position) =
         playhead.filter(|position| (start..start + grid.length).contains(position))

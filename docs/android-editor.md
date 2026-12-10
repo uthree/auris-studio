@@ -61,8 +61,8 @@ for checking session and audio behavior.
 
 ## GPUI Mobile experiment
 
-The **Auris GPUI** APK opens a separate local sketch. The piano roll shows
-one bar at a time. Tap an empty grid cell to add a note or tap an existing
+The **Auris GPUI** APK opens a separate local sketch. The piano roll opens
+with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Drag its body to move it or its right edge to resize
 it. With **Velocity** active, drag up or down on a note to change how hard
 it is played. **Delete** removes the selected note. Drag across the
@@ -74,6 +74,10 @@ on a melodic track. This changes which notes are visible.
 a note. It offers eighth, sixteenth and thirty-second notes and their triplets.
 Select a note and open **Quantize** to align its start, length or both to
 the visible grid. You can undo the quantization as one edit.
+Pinch inside the roll to zoom around your fingers. Swipe horizontally from
+empty grid space to scroll, or pan with two fingers. Hold your finger still
+and then drag a rectangle to select several notes. Drag one selected note
+to move the selection, or use **Delete** or **Quantize** to edit it together.
 
 Open **Arrangement** from the piano roll to see each track's MIDI clips
 on the timeline. Choose **Draw Clip**, then drag over an empty part of a

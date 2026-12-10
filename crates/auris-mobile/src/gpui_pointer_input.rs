@@ -23,11 +23,30 @@ pub(super) fn pointer_input(
     pointer: impl Fn(&mut PianoRoll, Bounds<Pixels>, Pointer, Point<Pixels>, &mut Context<PianoRoll>)
     + 'static,
 ) -> Stateful<Div> {
+    pointer_input_with_kind(surface, cx, move |view, area, phase, position, _, cx| {
+        pointer(view, area, phase, position, cx);
+    })
+}
+
+pub(super) fn pointer_input_with_kind(
+    surface: Stateful<Div>,
+    cx: &Context<PianoRoll>,
+    pointer: impl Fn(
+        &mut PianoRoll,
+        Bounds<Pixels>,
+        Pointer,
+        Point<Pixels>,
+        bool,
+        &mut Context<PianoRoll>,
+    ) + 'static,
+) -> Stateful<Div> {
     let bounds = Rc::new(Cell::new(None));
     let layout = bounds.clone();
-    let deliver = Rc::new(cx.listener(move |view, &(area, phase, position), _, cx| {
-        pointer(view, area, phase, position, cx);
-    }));
+    let deliver = Rc::new(
+        cx.listener(move |view, &(area, phase, position, touch), _, cx| {
+            pointer(view, area, phase, position, touch, cx);
+        }),
+    );
     #[cfg(target_os = "android")]
     let dispatch_touch = deliver.clone();
     let mouse_input = move |phase| {
@@ -35,7 +54,7 @@ pub(super) fn pointer_input(
         let deliver = deliver.clone();
         move |position, window: &mut Window, cx: &mut App| {
             if let Some(area) = bounds.get() {
-                deliver(&(area, phase, position), window, cx);
+                deliver(&(area, phase, position, false), window, cx);
             }
         }
     };
@@ -67,7 +86,7 @@ pub(super) fn pointer_input(
                                 };
                                 window.prevent_default();
                                 cx.stop_propagation();
-                                dispatch(&(_area, phase, event.position), window, cx);
+                                dispatch(&(_area, phase, event.position, true), window, cx);
                             },
                         );
                     }

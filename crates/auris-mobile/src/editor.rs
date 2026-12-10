@@ -72,7 +72,6 @@ pub(super) enum RollEdit {
     Move { delta: Ticks, pitch: u8 },
     Resize(Ticks),
     Velocity(u8),
-    Remove,
 }
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -86,10 +85,34 @@ impl RollEdit {
             }
             Self::Resize(end) => note.length = (end.min(clip_length) - note.start).max(Ticks(1)),
             Self::Velocity(value) => note.velocity = f32::from(value) / 127.0,
-            Self::Remove => {}
         }
         note
     }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(super) fn roll_translation(
+    notes: &[RollNote],
+    length: Ticks,
+    delta: Ticks,
+    pitch: i32,
+) -> (Ticks, i32) {
+    let first = notes
+        .iter()
+        .map(|note| note.start)
+        .min()
+        .unwrap_or_default();
+    let last = notes
+        .iter()
+        .map(|note| note.start + note.length)
+        .max()
+        .unwrap_or_default();
+    let lowest = notes.iter().map(|note| note.pitch).min().unwrap_or(0);
+    let highest = notes.iter().map(|note| note.pitch).max().unwrap_or(127);
+    (
+        delta.clamp(Ticks::ZERO - first, (length - last).max_zero()),
+        pitch.clamp(-i32::from(lowest), 127 - i32::from(highest)),
+    )
 }
 
 pub(super) struct Editor {
@@ -282,19 +305,8 @@ impl Editor {
         }
         let next = edit.preview(note, self.length());
         match edit {
-            RollEdit::Move { .. } => {
-                self.session.begin_transaction(Edit::MoveNotes);
-                let moved = self.session.move_notes(
-                    note.clip,
-                    &[(note.index, note.start, note.pitch)],
-                    next.start - note.start,
-                    i32::from(next.pitch) - i32::from(note.pitch),
-                );
-                if let Err(error) = moved {
-                    self.session.revert_transaction();
-                    return Err(error.into());
-                }
-                self.session.end_transaction();
+            RollEdit::Move { delta, pitch } => {
+                self.move_roll_notes(&[note], delta, i32::from(pitch) - i32::from(note.pitch))?
             }
             RollEdit::Resize(_) => {
                 self.session
@@ -304,27 +316,22 @@ impl Editor {
                 self.session
                     .set_note_velocity(note.clip, &[note.index], next.velocity)?
             }
-            RollEdit::Remove => self.session.remove_notes(note.clip, &[note.index])?,
         }
         Ok(())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn quantize_roll_note(
+    pub(super) fn quantize_roll_notes(
         &mut self,
-        note: RollNote,
+        notes: &[RollNote],
         grid: Ticks,
         mode: Quantize,
     ) -> Result<()> {
-        if self.roll_notes().nth(note.index) != Some(note) {
-            return Err("The selected note has changed".into());
-        }
+        let clip = self.roll_selection_clip(notes)?;
+        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::QuantizeNotes);
-        match self
-            .session
-            .quantize_notes(note.clip, &[note.index], grid, mode)
-        {
+        match self.session.quantize_notes(clip, &indices, grid, mode) {
             Ok(_) => self.finish_timeline_edit(follow),
             Err(error) => {
                 self.session.revert_transaction();
@@ -332,6 +339,54 @@ impl Editor {
             }
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_roll_notes(&mut self, notes: &[RollNote]) -> Result<()> {
+        let clip = self.roll_selection_clip(notes)?;
+        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
+        self.session.remove_notes(clip, &indices)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn move_roll_notes(
+        &mut self,
+        notes: &[RollNote],
+        delta: Ticks,
+        pitch: i32,
+    ) -> Result<()> {
+        let clip = self.roll_selection_clip(notes)?;
+        let (delta, pitch) = roll_translation(notes, self.length(), delta, pitch);
+        let origins: Vec<_> = notes
+            .iter()
+            .map(|note| (note.index, note.start, note.pitch))
+            .collect();
+        self.session.begin_transaction(Edit::MoveNotes);
+        if let Err(error) = self.session.move_notes(clip, &origins, delta, pitch) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.session.end_transaction();
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn roll_selection_clip(&self, notes: &[RollNote]) -> Result<ClipId> {
+        let clip = notes.first().ok_or("Select at least one note")?.clip;
+        let active: Vec<_> = self.roll_notes().collect();
+        if notes
+            .iter()
+            .any(|note| active.get(note.index) != Some(note))
+        {
+            return Err("The selected notes have changed".into());
+        }
+        Ok(clip)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn roll_clip(&self) -> Option<ClipId> {
+        self.clip().map(|clip| clip.id)
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1418,7 +1473,7 @@ mod tests {
             .unwrap();
         let moved = editor.roll_notes().next().unwrap();
         assert_eq!((moved.start, moved.pitch), (BAR, 64));
-        assert!(editor.edit_roll_note(first, RollEdit::Remove).is_err());
+        assert!(editor.remove_roll_notes(&[first]).is_err());
         editor
             .edit_roll_note(moved, RollEdit::Resize(BAR + BAR + BAR))
             .unwrap();
@@ -1603,6 +1658,22 @@ mod tests {
     }
 
     #[test]
+    fn a_range_move_keeps_its_spacing_at_the_clip_edge() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let cell = Ticks(STEP_TICKS);
+        editor.toggle_roll_note(cell, cell, 60).unwrap();
+        editor.toggle_roll_note(cell * 3, cell, 64).unwrap();
+        let notes: Vec<_> = editor.roll_notes().collect();
+        editor
+            .move_roll_notes(&notes, Ticks::ZERO - BAR, 70)
+            .unwrap();
+        assert!(editor.notes().eq([(0, 123), (2, 127)]));
+        editor.undo();
+        assert!(editor.roll_notes().eq(notes));
+    }
+
+    #[test]
     fn quantizing_the_roll_uses_the_chosen_division_as_one_edit() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -1611,12 +1682,12 @@ mod tests {
         editor.toggle_roll_note(straight, straight, 60).unwrap();
         let original = editor.roll_notes().next().unwrap();
         editor
-            .quantize_roll_note(original, triplet, Quantize::Both)
+            .quantize_roll_notes(&[original], triplet, Quantize::Both)
             .unwrap();
         let aligned = editor.roll_notes().next().unwrap();
         assert_eq!((aligned.start, aligned.length), (triplet, triplet));
         editor
-            .quantize_roll_note(aligned, triplet, Quantize::Both)
+            .quantize_roll_notes(&[aligned], triplet, Quantize::Both)
             .unwrap();
         editor.undo();
         assert_eq!(editor.roll_notes().next(), Some(original));

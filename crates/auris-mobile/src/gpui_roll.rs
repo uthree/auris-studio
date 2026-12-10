@@ -31,6 +31,11 @@ mod pointer_input;
 mod roll_grid;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
 mod roll_note;
+#[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
+mod selection_geometry;
+#[allow(dead_code)]
+#[path = "../../auris-gpui/src/ui/time_axis.rs"]
+mod time_axis;
 #[path = "gpui_timing.rs"]
 mod timing;
 // The desktop probe renders the timing list without opening Android text dialogs.
@@ -205,7 +210,7 @@ impl PianoRoll {
 }
 
 impl Render for PianoRoll {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (top, bottom, left, right) = (self.insets)();
         let panel = div()
             .size_full()
@@ -288,7 +293,7 @@ impl Render for PianoRoll {
             return panel.child(self.controls(cx));
         }
         panel
-            .child(self.render_grid(cx))
+            .child(self.render_grid(window.viewport_size().width - px(left + right + 20.), cx))
             .children(self.message.clone())
     }
 }
