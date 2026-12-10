@@ -69,20 +69,34 @@ Write-Host "ASIO bindings will use LLVM in $clangDirectory"
 # with "Cannot find an overload for ExtractToDirectory". It then builds against an empty
 # directory. The default location is the one asio-sys itself looks in, so a build started
 # without CPAL_ASIO_DIR finds it as well.
+#
+# The version is pinned rather than taken from https://www.steinberg.net/asiosdk, which serves
+# whatever Steinberg released last. From 2.3.5 (2026-12-10) the SDK's sources include one another
+# by paths from its root ('host/pc/asiolist.h', 'common/iasiodrv.h'), while asio-sys 0.4.0 puts
+# only host, common and host\pc on the include path, so the build fails with C1083. 2.3.3 includes
+# them by bare name. Move the pin only together with an asio-sys that compiles the newer layout.
+$asioSdkUrl = 'https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip'
+
 function Test-AsioSdk([string]$Directory) {
-    $Directory -and (Test-Path -LiteralPath (Join-Path $Directory 'host\asiodrivers.h') -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path $Directory 'common\asio.h') -PathType Leaf)
+    if (-not ($Directory -and (Test-Path -LiteralPath (Join-Path $Directory 'common\asio.h') -PathType Leaf))) {
+        return $false
+    }
+    $drivers = Join-Path $Directory 'host\asiodrivers.h'
+    # An SDK that includes from its root is one asio-sys 0.4.0 cannot compile; see above.
+    (Test-Path -LiteralPath $drivers -PathType Leaf) -and
+        -not (Select-String -LiteralPath $drivers -SimpleMatch 'host/pc/asiolist.h' -Quiet)
 }
 
 $asioDirectory = $env:CPAL_ASIO_DIR
 if (-not (Test-AsioSdk $asioDirectory)) {
     if ($asioDirectory) {
-        throw "The ASIO SDK was not found in CPAL_ASIO_DIR='$asioDirectory'. Correct it, or unset it to download the SDK."
+        throw "No ASIO SDK that asio-sys can compile was found in CPAL_ASIO_DIR='$asioDirectory'. Point it at an extracted $asioSdkUrl, or unset it to download that."
     }
     $asioDirectory = Join-Path ([System.IO.Path]::GetTempPath()) 'asio_sdk'
 }
 if (-not (Test-AsioSdk $asioDirectory)) {
-    # A failed extraction by asio-sys leaves this directory behind, empty or partial.
+    # A failed extraction by asio-sys leaves this directory behind, empty or partial, and an
+    # earlier run may have left an SDK too new to compile there.
     if (Test-Path -LiteralPath $asioDirectory) {
         Remove-Item -LiteralPath $asioDirectory -Recurse -Force
     }
@@ -91,14 +105,14 @@ if (-not (Test-AsioSdk $asioDirectory)) {
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri 'https://www.steinberg.net/asiosdk' -OutFile $archive -UseBasicParsing
+        Invoke-WebRequest -Uri $asioSdkUrl -OutFile $archive -UseBasicParsing
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
         # The archive holds one versioned folder, such as asiosdk_2.3.3_2019-06-14.
         $root = Get-ChildItem -LiteralPath $staging -Directory | Where-Object { Test-AsioSdk $_.FullName } |
             Select-Object -First 1
         if (-not $root) {
-            throw 'The downloaded ASIO SDK archive does not hold host\asiodrivers.h and common\asio.h.'
+            throw "The ASIO SDK archive from $asioSdkUrl does not hold an SDK that asio-sys can compile."
         }
         Move-Item -LiteralPath $root.FullName -Destination $asioDirectory
     } finally {

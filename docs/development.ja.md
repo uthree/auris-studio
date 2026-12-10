@@ -91,9 +91,9 @@ cargo run --features asio
 
 4つのフロントエンドすべてでこの feature を使えます。`cargo run -p auris-cli --features asio` もその一例です。Windows リリースは4つすべてを `--release --features asio` でビルドします。ローカルの同等ビルドには `cargo build --release --locked --features asio` を使います。`--release` だけでは ASIO は有効になりません。
 
-セットアップスクリプトは既存の LLVM を使うか、Chocolatey／WinGet でインストールし、ASIO SDK を `%TEMP%\asio_sdk` にダウンロードします（`CPAL_ASIO_DIR` で既存の SDK を指定している場合は除く）。asio-sys 自身のダウンロードは、Cargo を PowerShell 7 から実行すると展開に失敗するためです。そのうえで、現在の PowerShell に `LIBCLANG_PATH` と `CPAL_ASIO_DIR` を設定します。新しいターミナルでは再実行してください。独自のインストールには `-LlvmBin 'D:\LLVM\bin'` を使います。CI の ASIO チェックと Windows リリースビルドも同じスクリプトを使い、CI はデフォルト構成と ASIO 構成の両方をテストします。`asio-sys` の `Unable to find libclang` は依存関係不足か誤った `LIBCLANG_PATH` を示します。Visual Studio C++ ワークロードだけでは [bindgen](https://rust-lang.github.io/rust-bindgen/requirements.html) が必要とする `libclang.dll` は提供されず、Rust に付属する LLVM もこの依存関係の代わりにはなりません。
+セットアップスクリプトは既存の LLVM を使うか、Chocolatey／WinGet でインストールし、ASIO SDK を `%TEMP%\asio_sdk` にダウンロードします（`CPAL_ASIO_DIR` で既存の SDK を指定している場合は除く）。asio-sys 自身のダウンロードは、Cargo を PowerShell 7 から実行すると展開に失敗するためです。SDK のバージョンは 2.3.3 に固定しています。2.3.5 以降はソース同士が SDK のルートからのパスでインクルードし合っており、asio-sys 0.4.0 はそのパスをインクルードパスに加えないためです。そこに新しい SDK が残っていれば、スクリプトが 2.3.3 に置き換えます。そのうえで、現在の PowerShell に `LIBCLANG_PATH` と `CPAL_ASIO_DIR` を設定します。新しいターミナルでは再実行してください。独自のインストールには `-LlvmBin 'D:\LLVM\bin'` を使います。CI の ASIO チェックと Windows リリースビルドも同じスクリプトを使い、CI はデフォルト構成と ASIO 構成の両方をテストします。`asio-sys` の `Unable to find libclang` は依存関係不足か誤った `LIBCLANG_PATH` を示します。Visual Studio C++ ワークロードだけでは [bindgen](https://rust-lang.github.io/rust-bindgen/requirements.html) が必要とする `libclang.dll` は提供されず、Rust に付属する LLVM もこの依存関係の代わりにはなりません。
 
-`asio` を有効にすると初回ビルドで CPAL が ASIO SDK をダウンロードします。展開済みコピーには `CPAL_ASIO_DIR` を設定します。デフォルトビルドには ASIO SDK も LLVM も不要です。
+SDK を用意しないまま `asio` を有効にすると、初回ビルドで CPAL が Steinberg の最新の ASIO SDK をダウンロードしますが、これはもうコンパイルできません。先にセットアップスクリプトを実行するか、展開済みの 2.3.3 を `CPAL_ASIO_DIR` に設定してください。デフォルトビルドには ASIO SDK も LLVM も不要です。
 
 Settings → Audio でドライバー、デバイス、サンプルレート、要求バッファサイズを選択します。WASAPI は共有モードで、ASIO は同じインターフェースを入出力に使います。ドライバー変更は再生を停止してモニターを開き直し、録音中は設定できません。適用されたバッファ表示は実行中のバックエンドの値で、ドライバーに制限されると要求値と異なります。これは1バッファの時間であり、キーから音までや入出力往復の遅延ではありません。128または256フレームから始め、ドロップアウト時に増やします。特定のインターフェースの遅延はハードウェアループバックで測定します。
 
