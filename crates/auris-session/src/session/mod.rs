@@ -56,6 +56,7 @@ mod calibrate;
 mod checkpoints;
 #[cfg(test)]
 mod choir_tests;
+mod clip_time;
 mod clipboard;
 mod clips;
 mod comments;
@@ -148,6 +149,7 @@ pub use autosave::{
     RecoveryQuarantineCleanupJob, RecoveryResult, RecoverySnapshot, recovery_dir, should_autosave,
 };
 pub use checkpoints::{CheckpointJob, CheckpointOperation, CheckpointResult};
+pub use clip_time::CopiedClipTime;
 pub use clipboard::{Clipboard, CopiedClip, CopiedContent};
 pub use convert::{TrackConversion, TrackConversionJob};
 pub use drum_analysis::{

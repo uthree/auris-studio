@@ -32,6 +32,7 @@ use crate::error::SessionError;
 use crate::history::Edit;
 
 use super::Session;
+use super::clip_time::CopiedClipTime;
 
 /// What was last copied.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,6 +42,8 @@ pub enum Clipboard {
     Empty,
     /// Notes out of one clip, their starts measured from the earliest of them.
     Notes(Vec<Note>),
+    /// One span of authored MIDI content, including leading and trailing rests.
+    ClipTime(Box<CopiedClipTime>),
     /// Clips off the timeline.
     Clips(Vec<CopiedClip>),
 }
@@ -51,6 +54,7 @@ impl Clipboard {
         match self {
             Clipboard::Empty => true,
             Clipboard::Notes(notes) => notes.is_empty(),
+            Clipboard::ClipTime(_) => false,
             Clipboard::Clips(clips) => clips.is_empty(),
         }
     }
@@ -60,6 +64,7 @@ impl Clipboard {
         match self {
             Clipboard::Empty => 0,
             Clipboard::Notes(notes) => notes.len(),
+            Clipboard::ClipTime(_) => 1,
             Clipboard::Clips(clips) => clips.len(),
         }
     }

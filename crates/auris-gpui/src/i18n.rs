@@ -221,6 +221,8 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::MuteClip => Key::EditMuteClip,
         Edit::MoveClip => Key::EditMoveClip,
         Edit::ResizeClip => Key::EditResizeClip,
+        Edit::InsertClipTime => Key::EditInsertClipTime,
+        Edit::DeleteClipTime => Key::EditDeleteClipTime,
         Edit::LoopClip => Key::EditLoopClip,
         Edit::SetClipGain => Key::EditSetClipGain,
         Edit::SetClipFade => Key::EditSetClipFade,
