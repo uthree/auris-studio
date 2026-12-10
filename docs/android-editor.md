@@ -78,6 +78,12 @@ Pinch inside the roll to zoom around your fingers. Swipe horizontally from
 empty grid space to scroll, or pan with two fingers. Hold your finger still
 and then drag a rectangle to select several notes. Drag one selected note
 to move the selection, or use **Delete** or **Quantize** to edit it together.
+Open **Edit** to copy or duplicate selected notes. For **Paste** under
+**Notes**, tap the grid at the desired start position. **Bar** acts on the
+labeled measure within the open MIDI clip. Its paste inserts the copied
+measure and shifts the following material. A paste or duplicate into a
+different meter scales the copied note and curve timings to fit.
+**Insert** adds a silent measure and **Delete** closes the gap.
 
 Open **Arrangement** from the piano roll to see each track's MIDI clips
 on the timeline. Choose **Draw Clip**, then drag over an empty part of a

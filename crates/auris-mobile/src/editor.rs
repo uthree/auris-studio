@@ -75,6 +75,16 @@ pub(super) enum RollEdit {
 }
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
+pub(super) enum BarEdit {
+    Copy,
+    Paste,
+    Duplicate,
+    Insert,
+    Delete,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 impl RollEdit {
     pub(super) fn preview(self, mut note: RollNote, clip_length: Ticks) -> RollNote {
         match self {
@@ -382,6 +392,112 @@ impl Editor {
             return Err("The selected notes have changed".into());
         }
         Ok(clip)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn clipboard(&self) -> &auris_session::Clipboard {
+        self.session.clipboard()
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn copy_roll_notes(&mut self, notes: &[RollNote]) -> Result<()> {
+        let clip = self.roll_selection_clip(notes)?;
+        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
+        self.session.copy_notes(clip, &indices);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn duplicate_roll_notes(&mut self, notes: &[RollNote]) -> Result<Vec<RollNote>> {
+        let clip = self.roll_selection_clip(notes)?;
+        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
+        self.add_roll_notes(Edit::DuplicateNotes, |session| {
+            session.duplicate_notes(clip, &indices)
+        })
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn paste_roll_notes(&mut self, at: Ticks) -> Result<Vec<RollNote>> {
+        let clip = self.clip().ok_or("Select a MIDI clip first")?.id;
+        self.add_roll_notes(Edit::PasteNotes, |session| session.paste_notes(clip, at))
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn add_roll_notes(
+        &mut self,
+        edit: Edit,
+        operation: impl FnOnce(
+            &mut Session,
+        ) -> std::result::Result<Vec<usize>, auris_session::SessionError>,
+    ) -> Result<Vec<RollNote>> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(edit);
+        match operation(&mut self.session) {
+            Ok(indices) => {
+                self.finish_timeline_edit(follow);
+                Ok(self
+                    .roll_notes()
+                    .filter(|note| indices.binary_search(&note.index).is_ok())
+                    .collect())
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_bar(&mut self, bar: u32, operation: BarEdit) -> Result<()> {
+        if !self.roll_bars().is_some_and(|bars| bars.contains(&bar)) {
+            return Err("Choose a bar inside the clip".into());
+        }
+        let clip = self.clip().ok_or("Select a MIDI clip first")?;
+        let id = clip.id;
+        let signatures = self.signatures();
+        let start = signatures.bar_start(bar);
+        let end = signatures.bar_start(bar.saturating_add(1));
+        let next = signatures.bar_start(bar.saturating_add(2));
+        let range = start - clip.start..end - clip.start;
+        if matches!(operation, BarEdit::Copy) {
+            self.session.copy_clip_time(id, range)?;
+            return Ok(());
+        }
+        let edit = match operation {
+            BarEdit::Paste => Edit::PasteNotes,
+            BarEdit::Duplicate => Edit::DuplicateNotes,
+            BarEdit::Insert => Edit::InsertClipTime,
+            BarEdit::Delete => Edit::DeleteClipTime,
+            BarEdit::Copy => unreachable!("copy does not change the document"),
+        };
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(edit);
+        let result = match operation {
+            BarEdit::Paste => self
+                .session
+                .paste_clip_time(id, range.start.max_zero(), end - start),
+            BarEdit::Duplicate => self.session.duplicate_clip_time(id, range, next - end),
+            BarEdit::Insert => {
+                self.session
+                    .insert_clip_time(id, range.start.max_zero(), end - start)
+            }
+            BarEdit::Delete => self.session.delete_clip_time(id, range),
+            BarEdit::Copy => unreachable!("copy does not change the document"),
+        };
+        if let Err(error) = result {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        if matches!(operation, BarEdit::Delete)
+            && !follow
+            && let Some((start, end)) = self.loop_region()
+            && end > self.timeline_end()
+        {
+            let end = self.timeline_end();
+            self.session.set_loop_region(start.min(end), end);
+        }
+        self.finish_timeline_edit(follow);
+        Ok(())
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1655,6 +1771,51 @@ mod tests {
         editor.save().unwrap();
         let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert!(reopened.notes().eq([(0, 0), (1, 127)]));
+    }
+
+    #[test]
+    fn note_clipboard_and_bar_edits_use_the_session_in_mixed_meter() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let three_four = TimeSignature::new(3, 4);
+        let seven_eight = TimeSignature::new(7, 8);
+        editor.set_signature_point(BAR, three_four).unwrap();
+        let third_bar = BAR + three_four.ticks_per_bar();
+        editor.set_signature_point(third_bar, seven_eight).unwrap();
+        editor.extend_clip().unwrap();
+        let cell = Ticks(240);
+        editor
+            .toggle_roll_note(BAR + Ticks::QUARTER, cell, 67)
+            .unwrap();
+        let notes: Vec<_> = editor.roll_notes().collect();
+        editor.copy_roll_notes(&notes).unwrap();
+        let pasted = editor.paste_roll_notes(cell).unwrap();
+        assert_eq!((pasted[0].start, pasted[0].pitch), (cell, 67));
+        let duplicates = editor.duplicate_roll_notes(&pasted).unwrap();
+        assert_eq!(duplicates[0].start, cell * 2);
+
+        editor.edit_bar(2, BarEdit::Copy).unwrap();
+        editor.edit_bar(2, BarEdit::Duplicate).unwrap();
+        let end = third_bar + seven_eight.ticks_per_bar();
+        assert_eq!(editor.length(), end);
+        assert_eq!(
+            editor.roll_notes().last().unwrap().start,
+            third_bar + Ticks(1120)
+        );
+        editor.edit_bar(3, BarEdit::Paste).unwrap();
+        assert_eq!(editor.length(), end + seven_eight.ticks_per_bar());
+        editor.edit_bar(3, BarEdit::Delete).unwrap();
+        assert_eq!(editor.length(), end);
+        editor.edit_bar(2, BarEdit::Insert).unwrap();
+        assert_eq!(editor.length(), end + three_four.ticks_per_bar());
+        editor.undo();
+        assert_eq!(editor.length(), end);
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(
+            reopened.roll_notes().last().unwrap().start,
+            third_bar + Ticks(1120)
+        );
     }
 
     #[test]

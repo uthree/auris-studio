@@ -55,6 +55,7 @@ impl Panel {
 
 impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.grid.cancel_paste();
         if self.panel != panel {
             self.lane_page = None;
             self.parameter_preview = None;

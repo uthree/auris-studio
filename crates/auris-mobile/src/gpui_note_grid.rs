@@ -2,11 +2,11 @@ use std::{ops::RangeInclusive, rc::Rc, time::Duration};
 
 use auris_session::{
     PianoRollGrid,
-    prelude::{ClipId, Quantize, SignatureMap, TICKS_PER_QUARTER, Ticks},
+    prelude::{ClipId, Clipboard, Quantize, SignatureMap, TICKS_PER_QUARTER, Ticks},
 };
 
 use crate::{
-    editor::{ROLL_OCTAVES, RollEdit, RollNote, roll_translation},
+    editor::{BarEdit, Editor, ROLL_OCTAVES, RollEdit, RollNote, roll_translation},
     gpui::{
         Bounds, Context, Div, Hsla, Pixels, Point, Task, Window, canvas, div, fill, point,
         prelude::*, px, relative, rgb, size,
@@ -39,6 +39,7 @@ const MOBILE_GRIDS: [PianoRollGrid; 6] = [
 enum RollMenu {
     Grid,
     Quantize,
+    Edit,
 }
 
 pub(super) struct GridState {
@@ -48,6 +49,7 @@ pub(super) struct GridState {
     menu: Option<RollMenu>,
     velocity: bool,
     selected: Vec<RollNote>,
+    paste_into: Option<ClipId>,
     note_drag: Option<NoteDrag>,
     hold: Option<Task<()>>,
     loop_drag: Option<(Ticks, Ticks)>,
@@ -65,6 +67,7 @@ impl Default for GridState {
             menu: None,
             velocity: false,
             selected: Vec::new(),
+            paste_into: None,
             note_drag: None,
             hold: None,
             loop_drag: None,
@@ -72,6 +75,12 @@ impl Default for GridState {
             #[cfg(target_os = "android")]
             pinch_center: None,
         }
+    }
+}
+
+impl GridState {
+    pub(super) fn cancel_paste(&mut self) {
+        self.paste_into = None;
     }
 }
 
@@ -86,6 +95,7 @@ struct NoteDrag {
 #[derive(Clone, Copy)]
 enum DragAction {
     Create,
+    Paste,
     Band,
     Pan,
     Move(RollNote),
@@ -107,7 +117,7 @@ impl NoteDrag {
         let delta =
             Ticks((travel * grid.length.raw() as f32).round() as i64).snap_nearest(grid.cell);
         match self.action {
-            DragAction::Create | DragAction::Band | DragAction::Pan => None,
+            DragAction::Create | DragAction::Paste | DragAction::Band | DragAction::Pan => None,
             DragAction::Move(note) => Some((
                 note,
                 RollEdit::Move {
@@ -405,6 +415,15 @@ impl PianoRoll {
                             return;
                         };
                         let tick = grid.tick(position.x);
+                        if view.grid.paste_into == Some(clip) {
+                            view.grid.note_drag = Some(NoteDrag {
+                                origin: position,
+                                current: position,
+                                action: DragAction::Paste,
+                                scroll_origin: timeline.scroll_ticks,
+                            });
+                            return;
+                        }
                         let held = hit_notes
                             .iter()
                             .rev()
@@ -489,7 +508,25 @@ impl PianoRoll {
                             return;
                         };
                         drag.current = position;
-                        if matches!(drag.action, DragAction::Band) {
+                        if matches!(drag.action, DragAction::Paste) {
+                            if !drag.moved()
+                                && (Ticks::ZERO..clip_length).contains(&grid.tick(position.x))
+                            {
+                                view.grid.cancel_paste();
+                                let mut pasted = Vec::new();
+                                view.edit(
+                                    |editor| {
+                                        pasted =
+                                            editor.paste_roll_notes(grid.cell_start(position.x))?;
+                                        Ok(())
+                                    },
+                                    cx,
+                                );
+                                if view.message.is_none() {
+                                    view.grid.selected = pasted;
+                                }
+                            }
+                        } else if matches!(drag.action, DragAction::Band) {
                             view.grid.selected =
                                 grid.notes_in_band(&hit_notes, drag.origin, position);
                         } else if let Some((note, operation)) = drag.note_edit(grid) {
@@ -522,7 +559,15 @@ impl PianoRoll {
             .min_h_0()
             .gap(px(4.))
             .child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
-            .child(self.roll_tools(page_controls, grid_label, cell, selected, cx))
+            .child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
+            .children((self.grid.menu == Some(RollMenu::Edit)).then(|| {
+                self.roll_edit_menu(
+                    *bars.start() + visible_bar as u32,
+                    editor.clipboard(),
+                    selected,
+                    cx,
+                )
+            }))
             .child(self.roll_ruler(
                 (start, end),
                 beats,
@@ -628,7 +673,7 @@ impl PianoRoll {
                     }),
                 ),
             ),
-            None => None,
+            Some(RollMenu::Edit) | None => None,
         };
         div()
             .flex()
@@ -658,6 +703,107 @@ impl PianoRoll {
                     ),
             )
             .children(children)
+    }
+
+    fn roll_edit_menu(
+        &self,
+        bar: u32,
+        clipboard: &Clipboard,
+        selected: Rc<[RollNote]>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let can_copy = !selected.is_empty();
+        let can_paste_notes = matches!(clipboard, Clipboard::Notes(notes) if !notes.is_empty());
+        let copy = {
+            let selected = selected.clone();
+            button("copy-notes", "Copy")
+                .when(!can_copy, |button| button.opacity(0.45))
+                .when(can_copy, |button| {
+                    button.on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(|editor| editor.copy_roll_notes(&selected), cx);
+                        if view.message.is_none() {
+                            view.message = Some("Notes copied".into());
+                        }
+                    }))
+                })
+        };
+        let duplicate = button("duplicate-notes", "Duplicate")
+            .when(!can_copy, |button| button.opacity(0.45))
+            .when(can_copy, |button| {
+                button.on_click(cx.listener(move |view, _, _, cx| {
+                    let mut copies = Vec::new();
+                    view.edit(
+                        |editor| {
+                            copies = editor.duplicate_roll_notes(&selected)?;
+                            Ok(())
+                        },
+                        cx,
+                    );
+                    if view.message.is_none() {
+                        view.grid.selected = copies;
+                        view.grid.menu = None;
+                    }
+                }))
+            });
+        let paste = button("paste-notes", "Paste")
+            .when(!can_paste_notes, |button| button.opacity(0.45))
+            .when(can_paste_notes, |button| {
+                button.on_click(cx.listener(|view, _, _, cx| {
+                    view.grid.paste_into = view.editor.as_ref().ok().and_then(Editor::roll_clip);
+                    view.grid.menu = None;
+                    view.message = Some("Tap the grid where the notes should start".into());
+                    cx.notify();
+                }))
+            });
+        let bar_buttons = [
+            ("copy-bar", "Copy", BarEdit::Copy),
+            ("paste-bar", "Paste", BarEdit::Paste),
+            ("duplicate-bar", "Duplicate", BarEdit::Duplicate),
+            ("insert-bar", "Insert", BarEdit::Insert),
+            ("delete-bar", "Delete", BarEdit::Delete),
+        ]
+        .map(|(id, label, operation)| {
+            let enabled =
+                !matches!(operation, BarEdit::Paste) || matches!(clipboard, Clipboard::ClipTime(_));
+            button(id, label)
+                .when(!enabled, |button| button.opacity(0.45))
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(|editor| editor.edit_bar(bar, operation), cx);
+                        if view.message.is_some() {
+                            return;
+                        }
+                        if matches!(operation, BarEdit::Copy) {
+                            view.message = Some(format!("Bar {bar} copied").into());
+                            return;
+                        }
+                        view.grid.menu = None;
+                        view.grid.timeline = None;
+                        view.grid.selected.clear();
+                        let current_bar = bar + u32::from(matches!(operation, BarEdit::Duplicate));
+                        view.grid.bar = view
+                            .editor
+                            .as_ref()
+                            .ok()
+                            .and_then(Editor::roll_bars)
+                            .map_or(0, |bars| current_bar.saturating_sub(*bars.start()) as usize);
+                    }))
+                })
+        });
+        let row = || div().flex().items_center().flex_wrap().gap(px(6.));
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .child(
+                row()
+                    .child("Notes")
+                    .child(copy)
+                    .child(paste)
+                    .child(duplicate),
+            )
+            .child(row().child(format!("Bar {bar}")).children(bar_buttons))
     }
 
     fn apply_roll_edit(
@@ -765,7 +911,27 @@ impl PianoRoll {
                     )))
                     .child(button("arrangement", "Arrangement").on_click(
                         cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
-                    )),
+                    ))
+                    .child(
+                        button(
+                            "roll-edit",
+                            if self.grid.paste_into.is_some() {
+                                "Cancel paste"
+                            } else {
+                                "Edit"
+                            },
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if view.grid.paste_into.is_some() {
+                                view.grid.cancel_paste();
+                                view.message = None;
+                            } else {
+                                view.grid.menu = (view.grid.menu != Some(RollMenu::Edit))
+                                    .then_some(RollMenu::Edit);
+                            }
+                            cx.notify();
+                        })),
+                    ),
             )
             .child(
                 div()
