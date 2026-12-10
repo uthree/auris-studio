@@ -1,13 +1,16 @@
-use std::{cell::Cell, rc::Rc};
-
-use auris_session::prelude::{ParamDescriptor, ParamTarget, ParamUnit, Session};
+use auris_session::prelude::{ParamDescriptor, ParamTarget};
 
 use crate::{
-    editor::{Editor, Result},
-    gpui::{AnyElement, Context, Div, ElementId, canvas, div, prelude::*, px, relative, rgb},
+    editor::Editor,
+    gpui::{AnyElement, Context, Div, div, prelude::*, px, rgb},
 };
 
-use super::{PianoRoll, button};
+use super::{
+    PianoRoll, button,
+    mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
+    param_widget::{ParamControl, SliderLook, control_for, slider_face, slider_fill_for},
+    pointer_input::{Pointer, pointer_input},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -17,6 +20,9 @@ pub(super) enum Panel {
     Sound,
     Parameters,
     Mixer,
+    Effects,
+    EffectCatalog,
+    EffectParameters,
     #[cfg(target_os = "android")]
     DrumLanes,
     #[cfg(target_os = "android")]
@@ -34,6 +40,9 @@ impl Panel {
             Self::Sound => "Sound",
             Self::Parameters => "Parameters",
             Self::Mixer => "Mixer",
+            Self::Effects => "Effects",
+            Self::EffectCatalog => "Add Effect",
+            Self::EffectParameters => "Effect Parameters",
             #[cfg(target_os = "android")]
             Self::DrumLanes => "Drum Lanes",
             #[cfg(target_os = "android")]
@@ -46,6 +55,7 @@ impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if self.panel != panel {
             self.lane_page = None;
+            self.parameter_preview = None;
         }
         self.panel = panel;
         self.message = None;
@@ -82,9 +92,12 @@ impl PianoRoll {
                                 }))
                             }),
                         )
-                        .child(button("open-mixer", "Mixer").on_click(
-                            cx.listener(|view, _, _, cx| view.show_panel(Panel::Mixer, cx)),
-                        ))
+                        .child(button("open-mixer", "Mixer").on_click(cx.listener(
+                            |view, _, _, cx| {
+                                view.master_mixer = false;
+                                view.show_panel(Panel::Mixer, cx);
+                            },
+                        )))
                         .children(drum_panel_button(editor, cx)),
                 )
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
@@ -121,18 +134,34 @@ impl PianoRoll {
                 ))
             }
             Panel::Parameters => {
+                let track = editor.track();
                 let parameters = editor.instrument_parameters();
                 if parameters.is_empty() {
                     content.child("This instrument has no parameters")
                 } else {
-                    content.children(
-                        parameters
-                            .into_iter()
-                            .map(|(descriptor, value)| parameter_row(descriptor, value, cx)),
-                    )
+                    content.children(parameters.into_iter().map(|(descriptor, value)| {
+                        let target = ParamTarget::Instrument {
+                            track,
+                            param: descriptor.id,
+                        };
+                        parameter_row(target, descriptor, value, self.parameter_preview, cx)
+                    }))
                 }
             }
-            Panel::Mixer => content.child(mixer_controls(editor, cx)),
+            Panel::Mixer => content.child(mixer_controls(
+                editor,
+                self.master_mixer,
+                self.parameter_preview,
+                cx,
+            )),
+            Panel::Effects => content.child(effect_chain(editor, self.master_mixer, cx)),
+            Panel::EffectCatalog => content.child(effect_catalog(editor, self.master_mixer, cx)),
+            Panel::EffectParameters => content.child(effect_editor(
+                editor,
+                self.effect_in_editor,
+                self.parameter_preview,
+                cx,
+            )),
             #[cfg(target_os = "android")]
             Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
             #[cfg(target_os = "android")]
@@ -285,154 +314,109 @@ fn drum_controls(
         }))
 }
 
-fn parameter_row(descriptor: ParamDescriptor, value: f32, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn parameter_row(
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    stored: f32,
+    preview: Option<(ParamTarget, f32)>,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let param = descriptor.id;
-    let row = control_header(descriptor.name.as_ref(), descriptor.format(value));
+    let value = preview
+        .filter(|(active, _)| *active == target)
+        .map_or(stored, |(_, value)| value);
+    let label = descriptor.name.to_string();
+    let readout = descriptor.format(value);
+    let row = div().flex().flex_col().gap(px(4.)).flex_shrink_0();
     if descriptor.read_only {
-        return row;
+        return row.child(label).child(readout);
     }
-    match descriptor.unit {
-        ParamUnit::Toggle | ParamUnit::Choice if descriptor.choices.is_empty() => {
+    let control = control_for(&descriptor);
+    match control {
+        ParamControl::Toggle | ParamControl::Choice
+            if control == ParamControl::Toggle || descriptor.choices.is_empty() =>
+        {
             let next = descriptor.next_discrete_value(value);
-            row.child(
-                button(("toggle", param.index()), descriptor.format(value)).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.edit(|editor| editor.set_instrument_parameter(param, next), cx);
-                    },
-                )),
-            )
+            row.child(label)
+                .child(
+                    button(("toggle", param.index()), readout).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.edit(|editor| editor.set_parameter(target, next), cx)
+                        },
+                    )),
+                )
         }
-        ParamUnit::Choice => row.child(
+        ParamControl::Choice => row.child(label).child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(4.))
+                .id(("choice", param.index()))
                 .children(descriptor.choices.iter().enumerate().map(|(index, label)| {
                     let option = descriptor.discrete_value(index);
                     button(index, label.to_string())
                         .bg(rgb(if value == option { 0x26635f } else { 0x354760 }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_instrument_parameter(param, option), cx);
+                            view.edit(|editor| editor.set_parameter(target, option), cx);
                         }))
-                }))
-                .id(("choice", param.index())),
+                })),
         ),
-        _ => row.child(value_bar(
-            ("slider", param.index()),
-            descriptor.normalize(value),
-            cx,
-            move |editor, fraction| {
-                editor.set_instrument_parameter(param, descriptor.denormalize(fraction))
-            },
-        )),
+        _ => row
+            .child(label)
+            .child(value_bar(target, descriptor, value, readout, cx)),
     }
 }
 
-fn control_header(label: &str, value: String) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .gap(px(5.))
-        .p(px(8.))
-        .rounded(px(5.))
-        .bg(rgb(0x292e39))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .child(label.to_owned())
-                .child(value),
-        )
-}
-
 fn value_bar(
-    id: impl Into<ElementId>,
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
     value: f32,
+    readout: String,
     cx: &Context<PianoRoll>,
-    set: impl Fn(&mut Editor, f32) -> Result<()> + 'static,
 ) -> impl IntoElement {
-    let bounds = Rc::new(Cell::new(None));
-    let layout = bounds.clone();
-    div()
-        .id(id)
+    let key = match target {
+        ParamTarget::TrackGain(_) | ParamTarget::MasterGain => ("gain", 0),
+        ParamTarget::TrackPan(_) | ParamTarget::MasterPan => ("pan", 0),
+        _ => ("slider", descriptor.id.index()),
+    };
+    let widget = div()
+        .id(key)
         .relative()
+        .flex()
         .w_full()
         .h(px(32.))
-        .rounded(px(5.))
-        .bg(rgb(0x354760))
-        .child(div().h_full().w(relative(value)).bg(rgb(0x26635f)))
-        .child(
-            canvas(move |area, _, _| layout.set(Some(area)), |_, _, _, _| ())
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        )
-        .on_click(
-            cx.listener(move |view, event: &crate::gpui::ClickEvent, _, cx| {
-                if let Some(area) = bounds.get().filter(|area| area.size.width > px(0.)) {
-                    let fraction = (event.position().x - area.origin.x) / area.size.width;
-                    view.edit(|editor| set(editor, fraction.clamp(0., 1.)), cx);
-                }
-            }),
-        )
-}
-
-fn mixer_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
-    let strip = editor.mixer();
-    let volume = strip.gain_db;
-    let pan = strip.pan;
-    let mute = strip.mute;
-    let solo = strip.solo;
-    let gain = Session::mixer_descriptor(ParamTarget::TrackGain(editor.track()))
-        .expect("volume descriptor");
-    let balance =
-        Session::mixer_descriptor(ParamTarget::TrackPan(editor.track())).expect("pan descriptor");
-    let name = editor
-        .track_rows()
-        .find(|track| track.selected)
-        .map_or(String::new(), |track| track.name.to_owned());
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(name)
-        .child(
-            control_header("Volume", gain.format(volume)).child(value_bar(
-                "volume",
-                gain.normalize(volume),
-                cx,
-                move |editor, fraction| {
-                    editor.set_volume(gain.denormalize(fraction).round() as i32)
-                },
-            )),
-        )
-        .child(control_header("Pan", balance.format(pan)).child(value_bar(
-            "pan",
-            balance.normalize(pan),
-            cx,
-            move |editor, fraction| {
-                editor.set_pan((balance.denormalize(fraction) * 100.).round() as i32)
+        .child(slider_face(
+            descriptor.normalize(value),
+            slider_fill_for(&descriptor),
+            readout.into(),
+            SliderLook {
+                radius: px(5.),
+                background: rgb(0x242b38).into(),
+                border: rgb(0x3c4659).into(),
+                edge: rgb(0x64728b).into(),
+                accent: rgb(0x52c9bc).into(),
+                ink: rgb(0xe0e8f5).into(),
             },
-        )))
-        .child(
-            div()
-                .flex()
-                .gap(px(6.))
-                .child(
-                    button("mute", "Mute")
-                        .bg(rgb(if mute { 0x26635f } else { 0x354760 }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_mute(!mute), cx)
-                        })),
-                )
-                .child(
-                    button("solo", "Solo")
-                        .bg(rgb(if solo { 0x26635f } else { 0x354760 }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_solo(!solo), cx)
-                        })),
-                ),
-        )
+        ));
+    pointer_input(widget, cx, move |view, area, phase, position, cx| {
+        if area.size.width <= px(0.) {
+            return;
+        }
+        let fraction = ((position.x - area.origin.x) / area.size.width).clamp(0., 1.);
+        let value = descriptor.denormalize(fraction);
+        let active = view
+            .parameter_preview
+            .is_some_and(|(current, _)| current == target);
+        match phase {
+            Pointer::Start => view.parameter_preview = Some((target, value)),
+            Pointer::Move if active => view.parameter_preview = Some((target, value)),
+            Pointer::End if active => {
+                view.parameter_preview = None;
+                view.edit(|editor| editor.set_parameter(target, value), cx);
+            }
+            Pointer::Cancel if active => view.parameter_preview = None,
+            _ => return,
+        }
+        cx.notify();
+    })
 }

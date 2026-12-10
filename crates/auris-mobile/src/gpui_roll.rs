@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use auris_session::prelude::TrackId;
+use auris_session::prelude::{EffectSlotId, ParamTarget, TrackId};
 
 use crate::{
     editor::{Editor, Result},
@@ -11,6 +11,8 @@ use crate::{
 
 #[path = "gpui_controls.rs"]
 mod controls;
+#[path = "gpui_mixer.rs"]
+mod mixer;
 use controls::Panel;
 
 #[path = "gpui_arrangement.rs"]
@@ -19,6 +21,8 @@ mod arrangement;
 mod arrangement_paint;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
+#[path = "../../auris-gpui/src/ui/param_widget.rs"]
+mod param_widget;
 #[path = "gpui_pointer_input.rs"]
 mod pointer_input;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
@@ -38,6 +42,9 @@ pub(super) struct PianoRoll {
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
     arrangement: arrangement::ArrangementState,
+    master_mixer: bool,
+    effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
+    parameter_preview: Option<(ParamTarget, f32)>,
 }
 
 impl PianoRoll {
@@ -69,6 +76,9 @@ impl PianoRoll {
             lane_page: None,
             grid: note_grid::GridState::default(),
             arrangement: arrangement::ArrangementState::default(),
+            master_mixer: false,
+            effect_in_editor: None,
+            parameter_preview: None,
         }
     }
 

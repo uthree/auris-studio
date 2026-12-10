@@ -103,7 +103,13 @@ and formatting are used on desktop. **Save** writes the track, instrument,
 and parameter changes together with the notes.
 
 **Mixer** on the Tracks tab adjusts the selected track's volume, pan, mute,
-and solo. The Android **Agent** panel runs the same background model worker
+and solo. **Master** switches to the master bus. Open **Effects** on
+either strip to add, bypass, reorder or remove a built-in effect. Select
+an effect to open its parameters. The desktop and sketch share the control
+type, slider face, parameter ranges, and value formatting. Drag a slider
+to preview the value and release to apply it as one undoable edit.
+
+The Android **Agent** panel runs the same background model worker
 as the desktop. Set an HTTP Ollama URL reachable from the device and a
 model installed on that server, then choose **Write message**. Android's
 text dialog handles input and IME composition. The panel presents separate

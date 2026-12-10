@@ -4,9 +4,9 @@ use std::{
 };
 
 use auris_session::prelude::{
-    ClipId, DrumRole, Edit, EffectSlot, EffectSlotId, MidiClip, Note, OfflineOptions, ParamTarget,
-    PluginCategory, Session, SessionOptions, TICKS_PER_QUARTER, TempoMap, Ticks, TrackId,
-    midi_name,
+    ClipId, DrumRole, Edit, EffectSlot, EffectSlotId, MidiClip, MixerStrip, Note, OfflineOptions,
+    ParamTarget, PluginCategory, Session, SessionOptions, TICKS_PER_QUARTER, TempoMap, Ticks,
+    TrackId, midi_name,
 };
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -660,41 +660,69 @@ impl Editor {
         let Some(id) = self.current_instrument().map(str::to_owned) else {
             return Vec::new();
         };
-        self.session
-            .param_descriptors(&id)
+        let descriptors = self.session.param_descriptors(&id);
+        self.parameter_values(&descriptors, |param| ParamTarget::Instrument {
+            track,
+            param,
+        })
+    }
+
+    #[cfg(test)]
+    fn set_instrument_parameter(&mut self, param: ParamId, value: f32) -> Result<()> {
+        self.set_parameter(
+            ParamTarget::Instrument {
+                track: self.track(),
+                param,
+            },
+            value,
+        )
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn parameter_values(
+        &self,
+        descriptors: &[ParamDescriptor],
+        target: impl Fn(ParamId) -> ParamTarget,
+    ) -> Vec<(ParamDescriptor, f32)> {
+        descriptors
             .iter()
             .map(|descriptor| {
-                let target = ParamTarget::Instrument {
-                    track,
-                    param: descriptor.id,
-                };
                 (
                     descriptor.clone(),
-                    self.session.param_value(target, descriptor),
+                    self.session.param_value(target(descriptor.id), descriptor),
                 )
             })
             .collect()
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn set_instrument_parameter(&mut self, param: ParamId, value: f32) -> Result<()> {
-        let id = self
-            .current_instrument()
-            .ok_or("This track has no instrument")?
-            .to_owned();
-        let descriptors = self.session.param_descriptors(&id);
-        let descriptor = descriptors
-            .iter()
-            .find(|descriptor| descriptor.id == param && !descriptor.read_only)
-            .ok_or("That instrument parameter is unavailable")?;
+    pub(super) fn set_parameter(&mut self, target: ParamTarget, value: f32) -> Result<()> {
         if !value.is_finite() {
             return Err("The parameter value must be finite".into());
         }
-        let target = ParamTarget::Instrument {
-            track: self.track(),
-            param,
-        };
-        self.session.set_param(target, descriptor.clamp(value));
+        if let ParamTarget::Effect { track, slot, .. } = target {
+            self.insert(track, slot)?;
+        }
+        if let ParamTarget::TrackGain(track) | ParamTarget::TrackPan(track) = target
+            && self.strip(Some(track)).is_none()
+        {
+            return Err("The track is no longer present".into());
+        }
+        let descriptor = self
+            .session
+            .descriptor_for(target)
+            .filter(|descriptor| !descriptor.read_only)
+            .ok_or("That parameter is unavailable")?;
+        if self.session.is_automated(target) {
+            return Err("This parameter is controlled by automation".into());
+        }
+        let value = descriptor.clamp(value);
+        if self.session.param_value(target, &descriptor) != value {
+            self.session
+                .begin_transaction(Edit::AdjustParameter(target));
+            self.session.set_param(target, value);
+            self.session.end_transaction();
+        }
         Ok(())
     }
 
@@ -736,14 +764,12 @@ impl Editor {
         self.set_mixer(ParamTarget::TrackPan(self.track()), percent as f32 / 100.0)
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn mixer(&self) -> &auris_session::prelude::MixerStrip {
-        &self
-            .session
-            .project()
-            .track(self.track())
-            .expect("selected sketch track")
-            .mixer
+    pub(super) fn strip(&self, owner: Option<TrackId>) -> Option<&MixerStrip> {
+        let project = self.session.project();
+        match owner {
+            Some(track) => project.track(track).map(|track| &track.mixer),
+            None => Some(&project.master),
+        }
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
@@ -800,45 +826,97 @@ impl Editor {
             .collect()
     }
 
-    /// The selected track's effect chain, in order.
+    /// The selected track's effect chain used by the native sketch.
     fn chain(&self) -> &[EffectSlot] {
-        self.session
-            .project()
-            .track(self.track())
-            .map_or(&[], |track| &track.mixer.effects)
+        self.strip(Some(self.track()))
+            .map_or(&[], |strip| &strip.effects)
     }
 
     pub(super) fn add_effect(&mut self, id: &str) -> Result<()> {
         if self.chain().len() >= MAX_EFFECTS {
             return Err(format!("A track holds at most {MAX_EFFECTS} effects").into());
         }
-        if !self.effects().iter().any(|(known, _)| known == id) {
-            return Err("Unknown effect".into());
-        }
-        self.session.add_effect(Some(self.track()), id)?;
+        self.add_insert(Some(self.track()), id)
+    }
+
+    pub(super) fn add_insert(&mut self, owner: Option<TrackId>, id: &str) -> Result<()> {
+        self.session.add_effect(owner, id)?;
         Ok(())
     }
 
-    /// Finds a slot on the selected track from the id the snapshot listed.
-    fn slot(&self, text: &str) -> Result<EffectSlotId> {
-        let slot = EffectSlotId(text.parse()?);
-        if !self.chain().iter().any(|effect| effect.id == slot) {
-            return Err("That effect is no longer on this track".into());
-        }
-        Ok(slot)
+    fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
+        self.strip(owner)
+            .and_then(|strip| strip.effects.iter().find(|effect| effect.id == slot))
+            .ok_or_else(|| "That effect is no longer on this strip".into())
     }
 
-    pub(super) fn remove_effect(&mut self, slot: &str) -> Result<()> {
-        let slot = self.slot(slot)?;
+    pub(super) fn remove_insert(
+        &mut self,
+        owner: Option<TrackId>,
+        slot: EffectSlotId,
+    ) -> Result<()> {
+        self.insert(owner, slot)?;
         self.session.remove_effect(slot);
         Ok(())
     }
 
-    pub(super) fn set_effect_enabled(&mut self, slot: &str, enabled: bool) -> Result<()> {
-        let slot = self.slot(slot)?;
-        self.session
-            .set_effect_enabled(Some(self.track()), slot, enabled);
+    pub(super) fn remove_effect(&mut self, slot: &str) -> Result<()> {
+        self.remove_insert(Some(self.track()), EffectSlotId(slot.parse()?))
+    }
+
+    pub(super) fn enable_insert(
+        &mut self,
+        owner: Option<TrackId>,
+        slot: EffectSlotId,
+        enabled: bool,
+    ) -> Result<()> {
+        if self.insert(owner, slot)?.enabled != enabled {
+            self.session.set_effect_enabled(owner, slot, enabled);
+        }
         Ok(())
+    }
+
+    pub(super) fn set_effect_enabled(&mut self, slot: &str, enabled: bool) -> Result<()> {
+        self.enable_insert(Some(self.track()), EffectSlotId(slot.parse()?), enabled)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn reorder_insert(
+        &mut self,
+        owner: Option<TrackId>,
+        slot: EffectSlotId,
+        delta: isize,
+    ) -> Result<()> {
+        self.insert(owner, slot)?;
+        self.session.move_effect(owner, slot, delta);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn insert_name(&self, effect: &EffectSlot) -> String {
+        self.session
+            .registry()
+            .descriptor(&effect.effect_id)
+            .map_or_else(
+                || effect.effect_id.to_string(),
+                |entry| entry.name.to_string(),
+            )
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn insert_parameters(
+        &mut self,
+        owner: Option<TrackId>,
+        slot: EffectSlotId,
+    ) -> Result<(String, Vec<(ParamDescriptor, f32)>)> {
+        let name = self.insert_name(self.insert(owner, slot)?);
+        let descriptors = self.session.effect_descriptors(slot);
+        let parameters = self.parameter_values(&descriptors, |param| ParamTarget::Effect {
+            track: owner,
+            slot,
+            param,
+        });
+        Ok((name, parameters))
     }
 
     pub(super) fn set_tempo(&mut self, bpm: i32) -> Result<()> {
@@ -1465,6 +1543,74 @@ mod tests {
             .map(|sample| sample.unwrap().abs())
             .max()
             .unwrap()
+    }
+
+    #[test]
+    fn master_insert_parameters_keep_their_slot_when_reordered_and_saved() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let output = temp.path().join("Master.wav");
+        editor.export_wave(&output).unwrap();
+        let original = peak(&output);
+
+        assert!(editor.effects().iter().any(|(id, _)| id == "auris.fx.gain"));
+        editor.add_insert(None, "auris.fx.gain").unwrap();
+        editor.add_insert(None, "auris.fx.distortion").unwrap();
+        let gain = editor.strip(None).unwrap().effects[0].id;
+        let distortion = editor.strip(None).unwrap().effects[1].id;
+        let (name, parameters) = editor.insert_parameters(None, gain).unwrap();
+        assert_eq!(name, "Gain & Pan");
+        let param = parameters
+            .iter()
+            .find(|(descriptor, _)| descriptor.key.as_ref() == "gain_db")
+            .unwrap()
+            .0
+            .id;
+        let target = ParamTarget::Effect {
+            track: None,
+            slot: gain,
+            param,
+        };
+        let wrong_owner = ParamTarget::Effect {
+            track: Some(editor.track()),
+            slot: gain,
+            param,
+        };
+        assert!(editor.set_parameter(wrong_owner, -6.0).is_err());
+        editor.set_parameter(target, -4.0).unwrap();
+        editor.set_parameter(target, -12.0).unwrap();
+        editor.undo();
+        assert_eq!(
+            editor.strip(None).unwrap().effects[0].state.params["gain_db"],
+            -4.0
+        );
+        editor.redo();
+        editor.reorder_insert(None, gain, 1).unwrap();
+        assert_eq!(editor.strip(None).unwrap().effects[0].id, distortion);
+        editor.enable_insert(None, distortion, false).unwrap();
+        editor.set_parameter(ParamTarget::MasterGain, -6.0).unwrap();
+        editor.export_wave(&output).unwrap();
+        let ratio = f64::from(peak(&output)) / f64::from(original);
+        assert!((0.11..0.14).contains(&ratio), "{ratio}");
+
+        editor.save().unwrap();
+        let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let master = reopened.strip(None).unwrap();
+        assert_eq!(master.gain_db, -6.0);
+        assert_eq!(master.effects[0].id, distortion);
+        assert!(!master.effects[0].enabled);
+        assert_eq!(master.effects[1].id, gain);
+        assert_eq!(master.effects[1].state.params["gain_db"], -12.0);
+        assert!(
+            reopened
+                .strip(Some(reopened.track()))
+                .unwrap()
+                .effects
+                .is_empty()
+        );
+        reopened.remove_insert(None, gain).unwrap();
+        assert_eq!(reopened.strip(None).unwrap().effects.len(), 1);
     }
 
     #[test]
