@@ -1,0 +1,111 @@
+//! Note shapes and pointer calculations used by the desktop piano roll and mobile sketch.
+//! Each frontend compiles this source against its own GPUI backend.
+
+#[cfg(target_os = "android")]
+use crate::gpui;
+use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
+
+/// Paints the body shared by editable notes in both piano rolls.
+pub(super) fn paint_note_body(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
+    let radius = px(2.5).min(bounds.size.width.min(bounds.size.height) / 2.0);
+    window.paint_quad(fill(bounds, color).corner_radii(Corners::all(radius)));
+}
+
+/// Width of the grab zone on a note's right edge, in pixels.
+pub(super) const RESIZE_HANDLE: f32 = 5.0;
+
+/// How far the pointer travels for one step of MIDI velocity.
+///
+/// The whole range is then about 190 pixels — a comfortable drag, short enough to reach either
+/// end without letting go, and long enough that a single step is still deliberate.
+pub(super) const PIXELS_PER_VELOCITY_STEP: f32 = 1.5;
+
+/// The softest a note may be struck.
+///
+/// MIDI spends velocity 0 on "this note has stopped", so nothing is written at it. A note dragged
+/// down to nothing would otherwise still be drawn, still be selected and still be movable, and
+/// never once be heard.
+pub(super) const MIN_VELOCITY: u8 = 1;
+
+/// A stored velocity as the number a musician and the MIDI cable both use.
+pub(super) fn midi_velocity(velocity: f32) -> u8 {
+    (velocity.clamp(0.0, 1.0) * 127.0).round() as u8
+}
+
+/// Where a note struck at `origin` ends up after the pointer has travelled `dy` from where the
+/// drag began.
+///
+/// Up is louder. Screen y grows downward, which is the negation — but every fader in the
+/// application, every fader in every mixing desk, and Logic's own velocity tool all move that
+/// way, and a velocity drag that went the other way would be wrong however consistent the
+/// arithmetic was.
+///
+/// Measured from `origin` rather than from wherever the note is now, so the whole gesture is one
+/// idempotent rewrite: a drag past either end and back leaves the selection exactly as it was
+/// rather than collapsed against the limit it was pushed into.
+pub(super) fn dragged_velocity(origin: u8, dy: Pixels) -> u8 {
+    let steps = -f32::from(dy) / PIXELS_PER_VELOCITY_STEP;
+    (i32::from(origin) + steps.round() as i32).clamp(i32::from(MIN_VELOCITY), 127) as u8
+}
+
+/// How wide the grab zone on a note's right edge is, for a note drawn `width` across.
+///
+/// Never more than a third of the note. At a 1/32 grid a note is about eight pixels wide, and a
+/// fixed five-pixel handle either side of its end swallowed the whole thing: the note could be
+/// stretched and never moved, which reads as the roll refusing to let go of it.
+pub(super) fn resize_grab(width: Pixels) -> f32 {
+    RESIZE_HANDLE.min(f32::from(width) / 3.0)
+}
+
+/// Distance from a note's ends to the velocity bar inside it.
+const VELOCITY_BAR_INSET: f32 = 2.0;
+
+/// Narrowest a note may be and still carry a velocity bar.
+///
+/// Below this the bar is a smudge that says nothing about the value and everything about the
+/// zoom, and the note's own colour is left to do the talking.
+const VELOCITY_BAR_MIN_WIDTH: f32 = 12.0;
+
+/// Shortest a row may be and still carry a velocity bar.
+const VELOCITY_BAR_MIN_ROW: f32 = 7.0;
+
+/// Whether a note drawn this size has room for a legible velocity bar.
+///
+/// Zoomed out far enough, every note is a few pixels of colour and a bar inside one is a smudge
+/// that says more about the zoom than about the value. The colour is left to do the talking
+/// there, which it can, because it does not depend on how much room there is.
+pub(super) fn bar_fits(note_bounds: Bounds<Pixels>) -> bool {
+    f32::from(note_bounds.size.width) - VELOCITY_BAR_INSET * 2.0 >= VELOCITY_BAR_MIN_WIDTH
+        && f32::from(note_bounds.size.height) >= VELOCITY_BAR_MIN_ROW
+}
+
+/// Draws the bar inside a note that says how hard it is struck.
+///
+/// Logic's marking, and the reason it is worth having on top of the colour: a hue ramp says
+/// roughly where in the range a note sits, and cannot show the difference between 96 and 100,
+/// which is exactly the difference a velocity drag is being made to find.
+pub(super) fn paint_velocity_bar(
+    window: &mut Window,
+    note_bounds: Bounds<Pixels>,
+    velocity: f32,
+    ink: Hsla,
+) {
+    if !bar_fits(note_bounds) {
+        return;
+    }
+    let span = f32::from(note_bounds.size.width) - VELOCITY_BAR_INSET * 2.0;
+    let thickness = (note_bounds.size.height / 5.0).clamp(px(1.0), px(2.0));
+    let filled = (span * velocity.clamp(0.0, 1.0)).max(1.0);
+    window.paint_quad(fill(
+        Bounds {
+            origin: point(
+                note_bounds.origin.x + px(VELOCITY_BAR_INSET),
+                note_bounds.origin.y + (note_bounds.size.height - thickness) / 2.0,
+            ),
+            size: size(px(filled), thickness),
+        },
+        // Against the note's own fill, which runs from blue to red: a fixed colour would vanish
+        // into one end of the ramp or the other.
+        ink,
+    ));
+}
