@@ -4075,7 +4075,10 @@ fn a_damper_landing_on_moving_strings_hisses_and_one_the_pedal_holds_off_does_no
     let landing = 24_000..28_800;
     let hiss = loudest_db(&hissing_top[landing.clone()]);
     let without = loudest_db(&quiet_top[landing]);
-    assert!(hiss > without + 10.0, "hiss {hiss} dB over {without} dB");
+    // The strings keep partials above 8 kHz of their own (the felt's grain gives a soft
+    // blow those), so the hiss stands a few decibels over them, not far. On the recorded
+    // Steinway C it stood 7 to 9 dB over a floor that hid the strings' own.
+    assert!(hiss > without + 5.0, "hiss {hiss} dB over {without} dB");
     // Far under the note it stops, as on the recorded Steinway C.
     let note = level_db(&hissing[21_120..23_520]);
     assert!(
