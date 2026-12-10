@@ -69,6 +69,14 @@ it is played. **Delete** removes the selected note. Drag across the
 **Loop** ruler to select beats in the visible bar. **+ Bar** extends the
 sketch, and **Prev** and **Next** change the visible bar.
 
+Open **Arrangement** from the piano roll to see each track's MIDI clip
+on the timeline. Drag a clip along its lane to move it by beats. Drag
+across the arrangement's **Loop** ruler for a range spanning several
+bars. **Overview** shows all 32 bars and **4 bars** returns to the
+detailed view. Clip positions and loop ranges are part of the saved
+project and can be undone and redone. The arrangement shares the desktop
+MIDI thumbnail, clip title strip and loop shading.
+
 The desktop application and the sketch share the note body, velocity bar,
 resize hit area, and velocity gesture calculations. The sketch routes
 Android touch drags and desktop mouse drags to the same interaction code.

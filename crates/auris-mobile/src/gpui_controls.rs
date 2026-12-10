@@ -12,6 +12,7 @@ use super::{PianoRoll, button};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
     Roll,
+    Arrangement,
     Tracks,
     Sound,
     Parameters,
@@ -28,6 +29,7 @@ impl Panel {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Roll => "Roll",
+            Self::Arrangement => "Arrangement",
             Self::Tracks => "Tracks",
             Self::Sound => "Sound",
             Self::Parameters => "Parameters",
@@ -135,7 +137,7 @@ impl PianoRoll {
             Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
             #[cfg(target_os = "android")]
             Panel::Agent => content,
-            Panel::Roll => content,
+            Panel::Roll | Panel::Arrangement => content,
         };
         content.into_any_element()
     }
@@ -179,7 +181,7 @@ fn track_actions(
     )
 }
 
-fn history_controls(cx: &Context<PianoRoll>) -> Div {
+pub(super) fn history_controls(cx: &Context<PianoRoll>) -> Div {
     div().flex().gap(px(6.)).children(
         [
             ("Undo", Editor::undo as fn(&mut Editor)),

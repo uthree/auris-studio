@@ -13,8 +13,14 @@ use crate::{
 mod controls;
 use controls::Panel;
 
+#[path = "gpui_arrangement.rs"]
+mod arrangement;
+#[path = "../../auris-gpui/src/ui/arrangement_paint.rs"]
+mod arrangement_paint;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
+#[path = "gpui_pointer_input.rs"]
+mod pointer_input;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
 mod roll_note;
 
@@ -31,6 +37,7 @@ pub(super) struct PianoRoll {
     panel: Panel,
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
+    arrangement: arrangement::ArrangementState,
 }
 
 impl PianoRoll {
@@ -61,6 +68,7 @@ impl PianoRoll {
             panel: Panel::Roll,
             lane_page: None,
             grid: note_grid::GridState::default(),
+            arrangement: arrangement::ArrangementState::default(),
         }
     }
 
@@ -231,6 +239,11 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
             return panel.child(self.render_agent(cx));
+        }
+        if self.panel == Panel::Arrangement {
+            return panel
+                .child(self.render_arrangement(cx))
+                .children(self.message.clone());
         }
         if self.panel != Panel::Roll {
             let panel = panel.children(self.message.clone());

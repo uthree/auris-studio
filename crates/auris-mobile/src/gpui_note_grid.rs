@@ -1,17 +1,18 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use auris_session::prelude::Ticks;
 
 use crate::{
     editor::{RollEdit, RollNote, STEP_TICKS},
     gpui::{
-        Bounds, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-        Pixels, Point, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+        Bounds, Context, Div, Hsla, Pixels, Point, Window, canvas, div, fill, point, prelude::*,
+        px, rgb, size,
     },
 };
 
 use super::{
-    PianoRoll, button, drum_page, drum_page_controls,
+    Panel, PianoRoll, button, drum_page, drum_page_controls,
+    pointer_input::{Pointer, pointer_input},
     roll_note::{
         dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
     },
@@ -164,7 +165,10 @@ impl PianoRoll {
             .filter(|note| notes.get(note.index) == Some(note));
         let drag = self.grid.note_drag;
         let clip_length = editor.length();
-        let play_step = self.playhead;
+        let clip_start = editor.clip_start();
+        let play_step = self
+            .playhead
+            .map(|step| step - clip_start.raw() / STEP_TICKS);
         let pitches: Rc<[u8]> = rows.iter().map(|row| row.pitch).collect::<Vec<_>>().into();
         let row_count = rows.len();
         let dark: Vec<_> = rows.iter().map(|row| row.dark).collect();
@@ -291,7 +295,7 @@ impl PianoRoll {
             .gap(px(4.))
             .child(self.roll_actions(bar, editor.bars(), selected, cx))
             .children(page_controls)
-            .child(self.roll_ruler(bar, key_width, editor.loop_region(), cx))
+            .child(self.roll_ruler(bar, clip_start, key_width, editor.loop_region(), cx))
             .child(
                 div()
                     .flex()
@@ -366,7 +370,10 @@ impl PianoRoll {
                                 view.grid.bar = bars;
                             }
                         },
-                    ))),
+                    )))
+                    .child(button("arrangement", "Arrangement").on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
+                    )),
             )
             .child(
                 div()
@@ -397,15 +404,16 @@ impl PianoRoll {
     fn roll_ruler(
         &self,
         bar: usize,
+        clip_start: Ticks,
         key_width: Pixels,
         region: Option<(Ticks, Ticks)>,
         cx: &Context<Self>,
     ) -> Div {
-        let shown = self
-            .grid
-            .loop_drag
-            .map(|(a, b)| loop_span(bar, a, b))
-            .or(region);
+        let span = move |a, b| {
+            let (start, end) = loop_span(bar, a, b);
+            (start + clip_start, end + clip_start)
+        };
+        let shown = self.grid.loop_drag.map(|(a, b)| span(a, b)).or(region);
         let beat_at = move |area, x| {
             Grid {
                 area,
@@ -421,7 +429,7 @@ impl PianoRoll {
             .h(px(30.))
             .flex()
             .children((0..4).map(|beat| {
-                let (start, end) = loop_span(bar, beat, beat);
+                let (start, end) = span(beat, beat);
                 let active = shown.is_some_and(|(a, b)| a < end && b > start);
                 div()
                     .flex_1()
@@ -447,7 +455,7 @@ impl PianoRoll {
                     let Some((start, _)) = view.grid.loop_drag.take() else {
                         return;
                     };
-                    let (start, end) = loop_span(bar, start, beat);
+                    let (start, end) = span(start, beat);
                     view.edit(|editor| editor.set_roll_loop(start, end), cx);
                 }
                 Pointer::Cancel => {
@@ -470,92 +478,6 @@ impl PianoRoll {
             )
             .child(ruler)
     }
-}
-
-/// GPUI synthesizes mouse presses for taps, but gives touch drags their own
-/// event stream. Keep the gesture state machine independent of that transport.
-#[derive(Clone, Copy)]
-enum Pointer {
-    Start,
-    Move,
-    End,
-    Cancel,
-}
-
-fn pointer_input(
-    surface: crate::gpui::Stateful<Div>,
-    cx: &Context<PianoRoll>,
-    pointer: impl Fn(&mut PianoRoll, Bounds<Pixels>, Pointer, Point<Pixels>, &mut Context<PianoRoll>)
-    + 'static,
-) -> crate::gpui::Stateful<Div> {
-    let bounds = Rc::new(Cell::new(None));
-    let layout = bounds.clone();
-    let deliver = Rc::new(cx.listener(move |view, &(area, phase, position), _, cx| {
-        pointer(view, area, phase, position, cx);
-    }));
-    #[cfg(target_os = "android")]
-    let dispatch_touch = deliver.clone();
-    let mouse_input = move |phase| {
-        let bounds = bounds.clone();
-        let deliver = deliver.clone();
-        move |position, window: &mut Window, cx: &mut crate::gpui::App| {
-            if let Some(area) = bounds.get() {
-                deliver(&(area, phase, position), window, cx);
-            }
-        }
-    };
-    let press = mouse_input(Pointer::Start);
-    let motion = mouse_input(Pointer::Move);
-    let release = mouse_input(Pointer::End);
-    let cancel = mouse_input(Pointer::Cancel);
-    surface
-        .child(
-            canvas(
-                move |area, _, _| layout.set(Some(area)),
-                move |_area, (), _window, _| {
-                    #[cfg(target_os = "android")]
-                    {
-                        use crate::gpui::{DispatchPhase, TouchDragEvent, TouchPhase};
-                        let dispatch = dispatch_touch.clone();
-                        _window.on_mouse_event(
-                            move |event: &TouchDragEvent, dispatch_phase, window, cx| {
-                                if dispatch_phase != DispatchPhase::Bubble
-                                    || !_area.contains(&event.start_position)
-                                {
-                                    return;
-                                }
-                                let phase = match event.phase {
-                                    TouchPhase::Started => Pointer::Start,
-                                    TouchPhase::Moved => Pointer::Move,
-                                    TouchPhase::Ended => Pointer::End,
-                                    TouchPhase::Cancelled => Pointer::Cancel,
-                                };
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                dispatch(&(_area, phase, event.position), window, cx);
-                            },
-                        );
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            move |event: &MouseDownEvent, window, cx| press(event.position, window, cx),
-        )
-        .on_mouse_move(move |event: &MouseMoveEvent, window, cx| motion(event.position, window, cx))
-        .on_mouse_up(
-            MouseButton::Left,
-            move |event: &MouseUpEvent, window, cx| release(event.position, window, cx),
-        )
-        .on_mouse_up_out(
-            MouseButton::Left,
-            move |event: &MouseUpEvent, window, cx| cancel(event.position, window, cx),
-        )
 }
 
 fn paint_grid(window: &mut Window, grid: Grid<'_>, dark: &[bool], play_step: Option<i64>) {
