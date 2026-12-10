@@ -233,13 +233,17 @@ jobs:
             tools/fetch-dictionary.sh
             tools/fetch-dictionary.ps1
             tools/installer/auris-studio.iss
+            tools/setup-windows.ps1
           sparse-checkout-cone-mode: false
 
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Prepare LLVM for ASIO
+      # From the packaging helpers rather than the tag being built: the script pins the ASIO SDK
+      # that asio-sys can compile, and a tag cut before the pin would otherwise fetch whatever
+      # Steinberg serves today (see the comment on $asioSdkUrl).
+      - name: Prepare LLVM and the ASIO SDK
         shell: pwsh
-        run: ./tools/setup-windows.ps1 -InstallLlvm
+        run: ./.release-tools/tools/setup-windows.ps1 -InstallLlvm
 
       # Before the build: `build.rs` embeds the .ico as the executable's resource.
       - name: Use this release's app icon
