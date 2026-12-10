@@ -1,0 +1,78 @@
+use std::sync::{Mutex, mpsc};
+
+use gpui_mobile::android::jni as mobile_jni;
+use jni::{
+    EnvUnowned,
+    errors::ThrowRuntimeExAndDefault,
+    jni_sig, jni_str,
+    objects::{JClass, JString, JValue},
+    sys::jboolean,
+};
+
+type TextSender = mpsc::Sender<Option<String>>;
+static PENDING: Mutex<Option<TextSender>> = Mutex::new(None);
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    accepted: jboolean,
+    text: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let text = text.try_to_string(env)?;
+        if let Some(sender) = PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = sender.send(accepted.then_some(text));
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+pub(super) fn request_text(
+    title: &str,
+    value: &str,
+    multiline: bool,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    let (sender, receiver) = mpsc::channel();
+    {
+        let mut pending = PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.is_some() {
+            return Err("A text dialog is already open".into());
+        }
+        *pending = Some(sender);
+    }
+    let result = mobile_jni::with_env(|env| {
+        let activity = mobile_jni::activity(env)?;
+        let request = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
+            let title = env.new_string(title)?;
+            let value = env.new_string(value)?;
+            env.call_method(
+                &activity,
+                jni_str!("requestTextInput"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+                &[
+                    JValue::Object(&title),
+                    JValue::Object(&value),
+                    JValue::Bool(multiline),
+                ],
+            )?;
+            Ok(())
+        };
+        request(env).map_err(|error| error.to_string())
+    });
+    if let Err(error) = result {
+        PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        return Err(error);
+    }
+    Ok(receiver)
+}

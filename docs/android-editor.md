@@ -67,7 +67,13 @@ Save. It uses the same Rust editor and audio session as **Auris Studio**.
 The Android backend is pinned to a GPUI Mobile revision and brings its own
 version of GPUI alongside the desktop frontend's version.
 
-**Tracks** adds and selects melodic and drum tracks. **Sound** switches
+**Tracks** adds and selects melodic and drum tracks and shows their colors.
+Use **Move up** or **Move down** to reorder the selected track. On Android,
+**Rename** opens a system text dialog. **Lanes** on a drum track opens the
+lane list, where you can add a MIDI note from 0 to 127, rename its lane, or
+remove the assignment. Removing a lane leaves its recorded hits in the
+clip. The drum roll and lane list provide page controls for larger kits.
+Undo and Redo on these screens cover the edits. **Sound** switches
 the selected track's built-in instrument. **Parameters** uses Auris's
 parameter descriptors to show switches, choices, and value bars. Tap the
 bar to set a continuous value. The same parameter curves, stepped values,

@@ -1,18 +1,10 @@
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use auris_agent::Worker;
 use auris_session::{
     AgentPreferences,
     live_agent::{Command, note_editing::NoteEdit},
     prelude::midi_name,
-};
-use gpui_mobile::android::jni as mobile_jni;
-use jni::{
-    EnvUnowned,
-    errors::ThrowRuntimeExAndDefault,
-    jni_sig, jni_str,
-    objects::{JClass, JString, JValue},
-    sys::jboolean,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,50 +13,10 @@ use crate::{
     editor::Editor,
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
     gpui_roll::{PianoRoll, button},
+    gpui_text_input::request_text,
 };
 
 const TOOLS: &[&str] = &["inspect_project", "read_notes", "edit_notes"];
-static TEXT_RESULT: Mutex<Option<(bool, String)>> = Mutex::new(None);
-
-#[unsafe(no_mangle)]
-extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    accepted: jboolean,
-    text: JString<'local>,
-) {
-    env.with_env(|env| -> jni::errors::Result<()> {
-        let text = text.try_to_string(env)?;
-        *TEXT_RESULT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((accepted, text));
-        Ok(())
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-fn request_text(title: &str, value: &str, multiline: bool) -> Result<(), String> {
-    mobile_jni::with_env(|env| {
-        let activity = mobile_jni::activity(env)?;
-        let request = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
-            let title = env.new_string(title)?;
-            let value = env.new_string(value)?;
-            env.call_method(
-                &activity,
-                jni_str!("requestTextInput"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
-                &[
-                    JValue::Object(&title),
-                    JValue::Object(&value),
-                    JValue::Bool(multiline),
-                ],
-            )?;
-            Ok(())
-        };
-        request(env).map_err(|error| error.to_string())
-    })
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 struct Connection {
     server: String,
@@ -173,7 +125,7 @@ fn note_edit_summary(edits: &[NoteEdit]) -> String {
 pub(super) struct AgentPanel {
     settings: Connection,
     path: Option<PathBuf>,
-    input: Option<Input>,
+    input: Option<(Input, mpsc::Receiver<Option<String>>)>,
     worker: Option<Worker>,
     pending: Option<Approval>,
     approved: Option<Value>,
@@ -216,8 +168,8 @@ impl AgentPanel {
         if matches!(input, Input::Prompt) && self.settings.model.is_empty() {
             return Err("Set the Ollama server and model first.".into());
         }
-        request_text(title, current, matches!(input, Input::Prompt))?;
-        self.input = Some(input);
+        let receiver = request_text(title, current, matches!(input, Input::Prompt))?;
+        self.input = Some((input, receiver));
         self.status = None;
         Ok(())
     }
@@ -384,17 +336,21 @@ impl AgentPanel {
     }
 
     fn poll(&mut self, editor: &mut Editor) {
-        let text = TEXT_RESULT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((accepted, value)) = text
-            && let Some(input) = self.input.take()
-            && accepted
-            && let Err(error) = self.apply_input(input, &value, editor)
-        {
-            self.stop(editor);
-            self.status = Some(error);
+        if let Some((input, receiver)) = &self.input {
+            let input = *input;
+            match receiver.try_recv() {
+                Ok(value) => {
+                    self.input = None;
+                    if let Some(value) = value
+                        && let Err(error) = self.apply_input(input, &value, editor)
+                    {
+                        self.stop(editor);
+                        self.status = Some(error);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.input = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
         while let Some(worker) = &self.worker {
             match worker.try_recv() {

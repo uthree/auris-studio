@@ -18,4 +18,7 @@ mod gpui_android;
 mod gpui_roll;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_text_input;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 use gpui_mobile::gpui;

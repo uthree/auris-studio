@@ -7,13 +7,15 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 
-/** Hosts GPUI and delegates agent text entry to Android's IME. */
+/** Hosts GPUI and delegates text entry to Android's IME. */
 public final class SketchActivity extends NativeActivity {
     static {
         System.loadLibrary("auris_mobile");
     }
 
     private static native void finishTextInput(boolean accepted, String value);
+
+    private AlertDialog textDialog;
 
     public void requestTextInput(String title, String current, boolean multiline) {
         runOnUiThread(() -> {
@@ -31,16 +33,32 @@ public final class SketchActivity extends NativeActivity {
             int padding = Math.round(20 * getResources().getDisplayMetrics().density);
             content.setPadding(padding, 0, padding, 0);
             content.addView(input);
-            AlertDialog dialog = new AlertDialog.Builder(this)
+            textDialog = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(content)
-                .setNegativeButton(android.R.string.cancel, (d, which) -> finishTextInput(false, ""))
-                .setPositiveButton(android.R.string.ok, (d, which) -> finishTextInput(true, input.getText().toString()))
-                .setOnCancelListener(d -> finishTextInput(false, ""))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (d, which) -> {
+                    textDialog = null;
+                    finishTextInput(true, input.getText().toString());
+                })
                 .create();
+            textDialog.setOnDismissListener(dialog -> {
+                if (textDialog == dialog) {
+                    textDialog = null;
+                    finishTextInput(false, "");
+                }
+            });
             input.requestFocus();
-            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-            dialog.show();
+            textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            textDialog.show();
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (textDialog != null) {
+            textDialog.dismiss();
+        }
+        super.onDestroy();
     }
 }

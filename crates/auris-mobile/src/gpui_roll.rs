@@ -1,5 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
+use auris_session::prelude::TrackId;
+
 use crate::{
     editor::{Editor, Result},
     gpui::{
@@ -12,7 +14,6 @@ mod controls;
 use controls::Panel;
 
 const STEPS: i32 = 16;
-const KEY_WIDTH: f32 = 39.;
 
 pub(super) struct PianoRoll {
     pub(super) editor: Result<Editor>,
@@ -25,6 +26,7 @@ pub(super) struct PianoRoll {
     playback: Option<Task<()>>,
     playhead: Option<i64>,
     panel: Panel,
+    lane_page: Option<(TrackId, usize)>,
 }
 
 impl PianoRoll {
@@ -53,6 +55,7 @@ impl PianoRoll {
             playback: None,
             playhead: None,
             panel: Panel::Roll,
+            lane_page: None,
         }
     }
 
@@ -67,6 +70,41 @@ impl PianoRoll {
                 .map(|error| error.to_string().into());
             cx.notify();
         }
+    }
+
+    #[cfg(target_os = "android")]
+    fn request_editor_text(
+        &mut self,
+        title: &str,
+        initial: &str,
+        commit: impl FnOnce(&mut Editor, &str) -> Result<()> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = match crate::gpui_text_input::request_text(title, initial, false) {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                self.message = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                executor.timer(Duration::from_millis(55)).await;
+                match receiver.try_recv() {
+                    Ok(Some(value)) => {
+                        let _ = view.update(cx, |view, cx| {
+                            view.edit(|editor| commit(editor, &value), cx);
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    _ => break,
+                }
+            }
+        })
+        .detach();
     }
 
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
@@ -194,21 +232,28 @@ impl Render for PianoRoll {
             let panel = panel.children(self.message.clone());
             return panel.child(self.controls(cx));
         }
+        let key_width = px(if editor.is_drum() { 93. } else { 39. });
         let ruler = div()
             .flex()
             .text_size(px(10.))
             .h(px(18.))
-            .child(div().w(px(KEY_WIDTH)))
+            .child(div().w(key_width).flex_shrink_0())
             .children((1..=4).map(|beat| div().flex_1().pl(px(3.)).child(beat.to_string())));
         let notes: HashSet<_> = editor.notes().collect();
         let playhead = self.playhead;
         let rows = editor.rows();
-        let available_height = f32::from(window.viewport_size().height) - top - bottom - 142.;
-        let row_height = (available_height / rows.len().max(1) as f32).clamp(16., 30.);
-        let rows = rows.into_iter().map(|row| {
+        let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
+        let page_controls =
+            (pages > 1).then(|| drum_page_controls(editor.track(), page, pages, cx));
+        let page_height = if pages > 1 { 42. } else { 0. };
+        let available_height =
+            f32::from(window.viewport_size().height) - top - bottom - 142. - page_height;
+        let row_height = (available_height / rows.len().clamp(1, 12) as f32).clamp(16., 30.);
+        let rows = rows.into_iter().skip(page * 12).take(12).map(|row| {
             let pitch = row.pitch;
             let keys = div()
-                .w(px(KEY_WIDTH))
+                .w(key_width)
+                .flex_shrink_0()
                 .h_full()
                 .pl(px(4.))
                 .flex()
@@ -216,7 +261,7 @@ impl Render for PianoRoll {
                 .bg(rgb(if row.dark { 0x20242c } else { 0xd0d8e5 }))
                 .text_color(rgb(if row.dark { 0xe0e8f5 } else { 0x20242c }))
                 .text_size(px(10.))
-                .child(row.label);
+                .child(div().min_w_0().truncate().child(row.label));
             div()
                 .flex()
                 .h(px(row_height))
@@ -254,10 +299,45 @@ impl Render for PianoRoll {
         });
 
         panel
+            .children(page_controls)
             .child(ruler)
             .children(rows)
             .children(self.message.clone())
     }
+}
+
+fn drum_page(
+    track: TrackId,
+    page: Option<(TrackId, usize)>,
+    count: usize,
+    size: usize,
+) -> (usize, usize) {
+    let pages = count.div_ceil(size).max(1);
+    let current = page
+        .filter(|(current, _)| *current == track)
+        .map_or(0, |(_, page)| page);
+    (current.min(pages - 1), pages)
+}
+
+fn drum_page_controls(track: TrackId, page: usize, pages: usize, cx: &Context<PianoRoll>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_shrink_0()
+        .children(page.checked_sub(1).map(|previous| {
+            button("previous-lanes", "Previous").on_click(cx.listener(move |view, _, _, cx| {
+                view.lane_page = Some((track, previous));
+                cx.notify();
+            }))
+        }))
+        .child(format!("Lanes {} / {pages}", page + 1))
+        .children((page + 1 < pages).then(|| {
+            button("next-lanes", "Next").on_click(cx.listener(move |view, _, _, cx| {
+                view.lane_page = Some((track, page + 1));
+                cx.notify();
+            }))
+        }))
 }
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {

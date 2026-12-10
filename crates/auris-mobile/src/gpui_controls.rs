@@ -17,6 +17,8 @@ pub(super) enum Panel {
     Parameters,
     Mixer,
     #[cfg(target_os = "android")]
+    DrumLanes,
+    #[cfg(target_os = "android")]
     Agent,
 }
 
@@ -31,6 +33,8 @@ impl Panel {
             Self::Parameters => "Parameters",
             Self::Mixer => "Mixer",
             #[cfg(target_os = "android")]
+            Self::DrumLanes => "Drum Lanes",
+            #[cfg(target_os = "android")]
             Self::Agent => "Agent",
         }
     }
@@ -38,6 +42,9 @@ impl Panel {
 
 impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if self.panel != panel {
+            self.lane_page = None;
+        }
         self.panel = panel;
         self.message = None;
         cx.notify();
@@ -60,6 +67,7 @@ impl PianoRoll {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(6.))
                         .children(
                             [
@@ -74,22 +82,27 @@ impl PianoRoll {
                         )
                         .child(button("open-mixer", "Mixer").on_click(
                             cx.listener(|view, _, _, cx| view.show_panel(Panel::Mixer, cx)),
-                        )),
+                        ))
+                        .children(drum_panel_button(editor, cx)),
                 )
-                .children(
-                    editor
-                        .track_names()
-                        .enumerate()
-                        .map(|(index, (name, selected))| {
-                            button(("track", index), name.to_owned())
-                                .w_full()
-                                .flex_shrink_0()
-                                .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.edit(|editor| editor.select(index as i32), cx);
-                                }))
-                        }),
-                ),
+                .children(editor.track_rows().enumerate().map(|(index, track)| {
+                    let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
+                        button(("track", index), track.name.to_owned())
+                            .w_full()
+                            .border_l_1()
+                            .border_color(rgb(track.color & 0xffffff))
+                            .bg(rgb(if track.selected { 0x26635f } else { 0x354760 }))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit(|editor| editor.select(index as i32), cx);
+                            })),
+                    );
+                    if track.selected {
+                        row.child(track_actions(track, index, editor.track_rows().len(), cx))
+                    } else {
+                        row
+                    }
+                }))
+                .child(history_controls(cx)),
             Panel::Sound => {
                 let current = editor.current_instrument();
                 content.children(editor.instruments().into_iter().enumerate().map(
@@ -119,11 +132,155 @@ impl PianoRoll {
             }
             Panel::Mixer => content.child(mixer_controls(editor, cx)),
             #[cfg(target_os = "android")]
+            Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
+            #[cfg(target_os = "android")]
             Panel::Agent => content,
             Panel::Roll => content,
         };
         content.into_any_element()
     }
+}
+
+fn track_actions(
+    track: crate::editor::TrackRow<'_>,
+    index: usize,
+    count: usize,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let id = track.id;
+    let actions = div().flex().gap(px(6.)).flex_wrap();
+    #[cfg(target_os = "android")]
+    let actions = {
+        let name = track.name.to_owned();
+        actions.child(button("rename-track", "Rename").on_click(cx.listener(
+            move |view, _, _, cx| {
+                view.request_editor_text(
+                    "Track name",
+                    &name,
+                    move |editor, value| editor.rename_track(id, value),
+                    cx,
+                );
+            },
+        )))
+    };
+    actions.children(
+        [
+            (index.checked_sub(1), "Move up"),
+            ((index + 1 < count).then_some(index + 1), "Move down"),
+        ]
+        .into_iter()
+        .filter_map(|(destination, label)| {
+            destination.map(|destination| {
+                button(label, label).on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.move_track(id, destination), cx);
+                }))
+            })
+        }),
+    )
+}
+
+fn history_controls(cx: &Context<PianoRoll>) -> Div {
+    div().flex().gap(px(6.)).children(
+        [
+            ("Undo", Editor::undo as fn(&mut Editor)),
+            ("Redo", Editor::redo),
+        ]
+        .map(|(label, action)| {
+            button(label, label).on_click(cx.listener(move |view, _, _, cx| {
+                view.edit(
+                    |editor| {
+                        action(editor);
+                        Ok(())
+                    },
+                    cx,
+                )
+            }))
+        }),
+    )
+}
+
+#[cfg(target_os = "android")]
+fn drum_panel_button(editor: &Editor, cx: &Context<PianoRoll>) -> Option<AnyElement> {
+    editor.is_drum().then(|| {
+        button("open-drum-lanes", "Lanes")
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)))
+            .into_any_element()
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn drum_panel_button(_: &Editor, _: &Context<PianoRoll>) -> Option<AnyElement> {
+    None
+}
+
+#[cfg(target_os = "android")]
+fn drum_controls(
+    editor: &Editor,
+    page: Option<(auris_session::prelude::TrackId, usize)>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    if !editor.is_drum() {
+        return div()
+            .child("Select a drum track to edit lanes")
+            .child(history_controls(cx));
+    }
+    let track = editor.track();
+    let rows = editor.rows();
+    let next_note = (0..=127).find(|note| !rows.iter().any(|row| row.pitch == *note));
+    let (page, pages) = super::drum_page(track, page, rows.len(), 6);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(next_note.map(|note| {
+                    button("add-lane", "+ Lane").on_click(cx.listener(move |view, _, _, cx| {
+                        view.request_editor_text(
+                            "MIDI note (0-127)",
+                            &note.to_string(),
+                            move |editor, value| editor.add_drum_lane(track, value),
+                            cx,
+                        );
+                    }))
+                }))
+                .child(history_controls(cx)),
+        )
+        .children((pages > 1).then(|| super::drum_page_controls(track, page, pages, cx)))
+        .children(rows.into_iter().skip(page * 6).take(6).filter_map(|row| {
+            let (id, name) = row.lane?;
+            let pitch = row.pitch;
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .child(div().flex_1().child(format!("{} ({pitch})", row.label)))
+                    .child(
+                        button(("rename-lane", usize::from(pitch)), "Rename").on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.request_editor_text(
+                                    "Drum lane name",
+                                    &name,
+                                    move |editor, value| editor.rename_drum_lane(track, id, value),
+                                    cx,
+                                );
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(("remove-lane", usize::from(pitch)), "Remove").on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.edit(|editor| editor.remove_drum_lane(track, id), cx);
+                            }),
+                        ),
+                    ),
+            )
+        }))
 }
 
 fn parameter_row(descriptor: ParamDescriptor, value: f32, cx: &Context<PianoRoll>) -> Div {
@@ -231,9 +388,9 @@ fn mixer_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
     let balance =
         Session::mixer_descriptor(ParamTarget::TrackPan(editor.track())).expect("pan descriptor");
     let name = editor
-        .track_names()
-        .find(|(_, selected)| *selected)
-        .map_or(String::new(), |(name, _)| name.to_owned());
+        .track_rows()
+        .find(|track| track.selected)
+        .map_or(String::new(), |track| track.name.to_owned());
     div()
         .flex()
         .flex_col()

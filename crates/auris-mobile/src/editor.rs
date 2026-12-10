@@ -20,7 +20,6 @@ const MAX_BARS: i64 = 32;
 const MAX_TRACKS: usize = 8;
 // The roll shows one octave of a melodic track, and as many drum lanes as fit the same rows.
 const PIANO_KEYS: std::ops::Range<u8> = 60..72;
-const MAX_LANES: usize = 12;
 const MAX_EFFECTS: usize = 8;
 
 /// One row of the piano roll, listed from the top of the screen down.
@@ -29,6 +28,16 @@ pub(super) struct Row {
     pub(super) label: String,
     /// Shaded like a black key.
     pub(super) dark: bool,
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) lane: Option<(u64, String)>,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(super) struct TrackRow<'a> {
+    pub(super) id: TrackId,
+    pub(super) name: &'a str,
+    pub(super) color: u32,
+    pub(super) selected: bool,
 }
 
 pub(super) struct Editor {
@@ -116,7 +125,7 @@ impl Editor {
         self.clip_of(self.track())
     }
 
-    fn is_drum(&self) -> bool {
+    pub(super) fn is_drum(&self) -> bool {
         self.session
             .project()
             .track(self.track())
@@ -131,15 +140,23 @@ impl Editor {
                     pitch,
                     label: midi_name(i32::from(pitch)),
                     dark: matches!(pitch % 12, 1 | 3 | 6 | 8 | 10),
+                    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+                    lane: None,
                 })
                 .collect();
         }
-        let lanes = self.session.drum_lanes(self.track()).unwrap_or_default();
-        lanes
+        self.drum_rows()
+    }
+
+    fn drum_rows(&self) -> Vec<Row> {
+        self.session
+            .drum_lanes(self.track())
+            .unwrap_or_default()
             .into_iter()
-            .take(MAX_LANES)
             .map(|lane| Row {
                 pitch: lane.note,
+                #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+                lane: Some((lane.id, lane.name.clone())),
                 label: if !lane.name.is_empty() {
                     lane.name
                 } else if let Some(role) = lane.roles.first() {
@@ -150,6 +167,31 @@ impl Editor {
                 dark: false,
             })
             .collect()
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn add_drum_lane(&mut self, track: TrackId, note: &str) -> Result<()> {
+        let note = note
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| "Enter a MIDI note from 0 to 127")?;
+        if note > 127 {
+            return Err("Enter a MIDI note from 0 to 127".into());
+        }
+        self.session.add_drum_lane(track, note, "")?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn rename_drum_lane(&mut self, track: TrackId, lane: u64, name: &str) -> Result<()> {
+        self.session.rename_drum_lane(track, lane, name)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn remove_drum_lane(&mut self, track: TrackId, lane: u64) -> Result<()> {
+        self.session.remove_drum_lane(track, lane)?;
+        Ok(())
     }
 
     pub(super) fn notes(&self) -> impl Iterator<Item = (i64, u8)> + '_ {
@@ -281,14 +323,43 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn track_names(&self) -> impl Iterator<Item = (&str, bool)> + '_ {
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn track_rows(&self) -> impl ExactSizeIterator<Item = TrackRow<'_>> {
         let selected = self.track();
         self.session
             .project()
             .tracks
             .iter()
-            .map(move |track| (track.name.as_str(), track.id == selected))
+            .map(move |track| TrackRow {
+                id: track.id,
+                name: &track.name,
+                color: track.color.0,
+                selected: track.id == selected,
+            })
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn move_track(&mut self, track: TrackId, index: usize) -> Result<()> {
+        self.session.move_track(track, index)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn rename_track(&mut self, track: TrackId, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a track name".into());
+        }
+        if self
+            .session
+            .project()
+            .track(track)
+            .is_some_and(|track| track.name == name)
+        {
+            return Ok(());
+        }
+        self.session.rename_track(track, name)?;
+        Ok(())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -616,6 +687,7 @@ impl Editor {
         let rows: Vec<_> = self
             .rows()
             .into_iter()
+            .take(12)
             .map(|row| serde_json::json!([row.pitch, row.label, row.dark]))
             .collect();
         serde_json::json!({
@@ -661,6 +733,61 @@ fn role_name(role: DrumRole) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_order_and_names_round_trip_without_changing_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let piano = editor.track();
+        editor.add_track(true).unwrap();
+        let drums = editor.track();
+        let drum_color = editor.track_rows().last().unwrap().color;
+        assert_ne!(drum_color, editor.track_rows().next().unwrap().color);
+        assert!(editor.rename_track(drums, "   ").is_err());
+        editor.rename_track(drums, "  Kit  ").unwrap();
+        editor.move_track(drums, 0).unwrap();
+        assert_eq!(editor.track(), drums);
+        assert!(editor.track_rows().map(|row| row.id).eq([drums, piano]));
+        editor.undo();
+        assert!(editor.track_rows().map(|row| row.id).eq([piano, drums]));
+        editor.redo();
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = reopened.track_rows().next().unwrap();
+        assert_eq!(
+            (first.id, first.name, first.color),
+            (drums, "Kit", drum_color)
+        );
+        assert!(first.selected);
+    }
+
+    #[test]
+    fn drum_lanes_beyond_a_dozen_accept_hits_and_preserve_them_on_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let track = editor.track();
+        use auris_session::prelude::DrumMap;
+        editor
+            .session
+            .set_drum_map(track, DrumMap::general_midi())
+            .unwrap();
+        assert_eq!(editor.rows().len(), 47);
+        assert!(editor.add_drum_lane(track, "128").is_err());
+        let pitch = 90;
+        editor.add_drum_lane(track, "90").unwrap();
+        let tail = editor.rows().into_iter().last().unwrap();
+        assert_eq!(tail.pitch, pitch);
+        let (lane, _) = tail.lane.unwrap();
+        editor.rename_drum_lane(track, lane, "Tambourine").unwrap();
+        assert_eq!(editor.rows().last().unwrap().label, "Tambourine");
+        editor.toggle(0, i32::from(pitch)).unwrap();
+        editor.remove_drum_lane(track, lane).unwrap();
+        assert!(editor.rows().iter().all(|row| row.pitch != pitch));
+        assert!(editor.notes().any(|note| note == (0, pitch)));
+        editor.undo();
+        assert_eq!(editor.rows().last().unwrap().label, "Tambourine");
+    }
 
     #[test]
     fn sketch_edits_round_trip_and_render_the_whole_bar() {
