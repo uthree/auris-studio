@@ -54,7 +54,10 @@ the piano's.
 tables, as `crates/auris-synth/src/physical/piano_table.rs`, with each row's gains moved
 so the table leaves the key's level where the piano without a table has it (`level`).
 Written as fitted, the aftersound table put B1 6.4 dB and E5 7.7 dB above their
-neighbours.
+neighbours. On F4 to E5 (`DECAY_DROPPED`) the written table keeps only the gains: there the
+decay columns left the partials' fall further from the recording than no table does, even on
+the take they were fitted on (`fall_error`, rms over partials 1-8 at 1, 2 and 3 s, mean over
+the twelve keys: 7.2 dB mf and 8.9 dB ff without them, 9.9 and 10.5 with them).
 """
 
 import argparse
@@ -99,6 +102,14 @@ BRIDGE_FROM = 77
 # has taken the prompt sound away by then moves that level little, and a full step swung the
 # fit from one limit to the other between neighbouring partials.
 BRIDGE_STEP = 0.5
+# The keys (F4 to E5) whose shipped table keeps its gains and leaves out the loss, bridge and
+# aftersound. There the fit does not reach even the take it is fitted on: by `fall_error`,
+# B4's mf partials fall 16.4 dB rms off the recording with its own table and 8.5 dB with
+# none, and the aftersound sits at its limit on both dynamics. Fitting them with the bridge's
+# drain from F4 instead (BRIDGE_FROM 65) left B4 at 11.7 dB, still worse than none. A blind
+# A/B of A#4 to C#5 at mf and ff against the recording heard the table without these columns
+# as the more like the piano.
+DECAY_DROPPED = (65, 76)
 # The calibration dial that scales the piano's built-in table; the fit starts without it.
 TABLE_DIAL = 140
 ROUNDS = 3
@@ -111,6 +122,16 @@ LEVEL_ROUNDS = 6
 # A gain does not move every key's level by just itself: given back whole, three rounds
 # left the largest key at 9.5, -3.5 and -2.0 dB; at 0.7 of it, six rounds leave 1.0 dB.
 LEVEL_STEP = 0.7
+# How `fall_error` reads a note: its first FALL_PARTIALS partials, each at FALL_TIMES
+# against itself at FALL_FROM, over FALL_SPAN of power around each moment. A recording's
+# partial counts where it stands FALL_CLEAR (in power) above the recording's noise; a
+# render's is read no lower than FALL_FLOOR_DB, where the recording would have lost it.
+FALL_PARTIALS = 8
+FALL_FROM = 0.1
+FALL_TIMES = (1.0, 2.0, 3.0)
+FALL_SPAN = 0.2
+FALL_CLEAR = 30.0
+FALL_FLOOR_DB = -45.0
 
 
 def peak_levels(f, power, centres, f0, gated):
@@ -336,16 +357,61 @@ def others(captures, tables, index):
     return tuple(np.mean(column, axis=0) for column in zip(*rows, strict=True))
 
 
+def at(envelope, times, t, floor):
+    """`envelope`'s mean power over FALL_SPAN around `t`, in dB; NaN at or under `floor`."""
+    rows = (times >= t - FALL_SPAN / 2) & (times < t + FALL_SPAN / 2)
+    held = envelope[rows].mean() if rows.any() else 0.0
+    return 10 * np.log10(held + 1e-30) if held > floor else np.nan
+
+
+def falls(audio, pitch, noise=None):
+    """How far each of the first FALL_PARTIALS partials has fallen at FALL_TIMES from where
+    it stood at FALL_FROM, in dB (rows are partials). Where `noise` (a recording's, bin by
+    bin) is given, NaN where the partial is not FALL_CLEAR above it."""
+    f0, b = character.fit_series(
+        *character.spectrum(audio, 0.1, 1.6), character.hz(pitch)
+    )
+    power = character.stft(audio)
+    freqs = np.fft.rfftfreq(character.FFT, 1 / RATE)
+    times = (np.arange(power.shape[0]) * character.HOP + character.FFT / 2) / RATE
+    out = np.full((FALL_PARTIALS, len(FALL_TIMES)), np.nan)
+    for n, centre in enumerate(character.series(f0, b)[:FALL_PARTIALS]):
+        bins = np.abs(freqs - centre) <= max(1.5 * RATE / character.FFT, 0.004 * centre)
+        envelope = power[:, bins].max(axis=1)
+        floor = 0.0 if noise is None else FALL_CLEAR * noise[bins].max()
+
+        start, *later = (
+            at(envelope, times, t, floor) for t in (FALL_FROM, *FALL_TIMES)
+        )
+        out[n] = [level - start for level in later]
+    return out
+
+
+def fall_error(recording, reference, audio, pitch):
+    """The rms over the first partials and FALL_TIMES of how much further `audio`'s
+    partials have fallen than the recording's: the measure that found the fit failing on
+    DECAY_DROPPED. `recording` is the whole take, read for its noise; `reference` the take
+    from its blow."""
+    recorded = falls(reference, pitch, character.noise_floor(recording))
+    rendered = np.maximum(falls(audio, pitch), FALL_FLOOR_DB)
+    known = np.isfinite(recorded)
+    return float(np.sqrt(np.mean(np.square((rendered - recorded)[known]))))
+
+
 def shipped(captures, tables):
-    """Each key's table: the mean over its mf and ff takes."""
+    """Each key's table: the mean over its mf and ff takes. On the keys in DECAY_DROPPED
+    only the gains are kept, and the loss, bridge and aftersound columns are left out."""
     keys = {}
     for capture, table in zip(captures, tables, strict=True):
         if capture["dynamic"] in SOURCES:
             keys.setdefault(capture["pitch"], []).append(table)
-    return {
-        pitch: tuple(np.mean(column, axis=0) for column in zip(*rows, strict=True))
-        for pitch, rows in keys.items()
-    }
+    out = {}
+    for pitch, rows in keys.items():
+        gain, *decay = (np.mean(column, axis=0) for column in zip(*rows, strict=True))
+        if DECAY_DROPPED[0] <= pitch <= DECAY_DROPPED[1]:
+            decay = [np.zeros_like(column) for column in decay]
+        out[pitch] = (gain, *decay)
+    return out
 
 
 def level_shifts(renderer, keys):
@@ -522,9 +588,16 @@ def main():
             renderer.close()
         cache.write_bytes(pickle.dumps(state))
     rows = []
+    errors = [None] * len(captures)
     for i, capture in enumerate(captures):
         if counts[capture["pitch"]] < 2:
             continue
+        error = tuple(
+            fall_error(recordings[i], references[i], state[name][i], capture["pitch"])
+            for name in ("factory", "table_other")
+        )
+        # The top keys sink into the recording's noise before a second is out.
+        errors[i] = error if all(np.isfinite(error)) else None
         note = SimpleNamespace(
             capture=capture, recording=recordings[i], reference=references[i]
         )
@@ -564,7 +637,18 @@ def main():
         }
         for i, c in enumerate(captures)
     }
+    report["falls"] = {
+        f"{c['pitch']}_{c['dynamic']}": [round(e, 2) for e in errors[i]]
+        for i, c in enumerate(captures)
+        if errors[i] is not None
+    }
     args.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    judged = [e for e in errors if e is not None]
+    print(
+        "fall error rms, factory / table_other:",
+        *(round(float(np.sqrt(np.mean(np.square(c)))), 2) for c in zip(*judged)),
+        flush=True,
+    )
     if args.write_table:
         renderer = Renderer(args.worker.resolve())
         try:
