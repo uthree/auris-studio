@@ -92,6 +92,7 @@ pub mod title_bar;
 pub mod tooltip;
 pub(crate) mod track_grid;
 pub mod transport_bar;
+mod transport_position;
 mod tuning;
 pub mod typing_panel;
 pub(crate) mod updates;
