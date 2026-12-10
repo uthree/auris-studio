@@ -111,7 +111,9 @@ release build with the same audio backends, use `cargo build --release --locked 
 
 The setup script uses an existing LLVM installation or installs it with Chocolatey or WinGet.
 It also downloads the ASIO SDK to `%TEMP%\asio_sdk`, unless `CPAL_ASIO_DIR` already names one,
-because asio-sys's own download fails to extract when Cargo runs under PowerShell 7. It sets
+because asio-sys's own download fails to extract when Cargo runs under PowerShell 7. The SDK is
+pinned to 2.3.3: from 2.3.5 its sources include one another by paths that asio-sys 0.4.0 does
+not put on the include path, and the script replaces a newer SDK it finds there. It sets
 `LIBCLANG_PATH` and `CPAL_ASIO_DIR` for the current PowerShell session; run it again when
 opening a new terminal. For a custom installation, use `-LlvmBin 'D:\LLVM\bin'`. CI's ASIO checks and
 Windows release builds use the same script. CI tests both the default and ASIO configurations.
@@ -121,8 +123,9 @@ is missing or `LIBCLANG_PATH` points to the wrong directory. The Visual Studio C
 alone does not provide the `libclang.dll` required by [bindgen](https://rust-lang.github.io/rust-bindgen/requirements.html),
 and Rust's bundled LLVM does not replace this dependency.
 
-With `asio` enabled, CPAL downloads the ASIO SDK on the first build; set `CPAL_ASIO_DIR`
-to an extracted SDK directory to use a local copy. The default build needs neither the
+With `asio` enabled and no SDK prepared, CPAL downloads Steinberg's latest ASIO SDK on the first
+build, which no longer compiles; run the setup script first, or set `CPAL_ASIO_DIR` to an
+extracted 2.3.3 SDK. The default build needs neither the
 ASIO SDK nor LLVM for ASIO bindings.
 
 In Settings → Audio, select the audio driver, device, sample rate and requested buffer size.
