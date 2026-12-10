@@ -32,7 +32,7 @@ that wave sample by sample.
 | Bass | Plucked bass strings under a pickup, or on an upright's body; slapped, a thumb thrown at the string and the frets the string comes down on | Hardness, position, body (zero is electric, one is upright), tone, technique |
 | Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes, finger noise |
 | Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique, pedal noise, hand noise |
-| Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo |
+| Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo, and on the vibraphone pedal noise and motor noise |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
 | Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
@@ -295,6 +295,13 @@ off the bar as fast as the bar throws it back, so there it can only go harder. C
 controller, blows the reeds, whistles and brass beneath the expression pedal. It rests all the way up;
 a wind controller sends it, and in the bottom tenth of its travel the pipe stops speaking. On the
 vibraphone the modulation wheel turns the motor, wherever it is further up than **Tremolo**.
+A vibraphone's damper rail knocks the frame as the pedal moves it, louder as it lands on the
+bars than as it leaves them, and **Pedal Noise** is how hard; at its middle the landing peaks
+35 dB under a mezzo-forte note, as the Iowa vibraphone's damped notes show nothing above the
+room as the damper lands. **Motor Noise** is the motor's hum while it turns the discs, 24 times
+the tremolo rate with a bump once a turn; it is a guess and is off by default. Neither is heard
+on the other bars. The Vibraphone sounds damp a released note at 82 dB a second, as the Iowa
+vibraphone's are: a **Release** of 0.8 seconds, with the bar's own decay on top.
 CC64 is also the damper pedal of the tubular chimes and of the hammered strings, like a
 cimbalom's.
 A technique is not a controller. MIDI has no message for a slap, a plucked violin or a

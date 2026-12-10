@@ -3980,6 +3980,123 @@ fn a_hard_pluck_on_a_low_action_buzzes_on_its_frets() {
     }
 }
 
+/// A vibraphone with `settings`, less the same with `key` at zero: what that control adds.
+fn vibraphone_added(
+    key: &str,
+    settings: &[(&str, f32)],
+    frames: usize,
+    events: &[NoteEvent],
+) -> Vec<f32> {
+    let render = |level: f32| {
+        let mut vibraphone = whole(Model::Mallet);
+        vibraphone.set_param("bar", 1.0);
+        for (name, value) in settings {
+            vibraphone.set_param(name, *value);
+        }
+        vibraphone.set_param(key, level);
+        vibraphone.render(frames, events)
+    };
+    let (with, without) = (render(0.5), render(0.0));
+    with.iter().zip(&without).map(|(a, b)| a - b).collect()
+}
+
+#[test]
+fn a_vibraphone_pedal_knocks_as_its_damper_rail_moves() {
+    let events = [
+        on(60, 0.65),
+        controller(4_800, 64, 1.0),
+        off(9_600, 60),
+        controller(24_000, 64, 0.0),
+    ];
+    let knocks = vibraphone_added("pedal_noise", &[], 36_000, &events);
+    assert_eq!(peak(&knocks[..4_800]), 0.0);
+    let (lifting, landing) = (
+        peak_db(&knocks[4_800..9_600]),
+        peak_db(&knocks[24_000..36_000]),
+    );
+    let note = peak_db(&whole_vibraphone().render(4_800, &[on(60, 0.65)]));
+    // The rail landing is the louder, and well under the note: the Iowa vibraphone's damped
+    // notes show nothing above the room as it lands.
+    assert!(
+        landing > lifting,
+        "lifting {lifting} dB, landing {landing} dB"
+    );
+    assert!(
+        (30.0..45.0).contains(&(note - landing)),
+        "the landing peaks {landing} dB, the note {note} dB"
+    );
+    // A marimba has no damper rail to knock.
+    let marimba = {
+        let render = |level: f32| {
+            let mut marimba = whole(Model::Mallet);
+            marimba.set_param("pedal_noise", level);
+            marimba.render(36_000, &events)
+        };
+        let (with, without) = (render(0.5), render(0.0));
+        with.iter()
+            .zip(&without)
+            .map(|(a, b)| a - b)
+            .fold(0.0_f32, |m, d| m.max(d.abs()))
+    };
+    assert_eq!(marimba, 0.0);
+}
+
+fn whole_vibraphone() -> Rig {
+    let mut vibraphone = whole(Model::Mallet);
+    vibraphone.set_param("bar", 1.0);
+    vibraphone
+}
+
+#[test]
+fn a_vibraphone_motor_hums_only_while_it_turns() {
+    let events = [on(60, 0.65)];
+    let still = vibraphone_added("motor_noise", &[("tremolo", 0.0)], 24_000, &events);
+    assert_eq!(peak(&still), 0.0);
+    let hum = vibraphone_added(
+        "motor_noise",
+        &[("tremolo", 0.3), ("tremolo_rate", 5.0)],
+        48_000,
+        &events,
+    );
+    let settled = &hum[24_000..];
+    // The shaft turns 24 times for each turn of the discs.
+    let shaft = windowed(settled, 48_000.0, 120.0);
+    let beside = windowed(settled, 48_000.0, 170.0);
+    assert!(
+        shaft > 10.0 * beside,
+        "{shaft} at the shaft, {beside} beside it"
+    );
+    let note = peak_db(&whole_vibraphone().render(4_800, &events));
+    let heard = peak_db(settled);
+    assert!(
+        (35.0..60.0).contains(&(note - heard)),
+        "the hum peaks {heard} dB, the note {note} dB"
+    );
+}
+
+#[test]
+fn vibraphone_pedal_and_motor_do_not_depend_on_the_block_size() {
+    let events = [
+        on(60, 0.65),
+        controller(1_000, 64, 1.0),
+        controller(2_000, 1, 0.8),
+        off(3_000, 60),
+        controller(7_777, 64, 0.0),
+        controller(9_000, 1, 0.0),
+    ];
+    let renders: Vec<_> = [64, 250, 1_024]
+        .into_iter()
+        .map(|block| {
+            let mut vibraphone =
+                Rig::new(Box::new(Physical::new(Model::Mallet)), 48_000.0, block, 2);
+            vibraphone.set_param("bar", 1.0);
+            vibraphone.set_param("motor_noise", 0.5);
+            vibraphone.render_stereo(24_000, &events)
+        })
+        .collect();
+    assert!(renders[0] == renders[1] && renders[0] == renders[2]);
+}
+
 /// A run of notes a beat of 0.1 s apart, from `first`, at a mezzo-forte.
 fn run(keys: &[u8]) -> Vec<NoteEvent> {
     keys.iter()

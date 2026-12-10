@@ -68,7 +68,12 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
         ),
         11 => (
             Model::Mallet,
-            &[("bar", 1.0), ("hardness", 0.4), ("tremolo", 0.3)],
+            &[
+                ("bar", 1.0),
+                ("hardness", 0.4),
+                ("tremolo", 0.3),
+                ("release", 0.8),
+            ],
         ),
         12 => (Model::Mallet, &[]),
         13 => (Model::Mallet, &[("bar", 2.0), ("hardness", 0.7)]),
