@@ -104,7 +104,15 @@ impl PianoRoll {
         })
         .detach();
         #[cfg(target_os = "android")]
-        let message = editor.as_ref().err().map(|error| error.to_string().into());
+        let message = match &editor {
+            Ok(editor) => editor.missing_audio_notice().map(Into::into),
+            Err(error) => Some(error.to_string().into()),
+        };
+        let panel = if editor.as_ref().is_ok_and(Editor::opens_in_arrangement) {
+            Panel::Arrangement
+        } else {
+            Panel::Roll
+        };
         Self {
             #[cfg(target_os = "android")]
             agent: crate::gpui_agent::AgentPanel::new(
@@ -128,7 +136,7 @@ impl PianoRoll {
             playhead: None,
             count_in_beats: 0,
             transport_open: false,
-            panel: Panel::Roll,
+            panel,
             soundfonts: soundfonts::SoundFontBrowser::default(),
             lane_page: None,
             grid: note_grid::GridState::default(),

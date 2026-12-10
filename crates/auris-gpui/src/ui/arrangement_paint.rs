@@ -91,3 +91,57 @@ pub(super) fn clip_notes(
         ));
     }
 }
+
+/// Paints the first audio channel from the same precomputed peaks on desktop and mobile.
+pub(super) fn clip_waveform(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    peaks: &auris_session::prelude::WaveformPeaks,
+    offset_frames: u64,
+    length_frames: u64,
+    color: Hsla,
+) {
+    let count = peaks.bucket_count();
+    let width = f32::from(bounds.size.width);
+    if count == 0 || width < 1.0 || bounds.size.height <= px(2.) {
+        return;
+    }
+    let per_bucket = peaks.samples_per_bucket.max(1) as f64;
+    let first = (offset_frames as f64 / per_bucket) as usize;
+    let buckets_per_pixel = ((length_frames as f64 / per_bucket).max(1.) / f64::from(width)) as f32;
+    let mask = window.content_mask().bounds;
+    let left = f32::from(mask.origin.x - bounds.origin.x).floor().max(0.) as usize;
+    let right = f32::from(mask.origin.x + mask.size.width - bounds.origin.x)
+        .min(width)
+        .max(0.) as usize;
+    let min = &peaks.min[..count];
+    let max = &peaks.max[..count];
+    let mid = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.;
+    let half = f32::from(bounds.size.height) / 2. - 1.;
+    for column in left..right {
+        // A column can span several buckets when zoomed out. Use their extremes so narrow
+        // transients still appear in the thumbnail.
+        let from = first.saturating_add((column as f32 * buckets_per_pixel) as usize);
+        if from >= count {
+            break;
+        }
+        let to = first
+            .saturating_add(((column + 1) as f32 * buckets_per_pixel) as usize)
+            .max(from + 1)
+            .min(count);
+        let low = min[from..to].iter().copied().fold(f32::MAX, f32::min);
+        let high = max[from..to].iter().copied().fold(f32::MIN, f32::max);
+        if !low.is_finite() || !high.is_finite() {
+            continue;
+        }
+        let top = mid - high.clamp(-1., 1.) * half;
+        let bottom = mid - low.clamp(-1., 1.) * half;
+        window.paint_quad(fill(
+            Bounds {
+                origin: point(bounds.origin.x + px(column as f32), px(top)),
+                size: size(px(1.), px((bottom - top).max(1.))),
+            },
+            color,
+        ));
+    }
+}

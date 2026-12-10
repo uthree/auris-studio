@@ -69,6 +69,20 @@ projects saves the previous project. The app reopens the last open
 project on launch. **Delete** moves a project and its folder to
 **Recently Deleted**, where **Restore** returns it to the list.
 
+Use **Import Folder** in **Projects** and select the desktop project folder
+that contains the `*.auris` file and its `Audio/` subfolder. If the music
+references audio outside that folder, use **Save As** on desktop first
+to collect it. The picker copies that folder to Android's project library.
+**Export Folder** writes a
+separate folder with the current project and its collected audio to the
+location you choose. Open the exported `*.auris` file on desktop with its
+`Audio/` directory beside it. The original project stays open when exporting.
+
+Projects with audio tracks open in **Arrangement**, where audio clips use
+the desktop waveform renderer. Playback uses the session's tempo and
+placement. A missing audio file is reported and its clips are marked in
+the arrangement. The rest of the project can still play.
+
 The piano roll opens with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Tap a piano key or drum lane label to hear that sound,
 or tap a grid cell to hear the note you add or select. Audition uses the

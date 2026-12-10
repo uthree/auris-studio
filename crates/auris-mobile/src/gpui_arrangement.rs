@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     Panel, PianoRoll,
-    arrangement_paint::{clip_notes, clip_title_strip, region_tint},
+    arrangement_paint::{clip_notes, clip_title_strip, clip_waveform, region_tint},
     button,
     controls::history_controls,
     harmony::harmony_lanes,
@@ -367,12 +367,19 @@ impl PianoRoll {
                             && (position.y - origin.y).abs() < px(8.)
                         {
                             let at = range.tick(area, position.x).min(range.end - Ticks(1));
+                            let can_write = view
+                                .editor
+                                .as_ref()
+                                .is_ok_and(|editor| editor.accepts_generated_part(pressed));
                             let occupied = view.editor.as_ref().is_ok_and(|editor| {
                                 editor
                                     .clip_rows(pressed)
                                     .any(|clip| clip.start <= at && at < clip.start + clip.length)
                             });
-                            if occupied {
+                            if !can_write {
+                                view.message = Some("Choose an instrument track".into());
+                                cx.notify();
+                            } else if occupied {
                                 view.message = Some("Tap an empty part of a track".into());
                                 cx.notify();
                             } else {
@@ -410,7 +417,7 @@ impl PianoRoll {
                             view.grid.bar = 0;
                         }
                         view.edit(|editor| editor.select_clip(id), cx);
-                    } else if state.draw_mode {
+                    } else if state.draw_mode && editor.accepts_notes(track) {
                         let anchor = range.beat(area, position.x, &lane_signatures);
                         state.draft = Some(ClipDraft {
                             track,
@@ -590,7 +597,20 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
         color
     };
     let notes = clip.notes.to_vec();
-    let title = clip.name.to_owned();
+    let unavailable = clip
+        .audio
+        .as_ref()
+        .is_some_and(|audio| audio.peaks.is_none());
+    let preview = clip.audio.and_then(|audio| {
+        audio
+            .peaks
+            .map(|peaks| (peaks.clone(), audio.offset_frames, audio.length_frames))
+    });
+    let title = if unavailable {
+        format!("{} (Missing audio)", clip.name)
+    } else {
+        clip.name.to_owned()
+    };
     let leading = range.fraction(start);
     let drawn_width = range.fraction(start + length) - leading;
     let visible_width = right - left;
@@ -646,7 +666,18 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
                             window.with_content_mask(
                                 Some(ContentMask { bounds: visible }),
                                 |window| {
-                                    clip_notes(window, content, &notes, content_length, ink);
+                                    if let Some((peaks, offset_frames, length_frames)) = &preview {
+                                        clip_waveform(
+                                            window,
+                                            content,
+                                            peaks,
+                                            *offset_frames,
+                                            *length_frames,
+                                            ink,
+                                        );
+                                    } else {
+                                        clip_notes(window, content, &notes, content_length, ink);
+                                    }
                                 },
                             );
                         }

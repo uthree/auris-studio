@@ -954,53 +954,6 @@ pub fn clip_notes(
     super::arrangement_paint::clip_notes(window, bounds, notes, clip_length, color);
 }
 
-/// Draws a min/max waveform from precomputed peaks.
-///
-/// `min` and `max` are one entry per horizontal bucket; `first_bucket` lets a clip that is
-/// scrolled or trimmed start part-way into the peak data without re-computing it.
-pub fn waveform(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    min: &[f32],
-    max: &[f32],
-    first_bucket: usize,
-    buckets_per_pixel: f32,
-    color: Hsla,
-) {
-    if min.is_empty() || bounds.size.height <= px(2.0) {
-        return;
-    }
-    let mid = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
-    let half = f32::from(bounds.size.height) / 2.0 - 1.0;
-    let columns = f32::from(bounds.size.width).max(0.0) as usize;
-
-    for column in 0..columns {
-        // Each screen column may cover several peak buckets once a clip is zoomed out; take the
-        // extremes across them so transients never disappear between frames.
-        let from = first_bucket + (column as f32 * buckets_per_pixel) as usize;
-        let to = (first_bucket + ((column + 1) as f32 * buckets_per_pixel) as usize).max(from + 1);
-        if from >= min.len() {
-            break;
-        }
-        let to = to.min(min.len());
-        let low = min[from..to].iter().copied().fold(f32::MAX, f32::min);
-        let high = max[from..to].iter().copied().fold(f32::MIN, f32::max);
-        if !low.is_finite() || !high.is_finite() {
-            continue;
-        }
-        let top = mid - high.clamp(-1.0, 1.0) * half;
-        let bottom = mid - low.clamp(-1.0, 1.0) * half;
-        rect(
-            window,
-            Bounds {
-                origin: point(bounds.origin.x + px(column as f32), px(top)),
-                size: size(px(1.0), px((bottom - top).max(1.0))),
-            },
-            color,
-        );
-    }
-}
-
 /// How many segments a fade's ramp is drawn in.
 ///
 /// A straight line needs one and gets sixteen, which costs nothing; a quarter of a sine over the

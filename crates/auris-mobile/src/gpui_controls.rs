@@ -128,6 +128,9 @@ impl PianoRoll {
                     }
                 }))
                 .child(history_controls(cx)),
+            Panel::Sound if !editor.accepts_generated_part(editor.track()) => {
+                content.child("Select an instrument track to change its sound")
+            }
             Panel::Sound => {
                 let current = editor.current_instrument();
                 let content = content

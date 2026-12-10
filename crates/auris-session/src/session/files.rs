@@ -433,6 +433,35 @@ impl MidiExportJob {
 }
 
 impl SaveJob {
+    /// Writes a new project folder for sharing without changing the source session's path.
+    ///
+    /// Use a Save As job aimed at a fresh destination. Audio and project-owned SoundFonts are
+    /// collected under the new project folder with the same rules as Save As.
+    pub fn write_copy(self, cancelled: &AtomicBool) -> Result<Option<SaveReport>, SessionError> {
+        if !self.collect_assets
+            || self.policy != SaveAsPolicy::RefuseReplacement
+            || self.original_path.as_deref() == Some(self.document.as_path())
+        {
+            return Err(SessionError::WouldReplace(self.document));
+        }
+        let Some(SaveResult {
+            document,
+            uncollected,
+            staged_document,
+            _lock,
+            ..
+        }) = self.run(cancelled)?
+        else {
+            return Ok(None);
+        };
+        staged_document.publish()?;
+        drop(_lock);
+        Ok(Some(SaveReport {
+            document,
+            uncollected,
+        }))
+    }
+
     /// Performs the slow half of saving while holding the cross-process project lock.
     ///
     /// The visible document is never replaced here. Cancellation or dropping the returned result

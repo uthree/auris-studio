@@ -10,7 +10,9 @@ use auris_session::prelude::{
 };
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-use auris_session::prelude::{ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature};
+use auris_session::prelude::{
+    ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature, WaveformPeaks,
+};
 
 #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 use auris_session::prelude::{ClipPreset, ClipRecipe, Project};
@@ -56,6 +58,14 @@ pub(super) struct ClipRow<'a> {
     pub(super) content_length: Ticks,
     pub(super) muted: bool,
     pub(super) notes: &'a [Note],
+    pub(super) audio: Option<AudioPreview<'a>>,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(super) struct AudioPreview<'a> {
+    pub(super) peaks: Option<&'a std::sync::Arc<WaveformPeaks>>,
+    pub(super) offset_frames: u64,
+    pub(super) length_frames: u64,
 }
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -133,6 +143,7 @@ pub(super) struct Editor {
     selected: TrackId,
     selected_clip: Option<ClipId>,
     document: PathBuf,
+    missing_assets: Vec<auris_session::MissingAsset>,
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     clipped_strips: std::collections::HashSet<Option<TrackId>>,
 }
@@ -141,7 +152,36 @@ impl Editor {
     pub(super) fn open(root: &Path, options: SessionOptions) -> Result<Self> {
         let document = root.join("Sketch/Sketch.auris");
         if document.try_exists()? {
-            return Self::open_document(&document, options);
+            let editor = Self::open_document(&document, options)?;
+            let tracks = &editor.session.project().tracks;
+            if tracks.is_empty()
+                || tracks.len() > MAX_TRACKS
+                || tracks
+                    .iter()
+                    .any(|track| track.kind.as_instrument().is_none())
+            {
+                return Err(
+                    format!("The sketch needs up to {MAX_TRACKS} instrument tracks").into(),
+                );
+            }
+            if tracks
+                .iter()
+                .filter_map(|track| track.kind.note_clips())
+                .flatten()
+                .any(|clip| clip.start < Ticks::ZERO || clip.length <= Ticks::ZERO)
+            {
+                return Err(
+                    "Clips must have a positive length and start inside the timeline".into(),
+                );
+            }
+            if editor
+                .missing_assets
+                .iter()
+                .any(|asset| asset.kind == auris_session::MissingAssetKind::Audio)
+            {
+                return Err("The sketch has missing audio files".into());
+            }
+            return Ok(editor);
         }
         std::fs::create_dir_all(root)?;
         Self::new_document(&root.join("Sketch.auris"), options)
@@ -160,37 +200,19 @@ impl Editor {
 
     pub(super) fn open_document(document: &Path, options: SessionOptions) -> Result<Self> {
         let mut session = Session::new(options)?;
-        if session
-            .open(document)?
-            .iter()
-            .any(|asset| asset.kind != auris_session::MissingAssetKind::SoundFont)
-        {
-            return Err("The sketch has missing assets".into());
-        }
-        let tracks = &session.project().tracks;
-        if tracks.is_empty() || tracks.len() > MAX_TRACKS {
-            return Err(format!("The sketch needs 1 to {MAX_TRACKS} tracks").into());
-        }
-        for track in tracks {
-            let Some(instrument) = track.kind.as_instrument() else {
-                return Err("Every sketch track must play an instrument".into());
-            };
-            if instrument
-                .clips
-                .iter()
-                .any(|clip| clip.start < Ticks::ZERO || clip.length <= Ticks::ZERO)
-            {
-                return Err(
-                    "Clips must have a positive length and start inside the timeline".into(),
-                );
-            }
-        }
-        let selected = tracks[0].id;
+        let missing_assets = session.open(document)?;
+        let selected = session
+            .project()
+            .tracks
+            .first()
+            .map_or(TrackId(0), |track| track.id);
         let document = session
             .path()
             .expect("opened session has a path")
             .to_owned();
-        Ok(Self::with_document(session, document, selected))
+        let mut editor = Self::with_document(session, document, selected);
+        editor.missing_assets = missing_assets;
+        Ok(editor)
     }
 
     fn with_document(session: Session, document: PathBuf, selected: TrackId) -> Self {
@@ -199,9 +221,25 @@ impl Editor {
             selected,
             selected_clip: None,
             document,
+            missing_assets: Vec::new(),
             #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             clipped_strips: Default::default(),
         }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn missing_audio_notice(&self) -> Option<String> {
+        let mut missing = self
+            .missing_assets
+            .iter()
+            .filter(|asset| asset.kind == auris_session::MissingAssetKind::Audio);
+        let first = missing.next()?;
+        let more = missing.count();
+        Some(if more == 0 {
+            format!("Missing audio: {}", first.file_name())
+        } else {
+            format!("Missing audio: {} and {more} more", first.file_name())
+        })
     }
 
     #[cfg(any(test, feature = "gpui-experiment"))]
@@ -215,6 +253,18 @@ impl Editor {
         let report = self.session.save_as(path)?;
         self.document = report.document;
         Ok(report.uncollected.len())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn prepare_project_copy(
+        &mut self,
+        directory: &Path,
+    ) -> Result<auris_session::SaveJob> {
+        let name = self
+            .document
+            .file_name()
+            .ok_or("The project has no file name")?;
+        Ok(self.session.begin_save_as(&directory.join(name))?)
     }
 
     #[cfg(any(test, feature = "gpui-experiment"))]
@@ -238,19 +288,18 @@ impl Editor {
         if project.track(self.selected).is_some() {
             self.selected
         } else {
-            // Opening requires a track, and the editor never removes the last one.
-            project.tracks[0].id
+            // An untouched desktop project can be saved before it has any tracks.
+            project.tracks.first().map_or(TrackId(0), |track| track.id)
         }
     }
 
     fn clip(&self) -> Option<&MidiClip> {
-        let clips = &self
+        let clips = self
             .session
             .project()
             .track(self.track())?
             .kind
-            .as_instrument()?
-            .clips;
+            .note_clips()?;
         self.selected_clip
             .and_then(|id| clips.iter().find(|clip| clip.id == id))
             .or_else(|| clips.iter().min_by_key(|clip| (clip.start, clip.id.0)))
@@ -559,6 +608,9 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_bars(&self) -> Option<std::ops::RangeInclusive<u32>> {
         let clip = self.clip()?;
+        if clip.start < Ticks::ZERO || clip.length <= Ticks::ZERO {
+            return None;
+        }
         let signatures = self.signatures();
         Some(signatures.bar_of(clip.start)..=signatures.bar_of(clip.end() - Ticks(1)))
     }
@@ -700,37 +752,55 @@ impl Editor {
     }
 
     pub(super) fn timeline_end(&self) -> Ticks {
-        self.session
-            .project()
-            .tracks
-            .iter()
-            .filter_map(|track| track.kind.as_instrument())
-            .flat_map(|instrument| &instrument.clips)
-            .map(|clip| clip.sounding_end())
-            .max()
-            .unwrap_or_else(|| self.session.signature_at(Ticks::ZERO).ticks_per_bar())
+        let end = self.session.project().end_tick();
+        if end > Ticks::ZERO {
+            end
+        } else {
+            self.session.signature_at(Ticks::ZERO).ticks_per_bar()
+        }
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn clip_rows(&self, track: TrackId) -> impl DoubleEndedIterator<Item = ClipRow<'_>> {
-        let selected = self.clip().map(|clip| clip.id);
-        let clips = self
-            .session
-            .project()
-            .track(track)
-            .and_then(|track| track.kind.as_instrument())
-            .map(|instrument| instrument.clips.as_slice())
-            .unwrap_or_default();
-        clips.iter().map(move |clip| ClipRow {
-            selected: selected == Some(clip.id),
-            id: clip.id,
-            name: &clip.name,
-            start: clip.start,
-            length: clip.sounding_length(),
-            content_length: clip.length,
-            muted: clip.muted,
-            notes: &clip.notes,
-        })
+        let selected = self
+            .selected_clip
+            .or_else(|| self.clip().map(|clip| clip.id));
+        let kind = self.session.project().track(track).map(|track| &track.kind);
+        let notes = kind
+            .and_then(|kind| kind.note_clips())
+            .into_iter()
+            .flatten();
+        let audio = kind
+            .and_then(|kind| kind.as_audio())
+            .into_iter()
+            .flat_map(|track| &track.clips);
+        notes
+            .map(move |clip| ClipRow {
+                selected: selected == Some(clip.id),
+                id: clip.id,
+                name: &clip.name,
+                start: clip.start,
+                length: clip.sounding_length(),
+                content_length: clip.length,
+                muted: clip.muted,
+                notes: &clip.notes,
+                audio: None,
+            })
+            .chain(audio.map(move |clip| ClipRow {
+                selected: selected == Some(clip.id),
+                id: clip.id,
+                name: &clip.name,
+                start: clip.start,
+                length: self.session.project().audio_clip_sounding_ticks(clip),
+                content_length: self.session.audio_clip_length_ticks(clip),
+                muted: clip.muted,
+                notes: &[],
+                audio: Some(AudioPreview {
+                    peaks: self.session.waveform(clip.source),
+                    offset_frames: clip.offset_frames,
+                    length_frames: clip.length_frames,
+                }),
+            }))
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -788,19 +858,18 @@ impl Editor {
             .project()
             .track_of_clip(id)
             .ok_or("The clip is no longer present")?;
-        let clip = self
+        let old_start = self
             .session
-            .midi_clip(id)
+            .clip_start(id)
             .ok_or("The clip is no longer present")?;
-        if clip.start != origin {
+        if old_start != origin {
             return Err("The clip moved during this gesture".into());
         }
-        if start < Ticks::ZERO
-            || start
-                .raw()
-                .checked_add(clip.sounding_length().raw())
-                .is_none()
-        {
+        let length = self
+            .session
+            .clip_sounding_length(id)
+            .ok_or("The clip is no longer present")?;
+        if start < Ticks::ZERO || start.raw().checked_add(length.raw()).is_none() {
             return Err("Choose a clip position inside the timeline".into());
         }
         if !self.clip_fits_track(id, track) {
@@ -862,6 +931,32 @@ impl Editor {
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn project(&self) -> &Project {
         self.session.project()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn opens_in_arrangement(&self) -> bool {
+        self.session
+            .project()
+            .tracks
+            .iter()
+            .any(|track| track.kind.as_audio().is_some())
+            || self.clip().is_none()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn accepts_notes(&self, track: TrackId) -> bool {
+        self.session
+            .project()
+            .track(track)
+            .is_some_and(|track| track.kind.note_clips().is_some())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn accepts_generated_part(&self, track: TrackId) -> bool {
+        self.session
+            .project()
+            .track(track)
+            .is_some_and(|track| track.kind.as_instrument().is_some())
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]

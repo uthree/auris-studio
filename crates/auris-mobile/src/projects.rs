@@ -119,6 +119,43 @@ impl ProjectLibrary {
         Ok(projects)
     }
 
+    pub(super) fn install_import(&self, folder: &Path) -> Result<Editor> {
+        let document =
+            find_document(folder)?.ok_or("Choose a folder containing one .auris project")?;
+        let stem = document
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or("Invalid project name")?;
+        let stem = project_name(stem)?;
+        let entries = self.entries(false)?;
+        let name = std::iter::once(stem.to_owned())
+            .chain((2..).map(|number| format!("{stem} ({number})")))
+            .find(|candidate| {
+                !entries
+                    .iter()
+                    .any(|entry| entry.name().to_lowercase() == candidate.to_lowercase())
+            })
+            .expect("a finite set of projects cannot occupy every name");
+        let (slot, chosen) = self.reserve(&name)?;
+        let destination = slot.path().join(&name);
+        let old_filename = document.file_name().expect("project inside a folder");
+        fs::rename(folder, &destination)?;
+        let renamed = destination.join(chosen.file_name().expect("reserved project filename"));
+        let original = destination.join(old_filename);
+        if original != renamed {
+            fs::rename(original, &renamed)?;
+        }
+        let editor = Editor::open_document(&renamed, self.options.clone())?;
+        self.set_active(
+            slot.path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default(),
+        )?;
+        let _ = slot.keep();
+        Ok(editor)
+    }
+
     pub(super) fn open(&self, id: &str) -> Result<Editor> {
         let entry = self.find(id, false)?;
         Editor::open_document(&entry.document, self.options.clone())
@@ -249,6 +286,7 @@ fn find_document(dir: &Path) -> std::io::Result<Option<PathBuf>> {
     let Some(entries) = read_dir(dir)? else {
         return Ok(None);
     };
+    let mut document = None;
     for entry in entries {
         let entry = entry?;
         if entry.file_type()?.is_file()
@@ -256,11 +294,15 @@ fn find_document(dir: &Path) -> std::io::Result<Option<PathBuf>> {
                 .path()
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("auris"))
+            && document.replace(entry.path()).is_some()
         {
-            return Ok(Some(entry.path()));
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "A project folder must contain one .auris file",
+            ));
         }
     }
-    Ok(None)
+    Ok(document)
 }
 
 /// Keep names usable on the desktop as well as on the Android filesystem.
@@ -367,6 +409,119 @@ mod tests {
         assert!(asset.exists());
         assert_eq!(library.entries(true).unwrap().len(), 0);
         assert_eq!(score(&library.open(LEGACY).unwrap()), original);
+    }
+
+    #[test]
+    fn desktop_audio_folders_round_trip_and_missing_files_are_isolated() {
+        use auris_session::prelude::{Session, Ticks};
+        use std::sync::atomic::AtomicBool;
+
+        let desktop = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let options = SessionOptions::headless();
+        let mut session = Session::new(options.clone()).unwrap();
+        let second_at = crate::editor::BAR;
+        for (name, hz, start) in [
+            ("First.wav", 330., Ticks::ZERO),
+            ("Second.wav", 660., second_at),
+        ] {
+            let path = desktop.path().join(name);
+            let mut writer = hound::WavWriter::create(
+                &path,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 48_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for sample in 0..24_000 {
+                let phase = sample as f32 * (hz * std::f32::consts::TAU / 48_000.);
+                writer.write_sample((phase.sin() * 10_000.) as i16).unwrap();
+            }
+            writer.finalize().unwrap();
+            session.import_audio(&path, start).unwrap();
+        }
+        let desktop_document = session
+            .save_as(&desktop.path().join("Song.auris"))
+            .unwrap()
+            .document;
+        let cancelled = AtomicBool::new(false);
+        let copy_to = tempfile::tempdir().unwrap();
+        let staging = session
+            .begin_save_as(&copy_to.path().join("Song.auris"))
+            .unwrap()
+            .write_copy(&cancelled)
+            .unwrap()
+            .unwrap();
+        assert!(staging.uncollected.is_empty());
+        assert_eq!(session.path(), Some(desktop_document.as_path()));
+        let library = ProjectLibrary::new(app.path().to_owned(), options.clone());
+        let mut editor = library
+            .install_import(staging.document.parent().unwrap())
+            .unwrap();
+        assert!(editor.missing_audio_notice().is_none());
+        assert!(editor.timeline_end() > second_at);
+        let late = editor
+            .track_rows()
+            .find(|track| track.name == "Second")
+            .unwrap()
+            .id;
+        let clip = editor.clip_rows(late).next().unwrap();
+        let preview = clip.audio.unwrap();
+        assert!(preview.peaks.is_some());
+        assert_eq!(clip.start, second_at);
+        assert_eq!((preview.offset_frames, preview.length_frames), (0, 24_000));
+        let clip_id = clip.id;
+        editor.select_clip(clip_id).unwrap();
+        assert!(editor.clip_rows(late).next().unwrap().selected);
+        let mobile_document = editor.document().to_owned();
+        let written = editor
+            .prepare_project_copy(copy_to.path())
+            .unwrap()
+            .write_copy(&cancelled)
+            .unwrap()
+            .unwrap();
+        assert!(written.uncollected.is_empty());
+        assert_eq!(editor.document(), mobile_document.as_path());
+        assert!(desktop_document.exists());
+        let mut desktop_roundtrip = Session::new(options).unwrap();
+        assert!(
+            desktop_roundtrip
+                .open(&written.document)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(desktop_roundtrip.clip_start(clip_id), Some(second_at));
+
+        let copied = written.document.parent().unwrap();
+        fs::remove_file(copied.join("Audio/Second.wav")).unwrap();
+        let mut partial = library.install_import(copied).unwrap();
+        assert_eq!(
+            partial.missing_audio_notice().as_deref(),
+            Some("Missing audio: Second.wav")
+        );
+        assert!(
+            partial
+                .clip_rows(late)
+                .next()
+                .unwrap()
+                .audio
+                .unwrap()
+                .peaks
+                .is_none()
+        );
+        let rendered = app.path().join("partial.wav");
+        partial.export_wave(&rendered).unwrap();
+        let mut reader = hound::WavReader::open(rendered).unwrap();
+        let samples: Vec<i32> = reader
+            .samples::<i32>()
+            .map(|sample| sample.unwrap())
+            .collect();
+        let split = samples.len() / 2;
+        assert!(samples[..split].iter().any(|sample| sample.abs() > 1_000));
+        assert!(samples[split..].iter().all(|sample| sample.abs() <= 2));
     }
 
     #[test]

@@ -1,4 +1,8 @@
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, mpsc::TryRecvError},
+    time::Duration,
+};
 
 use crate::{
     editor::{Editor, Result},
@@ -14,6 +18,7 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     selected: Option<String>,
     confirm_delete: bool,
+    transfer_in_progress: bool,
 }
 
 enum NameAction {
@@ -34,6 +39,9 @@ impl PianoRoll {
     }
 
     pub(super) fn render_projects(&self, cx: &Context<Self>) -> Div {
+        if self.project_browser.transfer_in_progress {
+            return div().child("Transferring project...");
+        }
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
         if open.is_some() {
@@ -82,6 +90,15 @@ impl PianoRoll {
                     .child(button("project-new", "New Project").on_click(cx.listener(
                         |view, _, _, cx| view.ask_project_name(NameAction::Create, "", cx),
                     )))
+                    .child(
+                        button("project-import", "Import Folder").on_click(
+                            cx.listener(|view, _, _, cx| view.transfer_folder(false, cx)),
+                        ),
+                    )
+                    .children(open.map(|_| {
+                        button("project-export", "Export Folder")
+                            .on_click(cx.listener(|view, _, _, cx| view.transfer_folder(true, cx)))
+                    }))
                     .children(open.map(|editor| {
                         let suggested = copy_name(editor.document());
                         button("project-save-as", "Save As\u{2026}").on_click(cx.listener(
@@ -196,6 +213,12 @@ impl PianoRoll {
                                 view.replace_project(Ok(editor));
                             }
                             view.close_projects(cx);
+                            view.message = view
+                                .editor
+                                .as_ref()
+                                .ok()
+                                .and_then(Editor::missing_audio_notice)
+                                .map(Into::into);
                             Ok(())
                         });
                     },
@@ -296,6 +319,95 @@ impl PianoRoll {
             .ok_or_else(|| "Project storage is unavailable".into())
     }
 
+    fn transfer_folder(&mut self, export: bool, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| view.start_folder_transfer(export, cx));
+    }
+
+    fn start_folder_transfer(&mut self, export: bool, cx: &mut Context<Self>) -> Result<()> {
+        let staging = tempfile::tempdir()?;
+        let import_folder = staging.path().join("Incoming");
+        let job = if export {
+            let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+            Some(editor.prepare_project_copy(staging.path())?)
+        } else {
+            std::fs::create_dir(&import_folder)?;
+            None
+        };
+        self.project_browser.transfer_in_progress = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let completed = async {
+                let (folder, missing) = if let Some(job) = job {
+                    executor
+                        .spawn(async move {
+                            let report = job
+                                .write_copy(&AtomicBool::new(false))
+                                .map_err(|error| error.to_string())?
+                                .ok_or("Project export was cancelled")?;
+                            let folder = report
+                                .document
+                                .parent()
+                                .ok_or("The saved project has no folder")?
+                                .to_owned();
+                            Ok::<_, String>((folder, report.uncollected.len()))
+                        })
+                        .await?
+                } else {
+                    (import_folder, 0)
+                };
+                let reply = crate::gpui_project_picker::request(&folder, export)?;
+                loop {
+                    match reply.try_recv() {
+                        Ok(result) => {
+                            break result.map(|accepted| accepted.then_some((folder, missing)));
+                        }
+                        Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
+                        Err(TryRecvError::Disconnected) => {
+                            break Err("The folder picker closed unexpectedly".into());
+                        }
+                    }
+                }
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                view.project_browser.transfer_in_progress = false;
+                view.report_project_operation(cx, |view, cx| {
+                    if let Some((folder, missing)) = completed? {
+                        view.finish_folder_transfer(export, folder, missing, cx)?;
+                    }
+                    Ok(())
+                });
+            });
+            drop(staging);
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn finish_folder_transfer(
+        &mut self,
+        export: bool,
+        folder: PathBuf,
+        missing: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if export {
+            self.message = Some(if missing == 0 {
+                "Project folder exported".into()
+            } else {
+                format!("Exported with {missing} assets that could not be copied").into()
+            });
+        } else {
+            self.prepare_project_switch()?;
+            let editor = self.project_library()?.install_import(&folder)?;
+            let notice = editor.missing_audio_notice();
+            self.replace_project(Ok(editor));
+            self.close_projects(cx);
+            self.message = notice.map(Into::into);
+        }
+        Ok(())
+    }
+
     fn prepare_project_switch(&mut self) -> Result<()> {
         self.suspend_audio()?;
         if let Ok(editor) = &mut self.editor {
@@ -325,7 +437,11 @@ impl PianoRoll {
         self.playhead = None;
         self.count_in_beats = 0;
         self.transport_open = false;
-        self.panel = Panel::Roll;
+        self.panel = if self.editor.as_ref().is_ok_and(Editor::opens_in_arrangement) {
+            Panel::Arrangement
+        } else {
+            Panel::Roll
+        };
         self.soundfonts = Default::default();
         self.lane_page = None;
         self.grid = Default::default();

@@ -5,19 +5,27 @@ import android.app.NativeActivity;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** Hosts GPUI and delegates text entry and document selection to Android. */
 public final class SketchActivity extends NativeActivity {
@@ -28,10 +36,15 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishSoundFontPick(String directory, String name, String error);
 
+    private static native void finishProjectFolder(String directory, boolean accepted, String error);
+
     private static final int PICK_SOUNDFONT = 42;
+    private static final int PICK_PROJECT_FOLDER = 43;
     private AlertDialog textDialog;
     private String soundFontDirectory;
     private long soundFontLimit;
+    private String projectDirectory;
+    private boolean exportProject;
 
     public void requestSoundFont(String directory, long limit) {
         runOnUiThread(() -> {
@@ -39,7 +52,7 @@ public final class SketchActivity extends NativeActivity {
                 finishSoundFontPick(directory, "", "");
                 return;
             }
-            if (soundFontDirectory != null) {
+            if (soundFontDirectory != null || projectDirectory != null) {
                 finishSoundFontPick(directory, "", "A file picker is already open");
                 return;
             }
@@ -61,6 +74,10 @@ public final class SketchActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_PROJECT_FOLDER) {
+            onProjectFolderResult(result, data);
+            return;
+        }
         if (request != PICK_SOUNDFONT || soundFontDirectory == null) {
             return;
         }
@@ -113,6 +130,191 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    public void requestProjectFolder(String directory, boolean export) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                finishProjectFolder(directory, false, "");
+                return;
+            }
+            if (projectDirectory != null || soundFontDirectory != null) {
+                finishProjectFolder(directory, false, "A file picker is already open");
+                return;
+            }
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (export) {
+                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            }
+            projectDirectory = directory;
+            exportProject = export;
+            try {
+                startActivityForResult(intent, PICK_PROJECT_FOLDER);
+            } catch (RuntimeException error) {
+                projectDirectory = null;
+                finishProjectFolder(directory, false, "Android could not open the folder picker");
+            }
+        });
+    }
+
+    private void onProjectFolderResult(int result, Intent data) {
+        if (projectDirectory == null) {
+            return;
+        }
+        String directory = projectDirectory;
+        boolean export = exportProject;
+        projectDirectory = null;
+        Uri tree = data == null ? null : data.getData();
+        if (result != RESULT_OK || tree == null) {
+            finishProjectFolder(directory, false, "");
+            return;
+        }
+        new Thread(() -> transferProject(tree, directory, export), "Auris project transfer").start();
+    }
+
+    private void transferProject(Uri tree, String directory, boolean export) {
+        Uri created = null;
+        try {
+            Path folder = Paths.get(directory);
+            String root = DocumentsContract.getTreeDocumentId(tree);
+            if (export) {
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, root);
+                created = DocumentsContract.createDocument(getContentResolver(), parent,
+                    Document.MIME_TYPE_DIR, folder.getFileName().toString());
+                if (created == null) {
+                    throw new IOException("Android could not create the project folder");
+                }
+                copyProjectToTree(folder, created);
+            } else {
+                List<ProjectChild> children = projectChildren(tree, root);
+                long documents = children.stream().filter(child -> !child.directory
+                    && child.name.toLowerCase(Locale.ROOT).endsWith(".auris")).count();
+                if (documents != 1) {
+                    throw new IOException("Choose the folder containing one .auris file");
+                }
+                Set<String> parents = new HashSet<>();
+                parents.add(root);
+                copyProjectFromTree(tree, folder, children, parents);
+            }
+            finishProjectFolder(directory, true, "");
+        } catch (IOException | RuntimeException error) {
+            String detail = error.getMessage();
+            if (created != null) {
+                try {
+                    if (!DocumentsContract.deleteDocument(getContentResolver(), created)) {
+                        detail += ". Android could not remove the incomplete copy";
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    detail += ". Android could not remove the incomplete copy";
+                }
+            }
+            finishProjectFolder(directory, false, "Could not " + (export ? "export" : "import")
+                + " project: " + detail);
+        }
+    }
+
+    private static final class ProjectChild {
+        final String id;
+        final String name;
+        final boolean directory;
+
+        ProjectChild(String id, String name, boolean directory) {
+            this.id = id;
+            this.name = name;
+            this.directory = directory;
+        }
+    }
+
+    private List<ProjectChild> projectChildren(Uri tree, String parent) throws IOException {
+        Uri listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+        List<ProjectChild> files = new ArrayList<>();
+        try (Cursor cursor = getContentResolver().query(listing, new String[] {
+                Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE
+            }, null, null, null)) {
+            if (cursor == null) {
+                throw new IOException("The chosen folder is unavailable");
+            }
+            while (cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                String name = cursor.getString(1);
+                if (id == null || name == null || name.isEmpty() || name.equals(".")
+                    || name.equals("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0
+                    || name.indexOf('\0') >= 0) {
+                    throw new IOException("The folder contains an invalid file name");
+                }
+                files.add(new ProjectChild(id, name, Document.MIME_TYPE_DIR.equals(cursor.getString(2))));
+            }
+        }
+        return files;
+    }
+
+    private void copyProjectFromTree(Uri tree, Path folder, List<ProjectChild> children,
+        Set<String> parents) throws IOException {
+        for (ProjectChild child : children) {
+            Path target = folder.resolve(child.name);
+            if (child.directory) {
+                if (!parents.add(child.id) || parents.size() > 128) {
+                    throw new IOException("The project folder is nested too deeply or contains a cycle");
+                }
+                Files.createDirectory(target);
+                copyProjectFromTree(tree, target, projectChildren(tree, child.id), parents);
+                parents.remove(child.id);
+            } else {
+                Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child.id);
+                try (InputStream input = getContentResolver().openInputStream(source)) {
+                    if (input == null) {
+                        throw new IOException("Could not read " + child.name);
+                    }
+                    Files.copy(input, target);
+                }
+            }
+        }
+    }
+
+    private String mimeType(String name) {
+        int dot = name.lastIndexOf('.');
+        String type = dot < 0 ? null : MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+        return type == null ? "application/octet-stream" : type;
+    }
+
+    private void copyProjectToTree(Path folder, Uri parent) throws IOException {
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
+            for (Path file : files) {
+                String name = file.getFileName().toString();
+                if (name.equals(".auris-write.lock") || Files.isSymbolicLink(file)) {
+                    continue;
+                }
+                boolean directory = Files.isDirectory(file);
+                String mime = directory ? Document.MIME_TYPE_DIR : mimeType(name);
+                Uri target = DocumentsContract.createDocument(getContentResolver(), parent, mime, name);
+                if (target == null || !name.equals(documentName(target))) {
+                    throw new IOException("Android could not preserve the name " + name);
+                }
+                if (directory) {
+                    copyProjectToTree(file, target);
+                } else {
+                    try (OutputStream output = getContentResolver().openOutputStream(target, "w")) {
+                        if (output == null) {
+                            throw new IOException("Could not write " + name);
+                        }
+                        Files.copy(file, output);
+                    }
+                }
+            }
+        }
+    }
+
+    private String documentName(Uri document) throws IOException {
+        try (Cursor cursor = getContentResolver().query(document, new String[] {
+                Document.COLUMN_DISPLAY_NAME
+            }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getString(0);
+            }
+        }
+        throw new IOException("Android could not read the exported file name");
+    }
+
     public void requestTextInput(String title, String current, boolean multiline) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
@@ -158,6 +360,10 @@ public final class SketchActivity extends NativeActivity {
         }
         if (textDialog != null) {
             textDialog.dismiss();
+        }
+        if (projectDirectory != null) {
+            finishProjectFolder(projectDirectory, false, "");
+            projectDirectory = null;
         }
         super.onDestroy();
     }

@@ -311,25 +311,14 @@ pub(super) fn paint_lane(
                             );
                         }
                     } else if let Some(peaks) = peaks.get(source) {
-                        // Peaks are stored channel-major, so take the first channel's run only —
-                        // passing the whole vector would draw the right channel's data as if it
-                        // were the tail of the left.
-                        let per_channel = peaks.bucket_count();
-                        if per_channel > 0 {
-                            let per_bucket = peaks.samples_per_bucket.max(1) as f64;
-                            let first = (*offset_frames as f64 / per_bucket) as usize;
-                            let buckets = (*length_frames as f64 / per_bucket).max(1.0);
-                            let columns = f32::from(content_bounds.size.width).max(1.0);
-                            paint::waveform(
-                                window,
-                                content_bounds,
-                                &peaks.min[..per_channel],
-                                &peaks.max[..per_channel],
-                                first,
-                                (buckets / columns as f64) as f32,
-                                ink,
-                            );
-                        }
+                        crate::ui::arrangement_paint::clip_waveform(
+                            window,
+                            content_bounds,
+                            peaks,
+                            *offset_frames,
+                            *length_frames,
+                            ink,
+                        );
                     }
                     // Fades are drawn as a fraction of the clip's frames, exactly as the waveform
                     // above spreads its frames across the width — the ramp ends over the sample it
