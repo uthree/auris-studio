@@ -34,39 +34,59 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static native void finishTextInput(boolean accepted, String value);
-    private static native void finishSoundFontPick(String directory, String name, String error);
-
+    private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
 
-    private static final int PICK_SOUNDFONT = 42;
+    private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
     private AlertDialog textDialog;
-    private String soundFontDirectory;
-    private long soundFontLimit;
+    private DocumentRequest documentRequest;
     private String projectDirectory;
     private boolean exportProject;
 
-    public void requestSoundFont(String directory, long limit) {
+    private static final class DocumentRequest {
+        final String location;
+        final String extensions;
+        final long limit;
+
+        DocumentRequest(String location, String extensions, long limit) {
+            this.location = location;
+            this.extensions = extensions;
+            this.limit = limit;
+        }
+    }
+
+    public void requestDocumentImport(String directory, String extensions, long limit) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        // Document providers sometimes report valid audio, MIDI and SoundFonts as binary files.
+        intent.setType("*/*");
+        requestDocument(intent, new DocumentRequest(directory, extensions, limit));
+    }
+
+    public void requestMidiExport(String path, String suggestedName) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.setType("audio/midi");
+        intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
+        requestDocument(intent, new DocumentRequest(path, null, -1));
+    }
+
+    private void requestDocument(Intent intent, DocumentRequest request) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
-                finishSoundFontPick(directory, "", "");
+                finishDocumentPick(request.location, "", "");
                 return;
             }
-            if (soundFontDirectory != null || projectDirectory != null) {
-                finishSoundFontPick(directory, "", "A file picker is already open");
+            if (documentRequest != null || projectDirectory != null) {
+                finishDocumentPick(request.location, "", "A file picker is already open");
                 return;
             }
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
-            // Providers often classify .sf2 as generic binary files or omit the type.
-            intent.setType("*/*");
-            soundFontDirectory = directory;
-            soundFontLimit = limit;
+            documentRequest = request;
             try {
-                startActivityForResult(intent, PICK_SOUNDFONT);
+                startActivityForResult(intent, PICK_DOCUMENT);
             } catch (RuntimeException error) {
-                soundFontDirectory = null;
-                finishSoundFontPick(directory, "", "Android could not open the file picker");
+                documentRequest = null;
+                finishDocumentPick(request.location, "", "Android could not open the file picker");
             }
         });
     }
@@ -78,56 +98,102 @@ public final class SketchActivity extends NativeActivity {
             onProjectFolderResult(result, data);
             return;
         }
-        if (request != PICK_SOUNDFONT || soundFontDirectory == null) {
+        if (request != PICK_DOCUMENT || documentRequest == null) {
             return;
         }
-        String directory = soundFontDirectory;
-        long limit = soundFontLimit;
-        soundFontDirectory = null;
+        DocumentRequest pending = documentRequest;
+        documentRequest = null;
         Uri uri = data == null ? null : data.getData();
         if (result != RESULT_OK || uri == null) {
-            finishSoundFontPick(directory, "", "");
+            finishDocumentPick(pending.location, "", "");
             return;
         }
-        new Thread(() -> copySoundFont(uri, directory, limit), "Auris file import").start();
+        new Thread(() -> transferDocument(uri, pending), "Auris file transfer").start();
     }
 
-    private void copySoundFont(Uri uri, String directory, long limit) {
+    private void transferDocument(Uri uri, DocumentRequest request) {
+        boolean exporting = request.extensions == null;
         try {
-            String name = "SoundFont.sf2";
-            try (Cursor cursor = getContentResolver().query(
-                uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null
-            )) {
-                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
-                    name = cursor.getString(0);
-                }
-            }
-            if (!name.toLowerCase(Locale.ROOT).endsWith(".sf2")) {
-                throw new IOException("Choose a SoundFont (.sf2) file");
-            }
-            name = name.replace('/', '_').replace('\\', '_').replace('\0', '_');
-            Path destination = Paths.get(directory, name);
-            try (InputStream input = getContentResolver().openInputStream(uri)) {
-                if (input == null) {
-                    throw new IOException("The selected file could not be opened");
-                }
-                try (OutputStream output = Files.newOutputStream(destination,
-                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                    byte[] buffer = new byte[64 * 1024];
-                    long copied = 0;
-                    for (int read; (read = input.read(buffer)) != -1;) {
-                        copied += read;
-                        if (copied > limit) {
-                            throw new IOException("The SoundFont exceeds " + (limit / (1024 * 1024)) + " MiB");
-                        }
-                        output.write(buffer, 0, read);
+            String name;
+            if (exporting) {
+                Path file = Paths.get(request.location);
+                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) {
+                        throw new IOException("The destination could not be opened");
                     }
+                    Files.copy(file, output);
+                }
+                name = file.getFileName().toString();
+            } else {
+                name = copyDocumentImport(uri, request);
+            }
+            finishDocumentPick(request.location, name, "");
+        } catch (IOException | RuntimeException error) {
+            String detail = error.getMessage();
+            if (exporting) {
+                try {
+                    if (!DocumentsContract.isDocumentUri(this, uri)
+                        || !DocumentsContract.deleteDocument(getContentResolver(), uri)) {
+                        detail += ". Android could not remove the incomplete MIDI file";
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    detail += ". Android could not remove the incomplete MIDI file";
                 }
             }
-            finishSoundFontPick(directory, name, "");
-        } catch (IOException | RuntimeException error) {
-            finishSoundFontPick(directory, "", "Could not import SoundFont: " + error.getMessage());
+            finishDocumentPick(request.location, "", "Could not " + (exporting ? "export MIDI" : "import file")
+                + ": " + detail);
         }
+    }
+
+    private String copyDocumentImport(Uri uri, DocumentRequest request) throws IOException {
+        String[] extensions = request.extensions.split(",");
+        String name = extensions[0].equals("sf2") ? "SoundFont.sf2" : "Imported." + extensions[0];
+        try (Cursor cursor = getContentResolver().query(
+            uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null
+        )) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                name = cursor.getString(0);
+            }
+        }
+        if (!validFileName(name)) {
+            throw new IOException("Android returned an invalid file name");
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        boolean supported = false;
+        for (String extension : extensions) {
+            if (lower.endsWith("." + extension)) {
+                supported = true;
+                break;
+            }
+        }
+        if (!supported) {
+            throw new IOException(extensions[0].equals("sf2") ? "Choose a SoundFont (.sf2) file"
+                : "Choose a file of one of these types: " + String.join(", ", extensions));
+        }
+        Path destination = Paths.get(request.location, name);
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) {
+                throw new IOException("The selected file could not be opened");
+            }
+            try (OutputStream output = Files.newOutputStream(destination,
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                byte[] buffer = new byte[64 * 1024];
+                long copied = 0;
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    copied += count;
+                    if (request.limit >= 0 && copied > request.limit) {
+                        throw new IOException("The SoundFont exceeds " + (request.limit / (1024 * 1024)) + " MiB");
+                    }
+                    output.write(buffer, 0, count);
+                }
+            }
+        }
+        return name;
+    }
+
+    private static boolean validFileName(String name) {
+        return name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..")
+            && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
     }
 
     public void requestProjectFolder(String directory, boolean export) {
@@ -136,7 +202,7 @@ public final class SketchActivity extends NativeActivity {
                 finishProjectFolder(directory, false, "");
                 return;
             }
-            if (projectDirectory != null || soundFontDirectory != null) {
+            if (projectDirectory != null || documentRequest != null) {
                 finishProjectFolder(directory, false, "A file picker is already open");
                 return;
             }
@@ -236,9 +302,7 @@ public final class SketchActivity extends NativeActivity {
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String name = cursor.getString(1);
-                if (id == null || name == null || name.isEmpty() || name.equals(".")
-                    || name.equals("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0
-                    || name.indexOf('\0') >= 0) {
+                if (id == null || !validFileName(name)) {
                     throw new IOException("The folder contains an invalid file name");
                 }
                 files.add(new ProjectChild(id, name, Document.MIME_TYPE_DIR.equals(cursor.getString(2))));
@@ -354,9 +418,9 @@ public final class SketchActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
-        if (soundFontDirectory != null) {
-            finishSoundFontPick(soundFontDirectory, "", "");
-            soundFontDirectory = null;
+        if (documentRequest != null) {
+            finishDocumentPick(documentRequest.location, "", "");
+            documentRequest = null;
         }
         if (textDialog != null) {
             textDialog.dismiss();

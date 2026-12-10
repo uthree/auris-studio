@@ -193,9 +193,18 @@ impl Editor {
         session.add_midi_clip(track, "Piano", Ticks::ZERO, BAR)?;
         session.set_loop_region(Ticks::ZERO, BAR);
         session.set_loop_enabled(true);
+        Self::save_new_document(session, chosen)
+    }
+
+    pub(super) fn save_new_document(mut session: Session, chosen: &Path) -> Result<Self> {
         let document = session.save_as(chosen)?.document;
         session.forget_history();
-        Ok(Self::with_document(session, document, track))
+        let selected = session
+            .project()
+            .tracks
+            .first()
+            .map_or(TrackId(0), |track| track.id);
+        Ok(Self::with_document(session, document, selected))
     }
 
     pub(super) fn open_document(document: &Path, options: SessionOptions) -> Result<Self> {
@@ -253,6 +262,54 @@ impl Editor {
         let report = self.session.save_as(path)?;
         self.document = report.document;
         Ok(report.uncollected.len())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn place_imported_audio(
+        &mut self,
+        source: &Path,
+        audio: auris_session::prelude::AudioBuffer,
+        at: Ticks,
+    ) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::ImportAudio);
+        let result = self
+            .session
+            .place_audio(source, audio, at)
+            .map_err(Box::<dyn Error>::from)
+            .and_then(|clip| {
+                let project = self.session.project();
+                let copied = project
+                    .audio_clip(clip)
+                    .and_then(|clip| project.audio_sources.get(&clip.source))
+                    .is_some_and(|source| source.path.is_inside());
+                if !copied {
+                    return Err("Could not copy the audio into the project folder".into());
+                }
+                self.select_clip(clip)
+            });
+        if result.is_ok() {
+            self.finish_timeline_edit(follow);
+        } else {
+            self.session.revert_transaction();
+        }
+        result
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn prepare_midi_export(&self, path: &Path) -> auris_session::MidiExportJob {
+        self.session.begin_midi_export(path)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment"))]
+    pub(super) fn publish_midi_export(
+        &self,
+        result: auris_session::MidiExportResult,
+    ) -> Result<auris_session::MidiExportReport> {
+        Ok(self
+            .session
+            .continue_midi_export(result, &std::sync::atomic::AtomicBool::new(false))?
+            .ok_or("The project changed during export")?)
     }
 
     #[cfg(any(test, feature = "gpui-experiment"))]

@@ -18,7 +18,7 @@ mod gpui_agent;
 mod gpui_android;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-mod gpui_soundfont_picker;
+mod gpui_document_picker;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_project_picker;

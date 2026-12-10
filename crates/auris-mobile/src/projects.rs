@@ -126,18 +126,10 @@ impl ProjectLibrary {
             .file_stem()
             .and_then(|name| name.to_str())
             .ok_or("Invalid project name")?;
-        let stem = project_name(stem)?;
-        let entries = self.entries(false)?;
-        let name = std::iter::once(stem.to_owned())
-            .chain((2..).map(|number| format!("{stem} ({number})")))
-            .find(|candidate| {
-                !entries
-                    .iter()
-                    .any(|entry| entry.name().to_lowercase() == candidate.to_lowercase())
-            })
-            .expect("a finite set of projects cannot occupy every name");
-        let (slot, chosen) = self.reserve(&name)?;
-        let destination = slot.path().join(&name);
+        let (slot, chosen) = self.reserve_import(stem)?;
+        let destination = slot
+            .path()
+            .join(chosen.file_stem().expect("reserved project name"));
         let old_filename = document.file_name().expect("project inside a folder");
         fs::rename(folder, &destination)?;
         let renamed = destination.join(chosen.file_name().expect("reserved project filename"));
@@ -146,14 +138,37 @@ impl ProjectLibrary {
             fs::rename(original, &renamed)?;
         }
         let editor = Editor::open_document(&renamed, self.options.clone())?;
-        self.set_active(
-            slot.path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default(),
-        )?;
-        let _ = slot.keep();
+        self.activate_new_slot(slot)?;
         Ok(editor)
+    }
+
+    pub(super) fn prepare_midi_import(
+        &self,
+        path: &Path,
+    ) -> Result<(auris_session::Session, auris_session::MidiImportJob)> {
+        let session = auris_session::Session::new(self.options.clone())?;
+        let job = session.begin_midi_import(path)?;
+        Ok((session, job))
+    }
+
+    pub(super) fn install_midi_import(
+        &self,
+        mut session: auris_session::Session,
+        parsed: auris_session::MidiImportResult,
+        source: &Path,
+    ) -> Result<(Editor, auris_session::MidiReport)> {
+        let report = session
+            .continue_midi_import(parsed)
+            .ok_or("The MIDI import is out of date")?;
+        let name = source
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| project_name(name).ok())
+            .unwrap_or("Imported MIDI");
+        let (slot, chosen) = self.reserve_import(name)?;
+        let editor = Editor::save_new_document(session, &chosen)?;
+        self.activate_new_slot(slot)?;
+        Ok((editor, report))
     }
 
     pub(super) fn open(&self, id: &str) -> Result<Editor> {
@@ -164,13 +179,7 @@ impl ProjectLibrary {
     pub(super) fn create(&self, name: &str) -> Result<Editor> {
         let (slot, path) = self.reserve(name)?;
         let editor = Editor::new_document(&path, self.options.clone())?;
-        self.set_active(
-            slot.path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default(),
-        )?;
-        let _ = slot.keep();
+        self.activate_new_slot(slot)?;
         Ok(editor)
     }
 
@@ -246,6 +255,31 @@ impl ProjectLibrary {
             return Err("That project name is already in use".into());
         }
         Ok(name)
+    }
+
+    fn activate_new_slot(&self, slot: TempDir) -> Result<()> {
+        let id = slot
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("Invalid project folder")?;
+        self.set_active(id)?;
+        let _ = slot.keep();
+        Ok(())
+    }
+
+    fn reserve_import(&self, stem: &str) -> Result<(TempDir, PathBuf)> {
+        let stem = project_name(stem)?;
+        let names: std::collections::HashSet<_> = self
+            .entries(false)?
+            .iter()
+            .map(|entry| entry.name().to_lowercase())
+            .collect();
+        let name = std::iter::once(stem.to_owned())
+            .chain((2..).map(|number| format!("{stem} ({number})")))
+            .find(|candidate| !names.contains(&candidate.to_lowercase()))
+            .expect("a finite set of projects cannot occupy every name");
+        self.reserve(&name)
     }
 
     fn reserve(&self, name: &str) -> Result<(TempDir, PathBuf)> {
@@ -522,6 +556,138 @@ mod tests {
         let split = samples.len() / 2;
         assert!(samples[..split].iter().any(|sample| sample.abs() > 1_000));
         assert!(samples[split..].iter().all(|sample| sample.abs() <= 2));
+    }
+
+    #[test]
+    fn midi_import_creates_an_independent_project_and_exports_its_clock_and_notes() {
+        use auris_session::prelude::{Session, Ticks};
+        use std::sync::atomic::AtomicBool;
+
+        fn chunk(bytes: &mut Vec<u8>, track: &[u8]) {
+            bytes.extend_from_slice(b"MTrk");
+            bytes.extend_from_slice(&(track.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(track);
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("Test.mid");
+        let mut midi = b"MThd\0\0\0\x06\0\x01\0\x03\x01\xe0".to_vec();
+        // 480 PPQN. The second bar starts at tick 1440 under the initial 3/4 meter.
+        chunk(
+            &mut midi,
+            &[
+                0, 0xff, 0x51, 3, 0x09, 0x27, 0xc0, 0, 0xff, 0x58, 4, 3, 2, 24, 8, 0x8b, 0x20,
+                0xff, 0x51, 3, 0x07, 0xa1, 0x20, 0, 0xff, 0x58, 4, 4, 2, 24, 8, 0, 0xff, 0x2f, 0,
+            ],
+        );
+        chunk(
+            &mut midi,
+            &[
+                0, 0xff, 3, 4, b'L', b'e', b'a', b'd', 0, 0xc0, 0, 0, 0x90, 60, 100, 0x83, 0x60,
+                0x80, 60, 0, 0x87, 0x40, 0x90, 64, 90, 0x83, 0x60, 0x80, 64, 0, 0, 0xff, 0x2f, 0,
+            ],
+        );
+        chunk(
+            &mut midi,
+            &[
+                0, 0xff, 3, 4, b'D', b'r', b'u', b'm', 0, 0x99, 36, 112, 120, 0x89, 36, 0, 0, 0xff,
+                0x2f, 0,
+            ],
+        );
+        fs::write(&source, &midi).unwrap();
+        let options = SessionOptions::headless();
+        let library = ProjectLibrary::new(root.path().to_owned(), options.clone());
+        let mut original = library.create("Test").unwrap();
+        original.toggle(0, 62).unwrap();
+        original.save().unwrap();
+        let original_path = original.document().to_owned();
+        let original_bytes = fs::read(&original_path).unwrap();
+        let cancelled = AtomicBool::new(false);
+
+        let (session, job) = library.prepare_midi_import(&source).unwrap();
+        let parsed = job.run(&cancelled).unwrap().unwrap();
+        let (editor, report) = library
+            .install_midi_import(session, parsed, &source)
+            .unwrap();
+        assert_eq!((report.tracks, report.notes), (2, 3));
+        assert_eq!(editor.document().file_stem().unwrap(), "Test (2)");
+        assert_eq!(library.startup().unwrap().document(), editor.document());
+        assert_eq!(fs::read(original_path).unwrap(), original_bytes);
+        assert_eq!(fs::read(&source).unwrap(), midi);
+
+        let output = root.path().join("Export.mid");
+        let job = editor.prepare_midi_export(&output);
+        let written = editor
+            .publish_midi_export(job.run(&cancelled).unwrap().unwrap())
+            .unwrap();
+        assert_eq!(written.notes, 3);
+        let mut pc = Session::new(options).unwrap();
+        assert_eq!(pc.import_midi(&output).unwrap().notes, 3);
+        let project = pc.project();
+        assert_eq!(project.tempo_map.bpm_at(Ticks::ZERO), 100.);
+        let start = project.signatures.bar_start(2);
+        assert_eq!(project.tempo_map.bpm_at(start), 120.);
+        assert_eq!(project.signatures.signature_at(Ticks::ZERO).numerator, 3);
+        assert_eq!(project.signatures.signature_at(start).numerator, 4);
+        assert!(project.tracks.iter().any(|track| track.kind.is_drum()));
+    }
+
+    #[test]
+    fn audio_import_requires_an_owned_copy_and_undo_restores_the_loop() {
+        use auris_session::prelude::{Ticks, decode_audio};
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("Take.wav");
+        let mut wav = hound::WavWriter::create(
+            &source,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for i in 0..4_800 {
+            wav.write_sample(if i % 80 < 40 { 8_000i16 } else { -8_000i16 })
+                .unwrap();
+        }
+        wav.finalize().unwrap();
+        let options = SessionOptions::headless();
+        let library = ProjectLibrary::new(root.path().to_owned(), options);
+        let mut editor = library.create("Song").unwrap();
+        let audio = editor.document().parent().unwrap().join("Audio");
+        if audio.is_dir() {
+            fs::remove_dir(&audio).unwrap();
+        }
+        fs::write(&audio, "temporary collision").unwrap();
+        let at = crate::editor::BAR + Ticks::QUARTER;
+        let old_cycle = editor.loop_region();
+        let load = || decode_audio(&source, 48_000.).unwrap();
+
+        assert!(editor.place_imported_audio(&source, load(), at).is_err());
+        assert_eq!(editor.track_rows().len(), 1);
+        assert_eq!(editor.loop_region(), old_cycle);
+        fs::remove_file(&audio).unwrap();
+        editor.place_imported_audio(&source, load(), at).unwrap();
+        let track = editor
+            .track_rows()
+            .find(|track| track.name == "Take")
+            .unwrap()
+            .id;
+        let clip = editor.clip_rows(track).next().unwrap();
+        assert_eq!(clip.start, at);
+        assert!(clip.selected);
+        assert_eq!(
+            editor.loop_region(),
+            Some((Ticks::ZERO, editor.timeline_end()))
+        );
+        assert_eq!(
+            fs::read(audio.join("Take.wav")).unwrap(),
+            fs::read(source).unwrap()
+        );
+        editor.undo();
+        assert_eq!(editor.track_rows().len(), 1);
+        assert_eq!(editor.loop_region(), old_cycle);
     }
 
     #[test]

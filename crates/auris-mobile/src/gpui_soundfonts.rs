@@ -165,7 +165,11 @@ impl PianoRoll {
                 return;
             }
         };
-        let receiver = match crate::gpui_soundfont_picker::request(staging.path()) {
+        let receiver = match crate::gpui_document_picker::pick_import(
+            staging.path(),
+            &["sf2"],
+            Some(auris_session::MAX_SOUNDFONT_FILE_BYTES),
+        ) {
             Ok(receiver) => receiver,
             Err(error) => {
                 self.message = Some(error.into());

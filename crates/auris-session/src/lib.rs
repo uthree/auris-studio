@@ -162,7 +162,7 @@ pub use session::{
     CopiedContent, DEFAULT_OCTAVE, DEFAULT_PARTS, DEFAULT_VELOCITY, DiscardRecoveryJob,
     DiskWatchJob, DiskWatchResult, InputChannels, LAYOUT, LIMITER_ALLOWANCE_DB, LoadedFont,
     MIN_PHONEME_SECONDS, MidiExportJob, MidiExportReport, MidiExportResult, MidiImportJob,
-    MidiImportResult, MixAnalysis, MusicalTyping, NORMALIZE_LIMITER_ALLOWANCE_DB,
+    MidiImportResult, MidiReport, MixAnalysis, MusicalTyping, NORMALIZE_LIMITER_ALLOWANCE_DB,
     NormalizeMixReport, NoteRecordMode, OCTAVE_RANGE, OpenProjectJob, OpenProjectResult, Played,
     PluginWindow, Quantize, RECOVERY_DIR_VAR, RecordingReport, RecordingStatus, RecoveryCleanupJob,
     RecoveryJob, RecoveryQuarantineCleanupJob, RecoveryResult, RecoverySnapshot, Release, SaveJob,

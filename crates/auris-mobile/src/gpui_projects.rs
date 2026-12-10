@@ -18,7 +18,6 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     selected: Option<String>,
     confirm_delete: bool,
-    transfer_in_progress: bool,
 }
 
 enum NameAction {
@@ -39,9 +38,6 @@ impl PianoRoll {
     }
 
     pub(super) fn render_projects(&self, cx: &Context<Self>) -> Div {
-        if self.project_browser.transfer_in_progress {
-            return div().child("Transferring project...");
-        }
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
         if open.is_some() {
@@ -98,6 +94,13 @@ impl PianoRoll {
                     .children(open.map(|_| {
                         button("project-export", "Export Folder")
                             .on_click(cx.listener(|view, _, _, cx| view.transfer_folder(true, cx)))
+                    }))
+                    .child(button("import-midi", "Import MIDI").on_click(cx.listener(
+                        |view, _, _, cx| view.import_media(super::media::ImportMedia::Midi, cx),
+                    )))
+                    .children(open.map(|_| {
+                        button("export-midi", "Export MIDI")
+                            .on_click(cx.listener(|view, _, _, cx| view.export_midi(cx)))
                     }))
                     .children(open.map(|editor| {
                         let suggested = copy_name(editor.document());
@@ -237,7 +240,7 @@ impl PianoRoll {
         )
     }
 
-    fn close_projects(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_projects(&mut self, cx: &mut Context<Self>) {
         self.project_browser = ProjectBrowser::default();
         self.message = None;
         cx.notify();
@@ -301,7 +304,7 @@ impl PianoRoll {
         Ok(())
     }
 
-    fn report_project_operation(
+    pub(super) fn report_project_operation(
         &mut self,
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut Self, &mut Context<Self>) -> Result<()>,
@@ -313,7 +316,7 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn project_library(&self) -> Result<&crate::projects::ProjectLibrary> {
+    pub(super) fn project_library(&self) -> Result<&crate::projects::ProjectLibrary> {
         self.projects
             .as_ref()
             .ok_or_else(|| "Project storage is unavailable".into())
@@ -333,7 +336,7 @@ impl PianoRoll {
             std::fs::create_dir(&import_folder)?;
             None
         };
-        self.project_browser.transfer_in_progress = true;
+        self.document_transfer = Some("Transferring project…");
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed = async {
@@ -370,7 +373,7 @@ impl PianoRoll {
             }
             .await;
             let _ = view.update(cx, |view, cx| {
-                view.project_browser.transfer_in_progress = false;
+                view.document_transfer = None;
                 view.report_project_operation(cx, |view, cx| {
                     if let Some((folder, missing)) = completed? {
                         view.finish_folder_transfer(export, folder, missing, cx)?;
@@ -408,7 +411,7 @@ impl PianoRoll {
         Ok(())
     }
 
-    fn prepare_project_switch(&mut self) -> Result<()> {
+    pub(super) fn prepare_project_switch(&mut self) -> Result<()> {
         self.suspend_audio()?;
         if let Ok(editor) = &mut self.editor {
             editor.save()?;
@@ -430,7 +433,7 @@ impl PianoRoll {
         );
     }
 
-    fn replace_project(&mut self, editor: Result<Editor>) {
+    pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
         self.disconnect_project_agent();
         self.editor = editor;
         self.audio = Default::default();

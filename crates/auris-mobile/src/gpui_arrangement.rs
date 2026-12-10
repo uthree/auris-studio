@@ -40,6 +40,12 @@ pub(super) struct ArrangementState {
 }
 
 impl ArrangementState {
+    #[cfg(target_os = "android")]
+    pub(super) fn reveal_bar(&mut self, bar: u32) {
+        self.overview = false;
+        self.page = bar.saturating_sub(1) / PAGE_BARS;
+    }
+
     pub(super) fn first_bar(&self) -> u32 {
         if self.overview {
             1
@@ -236,6 +242,11 @@ impl PianoRoll {
                     },
                 ),
             );
+
+        #[cfg(target_os = "android")]
+        let controls = controls.child(button("import-audio", "Import Audio").on_click(
+            cx.listener(|view, _, _, cx| view.import_media(super::media::ImportMedia::Audio, cx)),
+        ));
 
         let ruler_lines = lines.clone();
         let ruler = div()

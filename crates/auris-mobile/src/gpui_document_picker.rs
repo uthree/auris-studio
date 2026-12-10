@@ -1,0 +1,153 @@
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Mutex, mpsc},
+};
+
+use gpui_mobile::android::jni as mobile_jni;
+use jni::{
+    EnvUnowned,
+    errors::ThrowRuntimeExAndDefault,
+    jni_sig, jni_str,
+    objects::{JClass, JString, JValue},
+};
+
+pub(super) type PickResult = Result<Option<PathBuf>, String>;
+
+struct PendingPick {
+    location: PathBuf,
+    exporting: bool,
+    sender: mpsc::Sender<PickResult>,
+}
+
+static PENDING: Mutex<Option<PendingPick>> = Mutex::new(None);
+
+enum Selection<'a> {
+    Import {
+        extensions: &'static [&'static str],
+        limit: i64,
+    },
+    ExportMidi {
+        name: &'a str,
+    },
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishDocumentPick<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    location: JString<'local>,
+    name: JString<'local>,
+    error: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let location = PathBuf::from(location.try_to_string(env)?);
+        let name = name.try_to_string(env)?;
+        let error = error.try_to_string(env)?;
+        let mut pending = PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending
+            .as_ref()
+            .is_some_and(|pick| pick.location == location)
+            && let Some(pick) = pending.take()
+        {
+            let mut components = Path::new(&name).components();
+            let basename = matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            );
+            let result = if !error.is_empty() {
+                Err(error)
+            } else if name.is_empty() {
+                Ok(None)
+            } else if pick.exporting {
+                Ok(Some(location))
+            } else if basename && !name.contains(['/', '\\']) {
+                Ok(Some(location.join(name)))
+            } else {
+                Err("Android returned an invalid file name".into())
+            };
+            let _ = pick.sender.send(result);
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+pub(super) fn pick_import(
+    directory: &Path,
+    extensions: &'static [&'static str],
+    byte_limit: Option<usize>,
+) -> Result<mpsc::Receiver<PickResult>, String> {
+    request(
+        directory,
+        Selection::Import {
+            extensions,
+            limit: byte_limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX)),
+        },
+    )
+}
+
+pub(super) fn export_midi(path: &Path, name: &str) -> Result<mpsc::Receiver<PickResult>, String> {
+    request(path, Selection::ExportMidi { name })
+}
+
+fn request(
+    location: &Path,
+    selection: Selection<'_>,
+) -> Result<mpsc::Receiver<PickResult>, String> {
+    let (sender, receiver) = mpsc::channel();
+    {
+        let mut pending = PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.is_some() {
+            return Err("A file picker is already open".into());
+        }
+        *pending = Some(PendingPick {
+            location: location.to_path_buf(),
+            exporting: matches!(selection, Selection::ExportMidi { .. }),
+            sender,
+        });
+    }
+    let result = mobile_jni::with_env(|env| {
+        let activity = mobile_jni::activity(env)?;
+        let send = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
+            let path = env.new_string(location.to_string_lossy())?;
+            match selection {
+                Selection::Import { extensions, limit } => {
+                    let extensions = env.new_string(extensions.join(","))?;
+                    env.call_method(
+                        &activity,
+                        jni_str!("requestDocumentImport"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
+                        &[
+                            JValue::Object(&path),
+                            JValue::Object(&extensions),
+                            JValue::Long(limit),
+                        ],
+                    )?;
+                }
+                Selection::ExportMidi { name } => {
+                    let name = env.new_string(name)?;
+                    env.call_method(
+                        &activity,
+                        jni_str!("requestMidiExport"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                        &[JValue::Object(&path), JValue::Object(&name)],
+                    )?;
+                }
+            }
+            Ok(())
+        };
+        send(env).map_err(|error| error.to_string())
+    });
+    if let Err(error) = result {
+        PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        return Err(error);
+    }
+    Ok(receiver)
+}

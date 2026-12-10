@@ -14,6 +14,10 @@ use crate::{
 #[path = "gpui_projects.rs"]
 mod projects;
 
+#[cfg(target_os = "android")]
+#[path = "gpui_media.rs"]
+mod media;
+
 #[path = "gpui_controls.rs"]
 mod controls;
 #[path = "../../auris-gpui/src/ui/meter_widget.rs"]
@@ -72,6 +76,8 @@ pub(super) struct PianoRoll {
     projects: Option<crate::projects::ProjectLibrary>,
     #[cfg(target_os = "android")]
     project_browser: projects::ProjectBrowser,
+    #[cfg(target_os = "android")]
+    document_transfer: Option<&'static str>,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -124,6 +130,8 @@ impl PianoRoll {
             agent_poll: None,
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            document_transfer: None,
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -228,6 +236,10 @@ impl Render for PianoRoll {
             .pb(px(bottom + 12.))
             .pl(px(left + 10.))
             .pr(px(right + 10.));
+        #[cfg(target_os = "android")]
+        if let Some(label) = self.document_transfer {
+            return panel.child(label);
+        }
         #[cfg(target_os = "android")]
         if self.projects.is_some() && (self.project_browser.open || self.editor.is_err()) {
             return panel

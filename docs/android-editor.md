@@ -83,6 +83,13 @@ the desktop waveform renderer. Playback uses the session's tempo and
 placement. A missing audio file is reported and its clips are marked in
 the arrangement. The rest of the project can still play.
 
+Use **Import Audio** in **Arrangement** to put an audio file on a new track
+at the playhead. The project gets its own copy in `Audio/`, and undo
+removes the placement. In **Projects**, **Import MIDI** creates a separate
+project with the file's tracks, tempo changes, and meter. **Export MIDI**
+writes the current score with the desktop MIDI encoder. Choose the
+destination in the [Android document picker](https://developer.android.com/training/data-storage/shared/documents-files#create-file).
+
 The piano roll opens with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Tap a piano key or drum lane label to hear that sound,
 or tap a grid cell to hear the note you add or select. Audition uses the
