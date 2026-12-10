@@ -119,6 +119,16 @@ the tempo stays constant or changes gradually up to the next point. Use
 The arrangement and piano roll follow the saved signature map, including
 for beat snapping, loop selection, and **+ Bar**.
 
+Open **Harmony** beside **Draw Clip** to edit the song's keys and chords.
+Tap an existing value in the list or in the arrangement's harmony lanes.
+Use **+ Key** or **+ Chord** to enter a bar and beat for a new change.
+Keys use names such as `F# minor`. Chords accept Roman numerals such as
+`V7` and chord symbols such as `G7`. **Stamp progression** accepts a
+chart such as `| I | IV V |` or a catalogue name such as `@axis`. Use
+**Move** to change the position of a chord and **Undo** to revert an edit.
+In the piano roll, an amber outline marks notes outside the scale in
+force at each note's start. The marking follows the song's key changes.
+
 The desktop application and the sketch share the note body, velocity bar,
 resize hit area, and velocity gesture calculations. The sketch routes
 Android touch drags and desktop mouse drags to the same interaction code.

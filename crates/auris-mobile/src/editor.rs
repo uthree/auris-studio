@@ -522,6 +522,59 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn harmony(&self) -> &auris_session::prelude::Harmony {
+        self.session.harmony()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_harmony_key(&mut self, at: Ticks, text: &str) -> Result<()> {
+        let key = auris_session::prelude::MusicalKey::parse(text)
+            .ok_or("Enter a key such as C major or F# minor")?;
+        self.session.set_key(at, key);
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_harmony_chord(&mut self, at: Ticks, text: &str) -> Result<()> {
+        if self.session.set_chord_from_text(at, text) {
+            Ok(())
+        } else {
+            Err("Enter a chord such as V7 or G7".into())
+        }
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn move_harmony_chord(&mut self, from: Ticks, to: Ticks) -> Result<()> {
+        if from != to {
+            self.session.move_chord(from, to);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn stamp_harmony(&mut self, at: Ticks, text: &str) -> Result<()> {
+        let chart = auris_session::prelude::Chart::parse(text)
+            .ok_or("Enter a progression such as | I | IV V |")?;
+        let at = self.session.snap_harmony(at);
+        let chart = chart.spelled_in(self.session.harmony().key_at(at));
+        self.session
+            .stamp_progression(&chart, at, chart.bar_count());
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_harmony_key(&mut self, at: Ticks) -> Result<()> {
+        self.session.remove_key(at);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_harmony_chord(&mut self, at: Ticks) -> Result<()> {
+        self.session.remove_chord(at);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn tempo_map(&self) -> &TempoMap {
         &self.session.project().tempo_map
     }

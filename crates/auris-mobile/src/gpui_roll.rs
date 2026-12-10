@@ -24,6 +24,8 @@ mod arrangement;
 mod arrangement_paint;
 #[path = "gpui_audio.rs"]
 mod audio;
+#[path = "gpui_harmony.rs"]
+mod harmony;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
 #[path = "../../auris-gpui/src/ui/param_widget.rs"]

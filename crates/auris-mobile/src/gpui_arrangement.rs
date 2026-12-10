@@ -15,6 +15,7 @@ use super::{
     arrangement_paint::{clip_notes, clip_title_strip, region_tint},
     button,
     controls::history_controls,
+    harmony::harmony_lanes,
     pointer_input::{Pointer, pointer_input},
     transport::RulerGesture,
 };
@@ -33,6 +34,7 @@ pub(super) struct ArrangementState {
     draft: Option<ClipDraft>,
     clip_drag: Option<ClipDrag>,
     ruler_gesture: RulerGesture,
+    show_harmony: bool,
 }
 
 impl ArrangementState {
@@ -154,10 +156,17 @@ impl PianoRoll {
         let state = &self.arrangement;
         let signatures = editor.signatures();
         let timeline_end = editor.timeline_end();
+        let harmony = editor.harmony();
         let first = state.first_bar();
         let count = if state.overview {
+            let last_key = harmony
+                .keys
+                .points()
+                .last()
+                .map_or(Ticks::ZERO, |point| point.tick);
+            let last_chord = harmony.chords.end();
             signatures
-                .bar_of(timeline_end - Ticks(1))
+                .bar_of((timeline_end - Ticks(1)).max(last_key).max(last_chord))
                 .max(MIN_OVERVIEW_BARS)
         } else {
             PAGE_BARS
@@ -410,6 +419,7 @@ impl PianoRoll {
             cx.notify();
         });
         let draw = button("draw-clip", "Draw Clip")
+            .flex_1()
             .bg(rgb(if state.draw_mode { 0x26635f } else { 0x354760 }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.arrangement.draw_mode = !view.arrangement.draw_mode;
@@ -424,7 +434,12 @@ impl PianoRoll {
             .gap(LANE_GAP)
             .overflow_y_scroll()
             .child(controls)
-            .child(draw)
+            .child(div().flex().gap(LANE_GAP).child(draw).child(
+                button("harmony-panel", "Harmony").on_click(cx.listener(|view, _, _, cx| {
+                    view.arrangement.show_harmony = true;
+                    view.show_panel(Panel::Harmony, cx);
+                })),
+            ))
             .child(
                 div()
                     .flex()
@@ -437,6 +452,10 @@ impl PianoRoll {
                             .child("Loop"),
                     )
                     .child(ruler),
+            )
+            .children(
+                (state.show_harmony || !harmony.keys.is_constant() || !harmony.is_empty())
+                    .then(|| harmony_lanes(editor, (range.start, range.end), key_width, cx)),
             )
             .child(div().flex().flex_shrink_0().child(labels).child(lanes));
         div().flex().flex_col().min_h_0().flex_1().child(content)

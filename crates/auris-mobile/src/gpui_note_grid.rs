@@ -2,14 +2,14 @@ use std::{ops::RangeInclusive, rc::Rc, time::Duration};
 
 use auris_session::{
     PianoRollGrid,
-    prelude::{ClipId, Clipboard, Quantize, SignatureMap, TICKS_PER_QUARTER, Ticks},
+    prelude::{ClipId, Clipboard, PitchClass, Quantize, SignatureMap, TICKS_PER_QUARTER, Ticks},
 };
 
 use crate::{
     editor::{BarEdit, Editor, ROLL_OCTAVES, RollEdit, RollNote, roll_translation},
     gpui::{
-        Bounds, Context, Div, Hsla, Pixels, Point, Task, Window, canvas, div, fill, point,
-        prelude::*, px, relative, rgb, size,
+        Bounds, Context, Corners, Div, Edges, Hsla, Pixels, Point, Task, Window, canvas, div, fill,
+        point, prelude::*, px, relative, rgb, size,
     },
 };
 
@@ -304,6 +304,7 @@ impl PianoRoll {
         let hit_pitches = pitches.clone();
         let hit_notes = notes.clone();
         let track = editor.track();
+        let keys = (!drum).then(|| editor.harmony().keys.clone());
 
         let keyboard = div()
             .w(key_width)
@@ -399,7 +400,14 @@ impl PianoRoll {
                             if drawn.start < clip_length {
                                 let mut visible = drawn;
                                 visible.length = visible.length.min(clip_length - visible.start);
-                                paint_note(window, grid, visible, chosen);
+                                let outside_scale = keys.as_ref().is_some_and(|keys| {
+                                    !keys
+                                        .key_at(clip_start + visible.start)
+                                        .contains_pitch_class(PitchClass::new(i32::from(
+                                            visible.pitch,
+                                        )))
+                                });
+                                paint_note(window, grid, visible, chosen, outside_scale);
                             }
                         }
                         if let Some(drag) =
@@ -1223,7 +1231,13 @@ fn paint_grid(
     }
 }
 
-fn paint_note(window: &mut Window, grid: Grid<'_>, note: RollNote, selected: bool) {
+fn paint_note(
+    window: &mut Window,
+    grid: Grid<'_>,
+    note: RollNote,
+    selected: bool,
+    outside_scale: bool,
+) {
     if let Some(bounds) = grid.note_bounds(note)
         && bounds.origin.x < grid.area.origin.x + grid.area.size.width
         && bounds.origin.x + bounds.size.width > grid.area.origin.x
@@ -1235,6 +1249,22 @@ fn paint_note(window: &mut Window, grid: Grid<'_>, note: RollNote, selected: boo
             a: 1.0,
         };
         paint_note_body(window, bounds, color);
+        if outside_scale {
+            let marker = rgb(0xffce78);
+            let radius = px(2.5).min(bounds.size.width.min(bounds.size.height) / 2.);
+            window.paint_quad(
+                fill(
+                    bounds,
+                    Hsla {
+                        a: 0.,
+                        ..marker.into()
+                    },
+                )
+                .corner_radii(Corners::all(radius))
+                .border_widths(Edges::all(px(1.5)))
+                .border_color(marker),
+            );
+        }
         paint_velocity_bar(window, bounds, note.velocity, rgb(0x171b24).into());
     }
 }

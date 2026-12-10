@@ -17,6 +17,7 @@ pub(super) enum Panel {
     Roll,
     Arrangement,
     Timing,
+    Harmony,
     Tracks,
     Sound,
     SoundFonts,
@@ -39,6 +40,7 @@ impl Panel {
             Self::Roll => "Roll",
             Self::Arrangement => "Arrangement",
             Self::Timing => "Timing",
+            Self::Harmony => "Harmony",
             Self::Tracks => "Tracks",
             Self::Sound => "Sound",
             Self::SoundFonts => "SoundFonts",
@@ -184,6 +186,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::Agent => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
+            Panel::Harmony => content.child(super::harmony::harmony_controls(editor, cx)),
             Panel::Roll | Panel::Arrangement => content,
         };
         content.into_any_element()
