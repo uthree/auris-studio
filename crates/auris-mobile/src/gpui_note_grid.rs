@@ -3,7 +3,7 @@ use std::rc::Rc;
 use auris_session::prelude::Ticks;
 
 use crate::{
-    editor::{RollEdit, RollNote, STEP_TICKS},
+    editor::{ROLL_OCTAVES, RollEdit, RollNote, STEP_TICKS},
     gpui::{
         Bounds, Context, Div, Hsla, Pixels, Point, Window, canvas, div, fill, point, prelude::*,
         px, rgb, size,
@@ -23,13 +23,26 @@ use super::{
 const STEPS: usize = 16;
 const BAR: i64 = STEPS as i64 * STEP_TICKS;
 
-#[derive(Default)]
 pub(super) struct GridState {
     pub(super) bar: usize,
+    octave: i8,
     velocity: bool,
     selected: Option<RollNote>,
     note_drag: Option<NoteDrag>,
     loop_drag: Option<(i64, i64)>,
+}
+
+impl Default for GridState {
+    fn default() -> Self {
+        Self {
+            bar: 0,
+            octave: 4,
+            velocity: false,
+            selected: None,
+            note_drag: None,
+            loop_drag: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -161,15 +174,19 @@ impl PianoRoll {
                 ));
         }
         let bar = self.grid.bar.min(editor.bars().saturating_sub(1));
-        let rows = editor.rows();
+        let drum = editor.is_drum();
+        let octave = self.grid.octave;
+        let rows = editor.octave_rows(octave);
         let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
-        let page_controls =
-            (pages > 1).then(|| drum_page_controls(editor.track(), page, pages, cx));
+        let page_controls = if drum {
+            (pages > 1).then(|| drum_page_controls(editor.track(), page, pages, cx))
+        } else {
+            Some(Self::octave_controls(octave, cx))
+        };
+        let controls_height = if page_controls.is_some() { 168. } else { 126. };
         let rows: Vec<_> = rows.into_iter().skip(page * 12).take(12).collect();
-        let row_height = ((height - if pages > 1 { 168. } else { 126. })
-            / rows.len().max(1) as f32)
-            .clamp(16., 30.);
-        let key_width = px(if editor.is_drum() { 93. } else { 39. });
+        let row_height = ((height - controls_height) / rows.len().max(1) as f32).clamp(16., 30.);
+        let key_width = px(if drum { 93. } else { 39. });
         let notes: Rc<[RollNote]> = editor.roll_notes().collect::<Vec<_>>().into();
         let selected = self
             .grid
@@ -303,7 +320,7 @@ impl PianoRoll {
                     {
                         let step = (grid.tick(position.x).raw() / STEP_TICKS)
                             .min((bar as i64 + 1) * STEPS as i64 - 1);
-                        view.edit(|editor| editor.toggle(step as i32, i32::from(pitch)), cx);
+                        view.edit(|editor| editor.toggle_roll_note(step, pitch), cx);
                     }
                 }
                 Pointer::Cancel => {
@@ -329,6 +346,35 @@ impl PianoRoll {
                     .child(keyboard)
                     .child(grid),
             )
+    }
+
+    fn octave_controls(octave: i8, cx: &Context<Self>) -> Div {
+        let shift = |id, label, target| {
+            let available = ROLL_OCTAVES.contains(&target);
+            button(id, label)
+                .when(!available, |view| view.opacity(0.45))
+                .when(available, |view| {
+                    view.on_click(cx.listener(move |view, _, _, cx| {
+                        view.grid.octave = target;
+                        view.grid.note_drag = None;
+                        view.grid.selected = None;
+                        cx.notify();
+                    }))
+                })
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(shift("octave-down", "−", octave - 1))
+            .child(
+                div()
+                    .min_w(px(82.))
+                    .text_center()
+                    .child(format!("Octave {octave}")),
+            )
+            .child(shift("octave-up", "+", octave + 1))
     }
 
     fn apply_roll_edit(&mut self, note: RollNote, operation: RollEdit, cx: &mut Context<Self>) {

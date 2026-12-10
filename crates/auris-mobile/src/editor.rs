@@ -18,8 +18,10 @@ pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
 pub(super) const BAR: Ticks = Ticks(4 * TICKS_PER_QUARTER);
 pub(super) const MAX_BARS: i64 = 32;
 const MAX_TRACKS: usize = 8;
-// The roll shows one octave of a melodic track, and as many drum lanes as fit the same rows.
-const PIANO_KEYS: std::ops::Range<u8> = 60..72;
+// The native sketch shows one fixed octave. GPUI pages through the MIDI range.
+const PIANO_KEYS: std::ops::RangeInclusive<u8> = 60..=71;
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(super) const ROLL_OCTAVES: std::ops::RangeInclusive<i8> = -1..=9;
 const MAX_EFFECTS: usize = 8;
 
 /// One row of the piano roll, listed from the top of the screen down.
@@ -175,19 +177,29 @@ impl Editor {
     }
 
     pub(super) fn rows(&self) -> Vec<Row> {
-        if !self.is_drum() {
-            return PIANO_KEYS
-                .rev()
-                .map(|pitch| Row {
-                    pitch,
-                    label: midi_name(i32::from(pitch)),
-                    dark: matches!(pitch % 12, 1 | 3 | 6 | 8 | 10),
-                    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
-                    lane: None,
-                })
-                .collect();
+        self.rows_for(PIANO_KEYS)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn octave_rows(&self, octave: i8) -> Vec<Row> {
+        let start = ((octave.clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end()) + 1) * 12) as u8;
+        self.rows_for(start..=(start + 11).min(127))
+    }
+
+    fn rows_for(&self, pitches: std::ops::RangeInclusive<u8>) -> Vec<Row> {
+        if self.is_drum() {
+            return self.drum_rows();
         }
-        self.drum_rows()
+        pitches
+            .rev()
+            .map(|pitch| Row {
+                pitch,
+                label: midi_name(i32::from(pitch)),
+                dark: matches!(pitch % 12, 1 | 3 | 6 | 8 | 10),
+                #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+                lane: None,
+            })
+            .collect()
     }
 
     fn drum_rows(&self) -> Vec<Row> {
@@ -317,15 +329,28 @@ impl Editor {
     }
 
     pub(super) fn toggle(&mut self, step: i32, pitch: i32) -> Result<()> {
-        let step = i64::from(step);
-        let on_roll =
-            u8::try_from(pitch).is_ok_and(|pitch| self.rows().iter().any(|row| row.pitch == pitch));
-        let length = self.length();
-        let start = Ticks(step * STEP_TICKS);
-        if start < Ticks::ZERO || start >= length || !on_roll {
+        let pitch = u8::try_from(pitch)
+            .ok()
+            .filter(|pitch| self.rows().iter().any(|row| row.pitch == *pitch))
+            .ok_or("Note lies outside the piano roll")?;
+        self.toggle_pitch(i64::from(step), pitch)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn toggle_roll_note(&mut self, step: i64, pitch: u8) -> Result<()> {
+        if pitch > 127 || (self.is_drum() && !self.drum_rows().iter().any(|row| row.pitch == pitch))
+        {
             return Err("Note lies outside the piano roll".into());
         }
-        let pitch = pitch as u8;
+        self.toggle_pitch(step, pitch)
+    }
+
+    fn toggle_pitch(&mut self, step: i64, pitch: u8) -> Result<()> {
+        let length = self.length();
+        let start = Ticks(step.saturating_mul(STEP_TICKS));
+        if start < Ticks::ZERO || start >= length {
+            return Err("Note lies outside the piano roll".into());
+        }
         let clip = self.clip().ok_or("Select a MIDI clip first")?;
         let existing = clip
             .notes
@@ -1383,6 +1408,28 @@ mod tests {
         assert!(editor.notes().any(|note| note == (0, pitch)));
         editor.undo();
         assert_eq!(editor.rows().last().unwrap().label, "Tambourine");
+    }
+
+    #[test]
+    fn gpui_roll_edits_the_full_midi_range() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let low = editor.octave_rows(-1);
+        let high = editor.octave_rows(9);
+        assert_eq!(low.len(), 12);
+        assert_eq!(low.last().unwrap().label, "C-1");
+        assert_eq!(high.len(), 8);
+        assert_eq!(high[0].label, "G9");
+
+        editor.toggle_roll_note(0, 0).unwrap();
+        editor.toggle_roll_note(1, 127).unwrap();
+        assert!(editor.toggle_roll_note(2, 128).is_err());
+        editor.undo();
+        assert!(editor.notes().eq([(0, 0)]));
+        editor.redo();
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert!(reopened.notes().eq([(0, 0), (1, 127)]));
     }
 
     #[test]

@@ -68,6 +68,8 @@ it. With **Velocity** active, drag up or down on a note to change how hard
 it is played. **Delete** removes the selected note. Drag across the
 **Loop** ruler to select beats in the visible bar. **+ Bar** extends the
 sketch, and **Prev** and **Next** change the visible bar.
+Use the buttons beside **Octave** to reach any MIDI pitch from C-1 to G9
+on a melodic track. This changes which notes are visible.
 
 Open **Arrangement** from the piano roll to see each track's MIDI clips
 on the timeline. Choose **Draw Clip**, then drag over an empty part of a

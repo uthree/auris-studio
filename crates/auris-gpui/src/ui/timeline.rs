@@ -308,12 +308,7 @@ pub fn is_black_key(pitch: u8) -> bool {
 
 /// Scientific pitch name for a MIDI note, e.g. 60 is `C4`.
 pub fn pitch_name(pitch: u8) -> String {
-    const NAMES: [&str; 12] = [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    // MIDI 60 is middle C, named C4 in scientific pitch notation, so octave = pitch/12 - 1.
-    let octave = pitch as i32 / 12 - 1;
-    format!("{}{}", NAMES[(pitch % 12) as usize], octave)
+    auris_session::prelude::midi_name(i32::from(pitch))
 }
 
 #[cfg(test)]
