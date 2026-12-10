@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use auris_session::prelude::{EffectSlotId, ParamTarget, TrackId};
+use auris_session::prelude::{EffectSlotId, ParamTarget, Ticks, TrackId};
 
 use crate::{
     editor::{Editor, Result},
@@ -27,6 +27,8 @@ mod note_grid;
 mod param_widget;
 #[path = "gpui_pointer_input.rs"]
 mod pointer_input;
+#[path = "../../auris-gpui/src/ui/roll_grid.rs"]
+mod roll_grid;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
 mod roll_note;
 
@@ -39,7 +41,7 @@ pub(super) struct PianoRoll {
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     playback: Option<Task<()>>,
-    playhead: Option<i64>,
+    playhead: Option<Ticks>,
     panel: Panel,
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
@@ -157,9 +159,9 @@ impl PianoRoll {
             return false;
         };
         match editor.poll_playhead() {
-            Ok(step) => {
-                if self.playhead != step || self.panel == Panel::Mixer {
-                    self.playhead = step;
+            Ok(position) => {
+                if self.playhead != position || self.panel == Panel::Mixer {
+                    self.playhead = position;
                     cx.notify();
                 }
                 true
@@ -179,7 +181,7 @@ impl PianoRoll {
 }
 
 impl Render for PianoRoll {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (top, bottom, left, right) = (self.insets)();
         let panel = div()
             .size_full()
@@ -261,9 +263,8 @@ impl Render for PianoRoll {
             let panel = panel.children(self.message.clone());
             return panel.child(self.controls(cx));
         }
-        let height = f32::from(window.viewport_size().height) - top - bottom - 112.;
         panel
-            .child(self.render_grid(height, cx))
+            .child(self.render_grid(cx))
             .children(self.message.clone())
     }
 }

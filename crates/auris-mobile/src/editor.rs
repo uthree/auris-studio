@@ -10,7 +10,7 @@ use auris_session::prelude::{
 };
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-use auris_session::prelude::{ParamDescriptor, ParamId};
+use auris_session::prelude::{ParamDescriptor, ParamId, Quantize};
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -307,6 +307,35 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn quantize_roll_note(
+        &mut self,
+        note: RollNote,
+        grid: Ticks,
+        mode: Quantize,
+    ) -> Result<()> {
+        if self.roll_notes().nth(note.index) != Some(note) {
+            return Err("The selected note has changed".into());
+        }
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::QuantizeNotes);
+        match self
+            .session
+            .quantize_notes(note.clip, &[note.index], grid, mode)
+        {
+            Ok(_) if self.timeline_end() <= BAR * MAX_BARS => self.finish_timeline_edit(follow),
+            Ok(_) => {
+                self.session.revert_transaction();
+                return Err("The note must fit inside the 32-bar sketch".into());
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn bars(&self) -> usize {
         ((self.length().raw().max(0) + BAR.raw() - 1) / BAR.raw()) as usize
     }
@@ -333,22 +362,30 @@ impl Editor {
             .ok()
             .filter(|pitch| self.rows().iter().any(|row| row.pitch == *pitch))
             .ok_or("Note lies outside the piano roll")?;
-        self.toggle_pitch(i64::from(step), pitch)
+        self.toggle_pitch(
+            Ticks(i64::from(step) * STEP_TICKS),
+            Ticks(STEP_TICKS),
+            pitch,
+        )
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn toggle_roll_note(&mut self, step: i64, pitch: u8) -> Result<()> {
+    pub(super) fn toggle_roll_note(
+        &mut self,
+        start: Ticks,
+        duration: Ticks,
+        pitch: u8,
+    ) -> Result<()> {
         if pitch > 127 || (self.is_drum() && !self.drum_rows().iter().any(|row| row.pitch == pitch))
         {
             return Err("Note lies outside the piano roll".into());
         }
-        self.toggle_pitch(step, pitch)
+        self.toggle_pitch(start, duration, pitch)
     }
 
-    fn toggle_pitch(&mut self, step: i64, pitch: u8) -> Result<()> {
+    fn toggle_pitch(&mut self, start: Ticks, duration: Ticks, pitch: u8) -> Result<()> {
         let length = self.length();
-        let start = Ticks(step.saturating_mul(STEP_TICKS));
-        if start < Ticks::ZERO || start >= length {
+        if start < Ticks::ZERO || start >= length || duration <= Ticks::ZERO {
             return Err("Note lies outside the piano roll".into());
         }
         let clip = self.clip().ok_or("Select a MIDI clip first")?;
@@ -360,10 +397,8 @@ impl Editor {
         if let Some(index) = existing {
             self.session.remove_notes(clip, &[index])?;
         } else {
-            self.session.add_note(
-                clip,
-                Note::new(pitch, start, Ticks(STEP_TICKS).min(length - start)),
-            )?;
+            self.session
+                .add_note(clip, Note::new(pitch, start, duration.min(length - start)))?;
         }
         Ok(())
     }
@@ -1077,6 +1112,7 @@ impl Editor {
         stopped
     }
 
+    #[cfg(any(target_os = "android", test))]
     fn playhead_step(&self) -> Option<i64> {
         self.session
             .is_playing()
@@ -1087,13 +1123,13 @@ impl Editor {
         feature = "gpui-desktop-probe",
         all(target_os = "android", feature = "gpui-experiment")
     ))]
-    pub(super) fn poll_playhead(&mut self) -> Result<Option<i64>> {
+    pub(super) fn poll_playhead(&mut self) -> Result<Option<Ticks>> {
         self.remember_meter_clips();
         self.session.poll();
         if self.session.take_output_changed() {
             return Err("Audio output was interrupted. Tap Play to restart.".into());
         }
-        Ok(self.playhead_step())
+        Ok(self.session.is_playing().then(|| self.session.playhead()))
     }
 
     #[cfg(any(target_os = "android", test))]
@@ -1421,15 +1457,36 @@ mod tests {
         assert_eq!(high.len(), 8);
         assert_eq!(high[0].label, "G9");
 
-        editor.toggle_roll_note(0, 0).unwrap();
-        editor.toggle_roll_note(1, 127).unwrap();
-        assert!(editor.toggle_roll_note(2, 128).is_err());
+        let step = Ticks(STEP_TICKS);
+        editor.toggle_roll_note(Ticks::ZERO, step, 0).unwrap();
+        editor.toggle_roll_note(step, step, 127).unwrap();
+        assert!(editor.toggle_roll_note(step * 2, step, 128).is_err());
         editor.undo();
         assert!(editor.notes().eq([(0, 0)]));
         editor.redo();
         editor.save().unwrap();
         let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert!(reopened.notes().eq([(0, 0), (1, 127)]));
+    }
+
+    #[test]
+    fn quantizing_the_roll_uses_the_chosen_division_as_one_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let straight = Ticks(TICKS_PER_QUARTER / 4);
+        let triplet = Ticks(TICKS_PER_QUARTER / 3);
+        editor.toggle_roll_note(straight, straight, 60).unwrap();
+        let original = editor.roll_notes().next().unwrap();
+        editor
+            .quantize_roll_note(original, triplet, Quantize::Both)
+            .unwrap();
+        let aligned = editor.roll_notes().next().unwrap();
+        assert_eq!((aligned.start, aligned.length), (triplet, triplet));
+        editor
+            .quantize_roll_note(aligned, triplet, Quantize::Both)
+            .unwrap();
+        editor.undo();
+        assert_eq!(editor.roll_notes().next(), Some(original));
     }
 
     #[test]

@@ -70,6 +70,10 @@ it is played. **Delete** removes the selected note. Drag across the
 sketch, and **Prev** and **Next** change the visible bar.
 Use the buttons beside **Octave** to reach any MIDI pitch from C-1 to G9
 on a melodic track. This changes which notes are visible.
+**Grid** changes the spacing and duration used when you add, move or resize
+a note. It offers eighth, sixteenth and thirty-second notes and their triplets.
+Select a note and open **Quantize** to align its start, length or both to
+the visible grid. You can undo the quantization as one edit.
 
 Open **Arrangement** from the piano roll to see each track's MIDI clips
 on the timeline. Choose **Draw Clip**, then drag over an empty part of a

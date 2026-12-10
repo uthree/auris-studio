@@ -1,7 +1,7 @@
 use auris_session::prelude::{ClipId, Ticks, TrackId, loop_passes};
 
 use crate::{
-    editor::{BAR, ClipRow, MAX_BARS, STEP_TICKS},
+    editor::{BAR, ClipRow, MAX_BARS},
     gpui::{
         Bounds, ContentMask, Context, Corners, Div, Hsla, Pixels, canvas, div, fill, point,
         prelude::*, px, relative, rgb, size,
@@ -212,7 +212,7 @@ impl PianoRoll {
             }
             cx.notify();
         });
-        let playhead = self.playhead.map(|step| Ticks(step * STEP_TICKS));
+        let playhead = self.playhead;
         let tracks: Vec<_> = editor.track_rows().collect();
         let lane_tracks: Vec<_> = tracks.iter().map(|track| track.id).collect();
         let labels = div()

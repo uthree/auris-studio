@@ -66,6 +66,7 @@ pub(crate) mod reasoning_picker;
 pub(crate) mod reference_piano_roll;
 pub(crate) mod resonance_view;
 pub(crate) mod rhythm_grid;
+mod roll_grid;
 mod roll_note;
 pub mod root;
 pub(crate) mod sample_map;
