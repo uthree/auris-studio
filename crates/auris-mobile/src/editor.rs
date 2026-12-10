@@ -12,6 +12,9 @@ use auris_session::prelude::{
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 use auris_session::prelude::{ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature};
 
+#[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+use auris_session::prelude::{ClipPreset, ClipRecipe, Project};
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
@@ -810,6 +813,88 @@ impl Editor {
                 .set_loop_region(Ticks::ZERO, self.timeline_end());
         }
         self.session.end_transaction();
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn project(&self) -> &Project {
+        self.session.project()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn selected_part(&self) -> Option<(&MidiClip, &ClipRecipe)> {
+        let clip = self.clip()?;
+        Some((clip, self.session.clip_recipe(clip.id)?))
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn part_hand_edited(&self, clip: ClipId) -> bool {
+        self.session.clip_hand_edited(clip)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn write_part(
+        &mut self,
+        track: TrackId,
+        at: Ticks,
+        preset: ClipPreset,
+        seed: u64,
+    ) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::GenerateClip);
+        match self
+            .session
+            .generate_clip_here(track, at, ClipRecipe::new(preset, seed))
+        {
+            Ok(id) => {
+                self.finish_timeline_edit(follow);
+                self.select_clip(id)
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_part(
+        &mut self,
+        clip: ClipId,
+        change: impl FnOnce(&ClipRecipe) -> ClipRecipe,
+    ) -> Result<()> {
+        let current = self
+            .session
+            .clip_recipe(clip)
+            .ok_or("The clip has no recipe")?;
+        let next = change(current);
+        if next != *current {
+            self.session.set_clip_recipe(clip, next)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn rewrite_part(&mut self, clip: ClipId) -> Result<()> {
+        self.session.regenerate_clip(clip)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn next_part_take(&mut self, clip: ClipId) -> Result<()> {
+        self.session.reroll_clip(clip)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn keep_part(&mut self, clip: ClipId) -> Result<()> {
+        self.session.freeze_clip(clip)?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_part_rhythm(&mut self, clip: ClipId, text: &str) -> Result<()> {
+        self.session.set_clip_rhythm(clip, text)?;
+        Ok(())
     }
 
     // Legacy grid: its one clip per track still grows all tracks together.

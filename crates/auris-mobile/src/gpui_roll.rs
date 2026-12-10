@@ -30,6 +30,10 @@ mod harmony;
 mod note_grid;
 #[path = "../../auris-gpui/src/ui/param_widget.rs"]
 mod param_widget;
+#[path = "gpui_part.rs"]
+mod part;
+#[path = "../../auris-gpui/src/ui/part_recipe.rs"]
+mod part_recipe;
 #[path = "gpui_pointer_input.rs"]
 mod pointer_input;
 #[path = "../../auris-gpui/src/ui/roll_grid.rs"]
@@ -74,6 +78,7 @@ pub(super) struct PianoRoll {
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
     parameter_preview: Option<(ParamTarget, f32)>,
+    part: part::PartState,
 }
 
 impl PianoRoll {
@@ -111,6 +116,7 @@ impl PianoRoll {
             master_mixer: false,
             effect_in_editor: None,
             parameter_preview: None,
+            part: part::PartState::default(),
         }
     }
 

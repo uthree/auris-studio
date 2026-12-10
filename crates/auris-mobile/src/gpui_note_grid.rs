@@ -84,6 +84,13 @@ impl GridState {
     pub(super) fn cancel_paste(&mut self) {
         self.paste_into = None;
     }
+
+    pub(super) fn forget_notes(&mut self) {
+        self.selected.clear();
+        self.note_drag = None;
+        self.hold = None;
+        self.cancel_paste();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -956,6 +963,11 @@ impl PianoRoll {
                     )))
                     .child(button("arrangement", "Arrangement").on_click(
                         cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
+                    ))
+                    .children(super::part::edit_part_button(
+                        self.editor.as_ref().ok(),
+                        Panel::Roll,
+                        cx,
                     ))
                     .child(
                         button(

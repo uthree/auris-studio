@@ -18,6 +18,7 @@ pub(super) enum Panel {
     Arrangement,
     Timing,
     Harmony,
+    Part,
     Tracks,
     Sound,
     SoundFonts,
@@ -41,6 +42,7 @@ impl Panel {
             Self::Arrangement => "Arrangement",
             Self::Timing => "Timing",
             Self::Harmony => "Harmony",
+            Self::Part => "Part",
             Self::Tracks => "Tracks",
             Self::Sound => "Sound",
             Self::SoundFonts => "SoundFonts",
@@ -63,6 +65,7 @@ impl PianoRoll {
         if self.panel != panel {
             self.lane_page = None;
             self.parameter_preview = None;
+            self.part = super::part::PartState::default();
         }
         self.panel = panel;
         self.message = None;
@@ -187,6 +190,7 @@ impl PianoRoll {
             Panel::Agent => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
             Panel::Harmony => content.child(super::harmony::harmony_controls(editor, cx)),
+            Panel::Part => content.child(super::part::part_controls(editor, &self.part, cx)),
             Panel::Roll | Panel::Arrangement => content,
         };
         content.into_any_element()

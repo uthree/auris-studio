@@ -129,6 +129,19 @@ chart such as `| I | IV V |` or a catalogue name such as `@axis`. Use
 In the piano roll, an amber outline marks notes outside the scale in
 force at each note's start. The marking follows the song's key changes.
 
+In **Arrangement**, choose **Write Part**, tap an empty position on a
+track, then choose a preset. Pitched presets follow the song's chords.
+Drum presets use the kit's assigned sounds and also work without chords.
+A generated clip opens in **Part**, where you can change its preset,
+phrasing, rhythm, and take number. You can reopen **Part** from the
+arrangement or the piano roll after selecting a generated clip.
+
+**Write It Again** uses the current take and harmony. **Another Take**
+chooses the next seed. **Keep This One** keeps the notes as a regular
+MIDI clip. These actions are undoable. The two interfaces share recipe
+settings, slider rendering, and the session commands that write and
+store the notes.
+
 The desktop application and the sketch share the note body, velocity bar,
 resize hit area, and velocity gesture calculations. The sketch routes
 Android touch drags and desktop mouse drags to the same interaction code.

@@ -49,6 +49,7 @@ pub mod paint;
 pub mod palette;
 mod param_widget;
 pub mod part;
+mod part_recipe;
 pub mod performance;
 pub mod performance_presets;
 pub(crate) mod physical_bodies;

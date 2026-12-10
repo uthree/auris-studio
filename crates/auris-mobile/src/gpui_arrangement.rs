@@ -5,7 +5,7 @@ use auris_session::prelude::{ClipId, SignatureMap, Ticks, TrackId, loop_passes};
 use crate::{
     editor::ClipRow,
     gpui::{
-        Bounds, ContentMask, Context, Corners, Div, Hsla, Pixels, canvas, div, fill, point,
+        Bounds, ContentMask, Context, Corners, Div, Hsla, Pixels, Point, canvas, div, fill, point,
         prelude::*, px, relative, rgb, size,
     },
 };
@@ -31,6 +31,8 @@ pub(super) struct ArrangementState {
     page: u32,
     overview: bool,
     draw_mode: bool,
+    write_mode: bool,
+    write_press: Option<(TrackId, Point<Pixels>)>,
     draft: Option<ClipDraft>,
     clip_drag: Option<ClipDrag>,
     ruler_gesture: RulerGesture,
@@ -224,6 +226,15 @@ impl PianoRoll {
                         cx.notify();
                     }))
                 }),
+            )
+            .child(
+                super::part::edit_part_button(Some(editor), Panel::Arrangement, cx).unwrap_or_else(
+                    || {
+                        button("edit-part", "Part")
+                            .bg(rgb(0x262e3d))
+                            .text_color(rgb(0x788190))
+                    },
+                ),
             );
 
         let ruler_lines = lines.clone();
@@ -346,6 +357,35 @@ impl PianoRoll {
                 None
             };
             let state = &mut view.arrangement;
+            if state.write_mode {
+                match phase {
+                    Pointer::Start => state.write_press = track.map(|track| (track, position)),
+                    Pointer::End => {
+                        if let Some((pressed, origin)) = state.write_press.take()
+                            && track == Some(pressed)
+                            && (position.x - origin.x).abs() < px(8.)
+                            && (position.y - origin.y).abs() < px(8.)
+                        {
+                            let at = range.tick(area, position.x).min(range.end - Ticks(1));
+                            let occupied = view.editor.as_ref().is_ok_and(|editor| {
+                                editor
+                                    .clip_rows(pressed)
+                                    .any(|clip| clip.start <= at && at < clip.start + clip.length)
+                            });
+                            if occupied {
+                                view.message = Some("Tap an empty part of a track".into());
+                                cx.notify();
+                            } else {
+                                state.write_mode = false;
+                                view.show_new_part(pressed, at, cx);
+                            }
+                        }
+                    }
+                    Pointer::Cancel => state.write_press = None,
+                    Pointer::Move => {}
+                }
+                return;
+            }
             match phase {
                 Pointer::Start => {
                     let (Some(track), Ok(editor)) = (track, &view.editor) else {
@@ -423,6 +463,21 @@ impl PianoRoll {
             .bg(rgb(if state.draw_mode { 0x26635f } else { 0x354760 }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.arrangement.draw_mode = !view.arrangement.draw_mode;
+                view.arrangement.write_mode = false;
+                view.arrangement.write_press = None;
+                view.message = None;
+                cx.notify();
+            }));
+        let write = button("write-part", "Write Part")
+            .bg(rgb(if state.write_mode { 0x26635f } else { 0x354760 }))
+            .on_click(cx.listener(|view, _, _, cx| {
+                let state = &mut view.arrangement;
+                state.write_mode = !state.write_mode;
+                state.draw_mode = false;
+                state.write_press = None;
+                view.message = state
+                    .write_mode
+                    .then(|| "Tap an empty part of a track".into());
                 cx.notify();
             }));
         let content = div()
@@ -434,12 +489,20 @@ impl PianoRoll {
             .gap(LANE_GAP)
             .overflow_y_scroll()
             .child(controls)
-            .child(div().flex().gap(LANE_GAP).child(draw).child(
-                button("harmony-panel", "Harmony").on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.show_harmony = true;
-                    view.show_panel(Panel::Harmony, cx);
-                })),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(LANE_GAP)
+                    .child(draw)
+                    .child(write)
+                    .child(button("harmony-panel", "Harmony").on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.arrangement.show_harmony = true;
+                            view.show_panel(Panel::Harmony, cx);
+                        },
+                    ))),
+            )
             .child(
                 div()
                     .flex()
