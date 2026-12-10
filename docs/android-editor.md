@@ -65,8 +65,8 @@ The **Auris GPUI** APK opens a separate local sketch. The piano roll opens
 with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Drag its body to move it or its right edge to resize
 it. With **Velocity** active, drag up or down on a note to change how hard
-it is played. **Delete** removes the selected note. Drag across the
-**Loop** ruler to select beats in the visible bar. **+ Bar** extends the
+it is played. **Delete** removes the selected note. Tap the ruler to set
+the playhead or drag across it to cycle through the selected beats. **+ Bar** extends the
 sketch, and **Prev** and **Next** change the visible bar.
 Use the buttons beside **Octave** to reach any MIDI pitch from C-1 to G9
 on a melodic track. This changes which notes are visible.
@@ -92,12 +92,20 @@ one bar. Drag an existing clip to move it by beats, including onto
 another compatible track. Select a clip and open **Roll** to edit its
 notes. **+ Bar** extends the selected clip.
 
-Drag across the arrangement's **Loop** ruler for a range spanning several
-bars. **Overview** shows at least 32 bars and expands with the song.
+Tap the arrangement ruler to seek or drag across it for a loop spanning
+several bars. **Overview** shows at least 32 bars and expands with the song.
 **4 bars** returns to the detailed view, where **Next** advances to more
 bars. Clip positions and loop ranges are part of the saved
 project and can be undone and redone. The arrangement shares the desktop
 MIDI thumbnail, clip title strip and loop shading.
+
+Tap the bar-and-beat readout next to **Play** to open the transport controls.
+**Cycle** switches the saved loop on or off. **Rewind** returns the playhead
+to the start, and **Go to** accepts the desktop position format, such as
+**2.3.000**. **Play** starts from the playhead and **Stop** leaves it where
+it is. Turn on **Metronome** for a click during playback. **Count-in** plays
+the selected number of bars before the playhead starts moving. It takes the
+tempo and felt beat at the cue from the same calculation as desktop recording.
 
 Open **Timing** from **Arrangement** to edit the tempo and time signature.
 **+ Tempo** takes a bar and beat, such as "2.3", followed by the BPM.

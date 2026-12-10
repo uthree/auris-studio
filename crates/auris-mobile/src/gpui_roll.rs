@@ -38,7 +38,9 @@ mod selection_geometry;
 mod time_axis;
 #[path = "gpui_timing.rs"]
 mod timing;
-// The desktop probe renders the timing list without opening Android text dialogs.
+#[path = "gpui_transport.rs"]
+mod transport;
+// The desktop probe uses the readout without opening Android text dialogs.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../auris-gpui/src/ui/transport_position.rs"]
 mod transport_position;
@@ -53,6 +55,8 @@ pub(super) struct PianoRoll {
     message: Option<SharedString>,
     playback: Option<Task<()>>,
     playhead: Option<Ticks>,
+    count_in_beats: u32,
+    transport_open: bool,
     panel: Panel,
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
@@ -87,6 +91,8 @@ impl PianoRoll {
             message: None,
             playback: None,
             playhead: None,
+            count_in_beats: 0,
+            transport_open: false,
             panel: Panel::Roll,
             lane_page: None,
             grid: note_grid::GridState::default(),
@@ -165,12 +171,18 @@ impl PianoRoll {
 
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
         if self.playback.take().is_some() {
-            self.playhead = None;
             self.edit(Editor::stop, cx);
+            self.playhead = self.editor.as_ref().ok().map(Editor::playhead);
+            self.count_in_beats = 0;
             return;
         }
-        self.edit(Editor::play, cx);
+        let Ok(editor) = &self.editor else {
+            return;
+        };
+        let cue = self.playhead.unwrap_or_else(|| editor.initial_cue());
+        self.edit(|editor| editor.play_from(cue), cx);
         if self.message.is_none() {
+            self.playhead = Some(cue);
             let executor = cx.background_executor().clone();
             self.playback = Some(cx.spawn(async move |view, cx| {
                 loop {
@@ -187,10 +199,14 @@ impl PianoRoll {
         let Ok(editor) = &mut self.editor else {
             return false;
         };
-        match editor.poll_playhead() {
-            Ok(position) => {
-                if self.playhead != position || self.panel == Panel::Mixer {
-                    self.playhead = position;
+        match editor.poll_transport() {
+            Ok((position, beats)) => {
+                if self.playhead != Some(position)
+                    || self.count_in_beats != beats
+                    || self.panel == Panel::Mixer
+                {
+                    self.playhead = Some(position);
+                    self.count_in_beats = beats;
                     cx.notify();
                 }
                 true
@@ -200,8 +216,9 @@ impl PianoRoll {
                     // Let the current poll return from its own task.
                     task.detach();
                 }
-                self.playhead = None;
                 self.message = Some(editor.stop().err().unwrap_or(error).to_string().into());
+                self.playhead = Some(editor.playhead());
+                self.count_in_beats = 0;
                 cx.notify();
                 false
             }
@@ -247,6 +264,7 @@ impl Render for PianoRoll {
                 div()
                     .flex()
                     .gap(px(8.))
+                    .child(self.transport_readout(cx))
                     .child(
                         button(
                             "transport",
@@ -278,7 +296,10 @@ impl Render for PianoRoll {
                         view.show_panel(tab, cx);
                     }))
             }));
-        let panel = panel.child(toolbar).child(tabs);
+        let panel = panel
+            .child(toolbar)
+            .children(self.transport_open.then(|| self.transport_controls(cx)))
+            .child(tabs);
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
             return panel.child(self.render_agent(cx));

@@ -1312,20 +1312,40 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+    #[cfg(target_os = "android")]
     pub(super) fn play(&mut self) -> Result<()> {
+        self.start_audio()?;
+        self.session.seek(self.initial_cue());
+        self.session.play();
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+    pub(super) fn initial_cue(&self) -> Ticks {
+        let project = self.session.project();
+        project
+            .loop_region
+            .filter(|_| project.loop_enabled)
+            .map_or(Ticks::ZERO, |(start, _)| start)
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn play_from(&mut self, at: Ticks) -> Result<()> {
+        self.start_audio()?;
+        self.session.play_from_with_count_in(at);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+    fn start_audio(&mut self) -> Result<()> {
         self.session.set_audio_suspended(false)?;
         if !self.session.audio_status().running {
             self.session.set_audio_suspended(true)?;
             return Err("Audio output is unavailable".into());
         }
-        let project = self.session.project();
-        let start = project
-            .loop_region
-            .filter(|_| project.loop_enabled)
-            .map_or(Ticks::ZERO, |(start, _)| start);
-        self.session.seek(start);
-        self.session.play();
         Ok(())
     }
 
@@ -1356,13 +1376,53 @@ impl Editor {
         feature = "gpui-desktop-probe",
         all(target_os = "android", feature = "gpui-experiment")
     ))]
-    pub(super) fn poll_playhead(&mut self) -> Result<Option<Ticks>> {
+    pub(super) fn poll_transport(&mut self) -> Result<(Ticks, u32)> {
         self.remember_meter_clips();
         self.session.poll();
         if self.session.take_output_changed() {
             return Err("Audio output was interrupted. Tap Play to restart.".into());
         }
-        Ok(self.session.is_playing().then(|| self.session.playhead()))
+        Ok((self.playhead(), self.session.count_in_beats_left()))
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn playhead(&self) -> Ticks {
+        self.session.playhead()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn seek(&mut self, at: Ticks) {
+        self.session.seek(at);
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn cycle_enabled(&self) -> bool {
+        self.session.project().loop_enabled
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn toggle_cycle(&mut self) {
+        self.session.set_loop_enabled(!self.cycle_enabled());
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn click_enabled(&self) -> bool {
+        self.session.metronome()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn toggle_click(&mut self) {
+        self.session.toggle_metronome();
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn count_in_bars(&self) -> u32 {
+        self.session.count_in_bars()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_count_in_bars(&mut self, bars: u32) {
+        self.session.set_count_in_bars(bars);
     }
 
     #[cfg(any(target_os = "android", test))]

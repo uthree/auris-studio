@@ -1054,13 +1054,17 @@ impl Session {
     /// `None` for a project that asks for none and for a transport that is already rolling; the
     /// rule, and the reason for it, is the free `count_in_for` at the foot of this module.
     pub fn count_in(&self) -> Option<CountIn> {
+        self.count_in_at(self.playhead())
+    }
+
+    pub(super) fn count_in_at(&self, at: Ticks) -> Option<CountIn> {
         if !self.engine.is_running() {
             return None;
         }
         count_in_for(
             self.project.count_in_bars,
             self.is_playing(),
-            self.playhead(),
+            at,
             &self.project.signatures,
             &self.project.tempo_map,
             self.engine.sample_rate(),

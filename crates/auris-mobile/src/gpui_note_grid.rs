@@ -24,6 +24,7 @@ use super::{
     },
     selection_geometry::{band_bounds, spans_overlap},
     time_axis::TimelineView,
+    transport::RulerGesture,
 };
 
 const MOBILE_GRIDS: [PianoRollGrid; 6] = [
@@ -52,7 +53,7 @@ pub(super) struct GridState {
     paste_into: Option<ClipId>,
     note_drag: Option<NoteDrag>,
     hold: Option<Task<()>>,
-    loop_drag: Option<(Ticks, Ticks)>,
+    ruler_gesture: RulerGesture,
     timeline: Option<(ClipId, TimelineView)>,
     #[cfg(target_os = "android")]
     pinch_center: Option<Pixels>,
@@ -70,7 +71,7 @@ impl Default for GridState {
             paste_into: None,
             note_drag: None,
             hold: None,
-            loop_drag: None,
+            ruler_gesture: RulerGesture::default(),
             timeline: None,
             #[cfg(target_os = "android")]
             pinch_center: None,
@@ -573,7 +574,7 @@ impl PianoRoll {
                 beats,
                 signatures,
                 key_width,
-                editor.loop_region(),
+                editor.loop_region().filter(|_| editor.cycle_enabled()),
                 cx,
             ))
             .child(
@@ -980,8 +981,8 @@ impl PianoRoll {
             |tick: Ticks| ((tick - visible.0).raw() as f32 / length.raw() as f32).clamp(0., 1.);
         let shown = self
             .grid
-            .loop_drag
-            .map(|(a, b)| loop_span(a, b, end_of_song, &signatures))
+            .ruler_gesture
+            .preview(end_of_song, &signatures)
             .or(region);
         let ruler = div()
             .id("loop-ruler")
@@ -1008,30 +1009,29 @@ impl PianoRoll {
                     .pt(px(6.))
                     .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
                     .children((to - from > 0.035).then(|| beat.number.to_string()))
-            }));
+            }))
+            .children(
+                self.playhead
+                    .filter(|tick| (visible.0..visible.1).contains(tick))
+                    .map(|tick| {
+                        div()
+                            .absolute()
+                            .left(relative(fraction(tick)))
+                            .w(px(2.))
+                            .h_full()
+                            .bg(rgb(0xffbe63))
+                    }),
+            );
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
             let tick =
                 (visible.0 + tick_in_bar(area, position.x, length)).min(visible.1 - Ticks(1));
-            let (beat, _) = beat_at(&signatures, tick);
-            match phase {
-                Pointer::Start if beat < end_of_song => view.grid.loop_drag = Some((beat, beat)),
-                Pointer::Move => {
-                    let Some((_, end)) = &mut view.grid.loop_drag else {
-                        return;
-                    };
-                    *end = beat;
-                }
-                Pointer::End => {
-                    let Some((start, _)) = view.grid.loop_drag.take() else {
-                        return;
-                    };
-                    let (start, end) = loop_span(start, beat, end_of_song, &signatures);
-                    view.edit(|editor| editor.set_roll_loop(start, end), cx);
-                }
-                Pointer::Cancel => view.grid.loop_drag = None,
-                Pointer::Start => return,
+            if let Some(action) =
+                view.grid
+                    .ruler_gesture
+                    .update(phase, position.x, tick, end_of_song, &signatures)
+            {
+                view.apply_ruler_action(action, cx);
             }
-            cx.notify();
         });
         div()
             .flex()
@@ -1075,11 +1075,6 @@ fn musical_beats(signatures: &SignatureMap, start: Ticks, end: Ticks) -> Rc<[Bea
         at += length;
     }
     beats.into()
-}
-
-fn loop_span(a: Ticks, b: Ticks, end: Ticks, signatures: &SignatureMap) -> (Ticks, Ticks) {
-    let (last, length) = beat_at(signatures, a.max(b));
-    (a.min(b), (last + length).min(end))
 }
 
 #[cfg(target_os = "android")]

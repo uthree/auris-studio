@@ -37,6 +37,18 @@ impl Session {
         self.send(EngineCommand::Play);
     }
 
+    /// Seeks to a cue and starts playback, using the project's count-in at that cue.
+    pub fn play_from_with_count_in(&mut self, at: Ticks) {
+        let at = at.max_zero();
+        let count = self.count_in_at(at);
+        self.seek(at);
+        self.counting = count;
+        if let Some(count) = count {
+            self.send(EngineCommand::CountIn(count));
+        }
+        self.play();
+    }
+
     /// Stops playback, leaving the playhead where it is.
     pub fn stop(&mut self) {
         self.send(EngineCommand::Stop);

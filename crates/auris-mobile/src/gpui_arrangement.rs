@@ -16,6 +16,7 @@ use super::{
     button,
     controls::history_controls,
     pointer_input::{Pointer, pointer_input},
+    transport::RulerGesture,
 };
 
 const PAGE_BARS: u32 = 4;
@@ -31,7 +32,7 @@ pub(super) struct ArrangementState {
     draw_mode: bool,
     draft: Option<ClipDraft>,
     clip_drag: Option<ClipDrag>,
-    loop_drag: Option<(Ticks, Ticks)>,
+    ruler_gesture: RulerGesture,
 }
 
 impl ArrangementState {
@@ -145,14 +146,6 @@ fn snap_beat(tick: Ticks, signatures: &SignatureMap) -> Ticks {
     start + (tick - start).snap_nearest(signatures.signature_at(start).ticks_per_beat())
 }
 
-fn loop_span(a: Ticks, b: Ticks, end: Ticks, signatures: &SignatureMap) -> (Ticks, Ticks) {
-    let last = a.max(b);
-    (
-        a.min(b),
-        (last + signatures.signature_at(last).ticks_per_beat()).min(end),
-    )
-}
-
 impl PianoRoll {
     pub(super) fn render_arrangement(&self, cx: &Context<Self>) -> Div {
         let Ok(editor) = &self.editor else {
@@ -184,9 +177,10 @@ impl PianoRoll {
             .collect::<Vec<_>>()
             .into();
         let region = state
-            .loop_drag
-            .map(|(a, b)| loop_span(a, b, timeline_end, signatures))
-            .or(editor.loop_region());
+            .ruler_gesture
+            .preview(timeline_end, signatures)
+            .or_else(|| editor.loop_region().filter(|_| editor.cycle_enabled()));
+        let playhead = self.playhead;
         let key_width = px(76.);
         let controls = div()
             .flex()
@@ -235,6 +229,10 @@ impl PianoRoll {
                     |_, _, _| {},
                     move |area, (), window, _| {
                         paint_timeline(window, area, range, &ruler_lines, region, 0.6);
+                        if let Some(tick) = playhead {
+                            let x = range.x(area, tick);
+                            region_tint(window, area, x, x + px(2.), rgb(0xffbe63).into());
+                        }
                     },
                 )
                 .absolute()
@@ -257,29 +255,17 @@ impl PianoRoll {
             );
         let ruler_signatures = signatures.clone();
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
-            let beat = range.beat(area, position.x, &ruler_signatures);
-            let state = &mut view.arrangement;
-            match phase {
-                Pointer::Start if beat < timeline_end => state.loop_drag = Some((beat, beat)),
-                Pointer::Move => {
-                    let Some((_, end)) = &mut state.loop_drag else {
-                        return;
-                    };
-                    *end = beat;
-                }
-                Pointer::End => {
-                    let Some((start, _)) = state.loop_drag.take() else {
-                        return;
-                    };
-                    let (start, end) = loop_span(start, beat, timeline_end, &ruler_signatures);
-                    view.edit(|editor| editor.set_roll_loop(start, end), cx);
-                }
-                Pointer::Cancel => state.loop_drag = None,
-                _ => return,
+            let tick = range.tick(area, position.x).min(range.end - Ticks(1));
+            if let Some(action) = view.arrangement.ruler_gesture.update(
+                phase,
+                position.x,
+                tick,
+                timeline_end,
+                &ruler_signatures,
+            ) {
+                view.apply_ruler_action(action, cx);
             }
-            cx.notify();
         });
-        let playhead = self.playhead;
         let tracks: Vec<_> = editor.track_rows().collect();
         let lane_tracks: Vec<_> = tracks.iter().map(|track| track.id).collect();
         let labels = div()
