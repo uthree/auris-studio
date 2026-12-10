@@ -69,9 +69,14 @@ it is played. **Delete** removes the selected note. Drag across the
 **Loop** ruler to select beats in the visible bar. **+ Bar** extends the
 sketch, and **Prev** and **Next** change the visible bar.
 
-Open **Arrangement** from the piano roll to see each track's MIDI clip
-on the timeline. Drag a clip along its lane to move it by beats. Drag
-across the arrangement's **Loop** ruler for a range spanning several
+Open **Arrangement** from the piano roll to see each track's MIDI clips
+on the timeline. Choose **Draw Clip**, then drag over an empty part of a
+lane to set its start and end. Tap an empty part while drawing to add
+one bar. Drag an existing clip to move it by beats, including onto
+another compatible track. Select a clip and open **Roll** to edit its
+notes. **+ Bar** extends the selected clip.
+
+Drag across the arrangement's **Loop** ruler for a range spanning several
 bars. **Overview** shows all 32 bars and **4 bars** returns to the
 detailed view. Clip positions and loop ranges are part of the saved
 project and can be undone and redone. The arrangement shares the desktop

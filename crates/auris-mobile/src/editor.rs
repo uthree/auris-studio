@@ -4,7 +4,7 @@ use std::{
 };
 
 use auris_session::prelude::{
-    ClipId, DrumRole, Edit, EffectSlot, EffectSlotId, Note, OfflineOptions, ParamTarget,
+    ClipId, DrumRole, Edit, EffectSlot, EffectSlotId, MidiClip, Note, OfflineOptions, ParamTarget,
     PluginCategory, Session, SessionOptions, TICKS_PER_QUARTER, TempoMap, Ticks, TrackId,
     midi_name,
 };
@@ -42,7 +42,7 @@ pub(super) struct TrackRow<'a> {
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 pub(super) struct ClipRow<'a> {
-    pub(super) track: TrackRow<'a>,
+    pub(super) selected: bool,
     pub(super) id: ClipId,
     pub(super) name: &'a str,
     pub(super) start: Ticks,
@@ -92,6 +92,7 @@ impl RollEdit {
 pub(super) struct Editor {
     session: Session,
     selected: TrackId,
+    selected_clip: Option<ClipId>,
     document: PathBuf,
 }
 
@@ -114,65 +115,52 @@ impl Editor {
         if tracks.is_empty() || tracks.len() > MAX_TRACKS {
             return Err(format!("The sketch needs 1 to {MAX_TRACKS} tracks").into());
         }
-        let mut length = None;
         for track in tracks {
-            if !track.kind.holds_notes() {
+            let Some(instrument) = track.kind.as_instrument() else {
                 return Err("Every sketch track must play an instrument".into());
-            }
-            let Some([clip]) = track
-                .kind
-                .as_instrument()
-                .map(|inner| inner.clips.as_slice())
-            else {
-                return Err("Every sketch track needs exactly one clip".into());
             };
-            if clip.start < Ticks::ZERO
-                || clip.sounding_end() > BAR * MAX_BARS
-                || !(BAR.raw()..=BAR.raw() * MAX_BARS).contains(&clip.length.raw())
-                || clip.length.raw() % BAR.raw() != 0
-            {
-                return Err("The sketch must have 1 to 32 whole bars".into());
-            }
-            if length
-                .replace(clip.length)
-                .is_some_and(|known| known != clip.length)
-            {
-                return Err("Every sketch track must have the same length".into());
+            if instrument.clips.iter().any(|clip| {
+                clip.start < Ticks::ZERO
+                    || clip.length <= Ticks::ZERO
+                    || clip.sounding_end() > BAR * MAX_BARS
+            }) {
+                return Err("Clips must fit inside the 32-bar sketch".into());
             }
         }
         let selected = tracks[0].id;
         Ok(Self {
             session,
             selected,
+            selected_clip: None,
             document,
         })
     }
 
     /// The selected track, falling back to the first when an undo removed it.
     pub(super) fn track(&self) -> TrackId {
-        let tracks = &self.session.project().tracks;
-        if tracks.iter().any(|track| track.id == self.selected) {
+        let project = self.session.project();
+        if let Some(track) = self.selected_clip.and_then(|id| project.track_of_clip(id)) {
+            return track;
+        }
+        if project.track(self.selected).is_some() {
             self.selected
         } else {
-            // Opening a sketch validates that it has a track, and the editor never removes the
-            // last one.
-            tracks[0].id
+            // Opening requires a track, and the editor never removes the last one.
+            project.tracks[0].id
         }
     }
 
-    fn clip_of(&self, track: TrackId) -> ClipId {
-        // Every track of an opened sketch holds one clip, and every edit keeps it that way.
-        self.session
+    fn clip(&self) -> Option<&MidiClip> {
+        let clips = &self
+            .session
             .project()
-            .track(track)
-            .and_then(|track| track.kind.as_instrument())
-            .and_then(|inner| inner.clips.first())
-            .expect("sketch clip")
-            .id
-    }
-
-    fn clip(&self) -> ClipId {
-        self.clip_of(self.track())
+            .track(self.track())?
+            .kind
+            .as_instrument()?
+            .clips;
+        self.selected_clip
+            .and_then(|id| clips.iter().find(|clip| clip.id == id))
+            .or_else(|| clips.iter().min_by_key(|clip| (clip.start, clip.id.0)))
     }
 
     pub(super) fn is_drum(&self) -> bool {
@@ -245,8 +233,7 @@ impl Editor {
     }
 
     pub(super) fn notes(&self) -> impl Iterator<Item = (i64, u8)> + '_ {
-        self.session
-            .midi_clip(self.clip())
+        self.clip()
             .into_iter()
             .flat_map(|clip| &clip.notes)
             .map(|note| (note.start.raw() / STEP_TICKS, note.pitch))
@@ -254,20 +241,19 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_notes(&self) -> impl Iterator<Item = RollNote> + '_ {
-        let clip = self.clip();
-        self.session
-            .midi_clip(clip)
-            .into_iter()
-            .flat_map(|clip| &clip.notes)
-            .enumerate()
-            .map(move |(index, note)| RollNote {
-                clip,
-                index,
-                start: note.start,
-                length: note.length,
-                pitch: note.pitch,
-                velocity: note.velocity,
-            })
+        self.clip().into_iter().flat_map(|clip| {
+            clip.notes
+                .iter()
+                .enumerate()
+                .map(move |(index, note)| RollNote {
+                    clip: clip.id,
+                    index,
+                    start: note.start,
+                    length: note.length,
+                    pitch: note.pitch,
+                    velocity: note.velocity,
+                })
+        })
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -306,7 +292,7 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn bars(&self) -> usize {
-        (self.length().raw() / BAR.raw()) as usize
+        ((self.length().raw().max(0) + BAR.raw() - 1) / BAR.raw()) as usize
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -330,40 +316,35 @@ impl Editor {
         let step = i64::from(step);
         let on_roll =
             u8::try_from(pitch).is_ok_and(|pitch| self.rows().iter().any(|row| row.pitch == pitch));
-        if !(0..self.length().raw() / STEP_TICKS).contains(&step) || !on_roll {
+        let length = self.length();
+        let start = Ticks(step * STEP_TICKS);
+        if start < Ticks::ZERO || start >= length || !on_roll {
             return Err("Note lies outside the piano roll".into());
         }
-        let start = Ticks(step * STEP_TICKS);
         let pitch = pitch as u8;
-        let clip = self.clip();
-        let existing = self
-            .session
-            .midi_clip(clip)
-            .ok_or("Missing sketch clip")?
+        let clip = self.clip().ok_or("Select a MIDI clip first")?;
+        let existing = clip
             .notes
             .iter()
             .position(|note| note.start == start && note.pitch == pitch);
+        let clip = clip.id;
         if let Some(index) = existing {
             self.session.remove_notes(clip, &[index])?;
         } else {
-            self.session
-                .add_note(clip, Note::new(pitch, start, Ticks(STEP_TICKS)))?;
+            self.session.add_note(
+                clip,
+                Note::new(pitch, start, Ticks(STEP_TICKS).min(length - start)),
+            )?;
         }
         Ok(())
     }
 
     pub(super) fn length(&self) -> Ticks {
-        self.session
-            .midi_clip(self.clip())
-            .expect("sketch clip")
-            .length
+        self.clip().map_or(Ticks::ZERO, |clip| clip.length)
     }
 
     pub(super) fn clip_start(&self) -> Ticks {
-        self.session
-            .midi_clip(self.clip())
-            .expect("sketch clip")
-            .start
+        self.clip().map_or(Ticks::ZERO, |clip| clip.start)
     }
 
     pub(super) fn timeline_end(&self) -> Ticks {
@@ -379,25 +360,82 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn clip_rows(&self) -> impl Iterator<Item = ClipRow<'_>> {
-        self.track_rows().map(|track| {
-            let id = self.clip_of(track.id);
-            let clip = self.session.midi_clip(id).expect("sketch clip");
-            ClipRow {
-                track,
-                id,
-                name: &clip.name,
-                start: clip.start,
-                length: clip.sounding_length(),
-                content_length: clip.length,
-                muted: clip.muted,
-                notes: &clip.notes,
-            }
+    pub(super) fn clip_rows(&self, track: TrackId) -> impl DoubleEndedIterator<Item = ClipRow<'_>> {
+        let selected = self.clip().map(|clip| clip.id);
+        let clips = self
+            .session
+            .project()
+            .track(track)
+            .and_then(|track| track.kind.as_instrument())
+            .map(|instrument| instrument.clips.as_slice())
+            .unwrap_or_default();
+        clips.iter().map(move |clip| ClipRow {
+            selected: selected == Some(clip.id),
+            id: clip.id,
+            name: &clip.name,
+            start: clip.start,
+            length: clip.sounding_length(),
+            content_length: clip.length,
+            muted: clip.muted,
+            notes: &clip.notes,
         })
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn move_clip(&mut self, id: ClipId, origin: Ticks, start: Ticks) -> Result<()> {
+    pub(super) fn select_clip(&mut self, id: ClipId) -> Result<()> {
+        self.selected = self
+            .session
+            .project()
+            .track_of_clip(id)
+            .ok_or("The clip is no longer present")?;
+        self.selected_clip = Some(id);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn clip_fits_track(&self, id: ClipId, track: TrackId) -> bool {
+        self.session.clip_fits_track(id, track)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn add_clip(&mut self, track: TrackId, start: Ticks, end: Ticks) -> Result<()> {
+        if start < Ticks::ZERO || end > BAR * MAX_BARS || end <= start {
+            return Err("The clip must fit inside the 32-bar sketch".into());
+        }
+        let name = self
+            .session
+            .project()
+            .track(track)
+            .ok_or("No such track")?
+            .name
+            .clone();
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::AddClip);
+        match self.session.add_midi_clip(track, name, start, end - start) {
+            Ok(id) => {
+                self.finish_timeline_edit(follow);
+                self.select_clip(id)
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn move_clip(
+        &mut self,
+        id: ClipId,
+        origin: Ticks,
+        track: TrackId,
+        start: Ticks,
+    ) -> Result<()> {
+        let source = self
+            .session
+            .project()
+            .track_of_clip(id)
+            .ok_or("The clip is no longer present")?;
         let clip = self
             .session
             .midi_clip(id)
@@ -408,23 +446,66 @@ impl Editor {
         if start < Ticks::ZERO || start + clip.sounding_length() > BAR * MAX_BARS {
             return Err("The clip must fit inside the 32-bar sketch".into());
         }
-        if start == origin {
+        if !self.clip_fits_track(id, track) {
+            return Err("Drop on a compatible track".into());
+        }
+        if start == origin && track == source {
             return Ok(());
         }
-        let follow = self.loop_region() == Some((Ticks::ZERO, self.timeline_end()));
+        let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::MoveClip);
-        if let Err(error) = self.session.move_clip(id, start) {
+        let result = self
+            .session
+            .move_clips_to_track(&[(id, track)])
+            .and_then(|()| {
+                if start == origin {
+                    Ok(())
+                } else {
+                    self.session.move_clip(id, start)
+                }
+            });
+        if let Err(error) = result {
             self.session.revert_transaction();
             return Err(error.into());
         }
-        if follow {
+        self.finish_timeline_edit(follow);
+        self.select_clip(id)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn extend_clip(&mut self) -> Result<()> {
+        let clip = self.clip().ok_or("Select a MIDI clip first")?;
+        let end = clip.end() + BAR;
+        if end > BAR * MAX_BARS {
+            return Err("The clip is already at the end of the sketch".into());
+        }
+        let id = clip.id;
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::ResizeClip);
+        if let Err(error) = self.session.resize_clip(id, end) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.finish_timeline_edit(follow);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn follow_timeline_loop(&self) -> bool {
+        self.loop_region() == Some((Ticks::ZERO, self.timeline_end()))
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn finish_timeline_edit(&mut self, follow: bool) {
+        if follow && !self.follow_timeline_loop() {
             self.session
                 .set_loop_region(Ticks::ZERO, self.timeline_end());
         }
         self.session.end_transaction();
-        Ok(())
     }
 
+    // Legacy grid: its one clip per track still grows all tracks together.
+    #[cfg(any(test, target_os = "android"))]
     pub(super) fn add_bar(&mut self) -> Result<()> {
         let length = self.length();
         let timeline_end = self.timeline_end();
@@ -462,7 +543,7 @@ impl Editor {
         if count >= MAX_TRACKS {
             return Err(format!("The sketch already has {MAX_TRACKS} tracks").into());
         }
-        let length = self.length();
+        let length = self.length().max(BAR);
         let name = if drum {
             "Drums".to_string()
         } else {
@@ -488,6 +569,7 @@ impl Editor {
             Ok(track) => {
                 self.session.end_transaction();
                 self.selected = track;
+                self.selected_clip = None;
                 Ok(())
             }
             Err(error) => {
@@ -507,6 +589,7 @@ impl Editor {
         let neighbour = tracks[if index == 0 { 1 } else { index - 1 }].id;
         self.session.remove_track(track)?;
         self.selected = neighbour;
+        self.selected_clip = None;
         Ok(())
     }
 
@@ -515,6 +598,9 @@ impl Editor {
             .ok()
             .and_then(|index| self.session.project().tracks.get(index))
             .ok_or("No such track")?;
+        if track.id != self.track() {
+            self.selected_clip = None;
+        }
         self.selected = track.id;
         Ok(())
     }
@@ -938,27 +1024,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn moving_between_tracks_keeps_the_selected_clip_and_undoes_the_entire_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let source = editor.track();
+        let moved = editor.clip().unwrap().id;
+        editor.toggle(0, 65).unwrap();
+        editor.add_track(false).unwrap();
+        let destination = editor.track();
+        let existing = editor.clip().unwrap().id;
+        editor.add_track(true).unwrap();
+        let drums = editor.track();
+        let at = BAR + Ticks::QUARTER;
+        assert!(editor.move_clip(moved, Ticks::ZERO, drums, at).is_err());
+        editor
+            .move_clip(moved, Ticks::ZERO, destination, at)
+            .unwrap();
+        assert_eq!(editor.track(), destination);
+        assert_eq!(editor.clip().unwrap().id, moved);
+        assert!(editor.notes().eq([(0, 65)]));
+        assert_eq!(editor.clip_rows(source).count(), 0);
+        assert_eq!(editor.clip_rows(destination).count(), 2);
+        editor.undo();
+        assert_eq!(editor.track(), source);
+        assert_eq!(editor.clip().unwrap().id, moved);
+        assert_eq!(editor.clip_start(), Ticks::ZERO);
+        editor.redo();
+        assert_eq!(editor.clip_start(), at);
+        assert_eq!(editor.track(), destination);
+        editor.select_clip(existing).unwrap();
+        assert_eq!(editor.notes().count(), 0);
+        editor.save().unwrap();
+        let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert!(reopened.clip().is_none());
+        assert!(reopened.toggle(0, 60).is_err());
+        reopened.select_clip(moved).unwrap();
+        assert!(reopened.notes().eq([(0, 65)]));
+        assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn drawing_a_short_clip_selects_only_that_clip_for_note_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let original = editor.clip().unwrap().id;
+        let start = BAR + BAR;
+        let length = Ticks::QUARTER + Ticks(1);
+        editor.add_clip(track, start, start + length).unwrap();
+        let drawn = editor.clip().unwrap().id;
+        assert_ne!(original, drawn);
+        assert_eq!(editor.bars(), 1);
+        assert!(editor.toggle(5, 60).is_err());
+        editor.toggle(4, 60).unwrap();
+        assert_eq!(
+            (editor.length(), editor.roll_notes().next().unwrap().length),
+            (length, Ticks(1))
+        );
+        editor.select_clip(original).unwrap();
+        assert_eq!(editor.notes().count(), 0);
+        editor.select_clip(drawn).unwrap();
+        assert!(editor.notes().eq([(4, 60)]));
+    }
+
+    #[test]
     fn moving_a_clip_preserves_local_notes_and_exports_its_timeline_position() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         editor.toggle(0, 60).unwrap();
-        let first = editor.clip_rows().next().unwrap();
+        let track = editor.track();
+        let first = editor.clip_rows(track).next().unwrap();
         let id = first.id;
         assert_eq!(
             (first.name, first.start, first.length, first.muted),
             ("Piano", Ticks::ZERO, BAR, false)
         );
-        assert_eq!(first.track.id, editor.track());
+        assert!(first.selected);
         assert_eq!(first.content_length, BAR);
         assert_eq!(first.notes.len(), 1);
+        editor.extend_clip().unwrap();
+        editor.undo();
         editor.add_track(false).unwrap();
-        assert!(editor.move_clip(id, Ticks::ZERO, BAR * MAX_BARS).is_err());
-        editor.move_clip(id, Ticks::ZERO, BAR).unwrap();
+        assert!(
+            editor
+                .move_clip(id, Ticks::ZERO, track, BAR * MAX_BARS)
+                .is_err()
+        );
+        editor.move_clip(id, Ticks::ZERO, track, BAR).unwrap();
         assert_eq!(editor.timeline_end(), BAR + BAR);
         assert_eq!(editor.loop_region(), Some((Ticks::ZERO, BAR + BAR)));
-        assert!(editor.move_clip(id, Ticks::ZERO, BAR + BAR).is_err());
+        assert!(editor.move_clip(id, Ticks::ZERO, track, BAR + BAR).is_err());
         editor.undo();
-        assert_eq!(editor.clip_rows().next().unwrap().start, Ticks::ZERO);
+        assert_eq!(editor.clip_rows(track).next().unwrap().start, Ticks::ZERO);
         assert_eq!(editor.loop_region(), Some((Ticks::ZERO, BAR)));
         editor.redo();
         editor
@@ -1119,7 +1276,14 @@ mod tests {
         editor.export_project(&copy).unwrap();
         let mut exported = Session::new(SessionOptions::headless()).unwrap();
         exported.open(&copy).unwrap();
-        assert_eq!(exported.midi_clip(editor.clip()).unwrap().notes.len(), 2);
+        assert_eq!(
+            exported
+                .midi_clip(editor.clip().unwrap().id)
+                .unwrap()
+                .notes
+                .len(),
+            2
+        );
 
         let mut reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert!(reopened.notes().eq([(0, 60), (15, 71)]));

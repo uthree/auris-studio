@@ -11,7 +11,9 @@ use crate::{
 };
 
 use super::{
-    Panel, PianoRoll, button, drum_page, drum_page_controls,
+    Panel, PianoRoll,
+    arrangement_paint::region_tint,
+    button, drum_page, drum_page_controls,
     pointer_input::{Pointer, pointer_input},
     roll_note::{
         dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
@@ -148,6 +150,16 @@ impl PianoRoll {
         let Ok(editor) = &self.editor else {
             return div();
         };
+        if editor.bars() == 0 {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child("Select or create a MIDI clip in Arrangement")
+                .child(button("arrangement", "Arrangement").on_click(
+                    cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
+                ));
+        }
         let bar = self.grid.bar.min(editor.bars().saturating_sub(1));
         let rows = editor.rows();
         let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
@@ -205,13 +217,24 @@ impl PianoRoll {
                             pitches: &pitches,
                         };
                         paint_grid(window, grid, &dark, play_step);
+                        region_tint(
+                            window,
+                            area,
+                            grid.x(clip_length),
+                            area.origin.x + area.size.width,
+                            rgb(0x20242c).into(),
+                        );
                         let preview = drag.and_then(|drag| drag.note_edit(grid));
                         for &note in notes.iter() {
                             let chosen = selected == Some(note);
                             let drawn = preview
                                 .filter(|(origin, _)| *origin == note)
                                 .map_or(note, |(_, edit)| edit.preview(note, clip_length));
-                            paint_note(window, grid, drawn, chosen);
+                            if drawn.start < clip_length {
+                                let mut visible = drawn;
+                                visible.length = visible.length.min(clip_length - visible.start);
+                                paint_note(window, grid, visible, chosen);
+                            }
                         }
                     },
                 )
@@ -229,6 +252,9 @@ impl PianoRoll {
                         return;
                     };
                     let tick = grid.tick(position.x);
+                    if tick >= clip_length {
+                        return;
+                    }
                     let held = hit_notes
                         .iter()
                         .rev()
@@ -243,7 +269,7 @@ impl PianoRoll {
                         if view.grid.velocity {
                             DragAction::Velocity(note)
                         } else {
-                            let end = grid.x(note.start + note.length);
+                            let end = grid.x((note.start + note.length).min(clip_length));
                             if position.x >= end - px(resize_grab(end - grid.x(note.start))) {
                                 DragAction::Resize(note)
                             } else {
@@ -365,7 +391,7 @@ impl PianoRoll {
                     .children((bar + 1 < bars).then(|| step("Next", bar + 1)))
                     .child(button("add-bar", "+ Bar").on_click(cx.listener(
                         move |view, _, _, cx| {
-                            view.edit(|editor| editor.add_bar(), cx);
+                            view.edit(|editor| editor.extend_clip(), cx);
                             if view.message.is_none() {
                                 view.grid.bar = bars;
                             }
@@ -409,9 +435,13 @@ impl PianoRoll {
         region: Option<(Ticks, Ticks)>,
         cx: &Context<Self>,
     ) -> Div {
+        let end_of_song = self
+            .editor
+            .as_ref()
+            .map_or(Ticks::ZERO, |editor| editor.timeline_end());
         let span = move |a, b| {
             let (start, end) = loop_span(bar, a, b);
-            (start + clip_start, end + clip_start)
+            (start + clip_start, (end + clip_start).min(end_of_song))
         };
         let shown = self.grid.loop_drag.map(|(a, b)| span(a, b)).or(region);
         let beat_at = move |area, x| {
@@ -430,7 +460,7 @@ impl PianoRoll {
             .flex()
             .children((0..4).map(|beat| {
                 let (start, end) = span(beat, beat);
-                let active = shown.is_some_and(|(a, b)| a < end && b > start);
+                let active = start < end && shown.is_some_and(|(a, b)| a < end && b > start);
                 div()
                     .flex_1()
                     .border_l_1()
@@ -444,7 +474,13 @@ impl PianoRoll {
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
             let beat = beat_at(area, position.x);
             match phase {
-                Pointer::Start => view.grid.loop_drag = Some((beat, beat)),
+                Pointer::Start => {
+                    let (start, end) = span(beat, beat);
+                    if start >= end {
+                        return;
+                    }
+                    view.grid.loop_drag = Some((beat, beat));
+                }
                 Pointer::Move => {
                     let Some((_, end)) = &mut view.grid.loop_drag else {
                         return;
