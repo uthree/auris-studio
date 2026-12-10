@@ -991,6 +991,8 @@ pub(crate) mod dials {
     /// Scales the built-in table of the piano's partials; zero plays the piano without it.
     #[cfg(feature = "physical-calibration")]
     pub(crate) const PIANO_TABLE: usize = 140;
+    /// How much a piano hammer's force wavers from sample to sample: the grain of its felt.
+    pub(crate) const PIANO_FELT_GRAIN: usize = 141;
 }
 
 /// A dial for each C from C1 to C8, read at a pitch between them along straight lines.

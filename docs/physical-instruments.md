@@ -462,6 +462,20 @@ the same number of decibels for each step of velocity, 32 across the whole range
 twenty-two notes from C2 to C7 a fortissimo stands 11.2 dB over a mezzo-forte, the recording's
 11.3, and a pianissimo 13.6 dB under it, the recording's 12.7.
 
+On 2026-12-11 a soft note was heard as cheap, as if the key had nothing metallic in it. Over
+the same Steinway's notes from C3 to C6, with the recording's hiss taken off, its partials from
+two to fourteen kilohertz stand 61 to 67 dB under its 250 Hz to 1 kHz band at every dynamic.
+The model's fortissimo had them, but its mezzo-forte was 24 dB short above eight kilohertz and
+its pianissimo 22 dB short from four to eight and 47 dB above: a soft blow lasts milliseconds,
+and a force as smooth as the felt's law draws it has next to nothing that high. The hammer's
+force now wavers by three thousandths of itself from sample to sample, the grain of its felt,
+which puts a floor under every blow's spectrum at that level and leaves the softest within
+4 dB of the recording in both bands; the fortissimo moved by 1.4 dB, and no band under two
+kilohertz by more than a tenth of a decibel. Heard blind against the model without it, the
+grain was taken for the instrument, and three times as much was not. The recording has no
+click at the blow and no knock from the key ahead of it: what the soft notes lacked was
+partials, not noise.
+
 The lowest notes, those of one wound string, were given their two decays on 2026-11-26. The
 recorded Steinway's A0 to A1 fall 4 to 10 dB in their first second and then 2 or 3 dB a
 second for as long as they are measured; the piano's fell 4 or 5 dB a second from the start

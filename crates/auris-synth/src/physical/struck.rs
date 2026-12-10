@@ -40,7 +40,7 @@ use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 #[cfg(feature = "physical-calibration")]
 use super::coupled::{ContactMode, CoupledHammer};
-use super::hammer::{Blow, Hammer, across_keys, grand};
+use super::hammer::{Blow, FELT_GRAIN, Hammer, across_keys, grand};
 use super::piano_radiation::{Blend, PianoRadiation, Sends};
 use super::piano_table;
 use super::rotors::{NEPERS_PER_DB, Rotor, Rotors, decay_rate, pole};
@@ -2198,6 +2198,11 @@ impl Engine for Struck {
         }
         #[cfg(not(feature = "physical-calibration"))]
         voice.hammer.throw(blow, rate);
+        if piano {
+            let grain = dial(dials::PIANO_FELT_GRAIN, FELT_GRAIN);
+            let seed = note.seed.wrapping_mul(0x9E37_79B9) ^ u32::from(string);
+            voice.hammer.set_grain(grain, seed, rate);
+        }
         if let Some(key) = Sympathetic::key(previous_key).filter(|_| was_sounding) {
             self.sympathetic.busy[key] = self.sympathetic.busy[key].saturating_sub(1);
         }
