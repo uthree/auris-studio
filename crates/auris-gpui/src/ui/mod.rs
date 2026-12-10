@@ -11,6 +11,7 @@ pub mod agent_chat;
 pub(crate) mod agent_components;
 pub mod analyser;
 pub mod arrangement;
+mod arrangement_paint;
 pub(crate) mod attachment_preview;
 pub(crate) mod audio_player;
 pub mod automation;

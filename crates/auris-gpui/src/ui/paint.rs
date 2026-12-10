@@ -912,19 +912,11 @@ fn region_tint(
     if end <= start {
         return;
     }
-    // Clamp both edges before sizing. Clamping only the left one and then taking the unclamped
-    // width paints past the right edge, and paints at all for a region scrolled off-screen.
-    let left = (bounds.origin.x + view.tick_to_x(start)).max(bounds.origin.x);
-    let right = (bounds.origin.x + view.tick_to_x(end)).min(bounds.origin.x + bounds.size.width);
-    if right <= left {
-        return;
-    }
-    rect(
+    super::arrangement_paint::region_tint(
         window,
-        Bounds {
-            origin: point(left, bounds.origin.y),
-            size: size(right - left, bounds.size.height),
-        },
+        bounds,
+        bounds.origin.x + view.tick_to_x(start),
+        bounds.origin.x + view.tick_to_x(end),
         tint,
     );
 }
@@ -959,37 +951,7 @@ pub fn clip_notes(
     clip_length: Ticks,
     color: Hsla,
 ) {
-    if notes.is_empty() || clip_length.0 <= 0 || bounds.size.height <= px(6.0) {
-        return;
-    }
-
-    let (lowest, highest) = notes.iter().fold((u8::MAX, u8::MIN), |(lo, hi), note| {
-        (lo.min(note.pitch), hi.max(note.pitch))
-    });
-    // Give a single-pitch clip a nominal range so its notes land mid-height instead of at 0/0.
-    let span = (highest.saturating_sub(lowest)).max(1) as f32;
-    let usable = f32::from(bounds.size.height) - 4.0;
-    let note_height = (usable / (span + 1.0)).clamp(1.0, 6.0);
-    let x_scale = f32::from(bounds.size.width) / clip_length.0 as f32;
-
-    for note in notes {
-        if note.start >= clip_length {
-            continue;
-        }
-        let visible_length = (note.length.0).min(clip_length.0 - note.start.0).max(1);
-        let x = f32::from(bounds.origin.x) + note.start.0 as f32 * x_scale;
-        let width = (visible_length as f32 * x_scale).max(1.5);
-        let from_top = (highest - note.pitch) as f32 / span;
-        let y = f32::from(bounds.origin.y) + 2.0 + from_top * (usable - note_height);
-        rect(
-            window,
-            Bounds {
-                origin: point(px(x), px(y)),
-                size: size(px(width), px(note_height)),
-            },
-            color,
-        );
-    }
+    super::arrangement_paint::clip_notes(window, bounds, notes, clip_length, color);
 }
 
 /// Draws a min/max waveform from precomputed peaks.
