@@ -68,6 +68,7 @@ pub(crate) mod resonance_view;
 pub(crate) mod rhythm_grid;
 mod roll_grid;
 mod roll_note;
+pub(crate) use roll_note::AUDITION_VELOCITY;
 pub mod root;
 pub(crate) mod sample_map;
 pub(crate) mod score_layer;

@@ -20,7 +20,8 @@ use super::{
     pointer_input::{Pointer, pointer_input, pointer_input_with_kind},
     roll_grid::fixed_note_grid,
     roll_note::{
-        dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
+        AUDITION_VELOCITY, dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar,
+        resize_grab,
     },
     selection_geometry::{band_bounds, spans_overlap},
     time_axis::TimelineView,
@@ -302,6 +303,7 @@ impl PianoRoll {
         let dark: Vec<_> = rows.iter().map(|row| row.dark).collect();
         let hit_pitches = pitches.clone();
         let hit_notes = notes.clone();
+        let track = editor.track();
 
         let keyboard = div()
             .w(key_width)
@@ -309,16 +311,30 @@ impl PianoRoll {
             .flex()
             .flex_col()
             .children(rows.into_iter().map(|row| {
+                let pitch = row.pitch;
+                let sounding = self.audio.sounding(track, pitch);
                 div()
+                    .id(("roll-key", pitch as usize))
                     .flex_1()
                     .min_h_0()
                     .pl(px(4.))
                     .flex()
                     .items_center()
-                    .bg(rgb(if row.dark { 0x20242c } else { 0xd0d8e5 }))
-                    .text_color(rgb(if row.dark { 0xe0e8f5 } else { 0x20242c }))
+                    .bg(rgb(match (sounding, row.dark) {
+                        (true, _) => 0x52c9bc,
+                        (false, true) => 0x20242c,
+                        (false, false) => 0xd0d8e5,
+                    }))
+                    .text_color(rgb(if row.dark && !sounding {
+                        0xe0e8f5
+                    } else {
+                        0x20242c
+                    }))
                     .text_size(px(10.))
                     .child(div().min_w_0().truncate().child(row.label))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.audition_pitch(pitch, AUDITION_VELOCITY, cx);
+                    }))
             }));
 
         let grid = div()
@@ -540,7 +556,27 @@ impl PianoRoll {
                         {
                             let start = grid.cell_start(position.x);
                             view.grid.selected.clear();
-                            view.edit(|editor| editor.toggle_roll_note(start, cell, pitch), cx);
+                            let mut created = false;
+                            view.edit(
+                                |editor| {
+                                    created = editor.toggle_roll_note(start, cell, pitch)?;
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                            if created {
+                                view.audition_pitch(pitch, AUDITION_VELOCITY, cx);
+                            }
+                        } else if !drag.moved() {
+                            match drag.action {
+                                DragAction::Move(note) | DragAction::Resize(note) => {
+                                    view.audition_pitch(note.pitch, AUDITION_VELOCITY, cx);
+                                }
+                                DragAction::Velocity(note) => {
+                                    view.audition_pitch(note.pitch, note.velocity, cx);
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     Pointer::Cancel => {

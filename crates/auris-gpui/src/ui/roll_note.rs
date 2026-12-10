@@ -5,6 +5,9 @@
 use crate::gpui;
 use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
 
+/// Default attack strength when auditioning a key or a piano-roll note.
+pub(crate) const AUDITION_VELOCITY: f32 = 0.8;
+
 /// Paints the body shared by editable notes in both piano rolls.
 pub(super) fn paint_note_body(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
     let radius = px(2.5).min(bounds.size.width.min(bounds.size.height) / 2.0);

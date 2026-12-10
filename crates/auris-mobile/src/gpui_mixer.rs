@@ -39,7 +39,7 @@ fn strip_name(editor: &Editor, owner: Option<TrackId>) -> String {
 pub(super) fn mixer_controls(
     editor: &Editor,
     master: bool,
-    playing: bool,
+    audio_active: bool,
     preview: Option<(ParamTarget, f32)>,
     cx: &Context<PianoRoll>,
 ) -> Div {
@@ -97,12 +97,17 @@ pub(super) fn mixer_controls(
                         })),
                 )
         }))
-        .child(meter(editor, owner, playing, cx))
+        .child(meter(editor, owner, audio_active, cx))
 }
 
-fn meter(editor: &Editor, owner: Option<TrackId>, playing: bool, cx: &Context<PianoRoll>) -> Div {
+fn meter(
+    editor: &Editor,
+    owner: Option<TrackId>,
+    audio_active: bool,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let (peaks, stereo, clipped) = editor.mixer_meter(owner);
-    let reading = if playing {
+    let reading = if audio_active {
         MeterReading { peaks, stereo }
     } else {
         MeterReading::default()

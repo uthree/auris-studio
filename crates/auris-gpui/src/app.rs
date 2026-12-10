@@ -32,6 +32,7 @@ use crate::gestures::PointerGestures;
 use crate::keymap::{InputSettings, Keymap};
 use crate::settings_window::{SettingsTab, SettingsWindow};
 use crate::theme::{Metrics, Theme};
+use crate::ui::AUDITION_VELOCITY;
 use crate::ui::context_menu::ContextMenu;
 use crate::ui::menu_bar::OpenMenu;
 use crate::ui::piano_roll::RollTool;
@@ -134,9 +135,6 @@ pub(crate) fn external_change_action(modified: bool, dirty: bool, offered: bool)
         (true, true, true) => ExternalChange::Nothing,
     }
 }
-
-/// How hard an auditioned note is struck.
-const NOTE_VELOCITY: f32 = 0.8;
 
 /// How hard each note of an auditioned chord is struck.
 ///
@@ -3085,12 +3083,12 @@ impl AurisApp {
 
     /// Sounds one note on the selected track, replacing anything already sounding.
     pub(crate) fn audition(&mut self, pitch: u8) {
-        self.audition_at(pitch, NOTE_VELOCITY);
+        self.audition_at(pitch, AUDITION_VELOCITY);
     }
 
     /// Sounds one specifically grabbed piano-roll note at the ordinary audition level.
     pub(crate) fn audition_note(&mut self, index: usize, pitch: u8) {
-        self.audition_note_at(index, pitch, NOTE_VELOCITY);
+        self.audition_note_at(index, pitch, AUDITION_VELOCITY);
     }
 
     /// Sounds one note as hard as it is written, which is what the velocity tool wants to hear.
@@ -3121,7 +3119,7 @@ impl AurisApp {
             {
                 let pitch = note.pitch;
                 if !self.is_auditioning(pitch) {
-                    self.sound(track, vec![pitch], NOTE_VELOCITY, Some(*index));
+                    self.sound(track, vec![pitch], AUDITION_VELOCITY, Some(*index));
                 }
             }
             return;

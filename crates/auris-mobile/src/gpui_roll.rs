@@ -1,12 +1,13 @@
+#[cfg(target_os = "android")]
 use std::time::Duration;
 
 use auris_session::prelude::{EffectSlotId, ParamTarget, Ticks, TrackId};
 
+#[cfg(target_os = "android")]
+use crate::gpui::Task;
 use crate::{
     editor::{Editor, Result},
-    gpui::{
-        Context, Div, ElementId, SharedString, Stateful, Task, Window, div, prelude::*, px, rgb,
-    },
+    gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb},
 };
 
 #[path = "gpui_controls.rs"]
@@ -21,6 +22,8 @@ use controls::Panel;
 mod arrangement;
 #[path = "../../auris-gpui/src/ui/arrangement_paint.rs"]
 mod arrangement_paint;
+#[path = "gpui_audio.rs"]
+mod audio;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
 #[path = "../../auris-gpui/src/ui/param_widget.rs"]
@@ -53,7 +56,7 @@ pub(super) struct PianoRoll {
     pub(super) agent_poll: Option<Task<()>>,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
-    playback: Option<Task<()>>,
+    audio: audio::AudioState,
     playhead: Option<Ticks>,
     count_in_beats: u32,
     transport_open: bool,
@@ -74,8 +77,8 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_window_activation(window, |view, window, cx| {
-            if !window.is_window_active() && view.playback.is_some() {
-                view.toggle_playback(cx);
+            if !window.is_window_active() && view.audio.active() {
+                view.stop_audio(cx);
             }
         })
         .detach();
@@ -89,7 +92,7 @@ impl PianoRoll {
             editor,
             insets,
             message: None,
-            playback: None,
+            audio: audio::AudioState::default(),
             playhead: None,
             count_in_beats: 0,
             transport_open: false,
@@ -168,62 +171,6 @@ impl PianoRoll {
         })
         .detach();
     }
-
-    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
-        if self.playback.take().is_some() {
-            self.edit(Editor::stop, cx);
-            self.playhead = self.editor.as_ref().ok().map(Editor::playhead);
-            self.count_in_beats = 0;
-            return;
-        }
-        let Ok(editor) = &self.editor else {
-            return;
-        };
-        let cue = self.playhead.unwrap_or_else(|| editor.initial_cue());
-        self.edit(|editor| editor.play_from(cue), cx);
-        if self.message.is_none() {
-            self.playhead = Some(cue);
-            let executor = cx.background_executor().clone();
-            self.playback = Some(cx.spawn(async move |view, cx| {
-                loop {
-                    executor.timer(Duration::from_millis(33)).await;
-                    if view.update(cx, Self::poll_transport).ok() != Some(true) {
-                        break;
-                    }
-                }
-            }));
-        }
-    }
-
-    fn poll_transport(&mut self, cx: &mut Context<Self>) -> bool {
-        let Ok(editor) = &mut self.editor else {
-            return false;
-        };
-        match editor.poll_transport() {
-            Ok((position, beats)) => {
-                if self.playhead != Some(position)
-                    || self.count_in_beats != beats
-                    || self.panel == Panel::Mixer
-                {
-                    self.playhead = Some(position);
-                    self.count_in_beats = beats;
-                    cx.notify();
-                }
-                true
-            }
-            Err(error) => {
-                if let Some(task) = self.playback.take() {
-                    // Let the current poll return from its own task.
-                    task.detach();
-                }
-                self.message = Some(editor.stop().err().unwrap_or(error).to_string().into());
-                self.playhead = Some(editor.playhead());
-                self.count_in_beats = 0;
-                cx.notify();
-                false
-            }
-        }
-    }
 }
 
 impl Render for PianoRoll {
@@ -268,11 +215,7 @@ impl Render for PianoRoll {
                     .child(
                         button(
                             "transport",
-                            if self.playback.is_some() {
-                                "Stop"
-                            } else {
-                                "Play"
-                            },
+                            if self.audio.playing { "Stop" } else { "Play" },
                         )
                         .on_click(toggle_playback),
                     )

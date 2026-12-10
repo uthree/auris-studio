@@ -63,7 +63,10 @@ for checking session and audio behavior.
 
 The **Auris GPUI** APK opens a separate local sketch. The piano roll opens
 with one bar in view. Tap an empty grid cell to add a note or tap an existing
-note to select it. Drag its body to move it or its right edge to resize
+note to select it. Tap a piano key or drum lane label to hear that sound,
+or tap a grid cell to hear the note you add or select. Audition uses the
+selected track's instrument and mixer, and works with playback stopped.
+Drag a note's body to move it or its right edge to resize
 it. With **Velocity** active, drag up or down on a note to change how hard
 it is played. **Delete** removes the selected note. Tap the ruler to set
 the playhead or drag across it to cycle through the selected beats. **+ Bar** extends the

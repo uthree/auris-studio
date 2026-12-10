@@ -549,6 +549,7 @@ impl Editor {
             Ticks(STEP_TICKS),
             pitch,
         )
+        .map(|_| ())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -557,7 +558,7 @@ impl Editor {
         start: Ticks,
         duration: Ticks,
         pitch: u8,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if pitch > 127 || (self.is_drum() && !self.drum_rows().iter().any(|row| row.pitch == pitch))
         {
             return Err("Note lies outside the piano roll".into());
@@ -565,7 +566,7 @@ impl Editor {
         self.toggle_pitch(start, duration, pitch)
     }
 
-    fn toggle_pitch(&mut self, start: Ticks, duration: Ticks, pitch: u8) -> Result<()> {
+    fn toggle_pitch(&mut self, start: Ticks, duration: Ticks, pitch: u8) -> Result<bool> {
         let length = self.length();
         if start < Ticks::ZERO || start >= length || duration <= Ticks::ZERO {
             return Err("Note lies outside the piano roll".into());
@@ -578,11 +579,12 @@ impl Editor {
         let clip = clip.id;
         if let Some(index) = existing {
             self.session.remove_notes(clip, &[index])?;
+            Ok(false)
         } else {
             self.session
                 .add_note(clip, Note::new(pitch, start, duration.min(length - start)))?;
+            Ok(true)
         }
-        Ok(())
     }
 
     pub(super) fn length(&self) -> Ticks {
@@ -1339,6 +1341,25 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn audition_note(&mut self, pitch: u8, velocity: f32) -> Result<TrackId> {
+        let track = self.track();
+        self.start_audio()?;
+        self.session.note_on(track, pitch, velocity);
+        Ok(track)
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn release_note(&mut self, track: TrackId, pitch: u8) {
+        self.session.note_off(track, pitch);
+    }
+
     #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
     fn start_audio(&mut self) -> Result<()> {
         self.session.set_audio_suspended(false)?;
@@ -1380,7 +1401,7 @@ impl Editor {
         self.remember_meter_clips();
         self.session.poll();
         if self.session.take_output_changed() {
-            return Err("Audio output was interrupted. Tap Play to restart.".into());
+            return Err("Audio output was interrupted".into());
         }
         Ok((self.playhead(), self.session.count_in_beats_left()))
     }
