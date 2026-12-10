@@ -61,9 +61,18 @@ for checking session and audio behavior.
 
 ## GPUI Mobile experiment
 
-The **Auris GPUI** APK opens a separate local sketch. It shows one bar of
-the piano roll with tap-to-toggle notes, loop playback, a playhead, and
-Save. It uses the same Rust editor and audio session as **Auris Studio**.
+The **Auris GPUI** APK opens a separate local sketch. The piano roll shows
+one bar at a time. Tap an empty grid cell to add a note or tap an existing
+note to select it. Drag its body to move it or its right edge to resize
+it. With **Velocity** active, drag up or down on a note to change how hard
+it is played. **Delete** removes the selected note. Drag across the
+**Loop** ruler to select beats in the visible bar. **+ Bar** extends the
+sketch, and **Prev** and **Next** change the visible bar.
+
+The desktop application and the sketch share the note body, velocity bar,
+resize hit area, and velocity gesture calculations. The sketch routes
+Android touch drags and desktop mouse drags to the same interaction code.
+Note edits use the desktop session commands and can be undone and redone.
 The Android backend is pinned to a GPUI Mobile revision and brings its own
 version of GPUI alongside the desktop frontend's version.
 

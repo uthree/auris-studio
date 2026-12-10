@@ -14,7 +14,7 @@ use auris_session::prelude::{ParamDescriptor, ParamId};
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
+pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
 const BAR: Ticks = Ticks(4 * TICKS_PER_QUARTER);
 const MAX_BARS: i64 = 32;
 const MAX_TRACKS: usize = 8;
@@ -38,6 +38,43 @@ pub(super) struct TrackRow<'a> {
     pub(super) name: &'a str,
     pub(super) color: u32,
     pub(super) selected: bool,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct RollNote {
+    pub(super) clip: ClipId,
+    pub(super) index: usize,
+    pub(super) start: Ticks,
+    pub(super) length: Ticks,
+    pub(super) pitch: u8,
+    pub(super) velocity: f32,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
+pub(super) enum RollEdit {
+    Move { delta: Ticks, pitch: u8 },
+    Resize(Ticks),
+    Velocity(u8),
+    Remove,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+impl RollEdit {
+    pub(super) fn preview(self, mut note: RollNote, clip_length: Ticks) -> RollNote {
+        match self {
+            Self::Move { delta, pitch } => {
+                note.start =
+                    (note.start + delta).clamp(Ticks::ZERO, (clip_length - note.length).max_zero());
+                note.pitch = pitch;
+            }
+            Self::Resize(end) => note.length = (end.min(clip_length) - note.start).max(Ticks(1)),
+            Self::Velocity(value) => note.velocity = f32::from(value) / 127.0,
+            Self::Remove => {}
+        }
+        note
+    }
 }
 
 pub(super) struct Editor {
@@ -202,6 +239,80 @@ impl Editor {
             .map(|note| (note.start.raw() / STEP_TICKS, note.pitch))
     }
 
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn roll_notes(&self) -> impl Iterator<Item = RollNote> + '_ {
+        let clip = self.clip();
+        self.session
+            .midi_clip(clip)
+            .into_iter()
+            .flat_map(|clip| &clip.notes)
+            .enumerate()
+            .map(move |(index, note)| RollNote {
+                clip,
+                index,
+                start: note.start,
+                length: note.length,
+                pitch: note.pitch,
+                velocity: note.velocity,
+            })
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_roll_note(&mut self, note: RollNote, edit: RollEdit) -> Result<()> {
+        if self.roll_notes().nth(note.index) != Some(note) {
+            return Err("The selected note has changed".into());
+        }
+        let next = edit.preview(note, self.length());
+        match edit {
+            RollEdit::Move { .. } => {
+                self.session.begin_transaction(Edit::MoveNotes);
+                let moved = self.session.move_notes(
+                    note.clip,
+                    &[(note.index, note.start, note.pitch)],
+                    next.start - note.start,
+                    i32::from(next.pitch) - i32::from(note.pitch),
+                );
+                if let Err(error) = moved {
+                    self.session.revert_transaction();
+                    return Err(error.into());
+                }
+                self.session.end_transaction();
+            }
+            RollEdit::Resize(_) => {
+                self.session
+                    .resize_note(note.clip, note.index, note.start + next.length)?
+            }
+            RollEdit::Velocity(_) => {
+                self.session
+                    .set_note_velocity(note.clip, &[note.index], next.velocity)?
+            }
+            RollEdit::Remove => self.session.remove_notes(note.clip, &[note.index])?,
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn bars(&self) -> usize {
+        (self.length().raw() / BAR.raw()) as usize
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn loop_region(&self) -> Option<(Ticks, Ticks)> {
+        self.session.project().loop_region
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_roll_loop(&mut self, start: Ticks, end: Ticks) -> Result<()> {
+        if start < Ticks::ZERO || end > self.length() || end <= start {
+            return Err("Choose a loop inside the sketch".into());
+        }
+        if self.loop_region() != Some((start, end)) {
+            self.session.set_loop_region(start, end);
+        }
+        self.session.set_loop_enabled(true);
+        Ok(())
+    }
+
     pub(super) fn toggle(&mut self, step: i32, pitch: i32) -> Result<()> {
         let step = i64::from(step);
         let on_roll =
@@ -228,7 +339,7 @@ impl Editor {
         Ok(())
     }
 
-    fn length(&self) -> Ticks {
+    pub(super) fn length(&self) -> Ticks {
         self.session
             .midi_clip(self.clip())
             .expect("sketch clip")
@@ -255,7 +366,9 @@ impl Editor {
                 return Err(error.into());
             }
         }
-        self.session.set_loop_region(Ticks::ZERO, end);
+        if self.session.project().loop_region == Some((Ticks::ZERO, length)) {
+            self.session.set_loop_region(Ticks::ZERO, end);
+        }
         self.session.end_transaction();
         Ok(())
     }
@@ -619,7 +732,12 @@ impl Editor {
             self.session.set_audio_suspended(true)?;
             return Err("Audio output is unavailable".into());
         }
-        self.session.seek(Ticks::ZERO);
+        let project = self.session.project();
+        let start = project
+            .loop_region
+            .filter(|_| project.loop_enabled)
+            .map_or(Ticks::ZERO, |(start, _)| start);
+        self.session.seek(start);
         self.session.play();
         Ok(())
     }
@@ -733,6 +851,55 @@ fn role_name(role: DrumRole) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roll_edits_use_undo_and_keep_the_sketch_and_authored_loop_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        editor.add_bar().unwrap();
+        let first = editor.roll_notes().next().unwrap();
+        editor
+            .edit_roll_note(
+                first,
+                RollEdit::Move {
+                    delta: BAR,
+                    pitch: 64,
+                },
+            )
+            .unwrap();
+        let moved = editor.roll_notes().next().unwrap();
+        assert_eq!((moved.start, moved.pitch), (BAR, 64));
+        assert!(editor.edit_roll_note(first, RollEdit::Remove).is_err());
+        editor
+            .edit_roll_note(moved, RollEdit::Resize(BAR + BAR + BAR))
+            .unwrap();
+        let resized = editor.roll_notes().next().unwrap();
+        assert_eq!(resized.length, BAR);
+        assert_eq!(editor.length(), BAR + BAR);
+        editor
+            .edit_roll_note(resized, RollEdit::Velocity(41))
+            .unwrap();
+        assert_eq!(editor.roll_notes().next().unwrap().velocity, 41.0 / 127.0);
+        editor.undo();
+        assert_eq!(editor.roll_notes().next(), Some(resized));
+        editor.undo();
+        assert_eq!(editor.roll_notes().next(), Some(moved));
+        editor.undo();
+        assert_eq!(editor.roll_notes().next(), Some(first));
+        editor.redo();
+        assert_eq!(editor.roll_notes().next(), Some(moved));
+
+        let region = (BAR, BAR + Ticks(4 * STEP_TICKS));
+        editor.set_roll_loop(region.0, region.1).unwrap();
+        editor.add_bar().unwrap();
+        assert_eq!(editor.loop_region(), Some(region));
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.roll_notes().next(), Some(moved));
+        assert_eq!(reopened.loop_region(), Some(region));
+        assert_eq!(reopened.bars(), 3);
+    }
 
     #[test]
     fn track_order_and_names_round_trip_without_changing_selection() {

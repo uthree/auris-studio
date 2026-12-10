@@ -1,4 +1,4 @@
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
 use auris_session::prelude::TrackId;
 
@@ -13,7 +13,10 @@ use crate::{
 mod controls;
 use controls::Panel;
 
-const STEPS: i32 = 16;
+#[path = "gpui_note_grid.rs"]
+mod note_grid;
+#[path = "../../auris-gpui/src/ui/roll_note.rs"]
+mod roll_note;
 
 pub(super) struct PianoRoll {
     pub(super) editor: Result<Editor>,
@@ -27,6 +30,7 @@ pub(super) struct PianoRoll {
     playhead: Option<i64>,
     panel: Panel,
     lane_page: Option<(TrackId, usize)>,
+    grid: note_grid::GridState,
 }
 
 impl PianoRoll {
@@ -56,6 +60,7 @@ impl PianoRoll {
             playhead: None,
             panel: Panel::Roll,
             lane_page: None,
+            grid: note_grid::GridState::default(),
         }
     }
 
@@ -166,10 +171,9 @@ impl Render for PianoRoll {
             .pb(px(bottom + 12.))
             .pl(px(left + 10.))
             .pr(px(right + 10.));
-        let editor = match &self.editor {
-            Ok(editor) => editor,
-            Err(error) => return panel.child(error.to_string()),
-        };
+        if let Err(error) = &self.editor {
+            return panel.child(error.to_string());
+        }
 
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
         #[cfg(target_os = "android")]
@@ -232,76 +236,9 @@ impl Render for PianoRoll {
             let panel = panel.children(self.message.clone());
             return panel.child(self.controls(cx));
         }
-        let key_width = px(if editor.is_drum() { 93. } else { 39. });
-        let ruler = div()
-            .flex()
-            .text_size(px(10.))
-            .h(px(18.))
-            .child(div().w(key_width).flex_shrink_0())
-            .children((1..=4).map(|beat| div().flex_1().pl(px(3.)).child(beat.to_string())));
-        let notes: HashSet<_> = editor.notes().collect();
-        let playhead = self.playhead;
-        let rows = editor.rows();
-        let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
-        let page_controls =
-            (pages > 1).then(|| drum_page_controls(editor.track(), page, pages, cx));
-        let page_height = if pages > 1 { 42. } else { 0. };
-        let available_height =
-            f32::from(window.viewport_size().height) - top - bottom - 142. - page_height;
-        let row_height = (available_height / rows.len().clamp(1, 12) as f32).clamp(16., 30.);
-        let rows = rows.into_iter().skip(page * 12).take(12).map(|row| {
-            let pitch = row.pitch;
-            let keys = div()
-                .w(key_width)
-                .flex_shrink_0()
-                .h_full()
-                .pl(px(4.))
-                .flex()
-                .items_center()
-                .bg(rgb(if row.dark { 0x20242c } else { 0xd0d8e5 }))
-                .text_color(rgb(if row.dark { 0xe0e8f5 } else { 0x20242c }))
-                .text_size(px(10.))
-                .child(div().min_w_0().truncate().child(row.label));
-            div()
-                .flex()
-                .h(px(row_height))
-                .border_b_1()
-                .border_color(rgb(0x161922))
-                .child(keys)
-                .children((0..STEPS).map(|step| {
-                    let playing = playhead == Some(i64::from(step));
-                    let fill = if notes.contains(&(i64::from(step), pitch)) {
-                        0x52c9bc
-                    } else if playing {
-                        0x54473a
-                    } else if row.dark {
-                        0x292e39
-                    } else {
-                        0x343b49
-                    };
-                    div()
-                        .id(("step", usize::from(pitch) * STEPS as usize + step as usize))
-                        .flex_1()
-                        .h_full()
-                        .bg(rgb(fill))
-                        .border_l_1()
-                        .border_color(rgb(if playing {
-                            0xffbe63
-                        } else if step % 4 == 0 {
-                            0x75859c
-                        } else {
-                            0x1c2029
-                        }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.toggle(step, i32::from(pitch)), cx);
-                        }))
-                }))
-        });
-
+        let height = f32::from(window.viewport_size().height) - top - bottom - 112.;
         panel
-            .children(page_controls)
-            .child(ruler)
-            .children(rows)
+            .child(self.render_grid(height, cx))
             .children(self.message.clone())
     }
 }
