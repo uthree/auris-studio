@@ -915,18 +915,7 @@ where
         .relative()
 }
 
-/// Where a slider's fill grows from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SliderFill {
-    /// Fill grows from the left edge, for a value with a natural floor such as a level.
-    FromStart,
-    /// Fill grows outward from the centre, for a value centred on zero such as pan or detune.
-    ///
-    /// A left-anchored bar shows a centred pan as half full, which reads as "half of
-    /// something" rather than "no offset"; growing from the middle shows nothing at all,
-    /// which is what centred means.
-    FromCentre,
-}
+pub use super::param_widget::SliderFill;
 
 /// A keyboard edit emitted by a shared slider, expressed in its normalised 0..1 range.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1038,10 +1027,6 @@ where
 {
     let label: SharedString = label.into();
     let fraction = fraction.clamp(0.0, 1.0);
-    let (fill_start, fill_width) = match origin {
-        SliderFill::FromStart => (0.0, fraction),
-        SliderFill::FromCentre => (fraction.min(0.5), (fraction - 0.5).abs()),
-    };
 
     // The name lives outside the bar. When it sat inside, the fill boundary and the thumb cut
     // straight through the words — "Unison Spread" read as "Unison|Spread" — and the label was
@@ -1074,76 +1059,19 @@ where
                     .child(label),
             )
         })
-        .child(
-            div()
-                .relative()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .h_full()
-                .rounded(Metrics::RADIUS_SM)
-                .overflow_hidden()
-                .bg(theme.surface_sunken)
-                .border_1()
-                .border_color(theme.border_subtle)
-                .hover(|this| this.border_color(theme.border))
-                .child(
-                    div()
-                        .absolute()
-                        .left(relative(fill_start))
-                        .top_0()
-                        .bottom_0()
-                        .w(relative(fill_width))
-                        .bg(Theme::translucent(fill, 0.28)),
-                )
-                // A hairline at the centre, so "how far from zero" is readable at a glance.
-                .when(origin == SliderFill::FromCentre, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(relative(0.5))
-                            .w(px(1.0))
-                            .bg(theme.border),
-                    )
-                })
-                // Two ticks rather than a full-height line: the value sits in the middle of
-                // this bar, and a line through it turned "-6.0 dB" into "-6.0|dB". Marking
-                // only the top and bottom edges reads just as precisely and never crosses text.
-                .when(fraction > 0.004, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .h(px(5.0))
-                            .left(relative(fraction))
-                            .w(px(2.0))
-                            .bg(fill),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .h(px(5.0))
-                            .left(relative(fraction))
-                            .w(px(2.0))
-                            .bg(fill),
-                    )
-                })
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .justify_end()
-                        .w_full()
-                        .px_1p5()
-                        .text_xs()
-                        .text_color(theme.text)
-                        .child(value_text.into()),
-                ),
-        )
+        .child(super::param_widget::slider_face(
+            fraction,
+            origin,
+            value_text.into(),
+            super::param_widget::SliderLook {
+                radius: Metrics::RADIUS_SM,
+                background: theme.surface_sunken,
+                border: theme.border_subtle,
+                edge: theme.border,
+                accent: fill,
+                ink: theme.text,
+            },
+        ))
         .on_mouse_down(gpui::MouseButton::Left, on_drag_start)
         .on_action(move |event: &AdjustSlider, window, cx| {
             if let Some(fraction) =

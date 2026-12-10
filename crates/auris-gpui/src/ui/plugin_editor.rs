@@ -16,25 +16,7 @@ use crate::ui::widgets::{
     SliderKeyboardEvent, button, dragged, picker_row, value_slider,
 };
 
-/// Which control shape suits a parameter.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ParamControl {
-    /// A drag-to-edit bar; the common case.
-    Slider,
-    /// An on/off button.
-    Toggle,
-    /// A selection field naming the position in force, which opens a menu of the rest.
-    Choice,
-}
-
-/// Chooses the control shape for a parameter.
-pub fn control_for(descriptor: &ParamDescriptor) -> ParamControl {
-    match descriptor.unit {
-        ParamUnit::Toggle => ParamControl::Toggle,
-        ParamUnit::Choice => ParamControl::Choice,
-        _ => ParamControl::Slider,
-    }
-}
+pub use super::param_widget::{ParamControl, control_for, slider_fill_for};
 
 /// A drag-to-edit row for a continuous parameter.
 ///
@@ -130,22 +112,6 @@ pub fn slider_keyboard_step(descriptor: &ParamDescriptor) -> f32 {
         .steps
         .filter(|steps| *steps > 1)
         .map_or(SLIDER_PERCENT_STEP, |steps| 1.0 / (steps - 1) as f32)
-}
-
-/// Which way a parameter's bar should fill.
-///
-/// A range *symmetric* about zero is an offset from a neutral centre — pan, detune, an EQ
-/// band's gain — so its bar grows outward from the middle. Merely straddling zero is not
-/// enough: a fader runs -60 to +6 dB and is still a fader, and drawing it from the middle
-/// would put unity gain two thirds along a bar that reads as half empty.
-pub fn slider_fill_for(descriptor: &ParamDescriptor) -> SliderFill {
-    let span = descriptor.max - descriptor.min;
-    let symmetric = (descriptor.min + descriptor.max).abs() <= span * 0.2;
-    if descriptor.min < 0.0 && descriptor.max > 0.0 && symmetric {
-        SliderFill::FromCentre
-    } else {
-        SliderFill::FromStart
-    }
 }
 
 /// How wide the value button in a parameter row is drawn.

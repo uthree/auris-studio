@@ -46,6 +46,7 @@ pub(crate) mod music_analysis;
 pub(crate) mod note_snap;
 pub mod paint;
 pub mod palette;
+mod param_widget;
 pub mod part;
 pub mod performance;
 pub mod performance_presets;
