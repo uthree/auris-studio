@@ -39,6 +39,7 @@ pub mod library;
 pub mod lint;
 pub mod log_panel;
 pub mod menu_bar;
+mod meter_widget;
 pub(crate) mod missing_assets;
 pub mod mixer;
 pub(crate) mod mixer_graph;

@@ -151,6 +151,7 @@ impl PianoRoll {
             Panel::Mixer => content.child(mixer_controls(
                 editor,
                 self.master_mixer,
+                self.playback.is_some(),
                 self.parameter_preview,
                 cx,
             )),

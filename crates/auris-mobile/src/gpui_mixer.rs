@@ -1,13 +1,14 @@
-use auris_session::prelude::{EffectSlotId, ParamTarget, Session, TrackId};
+use auris_session::prelude::{EffectSlotId, ParamTarget, Session, TrackId, gain_to_db};
 
 use crate::{
     editor::Editor,
-    gpui::{Context, Div, Stateful, div, prelude::*, px, rgb},
+    gpui::{Axis, Context, Div, Stateful, div, prelude::*, px, rgb},
 };
 
 use super::{
     Panel, PianoRoll, button,
     controls::{history_controls, parameter_row},
+    meter_widget::{MeterLook, MeterReading, channel_meter},
 };
 
 fn navigate(
@@ -38,6 +39,7 @@ fn strip_name(editor: &Editor, owner: Option<TrackId>) -> String {
 pub(super) fn mixer_controls(
     editor: &Editor,
     master: bool,
+    playing: bool,
     preview: Option<(ParamTarget, f32)>,
     cx: &Context<PianoRoll>,
 ) -> Div {
@@ -94,6 +96,62 @@ pub(super) fn mixer_controls(
                             view.edit(|editor| editor.set_solo(!solo), cx)
                         })),
                 )
+        }))
+        .child(meter(editor, owner, playing, cx))
+}
+
+fn meter(editor: &Editor, owner: Option<TrackId>, playing: bool, cx: &Context<PianoRoll>) -> Div {
+    let (peaks, stereo, clipped) = editor.mixer_meter(owner);
+    let reading = if playing {
+        MeterReading { peaks, stereo }
+    } else {
+        MeterReading::default()
+    };
+    let peak = gain_to_db(reading.peak());
+    let label = if peak <= -60. {
+        "— dBFS".into()
+    } else {
+        format!("{peak:.1} dBFS")
+    };
+    let clip_color = rgb(0xe47472);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child("Level")
+                .child(label),
+        )
+        .child(div().h(px(14.)).child(channel_meter(
+            reading,
+            clipped,
+            Axis::Horizontal,
+            px(14.),
+            MeterLook {
+                background: rgb(0x242b38).into(),
+                levels: [
+                    rgb(0x54bd9c).into(),
+                    rgb(0xe5bb6f).into(),
+                    clip_color.into(),
+                ],
+                clip: clip_color.into(),
+            },
+        )))
+        .children(clipped.then(|| {
+            button("clear-clips", "Clear clip indicators")
+                .bg(clip_color)
+                .text_color(rgb(0x171b24))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Ok(editor) = &mut view.editor {
+                        editor.clear_meter_clips();
+                        cx.notify();
+                    }
+                }))
         }))
 }
 

@@ -11,6 +11,8 @@ use crate::{
 
 #[path = "gpui_controls.rs"]
 mod controls;
+#[path = "../../auris-gpui/src/ui/meter_widget.rs"]
+mod meter_widget;
 #[path = "gpui_mixer.rs"]
 mod mixer;
 use controls::Panel;
@@ -156,7 +158,7 @@ impl PianoRoll {
         };
         match editor.poll_playhead() {
             Ok(step) => {
-                if self.playhead != step {
+                if self.playhead != step || self.panel == Panel::Mixer {
                     self.playhead = step;
                     cx.notify();
                 }

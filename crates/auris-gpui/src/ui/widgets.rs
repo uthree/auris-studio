@@ -1164,59 +1164,46 @@ where
         })
 }
 
-/// What a channel's meter reads: each side's linear peak, and whether to show the two apart.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeterReading {
-    /// Left and right linear peaks.
-    pub peaks: [f32; 2],
-    /// Whether the two sides have been carrying different signals. Mono material panned
-    /// somewhere still comes out of two channels, but it is one signal, and two bars for it
-    /// would say there were two.
-    pub stereo: bool,
+pub use super::meter_widget::MeterReading;
+
+#[derive(gpui::IntoElement)]
+struct ThemedMeter {
+    reading: MeterReading,
+    clipped: bool,
+    axis: Axis,
+    breadth: Pixels,
 }
 
-impl MeterReading {
-    /// The louder side, which is what a single bar shows.
-    pub fn peak(&self) -> f32 {
-        self.peaks[0].max(self.peaks[1])
+impl gpui::RenderOnce for ThemedMeter {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        use atelier::ActiveTheme;
+        let colors = &cx.theme().colors;
+        super::meter_widget::channel_meter(
+            self.reading,
+            self.clipped,
+            self.axis,
+            self.breadth,
+            super::meter_widget::MeterLook {
+                background: colors.sunken,
+                levels: colors.meter,
+                clip: colors.danger,
+            },
+        )
     }
 }
 
-/// A channel's level meter: one bar for mono material, one for each side of stereo material.
-///
-/// The pair shares the single bar's footprint, `breadth` across, left before right —
-/// left-to-right across a vertical meter, top-to-bottom along a horizontal one, the way a console
-/// stacks them. Each bar is Atelier's [`atelier::LevelMeter`] on its dBFS scale, so a hard-panned
-/// signal reads as one side running into the yellow, and the clip light is lit on both.
+/// Draws the mono or stereo meter with the active desktop theme.
 pub fn channel_meter(
     reading: MeterReading,
     clipped: bool,
     axis: Axis,
     breadth: Pixels,
 ) -> impl IntoElement + use<> {
-    const GAP: f32 = 1.0;
-    let bars = if reading.stereo { 2.0 } else { 1.0 };
-    let thickness = ((breadth - px(GAP) * (bars - 1.0)) / bars).max(px(1.0));
-    let bar = |gain: f32| {
-        let meter = atelier::LevelMeter::db(auris_session::prelude::gain_to_db(gain))
-            .clipped(clipped)
-            .thickness(thickness);
-        match axis {
-            Axis::Vertical => meter,
-            Axis::Horizontal => meter.horizontal(),
-        }
-    };
-    let frame = div().flex().size_full().gap(px(GAP));
-    let frame = match axis {
-        Axis::Vertical => frame.flex_row(),
-        Axis::Horizontal => frame.flex_col(),
-    };
-    if reading.stereo {
-        frame
-            .child(bar(reading.peaks[0]))
-            .child(bar(reading.peaks[1]))
-    } else {
-        frame.child(bar(reading.peak()))
+    ThemedMeter {
+        reading,
+        clipped,
+        axis,
+        breadth,
     }
 }
 

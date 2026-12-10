@@ -108,6 +108,9 @@ either strip to add, bypass, reorder or remove a built-in effect. Select
 an effect to open its parameters. The desktop and sketch share the control
 type, slider face, parameter ranges, and value formatting. Drag a slider
 to preview the value and release to apply it as one undoable edit.
+The track and master meters use the same dBFS scale and audio engine
+readings as the desktop. A clip indicator stays lit until you tap
+**Clear clip indicators**.
 
 The Android **Agent** panel runs the same background model worker
 as the desktop. Set an HTTP Ollama URL reachable from the device and a

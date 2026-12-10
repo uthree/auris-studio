@@ -94,6 +94,8 @@ pub(super) struct Editor {
     selected: TrackId,
     selected_clip: Option<ClipId>,
     document: PathBuf,
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    clipped_strips: std::collections::HashSet<Option<TrackId>>,
 }
 
 impl Editor {
@@ -133,6 +135,8 @@ impl Editor {
             selected,
             selected_clip: None,
             document,
+            #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            clipped_strips: Default::default(),
         })
     }
 
@@ -772,6 +776,49 @@ impl Editor {
         }
     }
 
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn mixer_meter(&self, owner: Option<TrackId>) -> ([f32; 2], bool, bool) {
+        let meters = self.session.meters();
+        match owner {
+            Some(track) => {
+                self.session
+                    .project()
+                    .track_index(track)
+                    .map_or(([0.; 2], false, false), |index| {
+                        (
+                            meters.track_channel_peaks(index),
+                            meters.track_stereo(index),
+                            meters.track_clipped(index) || self.clipped_strips.contains(&owner),
+                        )
+                    })
+            }
+            None => (
+                [meters.master_channel_peak(0), meters.master_channel_peak(1)],
+                meters.master_stereo(),
+                meters.master_clipped() || self.clipped_strips.contains(&None),
+            ),
+        }
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn clear_meter_clips(&mut self) {
+        self.clipped_strips.clear();
+        self.session.meters().clear_clipped();
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn remember_meter_clips(&mut self) {
+        let meters = self.session.meters();
+        if meters.master_clipped() {
+            self.clipped_strips.insert(None);
+        }
+        for (index, track) in self.session.project().tracks.iter().enumerate() {
+            if meters.track_clipped(index) {
+                self.clipped_strips.insert(Some(track.id));
+            }
+        }
+    }
+
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn agent_settings_path(&self) -> PathBuf {
         self.document
@@ -991,6 +1038,9 @@ impl Editor {
 
     #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
     pub(super) fn stop(&mut self) -> Result<()> {
+        // Suspending releases the device and replaces its meter bank.
+        #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+        self.remember_meter_clips();
         self.session.set_audio_suspended(true)?;
         Ok(())
     }
@@ -1013,6 +1063,7 @@ impl Editor {
         all(target_os = "android", feature = "gpui-experiment")
     ))]
     pub(super) fn poll_playhead(&mut self) -> Result<Option<i64>> {
+        self.remember_meter_clips();
         self.session.poll();
         if self.session.take_output_changed() {
             return Err("Audio output was interrupted. Tap Play to restart.".into());
