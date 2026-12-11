@@ -1689,7 +1689,7 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn prepare_midi_audio(&mut self) -> Result<()> {
         self.start_audio()?;
-        self.poll_transport()?;
+        self.session.poll();
         Ok(())
     }
 

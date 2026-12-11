@@ -205,7 +205,11 @@ impl PianoRoll {
                 cx,
             )),
             #[cfg(target_os = "android")]
-            Panel::Midi => content.child(super::midi::midi_controls(&self.midi, cx)),
+            Panel::Midi => content.child(super::midi::midi_controls(
+                &self.midi,
+                self.audio.needs_resume,
+                cx,
+            )),
             #[cfg(target_os = "android")]
             Panel::Agent => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),

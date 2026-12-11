@@ -100,10 +100,13 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.release_audition();
-        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
-        let cue =
-            (!self.audio.playing).then(|| self.playhead.unwrap_or_else(|| editor.initial_cue()));
-        start(editor, cue)?;
+        let playing = self.audio.playing;
+        let playhead = self.playhead;
+        let cue = self.start_output(|editor| {
+            let cue = (!playing).then(|| playhead.unwrap_or_else(|| editor.initial_cue()));
+            start(editor, cue)?;
+            Ok(cue)
+        })?;
         if let Some(cue) = cue {
             self.playhead = Some(cue);
         }

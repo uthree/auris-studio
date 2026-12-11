@@ -18,6 +18,9 @@ mod gpui_agent;
 mod gpui_android;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_audio_focus;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_document_picker;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_microphone;

@@ -6,7 +6,12 @@ import android.app.NativeActivity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.provider.OpenableColumns;
@@ -29,7 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/** Hosts GPUI and delegates text entry and document selection to Android. */
+/** Hosts GPUI and connects it to Android services and dialogs. */
 public final class SketchActivity extends NativeActivity {
     static {
         System.loadLibrary("auris_mobile");
@@ -39,6 +44,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
     private static native void finishMicrophonePermission(boolean granted);
+    private static native void loseOutputFocus(long requestId);
 
     private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
@@ -49,6 +55,47 @@ public final class SketchActivity extends NativeActivity {
     private DocumentRequest documentRequest;
     private String projectDirectory;
     private boolean exportProject;
+    private AudioFocusRequest outputFocus;
+    private long outputFocusId;
+    private boolean outputFocusClosed;
+
+    public synchronized boolean acquireOutputFocus(long requestId) {
+        if (outputFocusClosed || isFinishing()) {
+            return false;
+        }
+        AudioManager audio = getSystemService(AudioManager.class);
+        if (audio == null) {
+            return false;
+        }
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(change -> {
+                if (change < 0) {
+                    loseOutputFocus(requestId);
+                }
+            }, new Handler(Looper.getMainLooper()))
+            .build();
+        if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            return false;
+        }
+        outputFocus = request;
+        outputFocusId = requestId;
+        return true;
+    }
+
+    public synchronized void abandonOutputFocus(long requestId) {
+        if (outputFocus != null && outputFocusId == requestId) {
+            AudioManager audio = getSystemService(AudioManager.class);
+            if (audio != null) {
+                audio.abandonAudioFocusRequest(outputFocus);
+            }
+            outputFocus = null;
+        }
+    }
 
     public void requestMicrophonePermission() {
         runOnUiThread(() -> {
@@ -463,6 +510,10 @@ public final class SketchActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        synchronized (this) {
+            outputFocusClosed = true;
+            abandonOutputFocus(outputFocusId);
+        }
         if (requestingMicrophone || microphoneGrantedOnFocus) {
             requestingMicrophone = false;
             microphoneGrantedOnFocus = false;

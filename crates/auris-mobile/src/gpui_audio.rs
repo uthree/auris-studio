@@ -3,9 +3,12 @@ use std::time::{Duration, Instant};
 use auris_session::prelude::TrackId;
 
 use crate::{
-    editor::Result,
+    editor::{Editor, Result},
     gpui::{Context, Task},
 };
+
+#[cfg(target_os = "android")]
+use crate::gpui_audio_focus::OutputFocus;
 
 use super::{Panel, PianoRoll};
 
@@ -25,6 +28,10 @@ pub(super) struct AudioState {
     poll: Option<Task<()>>,
     pub(super) playing: bool,
     audition: Option<Audition>,
+    #[cfg(target_os = "android")]
+    focus: Option<OutputFocus>,
+    #[cfg(target_os = "android")]
+    pub(super) needs_resume: bool,
 }
 
 impl AudioState {
@@ -40,15 +47,45 @@ impl AudioState {
     pub(super) fn idle(&self) -> bool {
         !self.playing && self.audition.is_none()
     }
+
+    #[cfg(target_os = "android")]
+    fn focus_lost(&self) -> bool {
+        self.focus.as_ref().is_some_and(OutputFocus::lost)
+    }
 }
 
 impl PianoRoll {
+    pub(super) fn start_output<T>(
+        &mut self,
+        start: impl FnOnce(&mut Editor) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(target_os = "android")]
+        if self.audio.focus_lost() {
+            self.suspend_interrupted_output()?;
+            return Err("Audio focus changed. Start again to resume.".into());
+        }
+        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        #[cfg(target_os = "android")]
+        let focus = self
+            .audio
+            .focus
+            .is_none()
+            .then(OutputFocus::acquire)
+            .transpose()?;
+        let started = start(editor)?;
+        #[cfg(target_os = "android")]
+        {
+            if focus.is_some() {
+                self.audio.focus = focus;
+            }
+            self.audio.needs_resume = false;
+        }
+        Ok(started)
+    }
+
     pub(super) fn audition_pitch(&mut self, pitch: u8, velocity: f32, cx: &mut Context<Self>) {
         self.release_audition();
-        let Ok(editor) = &mut self.editor else {
-            return;
-        };
-        match editor.audition_note(pitch, velocity) {
+        match self.start_output(|editor| editor.audition_note(pitch, velocity)) {
             Ok(track) => {
                 self.audio.audition = Some(Audition {
                     note: Some((track, pitch)),
@@ -67,20 +104,21 @@ impl PianoRoll {
             return;
         }
         self.release_audition();
-        let Ok(editor) = &mut self.editor else {
-            return;
+        let playhead = self.playhead;
+        self.message = match self.start_output(|editor| {
+            let cue = playhead.unwrap_or_else(|| editor.initial_cue());
+            editor.play_from(cue)?;
+            Ok(cue)
+        }) {
+            Ok(cue) => {
+                self.audio.playing = true;
+                self.audio.audition = None;
+                self.playhead = Some(cue);
+                self.ensure_audio_poll(cx);
+                None
+            }
+            Err(error) => Some(error.to_string().into()),
         };
-        let cue = self.playhead.unwrap_or_else(|| editor.initial_cue());
-        self.message = editor
-            .play_from(cue)
-            .err()
-            .map(|error| error.to_string().into());
-        if self.message.is_none() {
-            self.audio.playing = true;
-            self.audio.audition = None;
-            self.playhead = Some(cue);
-            self.ensure_audio_poll(cx);
-        }
         cx.notify();
     }
 
@@ -121,7 +159,21 @@ impl PianoRoll {
         self.finish_transport(false)
     }
 
+    #[cfg(target_os = "android")]
+    fn suspend_interrupted_output(&mut self) -> Result<()> {
+        self.audio.needs_resume = true;
+        self.message = None;
+        self.suspend_audio()
+    }
+
     fn finish_transport(&mut self, keep_output: bool) -> Result<()> {
+        // Keep the focus request alive until the actual stream has closed.
+        #[cfg(target_os = "android")]
+        let _focus = if keep_output {
+            None
+        } else {
+            self.audio.focus.take()
+        };
         if !keep_output {
             self.audio.poll.take();
         }
@@ -166,6 +218,22 @@ impl PianoRoll {
     }
 
     fn poll_audio(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(target_os = "android")]
+        if self.audio.focus_lost() {
+            self.detach_poll();
+            let stopped = self.suspend_interrupted_output();
+            let detail = match stopped {
+                Ok(()) => self.message.take().unwrap_or_default(),
+                Err(error) => error.to_string().into(),
+            };
+            self.message = Some(if detail.is_empty() {
+                "Audio stopped because another app took focus.".into()
+            } else {
+                format!("Audio stopped because another app took focus. {detail}").into()
+            });
+            cx.notify();
+            return false;
+        }
         let Ok(editor) = &mut self.editor else {
             return false;
         };

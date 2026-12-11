@@ -4,7 +4,7 @@ use auris_i18n::{Key, Language};
 use auris_session::{MIDI_OCTAVE_LIMIT, MidiPreferences, VelocityCurve, prelude::TrackId};
 
 use crate::{
-    editor::Result,
+    editor::{Editor, Result},
     gpui::{Context, Div, Task, div, prelude::*, px, rgb},
 };
 
@@ -131,9 +131,11 @@ impl PianoRoll {
         }
         let available = editor.session().available_midi_inputs().to_vec();
         let connected = editor.session().midi_inputs();
+        let suspended = editor.session().audio_suspended();
         let sounding = editor
             .session()
             .midi_target()
+            .filter(|_| !suspended)
             .map(|track| (track, editor.session().midi_sounding()));
         let changed = available != self.midi.available
             || connected != self.midi.connected
@@ -156,24 +158,29 @@ impl PianoRoll {
                 self.midi.opened_audio = false;
                 self.stop_audio(cx);
             }
-        } else if !self.midi.audio_failed && editor.session().audio_suspended() {
-            match editor.prepare_midi_audio() {
-                Ok(()) => {
-                    self.midi.opened_audio = true;
-                    self.ensure_audio_poll(cx);
-                }
-                Err(error) => {
-                    self.midi.audio_failed = true;
-                    self.message = Some(error.to_string().into());
-                    cx.notify();
-                }
-            }
-        } else if !editor.session().audio_suspended() {
+        } else if suspended && !self.midi.audio_failed && !self.audio.needs_resume {
+            self.open_midi_output(cx);
+        } else if !suspended {
             self.midi.opened_audio = true;
         }
         if changed || error.is_some() {
             cx.notify();
         }
+    }
+
+    fn open_midi_output(&mut self, cx: &mut Context<Self>) {
+        match self.start_output(Editor::prepare_midi_audio) {
+            Ok(()) => {
+                self.midi.audio_failed = false;
+                self.midi.opened_audio = true;
+                self.ensure_audio_poll(cx);
+            }
+            Err(error) => {
+                self.midi.audio_failed = true;
+                self.message = Some(error.to_string().into());
+            }
+        }
+        cx.notify();
     }
 
     fn change_midi(&mut self, update: impl FnOnce(&mut MidiPreferences), cx: &mut Context<Self>) {
@@ -195,7 +202,7 @@ impl PianoRoll {
     }
 }
 
-pub(super) fn midi_controls(midi: &MidiState, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<PianoRoll>) -> Div {
     let settings = &midi.preferences;
     let keyboards = input_rows(&midi.available, &settings.ignored_inputs);
     let octave = settings.octave;
@@ -219,6 +226,16 @@ pub(super) fn midi_controls(midi: &MidiState, cx: &Context<PianoRoll>) -> Div {
             keyboards
                 .is_empty()
                 .then_some(Key::MidiNoInputs.get(LANGUAGE)),
+        )
+        .children(
+            ((needs_resume || midi.audio_failed) && !midi.connected.is_empty()).then(|| {
+                button("resume-midi-audio", "Resume MIDI audio").on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.message = None;
+                        view.open_midi_output(cx);
+                    },
+                ))
+            }),
         )
         .children(keyboards.into_iter().enumerate().map(|(index, name)| {
             let ignored = settings.ignored_inputs.contains(&name);

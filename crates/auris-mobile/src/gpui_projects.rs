@@ -440,7 +440,6 @@ impl PianoRoll {
     pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
         self.disconnect_project_agent();
         self.editor = editor;
-        self.audio = Default::default();
         self.playhead = None;
         self.count_in_beats = 0;
         self.transport_open = false;
