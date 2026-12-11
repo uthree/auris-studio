@@ -68,6 +68,12 @@ mod controls;
 mod meter_widget;
 #[path = "gpui_mixer.rs"]
 mod mixer;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/mixer_routing_ui.rs"]
+mod mixer_routing_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_routing.rs"]
+mod routing;
 use controls::Panel;
 
 #[path = "gpui_arrangement.rs"]

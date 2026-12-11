@@ -34,9 +34,13 @@ pub(super) enum Panel {
     SoundFonts,
     Parameters,
     Mixer,
+    #[cfg(target_os = "android")]
+    Routing,
     Effects,
     EffectCatalog,
     EffectParameters,
+    #[cfg(target_os = "android")]
+    EffectSidechain,
     #[cfg(target_os = "android")]
     DrumLanes,
     #[cfg(target_os = "android")]
@@ -69,9 +73,15 @@ impl Panel {
             Self::SoundFonts => "SoundFonts",
             Self::Parameters => "Parameters",
             Self::Mixer => "Mixer",
+            #[cfg(target_os = "android")]
+            Self::Routing => auris_i18n::Key::MenuRouteTo.get(auris_i18n::Language::English),
             Self::Effects => "Effects",
             Self::EffectCatalog => "Add Effect",
             Self::EffectParameters => "Effect Parameters",
+            #[cfg(target_os = "android")]
+            Self::EffectSidechain => {
+                auris_i18n::Key::MenuSidechain.get(auris_i18n::Language::English)
+            }
             #[cfg(target_os = "android")]
             Self::DrumLanes => "Drum Lanes",
             #[cfg(target_os = "android")]
@@ -113,6 +123,10 @@ impl PianoRoll {
         let Ok(editor) = &mut self.editor else {
             return content.into_any_element();
         };
+        #[cfg(target_os = "android")]
+        let add_bus = Some(super::routing::add_bus_button(cx));
+        #[cfg(not(target_os = "android"))]
+        let add_bus: Option<Stateful<Div>> = None;
         let content = match self.panel {
             Panel::Tracks => content
                 .child(
@@ -131,6 +145,7 @@ impl PianoRoll {
                                 }))
                             }),
                         )
+                        .children(add_bus)
                         .child(button("open-mixer", "Mixer").on_click(cx.listener(
                             |view, _, _, cx| {
                                 view.master_mixer = false;
@@ -227,12 +242,24 @@ impl PianoRoll {
                 self.parameter_preview,
                 cx,
             )),
+            #[cfg(target_os = "android")]
+            Panel::Routing => content.child(super::routing::routing_controls(
+                editor,
+                self.parameter_preview,
+                cx,
+            )),
             Panel::Effects => content.child(effect_chain(editor, self.master_mixer, cx)),
             Panel::EffectCatalog => content.child(effect_catalog(editor, self.master_mixer, cx)),
             Panel::EffectParameters => content.child(effect_editor(
                 editor,
                 self.effect_in_editor,
                 self.parameter_preview,
+                cx,
+            )),
+            #[cfg(target_os = "android")]
+            Panel::EffectSidechain => content.child(super::routing::sidechain_controls(
+                editor,
+                self.effect_in_editor,
                 cx,
             )),
             #[cfg(target_os = "android")]

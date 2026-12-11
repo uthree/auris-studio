@@ -478,11 +478,7 @@ impl AurisApp {
 
     /// Moves one of a track's outputs before or after the fader.
     pub(crate) fn toggle_output_pre_fader(&mut self, track: TrackId, to: Destination, tap: Tap) {
-        let moved = match tap {
-            Tap::PreFader => Tap::PostFader,
-            Tap::PostFader => Tap::PreFader,
-        };
-        if let Err(error) = self.session.set_output_tap(track, to, tap, moved) {
+        if let Err(error) = self.session.toggle_output_tap(track, to, tap) {
             self.set_failed_status(self.failure(Key::CmdMoveOutputTap, &error));
         }
     }

@@ -99,6 +99,16 @@ the meeting edges have no fades. That join is undone with the move.
 recorded tempo to edit it or clear the field to forget it and turn off
 tempo following.
 
+Use **New Bus** on the Tracks page or in the mixer to add a return.
+Select a source track and open its mixer, then tap **Out**. Check each
+destination the track should feed. Each output has its own level and can
+be taken before the source fader, automated, or removed individually.
+The master is the default destination for new tracks and buses.
+
+Open a compatible effect such as **Compressor** from the mixer's
+**Effects** list to choose a **Sidechain** source. The selector lists
+tracks the effect can receive without a feedback loop.
+
 Use **Import Audio** in **Arrangement** to put an audio file on a new track
 at the playhead. The project gets its own copy in `Audio/`, and undo
 removes the placement. In **Projects**, **Import MIDI** creates a separate

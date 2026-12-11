@@ -52,27 +52,28 @@ pub(super) fn mixer_controls(
     let mute = strip.mute;
     let solo = strip.solo;
     let targets = [(gain, strip.gain_db), (pan, strip.pan)];
-    div()
+    let toolbar = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button("mixer-owner", if master { "Track mixer" } else { "Master" }).on_click(
+                cx.listener(|view, _, _, cx| {
+                    view.master_mixer = !view.master_mixer;
+                    view.parameter_preview = None;
+                    cx.notify();
+                }),
+            ),
+        )
+        .child(navigate("mixer-inserts", "Effects", Panel::Effects, cx))
+        .child(history_controls(cx));
+    #[cfg(target_os = "android")]
+    let toolbar = toolbar.child(super::routing::add_bus_button(cx));
+    let controls = div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(
-                    button("mixer-owner", if master { "Track mixer" } else { "Master" }).on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.master_mixer = !view.master_mixer;
-                            view.parameter_preview = None;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(navigate("mixer-inserts", "Effects", Panel::Effects, cx))
-                .child(history_controls(cx)),
-        )
+        .child(toolbar)
         .child(strip_name(editor, owner))
         .children(targets.map(|(target, value)| {
             let descriptor = Session::mixer_descriptor(target).expect("built-in mixer descriptor");
@@ -96,8 +97,11 @@ pub(super) fn mixer_controls(
                             view.edit(|editor| editor.set_solo(!solo), cx)
                         })),
                 )
-        }))
-        .child(meter(editor, owner, audio_active, cx))
+        }));
+    #[cfg(target_os = "android")]
+    let controls =
+        controls.children(owner.map(|track| super::routing::output_button(editor, track, cx)));
+    controls.child(meter(editor, owner, audio_active, cx))
 }
 
 fn meter(
@@ -287,21 +291,25 @@ pub(super) fn effect_editor(
         return panel;
     };
     match editor.insert_parameters(track, slot) {
-        Ok((name, parameters)) => panel
-            .child(name)
-            .children(
-                parameters
-                    .is_empty()
-                    .then_some("This effect has no parameters"),
-            )
-            .children(parameters.into_iter().map(|(descriptor, value)| {
-                let target = ParamTarget::Effect {
-                    track,
-                    slot,
-                    param: descriptor.id,
-                };
-                parameter_row(target, descriptor, value, preview, cx)
-            })),
+        Ok((name, parameters)) => {
+            let panel = panel.child(name);
+            #[cfg(target_os = "android")]
+            let panel = panel.children(super::routing::sidechain_button(editor, track, slot, cx));
+            panel
+                .children(
+                    parameters
+                        .is_empty()
+                        .then_some("This effect has no parameters"),
+                )
+                .children(parameters.into_iter().map(|(descriptor, value)| {
+                    let target = ParamTarget::Effect {
+                        track,
+                        slot,
+                        param: descriptor.id,
+                    };
+                    parameter_row(target, descriptor, value, preview, cx)
+                }))
+        }
         Err(error) => panel.child(error.to_string()),
     }
 }

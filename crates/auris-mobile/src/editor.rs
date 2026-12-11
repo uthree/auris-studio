@@ -14,6 +14,9 @@ use auris_session::prelude::{
     ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature, WaveformPeaks,
 };
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+use auris_session::prelude::{Destination, Tap};
+
 #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 use auris_session::prelude::{ClipPreset, ClipRecipe, Project};
 
@@ -92,6 +95,14 @@ pub(super) enum AudioClipOption {
     ClearFades,
     FollowTempo(bool),
     SourceTempo(Option<f64>),
+}
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[derive(Clone, Copy)]
+pub(super) enum RoutingChange {
+    Destination(Destination),
+    SwitchTap(Destination, Tap),
+    Remove(Destination, Tap),
 }
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1311,6 +1322,43 @@ impl Editor {
         }
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn add_bus_track(&mut self, name: String) {
+        self.selected = self.session.add_bus_track(name);
+        self.selected_clip = None;
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn change_routing(&mut self, track: TrackId, change: RoutingChange) -> Result<()> {
+        match change {
+            RoutingChange::Destination(to) => self.session.toggle_track_output(track, to)?,
+            RoutingChange::SwitchTap(to, tap) => self.session.toggle_output_tap(track, to, tap)?,
+            RoutingChange::Remove(to, tap) => self.session.remove_track_output(track, to, tap)?,
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn supports_sidechain(
+        &mut self,
+        track: Option<TrackId>,
+        slot: EffectSlotId,
+    ) -> bool {
+        self.session.effect_wants_sidechain(track, slot)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn set_sidechain(
+        &mut self,
+        track: Option<TrackId>,
+        slot: EffectSlotId,
+        source: Option<TrackId>,
+    ) -> Result<()> {
+        self.insert(track, slot)?;
+        self.session.set_effect_sidechain(track, slot, source)?;
+        Ok(())
+    }
+
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn add_singer_track(&mut self, name: &str) -> Result<()> {
         self.add_note_track(name, Edit::AddSingerTrack, |session, name| {
@@ -1500,11 +1548,12 @@ impl Editor {
         {
             return Err("The track is no longer present".into());
         }
-        let descriptor = self
-            .session
-            .descriptor_for(target)
-            .filter(|descriptor| !descriptor.read_only)
-            .ok_or("That parameter is unavailable")?;
+        let descriptor = match target {
+            ParamTarget::Output { .. } => self.session.automatable(target),
+            _ => self.session.descriptor_for(target),
+        }
+        .filter(|descriptor| !descriptor.read_only)
+        .ok_or("That parameter is unavailable")?;
         if self.session.is_automated(target) {
             return Err("This parameter is controlled by automation".into());
         }
@@ -3271,6 +3320,95 @@ mod tests {
             .map(|sample| sample.unwrap().abs())
             .max()
             .unwrap()
+    }
+
+    #[test]
+    fn bus_outputs_keep_their_level_and_tap_and_change_rendered_audio() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        editor.toggle(0, 60).unwrap();
+        editor.add_bus_track("Returns".into());
+        let bus = editor.track();
+        let to = Destination::Bus(bus);
+        let post = Tap::PostFader;
+        let pre = Tap::PreFader;
+        assert!(
+            editor
+                .change_routing(bus, RoutingChange::Destination(to))
+                .is_err()
+        );
+        editor
+            .change_routing(track, RoutingChange::Destination(to))
+            .unwrap();
+        let track_data = |editor: &Editor| editor.session.project().track(track).unwrap().clone();
+        assert_eq!(track_data(&editor).outputs.len(), 2);
+        editor
+            .change_routing(track, RoutingChange::Remove(Destination::Master, post))
+            .unwrap();
+        let wav = temp.path().join("Routed.wav");
+        editor.export_wave(&wav).unwrap();
+        let unity = peak(&wav);
+        assert!(unity > 0);
+        let output = ParamTarget::Output {
+            track,
+            to,
+            tap: post,
+        };
+        editor.set_parameter(output, -6.0).unwrap();
+        editor.export_wave(&wav).unwrap();
+        let attenuated = peak(&wav);
+        assert!((0.49..0.52).contains(&(f64::from(attenuated) / f64::from(unity))));
+        editor
+            .change_routing(track, RoutingChange::SwitchTap(to, post))
+            .unwrap();
+        assert!(editor.set_parameter(output, -9.0).is_err());
+        editor
+            .set_parameter(ParamTarget::TrackGain(track), -24.0)
+            .unwrap();
+        editor.export_wave(&wav).unwrap();
+        assert!(peak(&wav).abs_diff(attenuated) <= 2);
+        editor.save().unwrap();
+
+        let mut reopened =
+            Editor::open_document(editor.document(), SessionOptions::headless()).unwrap();
+        let saved = track_data(&reopened);
+        assert_eq!(saved.outputs.len(), 1);
+        assert_eq!(saved.outputs[0].key(), (to, pre));
+        assert_eq!(saved.outputs[0].gain_db, -6.0);
+        reopened
+            .change_routing(track, RoutingChange::Destination(to))
+            .unwrap();
+        assert!(track_data(&reopened).outputs.is_empty());
+        reopened.undo();
+        assert_eq!(track_data(&reopened).outputs, saved.outputs);
+    }
+
+    #[test]
+    fn sidechain_selection_uses_the_effect_and_survives_a_project_round_trip() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let source = editor.track();
+        editor.add_bus_track("Ducked".into());
+        let bus = editor.track();
+        editor.add_insert(Some(bus), "auris.fx.compressor").unwrap();
+        let slot = editor.strip(Some(bus)).unwrap().effects[0].id;
+        assert!(editor.supports_sidechain(Some(bus), slot));
+        assert!(editor.set_sidechain(Some(bus), slot, Some(bus)).is_err());
+        editor.set_sidechain(Some(bus), slot, Some(source)).unwrap();
+        editor.undo();
+        assert_eq!(editor.session.effect_sidechain(Some(bus), slot), None);
+        editor.redo();
+        editor.save().unwrap();
+
+        let mut reopened =
+            Editor::open_document(editor.document(), SessionOptions::headless()).unwrap();
+        assert_eq!(
+            reopened.session.effect_sidechain(Some(bus), slot),
+            Some(source)
+        );
+        reopened.set_sidechain(Some(bus), slot, None).unwrap();
+        assert_eq!(reopened.session.effect_sidechain(Some(bus), slot), None);
     }
 
     #[test]

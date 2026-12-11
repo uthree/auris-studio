@@ -205,7 +205,21 @@ impl PianoRoll {
     pub(super) fn show_automation_choices(&mut self, track: TrackId, cx: &mut Context<Self>) {
         let Ok(editor) = &mut self.editor else { return };
         self.arrangement.automation.choices = editor.automation_choices(track);
+        #[cfg(target_os = "android")]
+        self.arrangement
+            .automation
+            .choices
+            .extend(super::routing::output_automation_choices(editor, track));
         self.show_panel(Panel::Automation, cx);
+    }
+
+    pub(super) fn show_automation_lane(&mut self, target: ParamTarget, cx: &mut Context<Self>) {
+        let Some(track) = target.track() else { return };
+        let automation = &mut self.arrangement.automation;
+        automation.opened.insert(track, target);
+        automation.focus = Some(target);
+        automation.selected = None;
+        self.show_panel(Panel::Arrangement, cx);
     }
 
     pub(super) fn automation_action(
@@ -238,12 +252,7 @@ impl PianoRoll {
                     let target = *target;
                     button(("automation-target", index), label.clone()).on_click(cx.listener(
                         move |view, _, _, cx| {
-                            let Some(track) = target.track() else { return };
-                            let automation = &mut view.arrangement.automation;
-                            automation.opened.insert(track, target);
-                            automation.focus = Some(target);
-                            automation.selected = None;
-                            view.show_panel(Panel::Arrangement, cx);
+                            view.show_automation_lane(target, cx);
                         },
                     ))
                 },

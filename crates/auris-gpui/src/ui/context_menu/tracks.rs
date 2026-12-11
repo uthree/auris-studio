@@ -13,6 +13,7 @@ use gpui::{Pixels, Point, SharedString};
 
 use crate::app::AurisApp;
 use crate::ui::automation::automation_offer;
+use crate::ui::mixer_routing_ui::{output_choices, sidechain_choices};
 use crate::ui::recording_ui::{input_choices, input_label};
 
 use super::{ContextMenu, MenuCommand};
@@ -510,31 +511,16 @@ impl AurisApp {
         track: Option<TrackId>,
         slot: EffectSlotId,
     ) -> ContextMenu {
-        let current = self.session.effect_sidechain(track, slot);
-        let sources: Vec<(TrackId, String)> = self
-            .session
-            .sidechain_sources(track)
-            .into_iter()
-            .filter_map(|id| Some((id, self.project().track(id)?.name.clone())))
-            .collect();
-        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuSidechain)).toggle(
-            self.t(Key::MenuSidechainNone),
-            MenuCommand::SetEffectSidechain {
-                track,
-                slot,
-                source: None,
-            },
-            current.is_none(),
-        );
-        for (id, name) in sources {
+        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuSidechain));
+        for choice in sidechain_choices(&self.session, track, slot, self.language()) {
             menu = menu.toggle(
-                name,
+                choice.label,
                 MenuCommand::SetEffectSidechain {
                     track,
                     slot,
-                    source: Some(id),
+                    source: choice.source,
                 },
-                current == Some(id),
+                choice.checked,
             );
         }
         menu
@@ -631,39 +617,16 @@ impl AurisApp {
     /// [`Session::can_route`](auris_session::Session::can_route), the same rule the command that
     /// enforces it uses, so the list can never offer something the session would refuse.
     pub(crate) fn output_menu(&self, anchor: Point<Pixels>, track: TrackId) -> ContextMenu {
-        let current: Vec<Destination> = self
-            .project()
-            .track(track)
-            .map(|track| track.outputs.iter().map(|output| output.to).collect())
-            .unwrap_or_default();
-        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuRouteTo)).toggle(
-            self.t(Key::Master),
-            MenuCommand::ToggleTrackOutput(track, Destination::Master),
-            current.contains(&Destination::Master),
-        );
-        for (bus, name) in self.bus_names() {
-            // Greyed rather than left out: the list is every bus in the project, and a bus that
-            // silently went missing from it would look like a bus that had been deleted. The
-            // dimmed row is the answer to why this one cannot be chosen.
+        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuRouteTo));
+        for choice in output_choices(&self.session, track, self.language()) {
             menu = menu.toggle_greyed_unless(
-                current.contains(&Destination::Bus(bus)) || self.session.can_route(track, bus),
-                name,
-                MenuCommand::ToggleTrackOutput(track, Destination::Bus(bus)),
-                current.contains(&Destination::Bus(bus)),
+                choice.enabled,
+                choice.label,
+                MenuCommand::ToggleTrackOutput(track, choice.to),
+                choice.checked,
             );
         }
         menu
-    }
-
-    /// Every bus in the project, by id and name.
-    ///
-    /// Collected rather than borrowed: a menu row owns its label, and the walk over the track list
-    /// has to finish before the menu is handed back.
-    fn bus_names(&self) -> Vec<(TrackId, SharedString)> {
-        self.session
-            .buses()
-            .map(|bus| (bus.id, SharedString::from(bus.name.clone())))
-            .collect()
     }
 
     /// The menu for one output's level row in the mixer.
