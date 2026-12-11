@@ -2077,10 +2077,12 @@ fn compose_guided(
             ));
         }
     }
-    // Only the rig OpenAI-compatible backend can deliver audio input to the model; for
-    // every other backend, deny and withhold `listen` so text-only models never see it.
-    let may_hear =
-        matches!(prefs.backend.as_str(), "" | "rig") && prefs.provider.trim() == "openai";
+    // Only the rig OpenAI-compatible backend and audio-capable Codex models can deliver audio
+    // input to the model. Codex probes `inputModalities` at startup and withholds `listen`
+    // itself for non-audio models; for every other backend, deny and withhold `listen` here.
+    let may_hear = (matches!(prefs.backend.as_str(), "" | "rig")
+        && prefs.provider.trim() == "openai")
+        || prefs.backend.trim() == "codex";
     let mut deny: Vec<String> = [
         "search_internet",
         "cli_command",

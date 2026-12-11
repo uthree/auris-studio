@@ -190,6 +190,10 @@ struct Channels {
     hearing: AtomicBool,
     /// The latest audition, waiting for the one request that delivers it.
     audible: std::sync::Mutex<Option<Message>>,
+    /// Clean report text and playable clips produced by `LiveMcp` `listen` calls, queued in
+    /// completion order so CLI backends can emit clean transcript entries and UI playback even
+    /// when a CLI runtime truncates large MCP tool notifications.
+    mcp_auditions: std::sync::Mutex<std::collections::VecDeque<(String, Vec<serde_json::Value>)>>,
     audio_references: std::sync::Mutex<attachments::AudioReferences>,
     execution_root: Option<PathBuf>,
     execution_lease: std::sync::Mutex<Option<std::fs::File>>,
@@ -232,6 +236,31 @@ fn acquire_execution_lease(root: &Path, stopped: &AtomicBool) -> Result<std::fs:
         }
     }
     Err("Another conversation is running for this project. Stop it in the other window before continuing.".into())
+}
+
+/// Validates an audition against `AURIS_AUDIO_INPUT_CONTRACT` when set, returning transfer reports.
+pub(crate) fn check_audition_contract(
+    audition: &auris_session::audio_audition::Audition,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut transfers = Vec::new();
+    if let Some(contract) = auris_session::audio_input::AudioInputContract::from_env()? {
+        if audition.clips.len() > usize::from(contract.max_inputs) {
+            return Err("The audition has more clips than the agreed audio input contract accepts; listen without compare_to".into());
+        }
+        let mut total = 0u64;
+        for clip in &audition.clips {
+            let wav = clip.wav()?;
+            total += wav.len() as u64;
+            transfers.push(contract.inspect_bytes(&wav)?);
+        }
+        if total > contract.max_total_bytes {
+            return Err(
+                "The audition exceeds the agreed audio input byte limit; listen to fewer bars"
+                    .into(),
+            );
+        }
+    }
+    Ok(transfers)
 }
 
 pub(super) struct VisualTurn(Option<Bridge>);
@@ -345,6 +374,19 @@ impl Bridge {
     pub(super) fn clear_visual(&self) {
         *self.0.visual.lock().unwrap() = None;
         *self.0.audible.lock().unwrap() = None;
+        self.0.mcp_auditions.lock().unwrap().clear();
+    }
+    /// Queues a `LiveMcp` audition's report text and playable clips for the backend's `result` event.
+    pub(super) fn push_mcp_audition(&self, text: String, clips: Vec<serde_json::Value>) {
+        self.0
+            .mcp_auditions
+            .lock()
+            .unwrap()
+            .push_back((text, clips));
+    }
+    /// Takes the next queued `LiveMcp` audition for the matching tool completion event.
+    pub(super) fn take_mcp_audition(&self) -> Option<(String, Vec<serde_json::Value>)> {
+        self.0.mcp_auditions.lock().unwrap().pop_front()
     }
     /// Tools left out of the catalog this worker's model is offered.
     pub(super) fn withheld(&self) -> &[String] {
@@ -376,24 +418,7 @@ impl Bridge {
             return Err("listen is unavailable: this model has no audio input".into());
         }
         let mut content = Vec::new();
-        let mut transfers = Vec::new();
-        if let Some(contract) = auris_session::audio_input::AudioInputContract::from_env()? {
-            if audition.clips.len() > usize::from(contract.max_inputs) {
-                return Err("The audition has more clips than the agreed audio input contract accepts; listen without compare_to".into());
-            }
-            let mut total = 0u64;
-            for clip in &audition.clips {
-                let wav = clip.wav()?;
-                total += wav.len() as u64;
-                transfers.push(contract.inspect_bytes(&wav)?);
-            }
-            if total > contract.max_total_bytes {
-                return Err(
-                    "The audition exceeds the agreed audio input byte limit; listen to fewer bars"
-                        .into(),
-                );
-            }
-        }
+        let transfers = check_audition_contract(audition)?;
         for clip in &audition.clips {
             content.push(rig_core::message::UserContent::text(audition.caption(clip)));
             content.push(rig_core::message::UserContent::audio_base64(
@@ -722,6 +747,7 @@ impl Worker {
             result_media: Default::default(),
             hearing: AtomicBool::new(false),
             audible: std::sync::Mutex::new(None),
+            mcp_auditions: Default::default(),
             execution_root,
             execution_lease: std::sync::Mutex::new(None),
             audio_references: std::sync::Mutex::new(Default::default()),
@@ -843,6 +869,7 @@ pub(crate) fn test_bridge() -> (
             result_media: Default::default(),
             hearing: AtomicBool::new(false),
             audible: std::sync::Mutex::new(None),
+            mcp_auditions: Default::default(),
             execution_root: None,
             execution_lease: std::sync::Mutex::new(None),
             audio_references: std::sync::Mutex::new(Default::default()),
@@ -1584,6 +1611,7 @@ mod tests {
             result_media: Default::default(),
             hearing: AtomicBool::new(false),
             audible: std::sync::Mutex::new(None),
+            mcp_auditions: Default::default(),
             execution_root: None,
             execution_lease: std::sync::Mutex::new(None),
             audio_references: std::sync::Mutex::new(Default::default()),
