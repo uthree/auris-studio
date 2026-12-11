@@ -2,8 +2,74 @@
 
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::{
-    AudioExportFormat, AudioPreferences, ExportPreferences, Mp3Bitrate, VorbisQuality, WavBitDepth,
+    AudioExportFormat, AudioPreferences, ExportPreferences, Mp3Bitrate, OfflineOptions, Project,
+    VorbisQuality, WavBitDepth,
 };
+use auris_session::{RenderJob, stem_tracks};
+
+/// The part of a song to be written by the audio export form.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AudioExportTarget {
+    /// The complete arrangement as a single file.
+    Mix,
+    /// The marked cycle region as a single file.
+    Cycle,
+    /// Each audible non-bus track as a separate file.
+    Stems,
+}
+
+impl AudioExportTarget {
+    /// The command name for this target.
+    pub(crate) fn command(self) -> Key {
+        match self {
+            Self::Mix => Key::CmdExportWav,
+            Self::Cycle => Key::CmdExportCycle,
+            Self::Stems => Key::CmdExportStems,
+        }
+    }
+
+    /// A reason to refuse the requested export before offering a destination.
+    pub(crate) fn unavailable(self, project: &Project) -> Option<Key> {
+        match self {
+            Self::Cycle
+                if project
+                    .loop_region
+                    .is_none_or(|(start, end)| end.max_zero() <= start.max_zero()) =>
+            {
+                Some(Key::NoCycleToExport)
+            }
+            Self::Stems if stem_tracks(project).is_empty() => Some(Key::ErrorNothingToStem),
+            _ => None,
+        }
+    }
+
+    /// Resolves the range at the rate the encoder will actually use.
+    pub(crate) fn options(
+        self,
+        job: &RenderJob,
+        settings: ExportPreferences,
+    ) -> Option<OfflineOptions> {
+        let whole = OfflineOptions {
+            sample_rate: settings.sample_rate.map(f64::from),
+            ..OfflineOptions::whole_project()
+        };
+        if self == Self::Cycle {
+            job.loop_options(whole)
+        } else {
+            Some(whole)
+        }
+    }
+
+    /// Suggests a file name distinct from the full mix when exporting the cycle.
+    pub(crate) fn file_name(self, title: &str, format: AudioExportFormat) -> String {
+        let ext = format.extension();
+        if self == Self::Cycle {
+            format!("{title} (cycle).{ext}")
+        } else {
+            format!("{title}.{ext}")
+        }
+    }
+}
 
 pub(crate) const FORMATS: [AudioExportFormat; 4] = [
     AudioExportFormat::Wav,

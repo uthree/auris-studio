@@ -1,24 +1,30 @@
 use auris_i18n::{Key, Language};
 use auris_session::{
-    ExportPreferences,
-    prelude::{AudioExportFormat, SilentTrack},
+    ExportPreferences, RenderJob,
+    prelude::{AudioExportFormat, AudioExportSettings, OfflineOptions, SilentTrack},
     settings::{read_config_text, write_config_bytes},
 };
 
 use crate::{
     editor::Result,
     gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb},
+    gpui_project_picker,
     projects::ProjectLibrary,
 };
 
 use super::{
-    PianoRoll, audio_export_ui, button, project_share::export_name, silent_export_ui::silence_body,
+    PianoRoll,
+    audio_export_ui::{self, AudioExportTarget},
+    button,
+    export_progress::ExportProgress,
+    silent_export_ui::silence_body,
 };
 
 const LANGUAGE: Language = Language::English;
 
 #[derive(Clone, Copy)]
 struct AudioExport {
+    target: AudioExportTarget,
     share: bool,
     settings: ExportPreferences,
 }
@@ -51,11 +57,30 @@ impl AudioExportState {
 }
 
 impl PianoRoll {
-    pub(super) fn show_audio_export(&mut self, share: bool, cx: &mut Context<Self>) {
+    pub(super) fn show_audio_export(
+        &mut self,
+        target: AudioExportTarget,
+        share: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(editor) = &self.editor else { return };
+        if let Some(reason) = target.unavailable(editor.project()) {
+            let reason = if target == AudioExportTarget::Cycle {
+                Key::NoCycleToExportTouch
+            } else {
+                reason
+            };
+            self.message = Some(reason.get(LANGUAGE).into());
+            cx.notify();
+            return;
+        }
         let mut settings = self.audio_export.preferences;
         settings.normalize_for_project_rate(editor.project().sample_rate);
-        self.audio_export.prompt = Some(ExportPrompt::Options(AudioExport { share, settings }));
+        self.audio_export.prompt = Some(ExportPrompt::Options(AudioExport {
+            target,
+            share,
+            settings,
+        }));
         self.message = None;
         cx.notify();
     }
@@ -99,26 +124,84 @@ impl PianoRoll {
 
     fn start_audio_export(&mut self, request: AudioExport, cx: &mut Context<Self>) -> Result<()> {
         let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let title = editor
+            .document()
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Project")
+            .to_owned();
+        let mut job = editor.prepare_audio_export(request.settings.sample_rate);
+        let options = request
+            .target
+            .options(&job, request.settings)
+            .ok_or_else(|| Key::NoCycleToExportTouch.get(LANGUAGE))?;
+        let settings = request
+            .settings
+            .audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
+        if request.target == AudioExportTarget::Stems {
+            return self.start_stems_export(title, job, settings, options, cx);
+        }
         let format = request.settings.format;
-        let name = export_name(editor.document(), format.extension());
+        let name = request.target.file_name(&title, format);
         let mime_type = match format {
             AudioExportFormat::Wav => "audio/wav",
             AudioExportFormat::Flac => "audio/flac",
             AudioExportFormat::Mp3 => "audio/mpeg",
             AudioExportFormat::Ogg => "audio/ogg",
         };
-        let (mut job, settings, options) = editor.prepare_mix_export(request.settings);
+        let progress = ExportProgress::new(request.target.command());
+        let worker = progress.clone();
         self.start_file_export(
             name,
             mime_type,
             request.share,
             move |output| {
-                job.render_to_audio(output, &settings, &options, &mut Default::default())
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
+                worker
+                    .render(|progress| job.render_to_audio(output, &settings, &options, progress))
+                    .map(|_| 0)
             },
             cx,
-        )
+        )?;
+        self.track_export(progress, cx);
+        Ok(())
+    }
+
+    fn start_stems_export(
+        &mut self,
+        title: String,
+        mut job: RenderJob,
+        settings: AudioExportSettings,
+        options: OfflineOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let staging = tempfile::tempdir()?;
+        let folder = staging.path().join(format!("{title} (stems)"));
+        std::fs::create_dir(&folder)?;
+        let progress = ExportProgress::new(Key::CmdExportStems);
+        let worker = progress.clone();
+        let executor = cx.background_executor().clone();
+        self.document_transfer = Some(Key::DialogExportStems.get(LANGUAGE));
+        cx.spawn(async move |view, cx| {
+            let completed: Result<Option<String>> = async {
+                let render_folder = folder.clone();
+                executor
+                    .spawn(async move {
+                        worker.render(|progress| {
+                            job.render_audio_stems(&render_folder, &settings, &options, progress)
+                        })
+                    })
+                    .await?;
+                let reply = gpui_project_picker::export_stems(&folder)?;
+                let saved = gpui_project_picker::picked_folder(&executor, reply).await?;
+                Ok(saved.then(|| Key::StemsFolderExported.get(LANGUAGE).to_owned()))
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
+            drop(staging);
+        })
+        .detach();
+        self.track_export(progress, cx);
+        Ok(())
     }
 
     pub(super) fn render_audio_export(&self, cx: &Context<Self>) -> Option<Div> {
@@ -128,7 +211,10 @@ impl PianoRoll {
                 let (title, confirm) = if request.share {
                     (Key::ShareAudio.get(LANGUAGE), Key::Share.get(LANGUAGE))
                 } else {
-                    (Key::CmdExportWav.get(LANGUAGE), Key::Export.get(LANGUAGE))
+                    (
+                        request.target.command().get(LANGUAGE),
+                        Key::Export.get(LANGUAGE),
+                    )
                 };
                 (
                     title,

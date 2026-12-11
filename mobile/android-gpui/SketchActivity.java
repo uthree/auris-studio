@@ -61,6 +61,7 @@ public final class SketchActivity extends NativeActivity {
     private String projectDirectory;
     private static final int EXPORT_PROJECT = 1;
     private static final int IMPORT_VOICE = 2;
+    private static final int EXPORT_STEMS = 3;
     private int folderMode;
     private AudioFocusRequest outputFocus;
     private long outputFocusId;
@@ -382,7 +383,7 @@ public final class SketchActivity extends NativeActivity {
             }
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if (mode == EXPORT_PROJECT) {
+            if (exportsFolder(mode)) {
                 intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             }
             projectDirectory = directory;
@@ -411,8 +412,12 @@ public final class SketchActivity extends NativeActivity {
         new Thread(() -> transferFolder(tree, directory, mode), "Auris folder transfer").start();
     }
 
+    private static boolean exportsFolder(int mode) {
+        return mode == EXPORT_PROJECT || mode == EXPORT_STEMS;
+    }
+
     private void transferFolder(Uri tree, String directory, int mode) {
-        boolean export = mode == EXPORT_PROJECT;
+        boolean export = exportsFolder(mode);
         Uri created = null;
         try {
             Path folder = Paths.get(directory);
@@ -422,7 +427,7 @@ public final class SketchActivity extends NativeActivity {
                 created = DocumentsContract.createDocument(getContentResolver(), parent,
                     Document.MIME_TYPE_DIR, folder.getFileName().toString());
                 if (created == null) {
-                    throw new IOException("Android could not create the project folder");
+                    throw new IOException("Android could not create the export folder");
                 }
                 copyProjectToTree(folder, created);
             } else {
@@ -454,7 +459,16 @@ public final class SketchActivity extends NativeActivity {
                     detail += ". Android could not remove the incomplete copy";
                 }
             }
-            String operation = mode == IMPORT_VOICE ? "import voice" : (export ? "export project" : "import project");
+            String operation;
+            if (mode == EXPORT_STEMS) {
+                operation = "export stems";
+            } else if (mode == EXPORT_PROJECT) {
+                operation = "export project";
+            } else if (mode == IMPORT_VOICE) {
+                operation = "import voice";
+            } else {
+                operation = "import project";
+            }
             finishProjectFolder(directory, false, "Could not " + operation + ": " + detail);
         }
     }

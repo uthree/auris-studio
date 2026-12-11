@@ -23,6 +23,10 @@ mod project_share;
 mod audio_export;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_export_progress.rs"]
+mod export_progress;
+
+#[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/audio_export_ui.rs"]
 mod audio_export_ui;
 
@@ -141,6 +145,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     audio_export: audio_export::AudioExportState,
     #[cfg(target_os = "android")]
+    export_progress: Option<std::sync::Arc<export_progress::ExportProgress>>,
+    #[cfg(target_os = "android")]
     video_export: video_export::VideoExportState,
     #[cfg(target_os = "android")]
     recovery: recovery::Recovery,
@@ -232,6 +238,8 @@ impl PianoRoll {
             document_transfer: None,
             #[cfg(target_os = "android")]
             audio_export: audio_export::AudioExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            export_progress: None,
             #[cfg(target_os = "android")]
             video_export: video_export::VideoExportState::new(projects.as_ref()),
             #[cfg(target_os = "android")]
@@ -358,7 +366,7 @@ impl Render for PianoRoll {
         self.video_export.release_previews(window);
         #[cfg(target_os = "android")]
         if let Some(label) = self.document_transfer {
-            return if let Some(progress) = self.render_video_progress(cx) {
+            return if let Some(progress) = self.render_export_progress(cx) {
                 panel.items_center().justify_center().child(progress)
             } else {
                 panel.child(label)

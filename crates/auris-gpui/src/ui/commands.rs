@@ -3760,19 +3760,8 @@ impl AurisApp {
             return;
         }
         self.cancel_auto_sing();
-        if matches!(target, AudioExportTarget::Cycle)
-            && self
-                .project()
-                .loop_region
-                .is_none_or(|(start, end)| end.max_zero() <= start.max_zero())
-        {
-            self.set_failed_status(self.t(Key::NoCycleToExport));
-            return;
-        }
-        if matches!(target, AudioExportTarget::Stems)
-            && auris_session::stem_tracks(self.project()).is_empty()
-        {
-            self.set_failed_status(self.t(Key::ErrorNothingToStem));
+        if let Some(reason) = target.unavailable(self.project()) {
+            self.set_failed_status(self.t(reason));
             return;
         }
         // A completed result is no longer the topmost decision once a new export is requested.
@@ -3970,25 +3959,14 @@ impl AurisApp {
             .session
             .render_job_at(export.sample_rate.map(f64::from));
         let guard = self.session.export_guard();
-        // Set before the cycle region is converted, because `loop_options` turns ticks into
-        // frames against the rate the render will run at. A region measured at the project's
-        // rate and rendered at another would start and end in the wrong places.
-        let whole = OfflineOptions {
-            sample_rate: export.sample_rate.map(f64::from),
-            ..OfflineOptions::whole_project()
-        };
-        let options = if cycle {
-            // Refused before the dialog opens: a save sheet for a region that does not exist
-            // would collect a filename for nothing.
-            match job.loop_options(whole) {
-                Some(options) => options,
-                None => {
-                    self.set_failed_status(self.t(Key::NoCycleToExport));
-                    return;
-                }
-            }
+        let target = if cycle {
+            AudioExportTarget::Cycle
         } else {
-            whole
+            AudioExportTarget::Mix
+        };
+        let Some(options) = target.options(&job, export) else {
+            self.set_failed_status(self.t(Key::NoCycleToExport));
+            return;
         };
         // What the file will be labelled, which `render_to_audio` corrects if the render turns out
         // to run at another rate.
@@ -3996,19 +3974,11 @@ impl AurisApp {
             export.audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
         // Which command failed, when one does — and a different suggested name, so a cycle
         // bounced next to a full export does not offer to overwrite it.
-        let command = if cycle {
-            Key::CmdExportCycle
-        } else {
-            Key::CmdExportWav
-        };
+        let command = target.command();
         self.choosing_export = true;
         let name = self.session.document_title();
+        let suggested = target.file_name(&name, export.format);
         let extension = export.format.extension();
-        let suggested = if cycle {
-            format!("{name} (cycle).{extension}")
-        } else {
-            format!("{name}.{extension}")
-        };
         let language = self.language();
         let filter = match export.format {
             AudioExportFormat::Wav => Key::FilterWav,

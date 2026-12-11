@@ -1201,16 +1201,7 @@ pub enum ExportOutcome {
     Failed,
 }
 
-/// Which audio export the setup dialog will start.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AudioExportTarget {
-    /// The complete arrangement as one WAV file.
-    Mix,
-    /// The marked cycle region as one WAV file.
-    Cycle,
-    /// Each audible non-bus track as a separate WAV file.
-    Stems,
-}
+pub(crate) use crate::ui::audio_export_ui::AudioExportTarget;
 
 /// Choices being edited before an audio export starts.
 ///

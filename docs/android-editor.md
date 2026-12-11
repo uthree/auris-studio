@@ -94,6 +94,14 @@ destination in the [Android document picker](https://developer.android.com/train
 Ogg Vorbis. Select Ogg Vorbis to choose the sample rate and a variable-bitrate quality of Q3,
 Q5, or Q8. Q5 is the default.
 
+**Export Cycle** uses those choices to save one pass through the marked
+range, with its tempo changes and no extra tail. Playback can have cycling
+turned off. **Export Stems** uses the same form and renderer as desktop.
+Android creates a separate stems folder inside the directory selected in
+the system picker. Each file carries the track's routing and effects as
+they sound with that track soloed. Muted tracks and buses do not get files.
+The render can be cancelled before the app opens the destination picker.
+
 The piano roll opens with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Tap a piano key or drum lane label to hear that sound,
 or tap a grid cell to hear the note you add or select. Audition uses the

@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, mpsc},
+    time::Duration,
 };
 
 use gpui_mobile::android::jni as mobile_jni;
@@ -55,6 +56,25 @@ pub(super) fn request(
 
 pub(super) fn request_voice(directory: &Path) -> Result<mpsc::Receiver<TransferResult>, String> {
     request_folder(directory, 2)
+}
+
+pub(super) fn export_stems(directory: &Path) -> Result<mpsc::Receiver<TransferResult>, String> {
+    request_folder(directory, 3)
+}
+
+pub(super) async fn picked_folder(
+    executor: &crate::gpui::BackgroundExecutor,
+    receiver: mpsc::Receiver<TransferResult>,
+) -> TransferResult {
+    loop {
+        match receiver.try_recv() {
+            Ok(result) => return result,
+            Err(mpsc::TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("The folder picker closed unexpectedly".into());
+            }
+        }
+    }
 }
 
 fn request_folder(directory: &Path, mode: i32) -> Result<mpsc::Receiver<TransferResult>, String> {

@@ -1,7 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, mpsc::TryRecvError},
-    time::Duration,
+    sync::atomic::AtomicBool,
 };
 
 use auris_i18n::{Key, Language};
@@ -12,6 +11,7 @@ use crate::{
     projects::ProjectEntry,
 };
 
+use super::audio_export_ui::AudioExportTarget;
 use super::recovery::RecoveryDialog;
 use super::{Panel, PianoRoll, button};
 
@@ -147,11 +147,17 @@ impl PianoRoll {
                                         Key::CmdExportWav.get(Language::English),
                                     )
                                     .on_click(cx.listener(
-                                        |view, _, _, cx| view.show_audio_export(false, cx),
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Mix,
+                                                false,
+                                                cx,
+                                            )
+                                        },
                                     )),
                                     button("share-audio", Key::ShareAudio.get(Language::English))
                                         .on_click(cx.listener(|view, _, _, cx| {
-                                            view.show_audio_export(true, cx)
+                                            view.show_audio_export(AudioExportTarget::Mix, true, cx)
                                         })),
                                     button(
                                         "export-note-roll",
@@ -160,6 +166,32 @@ impl PianoRoll {
                                     .on_click(
                                         cx.listener(|view, _, _, cx| view.show_video_export(cx)),
                                     ),
+                                    button(
+                                        "export-cycle",
+                                        AudioExportTarget::Cycle.command().get(Language::English),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Cycle,
+                                                false,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                    button(
+                                        "export-stems",
+                                        AudioExportTarget::Stems.command().get(Language::English),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Stems,
+                                                false,
+                                                cx,
+                                            )
+                                        },
+                                    )),
                                 ]
                             })
                             .into_iter()
@@ -466,17 +498,9 @@ impl PianoRoll {
                     (import_folder, 0)
                 };
                 let reply = crate::gpui_project_picker::request(&folder, export)?;
-                loop {
-                    match reply.try_recv() {
-                        Ok(result) => {
-                            break result.map(|accepted| accepted.then_some((folder, missing)));
-                        }
-                        Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
-                        Err(TryRecvError::Disconnected) => {
-                            break Err("The folder picker closed unexpectedly".into());
-                        }
-                    }
-                }
+                crate::gpui_project_picker::picked_folder(&executor, reply)
+                    .await
+                    .map(|accepted| accepted.then_some((folder, missing)))
             }
             .await;
             let _ = view.update(cx, |view, cx| {
