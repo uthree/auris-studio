@@ -2716,6 +2716,11 @@ pub mod documents {
     //! the same answer on its silent-track finding as a
     //! [`SilenceCause`](crate::prelude::SilenceCause).
     //!
+    //! Plugin parameter lanes survive opening and saving on a machine where their plugin is
+    //! unavailable. The document keeps their keys and points along with the saved plugin state.
+    //! The next build that can load the plugin can realign each lane with its current parameter
+    //! list and remove lanes for parameters that the list confirms are gone.
+    //!
     //! # Versions
     //!
     //! [`Project::FORMAT_VERSION`](auris_core::Project::FORMAT_VERSION) is checked before the full

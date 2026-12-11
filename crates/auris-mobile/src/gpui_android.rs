@@ -18,9 +18,13 @@ fn android_main(app: android_activity::AndroidApp) {
 
     Application::with_platform(platform.into_rc()).run(move |cx| {
         let projects = (|| -> Result<ProjectLibrary> {
+            // Resolve the OS-provided root before interpreting document-relative paths.
+            // Android can expose this directory through an alias, which the voice loader
+            // would otherwise reject along with links supplied by the document itself.
             let root = app
                 .internal_data_path()
-                .ok_or("App storage is unavailable")?;
+                .ok_or("App storage is unavailable")?
+                .canonicalize()?;
             let cache = path_provider::cache_directory()?;
             std::fs::create_dir_all(&cache)?;
             // The session's temporary workspace must live in the app sandbox.
