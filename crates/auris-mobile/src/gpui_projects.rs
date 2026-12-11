@@ -550,6 +550,7 @@ impl PianoRoll {
         self.autosave.reset();
         self.chord_analysis.clear();
         self.hum_analysis.cancel();
+        self.singer.cancel();
         self.recovery.dialog = RecoveryDialog::Hidden;
         self.disconnect_project_agent();
         self.audio_export.cancel();

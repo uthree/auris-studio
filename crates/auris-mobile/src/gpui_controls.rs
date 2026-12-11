@@ -121,6 +121,7 @@ impl PianoRoll {
                             },
                         )))
                         .children(drum_panel_button(editor, cx))
+                        .children(singer_track_button(cx))
                         .children(midi_panel_button(cx)),
                 )
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
@@ -141,6 +142,8 @@ impl PianoRoll {
                     }
                 }))
                 .child(history_controls(cx)),
+            #[cfg(target_os = "android")]
+            Panel::Sound if editor.is_singer() => self.singer.controls(content, editor, cx),
             Panel::Sound if !editor.accepts_generated_part(editor.track()) => {
                 content.child("Select an instrument track to change its sound")
             }
@@ -223,6 +226,23 @@ impl PianoRoll {
         };
         content.into_any_element()
     }
+}
+
+#[cfg(target_os = "android")]
+fn singer_track_button(cx: &Context<PianoRoll>) -> Option<AnyElement> {
+    Some(
+        button(
+            "add-singer",
+            auris_i18n::Key::MenuNewSingerTrack.get(auris_i18n::Language::English),
+        )
+        .on_click(cx.listener(|view, _, _, cx| view.add_singer(cx)))
+        .into_any_element(),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+fn singer_track_button(_: &Context<PianoRoll>) -> Option<AnyElement> {
+    None
 }
 
 #[cfg(target_os = "android")]

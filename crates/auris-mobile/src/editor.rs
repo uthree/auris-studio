@@ -1148,33 +1148,52 @@ impl Editor {
     /// Appends a melodic or drum track as long as the others and selects it.
     pub(super) fn add_track(&mut self, drum: bool) -> Result<()> {
         let count = self.session.project().tracks.len();
-        if count >= MAX_TRACKS {
-            return Err(format!("The sketch already has {MAX_TRACKS} tracks").into());
-        }
-        let length = self
-            .length()
-            .max(self.session.signature_at(Ticks::ZERO).ticks_per_bar());
         let name = if drum {
             "Drums".to_string()
         } else {
             format!("Track {}", count + 1)
         };
-        self.session.begin_transaction(if drum {
-            Edit::AddDrumTrack
+        if drum {
+            self.add_note_track(&name, Edit::AddDrumTrack, |session, name| {
+                session.add_default_drum_track(name)
+            })
         } else {
-            Edit::AddInstrumentTrack
-        });
-        let added = if drum {
-            self.session.add_default_drum_track(name.as_str())
-        } else {
-            self.session.add_default_instrument_track(name.as_str())
+            self.add_note_track(&name, Edit::AddInstrumentTrack, |session, name| {
+                session.add_default_instrument_track(name)
+            })
         }
-        .map_err(Box::<dyn Error>::from)
-        .and_then(|track| {
-            self.session
-                .add_midi_clip(track, name.as_str(), Ticks::ZERO, length)?;
-            Ok(track)
-        });
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn add_singer_track(&mut self, name: &str) -> Result<()> {
+        self.add_note_track(name, Edit::AddSingerTrack, |session, name| {
+            Ok(session.add_singer_track(name))
+        })
+    }
+
+    fn add_note_track(
+        &mut self,
+        name: &str,
+        edit: Edit,
+        add: impl FnOnce(
+            &mut Session,
+            &str,
+        ) -> std::result::Result<TrackId, auris_session::SessionError>,
+    ) -> Result<()> {
+        if self.session.project().tracks.len() >= MAX_TRACKS {
+            return Err(format!("The sketch already has {MAX_TRACKS} tracks").into());
+        }
+        let length = self
+            .length()
+            .max(self.session.signature_at(Ticks::ZERO).ticks_per_bar());
+        self.session.begin_transaction(edit);
+        let added = add(&mut self.session, name)
+            .map_err(Box::<dyn Error>::from)
+            .and_then(|track| {
+                self.session
+                    .add_midi_clip(track, name, Ticks::ZERO, length)?;
+                Ok(track)
+            });
         match added {
             Ok(track) => {
                 self.session.end_transaction();
@@ -1693,6 +1712,18 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn session(&self) -> &Session {
         &self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn singer_session(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn is_singer(&self) -> bool {
+        self.project()
+            .track(self.track())
+            .is_some_and(|track| track.kind.is_singer())
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

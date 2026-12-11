@@ -282,6 +282,18 @@ Physical-device audio latency remains unmeasured.
 
 ## Offline singing probe
 
+In the GPUI editor, open **Tracks → New Singer Track**. Its **Sound** tab
+offers the voice, speaker and take controls. Use **Choose Voice → Import
+Voice Folder** to copy a complete DiffSinger or LeapSinger bank from
+Android's files. For DiffSinger, select the folder containing `dsconfig.yaml`
+and its model files. Imported banks live in the app's private voice library.
+
+Add notes in **Roll**, then select one to edit its lyric, or select a phrase
+to write lyrics across its notes. Kana uses the built-in pronunciation
+table. Voices that accept hand-written phonemes also offer **Edit Phonemes**.
+Return to **Sound → Sing** to render the take. Rendering runs in the
+background, and a cancelled render keeps the preceding take.
+
 The Android session probe also runs the same singer commands as the desktop.
 It makes a three-note singer track, chooses a locally staged DiffSinger voice,
 renders a take on the CPU, saves and reopens it, and checks that the resulting

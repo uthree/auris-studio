@@ -54,6 +54,11 @@ impl ProjectLibrary {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn voices_directory(&self) -> PathBuf {
+        self.root.join("Voices")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn midi_settings_path(&self) -> PathBuf {
         self.root.join("MidiPreferences.json")
     }

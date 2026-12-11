@@ -92,6 +92,12 @@ mod roll_grid;
 mod roll_note;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
+#[cfg(target_os = "android")]
+#[path = "gpui_singer.rs"]
+mod singer;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/singer_labels.rs"]
+mod singer_labels;
 #[path = "../../auris-gpui/src/ui/soundfont_picker.rs"]
 mod soundfont_picker;
 #[path = "gpui_soundfonts.rs"]
@@ -134,6 +140,8 @@ pub(super) struct PianoRoll {
     chord_analysis: music_analysis_ui::MusicAnalysisState,
     #[cfg(target_os = "android")]
     hum_analysis: music_analysis::HumAnalysis,
+    #[cfg(target_os = "android")]
+    singer: singer::SingerPanel,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -221,6 +229,8 @@ impl PianoRoll {
             chord_analysis: Default::default(),
             #[cfg(target_os = "android")]
             hum_analysis: Default::default(),
+            #[cfg(target_os = "android")]
+            singer: Default::default(),
             #[cfg(target_os = "android")]
             projects,
             editor,

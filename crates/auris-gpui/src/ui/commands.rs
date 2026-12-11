@@ -1951,26 +1951,12 @@ impl AurisApp {
             let sung = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut model = model.lock().expect("no thread panics holding a voice");
-                    let rendered = model
-                        .sing_render_with(
-                            &plan.frames,
-                            &plan.score,
-                            plan.speaker,
-                            plan.seed,
-                            |done, total| {
-                                let fraction = done as f32 / total.max(1) as f32;
-                                worker_progress.store(fraction.to_bits(), Ordering::Relaxed);
-                                !worker_cancel.load(Ordering::Relaxed)
-                            },
-                        )
-                        .map_err(auris_session::SessionError::from);
-                    match rendered {
-                        Ok(render) => landing
-                            .run(render, &worker_cancel)
-                            .map_err(|error| (error.is_cancellation(), error)),
-                        Err(error) => Err((error.is_cancellation(), error)),
-                    }
+                    landing
+                        .render(&plan, &model, &worker_cancel, |done, total| {
+                            let fraction = done as f32 / total.max(1) as f32;
+                            worker_progress.store(fraction.to_bits(), Ordering::Relaxed);
+                        })
+                        .map_err(|error| (error.is_cancellation(), error))
                 })
                 .await;
 

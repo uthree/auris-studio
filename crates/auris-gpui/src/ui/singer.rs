@@ -1,11 +1,13 @@
 //! The selected singer's voice, speaker and rendering state, kept beside its track controls.
 
+#[path = "singer_labels.rs"]
+mod labels;
 #[cfg(test)]
 #[path = "voicevox_speaker_tests.rs"]
 mod voicevox_speaker_tests;
 
 use auris_i18n::{Key, messages};
-use auris_session::{BackendKind, SingerTakeState, prelude::*};
+use auris_session::{BackendKind, prelude::*};
 use auris_session::{
     VoicevoxCatalog, VoicevoxConnection, VoicevoxSpeakerChoice, fetch_voicevox_catalog,
 };
@@ -84,11 +86,7 @@ impl AurisApp {
                 div()
                     .text_xs()
                     .text_color(theme.text_muted)
-                    .child(self.t(match info.backend {
-                        BackendKind::DiffSinger => Key::VoiceBackendDiffSinger,
-                        BackendKind::Voicevox => Key::VoiceBackendVoicevox,
-                        BackendKind::LeapSinger => Key::VoiceBackendLeapSinger,
-                    }))
+                    .child(self.t(labels::backend_key(info.backend)))
                     .into_any_element(),
             );
             rows.push(
@@ -145,12 +143,7 @@ impl AurisApp {
             self.t(Key::SingerNoVoice).to_string()
         } else {
             let state = self.singer_take_badge(track);
-            self.t(match state {
-                SingerTakeState::Absent => Key::SingerTakeAbsent,
-                SingerTakeState::Current => Key::SingerTakeCurrent,
-                SingerTakeState::Behind => Key::SingerTakeBehind,
-            })
-            .to_string()
+            self.t(labels::take_key(state)).to_string()
         };
         rows.push(
             div()

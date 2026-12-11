@@ -1,0 +1,619 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::TryRecvError,
+    },
+    time::Duration,
+};
+
+use auris_i18n::{Key, Language, messages};
+use auris_session::{
+    SessionError, SingPlan, SingerLandingJob, SingerTakeState, SingerVoiceLoadResult,
+    library::installed_voices_in, prelude::TrackId,
+};
+
+use crate::{
+    editor::{Editor, Result, RollNote},
+    gpui::{AnyElement, Context, Div, Stateful, div, prelude::*, px},
+};
+
+use super::{PianoRoll, button, singer_labels};
+
+const LANGUAGE: Language = Language::English;
+const MODEL_LOADING: u32 = u32::MAX;
+
+#[derive(Default)]
+enum Menu {
+    #[default]
+    Hidden,
+    Voices(Vec<(String, PathBuf)>),
+    Speakers,
+}
+
+struct Work {
+    cancelled: AtomicBool,
+    progress: AtomicU32,
+    revision: u64,
+}
+
+#[derive(Default)]
+pub(super) struct SingerPanel {
+    menu: Menu,
+    work: Option<Arc<Work>>,
+    badge: Option<(TrackId, u64, SingerTakeState)>,
+}
+
+impl SingerPanel {
+    pub(super) fn cancel(&mut self) {
+        if let Some(work) = &self.work {
+            work.cancelled.store(true, Ordering::Relaxed);
+        }
+        self.menu = Menu::Hidden;
+        self.badge = None;
+    }
+
+    pub(super) fn controls(
+        &mut self,
+        content: Stateful<Div>,
+        editor: &Editor,
+        cx: &Context<PianoRoll>,
+    ) -> Stateful<Div> {
+        let track = editor.track();
+        let session = editor.session();
+        let info = session.singer_voice_info(track).ok().flatten();
+        let voice_label = info.as_ref().map_or_else(
+            || Key::CmdChooseVoice.get(LANGUAGE).to_string(),
+            |info| info.name.clone(),
+        );
+        let content = content.child(Key::SingerVoiceLabel.get(LANGUAGE));
+        if let Some(work) = &self.work {
+            let cancelled = work.cancelled.load(Ordering::Relaxed);
+            let progress = work.progress.load(Ordering::Relaxed);
+            let status = if cancelled {
+                Key::SingerCancelling.get(LANGUAGE).to_string()
+            } else if progress == MODEL_LOADING {
+                Key::SingerLoadingModel.get(LANGUAGE).to_string()
+            } else {
+                format!(
+                    "{} {:.0}%",
+                    Key::TakeRendering.get(LANGUAGE),
+                    f32::from_bits(progress) * 100.0
+                )
+            };
+            return content
+                .child(voice_label)
+                .child(status)
+                .children((!cancelled).then(|| {
+                    button("cancel-singer", Key::Cancel.get(LANGUAGE)).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.singer.cancel();
+                            view.message = Some(Key::SingerCancelling.get(LANGUAGE).into());
+                            cx.notify();
+                        },
+                    ))
+                }));
+        }
+
+        let content = content.child(
+            button("singer-voice", voice_label)
+                .on_click(cx.listener(|view, _, _, cx| view.show_singer_voices(cx))),
+        );
+        let Some(info) = info else {
+            return content
+                .child(Key::SingerNoVoice.get(LANGUAGE))
+                .children(self.voice_buttons(track, cx));
+        };
+
+        let revision = session.revision();
+        let badge = self
+            .badge
+            .filter(|(old_track, old_revision, _)| *old_track == track && *old_revision == revision)
+            .map_or_else(
+                || {
+                    session
+                        .singer_take_state(track)
+                        .unwrap_or(SingerTakeState::Behind)
+                },
+                |(_, _, state)| state,
+            );
+        self.badge = Some((track, revision, badge));
+        let speaker = info
+            .speaker
+            .unwrap_or_else(|| Key::SingerDefaultSpeaker.get(LANGUAGE).to_string());
+        let content =
+            content
+                .children(self.voice_buttons(track, cx))
+                .child(singer_labels::backend_key(info.backend).get(LANGUAGE))
+                .child(Key::SingerSpeakerLabel.get(LANGUAGE))
+                .child(button("singer-speaker", speaker).on_click(
+                    cx.listener(move |view, _, _, cx| view.show_singer_speakers(track, cx)),
+                ));
+        let content = if matches!(self.menu, Menu::Speakers) {
+            content.children(
+                info.speakers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, speaker)| {
+                        button(("singer-speaker-choice", index), speaker.clone()).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.edit(
+                                    |editor| {
+                                        Ok(editor
+                                            .singer_session()
+                                            .set_singer_speaker(track, Some(&speaker))?)
+                                    },
+                                    cx,
+                                );
+                                view.singer.menu = Menu::Hidden;
+                            }),
+                        )
+                    }),
+            )
+        } else {
+            content
+        };
+        content
+            .child(singer_labels::take_key(badge).get(LANGUAGE))
+            .child(button("sing", Key::CmdSing.get(LANGUAGE)).on_click(
+                cx.listener(move |view, _, _, cx| view.run_singer_action(track, Action::Sing, cx)),
+            ))
+    }
+
+    fn voice_buttons(&self, track: TrackId, cx: &Context<PianoRoll>) -> Option<Div> {
+        let Menu::Voices(voices) = &self.menu else {
+            return None;
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(voices.iter().enumerate().map(|(index, (name, path))| {
+                    let path = path.clone();
+                    button(("singer-voice-choice", index), name.clone()).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.run_singer_action(track, Action::Choose(path.clone()), cx);
+                        },
+                    ))
+                }))
+                .child(
+                    button("import-voice-folder", Key::SingerImportFolder.get(LANGUAGE))
+                        .on_click(cx.listener(|view, _, _, cx| view.import_voice_folder(cx))),
+                ),
+        )
+    }
+}
+
+enum Action {
+    Choose(PathBuf),
+    Speakers,
+    Sing,
+}
+
+impl PianoRoll {
+    pub(super) fn add_singer(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let name = messages::new_singer_track_name(LANGUAGE, editor.project().tracks.len() + 1);
+        self.edit(|editor| editor.add_singer_track(&name), cx);
+        if self.message.is_none() {
+            self.show_panel(super::Panel::Sound, cx);
+        }
+    }
+
+    fn show_singer_voices(&mut self, cx: &mut Context<Self>) {
+        let Ok(projects) = self.project_library() else {
+            return;
+        };
+        self.singer.menu = if matches!(self.singer.menu, Menu::Voices(_)) {
+            Menu::Hidden
+        } else {
+            Menu::Voices(installed_voices_in(&[projects.voices_directory()]))
+        };
+        cx.notify();
+    }
+
+    fn show_singer_speakers(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        if matches!(self.singer.menu, Menu::Speakers) {
+            self.singer.menu = Menu::Hidden;
+            cx.notify();
+        } else if editor
+            .session()
+            .singer_voice_info(track)
+            .ok()
+            .flatten()
+            .is_some_and(|info| !info.speakers.is_empty())
+        {
+            self.singer.menu = Menu::Speakers;
+            cx.notify();
+        } else {
+            self.run_singer_action(track, Action::Speakers, cx);
+        }
+    }
+
+    fn run_singer_action(&mut self, track: TrackId, action: Action, cx: &mut Context<Self>) {
+        if self.singer.work.is_some() {
+            return;
+        }
+        if let Err(error) = self.start_singer_work(track, action, cx) {
+            self.report_singer_error(error, cx);
+        }
+    }
+
+    fn start_singer_work(
+        &mut self,
+        track: TrackId,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let session = self
+            .editor
+            .as_mut()
+            .map_err(|_| "Open a project first")?
+            .singer_session();
+        let path = match &action {
+            Action::Choose(path) => path.clone(),
+            Action::Sing | Action::Speakers => {
+                if matches!(action, Action::Sing) {
+                    session.preflight_singer_plan(track)?;
+                }
+                session
+                    .singer_voice_info(track)?
+                    .ok_or(Key::SingerNoVoice.get(LANGUAGE))?
+                    .path
+            }
+        };
+        let release = session.release_other_singer_models(&path);
+        let job = match action {
+            Action::Choose(_) => session.begin_local_singer_voice_load(&path),
+            Action::Speakers | Action::Sing => session.begin_singer_track_voice_load(track)?,
+        };
+        let work = Arc::new(Work {
+            cancelled: AtomicBool::new(false),
+            progress: AtomicU32::new(MODEL_LOADING),
+            revision: session.revision(),
+        });
+        self.singer.menu = Menu::Hidden;
+        self.singer.work = Some(Arc::clone(&work));
+        self.message = None;
+        let update = Arc::clone(&work);
+        cx.spawn(async move |view, cx| {
+            let loader = Arc::clone(&work);
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    drop(release);
+                    job.run(&loader.cancelled)
+                })
+                .await;
+            let submission = view
+                .update(cx, |view, cx| {
+                    view.singer_model_loaded(track, action, loaded, &work, cx)
+                })
+                .ok()
+                .flatten();
+            if let Some((load, plan, landing, voice_name)) = submission {
+                work.progress.store(0.0_f32.to_bits(), Ordering::Relaxed);
+                let worker = Arc::clone(&work);
+                let rendered = cx
+                    .background_executor()
+                    .spawn(async move {
+                        landing.render(&plan, &load.model(), &worker.cancelled, |done, total| {
+                            let fraction = done as f32 / total.max(1) as f32;
+                            worker.progress.store(fraction.to_bits(), Ordering::Relaxed);
+                        })
+                    })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    if !view.finish_singer_work(&work, cx) {
+                        drop(rendered);
+                        return;
+                    }
+                    let result = rendered.and_then(|result| {
+                        result.map_or(Ok(None), |result| {
+                            view.editor.as_mut().ok().map_or(Ok(None), |editor| {
+                                editor.singer_session().continue_singer_landing(result)
+                            })
+                        })
+                    });
+                    match result {
+                        Ok(Some(seconds)) => {
+                            view.message =
+                                Some(messages::take_sung(LANGUAGE, &voice_name, seconds).into());
+                        }
+                        Ok(None) => view.message = Some(Key::SingCancelled.get(LANGUAGE).into()),
+                        Err(error) if error.is_cancellation() => {
+                            view.message = Some(Key::SingCancelled.get(LANGUAGE).into());
+                        }
+                        Err(error) => view.report_singer_error(error, cx),
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(160))
+                    .await;
+                let active = view
+                    .update(cx, |view, cx| {
+                        let active = view.singer_is_working(&update);
+                        if active && view.panel == super::Panel::Sound {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        Ok(())
+    }
+
+    fn singer_model_loaded(
+        &mut self,
+        track: TrackId,
+        action: Action,
+        loaded: std::result::Result<Option<SingerVoiceLoadResult>, SessionError>,
+        work: &Arc<Work>,
+        cx: &mut Context<Self>,
+    ) -> Option<(SingerVoiceLoadResult, SingPlan, SingerLandingJob, String)> {
+        if !self.singer_is_working(work)
+            || work.cancelled.load(Ordering::Relaxed)
+            || !self
+                .editor
+                .as_ref()
+                .is_ok_and(|editor| editor.session().revision() == work.revision)
+        {
+            cx.background_executor()
+                .spawn(async move { drop(loaded) })
+                .detach();
+            self.finish_singer_work(work, cx);
+            return None;
+        }
+        let outcome = (|| -> Result<_> {
+            let Some(loaded) = loaded? else {
+                return Ok(None);
+            };
+            let Ok(editor) = &mut self.editor else {
+                return Ok(None);
+            };
+            let session = editor.singer_session();
+            let Some(load) = session.continue_singer_voice_load(loaded) else {
+                self.message = Some(Key::SingCancelled.get(LANGUAGE).into());
+                return Ok(None);
+            };
+            match action {
+                Action::Choose(_) => session.set_singer_voice_from_load(track, &load)?,
+                Action::Speakers => self.singer.menu = Menu::Speakers,
+                Action::Sing => {
+                    let plan = session.sing_plan_from_voice_load(track, None, &load)?;
+                    let landing = session.begin_singer_landing(&plan)?;
+                    let name = session
+                        .singer_voice(track)?
+                        .map_or_else(String::new, |v| v.name.clone());
+                    return Ok(Some((load, plan, landing, name)));
+                }
+            }
+            Ok(None)
+        })();
+        match outcome {
+            Ok(Some(submission)) => Some(submission),
+            Ok(None) => {
+                self.finish_singer_work(work, cx);
+                None
+            }
+            Err(error) => {
+                if self.finish_singer_work(work, cx) {
+                    self.report_singer_error(error, cx);
+                }
+                None
+            }
+        }
+    }
+
+    fn singer_is_working(&self, work: &Arc<Work>) -> bool {
+        self.singer
+            .work
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, work))
+    }
+
+    fn finish_singer_work(&mut self, work: &Arc<Work>, cx: &mut Context<Self>) -> bool {
+        if !self.singer_is_working(work) {
+            return false;
+        }
+        self.singer.work = None;
+        self.singer.badge = None;
+        let cancelled = work.cancelled.load(Ordering::Relaxed);
+        if cancelled && self.message.as_deref() == Some(Key::SingerCancelling.get(LANGUAGE)) {
+            self.message = Some(Key::SingCancelled.get(LANGUAGE).into());
+        }
+        cx.notify();
+        !cancelled
+    }
+
+    fn report_singer_error(&mut self, error: impl std::fmt::Display, cx: &mut Context<Self>) {
+        self.message = Some(error.to_string().into());
+        cx.notify();
+    }
+
+    fn import_voice_folder(&mut self, cx: &mut Context<Self>) {
+        let result = self.start_voice_import(cx);
+        if let Err(error) = result {
+            self.report_singer_error(error, cx);
+        }
+    }
+
+    fn start_voice_import(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let shelf = self.project_library()?.voices_directory();
+        let staging = tempfile::tempdir()?;
+        let receiver = crate::gpui_project_picker::request_voice(staging.path())?;
+        self.document_transfer = Some(Key::SingerImportingFolder.get(LANGUAGE));
+        self.message = None;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let completion = loop {
+                match receiver.try_recv() {
+                    Ok(Ok(true)) => {
+                        break executor
+                            .spawn(async move {
+                                install_voice_folder(staging.path(), &shelf)?;
+                                Ok(Some(installed_voices_in(&[shelf])))
+                            })
+                            .await;
+                    }
+                    Ok(Ok(false)) => break Ok(None),
+                    Ok(Err(error)) => break Err(error),
+                    Err(TryRecvError::Disconnected) => {
+                        break Err("The voice folder picker closed".into());
+                    }
+                    Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
+                }
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                match completion {
+                    Ok(Some(voices)) => view.singer.menu = Menu::Voices(voices),
+                    Ok(None) => {}
+                    Err(error) => view.report_singer_error(error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn edit_singer_lyrics(&mut self, notes: Vec<RollNote>, phonemes: bool, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let Some(first) = notes.first().copied() else {
+            return;
+        };
+        let Some((_, clip)) = editor.project().midi_clip(first.clip) else {
+            return;
+        };
+        let single = notes.len() == 1;
+        let initial = if single {
+            clip.notes
+                .get(first.index)
+                .map_or_else(String::new, |note| {
+                    if phonemes {
+                        note.phonemes.join(" ")
+                    } else {
+                        note.lyric.clone()
+                    }
+                })
+        } else {
+            String::new()
+        };
+        let document = editor.document().to_owned();
+        let revision = editor.session().revision();
+        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
+        let title = if phonemes {
+            Key::MenuEditPhonemes
+        } else if single {
+            Key::MenuEditLyric
+        } else {
+            Key::MenuWriteLyrics
+        };
+        self.request_editor_text(
+            title.get(LANGUAGE),
+            &initial,
+            move |editor, text| {
+                if editor.document() != document || editor.session().revision() != revision {
+                    return Err("The notes changed while editing lyrics".into());
+                }
+                let session = editor.singer_session();
+                if phonemes {
+                    session.set_note_phonemes(
+                        first.clip,
+                        first.index,
+                        text.split_whitespace().map(str::to_owned).collect(),
+                    )?;
+                } else if single {
+                    session.set_note_lyric(first.clip, first.index, text)?;
+                } else {
+                    session.write_lyrics(first.clip, &indices, text)?;
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+}
+
+pub(super) fn lyric_button(
+    editor: Option<&Editor>,
+    notes: &[RollNote],
+    cx: &Context<PianoRoll>,
+) -> Option<AnyElement> {
+    let editor = editor.filter(|editor| editor.is_singer())?;
+    if notes.is_empty() {
+        return None;
+    }
+    let single = notes.len() == 1;
+    let manual_phonemes = single
+        && editor
+            .session()
+            .singer_capabilities(editor.track())
+            .is_ok_and(|capabilities| capabilities.manual_phonemes);
+    let phoneme_note = notes.first().copied();
+    let notes = notes.to_vec();
+    let key = if notes.len() == 1 {
+        Key::MenuEditLyric
+    } else {
+        Key::MenuWriteLyrics
+    };
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(button("singer-lyrics", key.get(LANGUAGE)).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.edit_singer_lyrics(notes.clone(), false, cx)
+                }),
+            ))
+            .children(phoneme_note.filter(|_| manual_phonemes).map(|note| {
+                button("singer-phonemes", Key::MenuEditPhonemes.get(LANGUAGE)).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.edit_singer_lyrics(vec![note], true, cx)
+                    }),
+                )
+            }))
+            .into_any_element(),
+    )
+}
+
+fn install_voice_folder(staging: &Path, shelf: &Path) -> std::result::Result<(), String> {
+    if installed_voices_in(&[staging.to_owned()]).is_empty() {
+        return Err("Choose a folder containing dsconfig.yaml or a LeapSinger manifest".into());
+    }
+    let folder = fs::read_dir(staging)
+        .map_err(|error| error.to_string())?
+        .next()
+        .ok_or("The voice folder is empty")?
+        .map_err(|error| error.to_string())?;
+    fs::create_dir_all(shelf).map_err(|error| error.to_string())?;
+    let name = folder.file_name();
+    let mut destination = shelf.join(&name);
+    let mut suffix = 2;
+    while destination
+        .try_exists()
+        .map_err(|error| error.to_string())?
+    {
+        destination = shelf.join(format!("{} ({suffix})", name.to_string_lossy()));
+        suffix += 1;
+    }
+    fs::rename(folder.path(), destination).map_err(|error| error.to_string())
+}

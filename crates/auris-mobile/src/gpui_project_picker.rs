@@ -50,6 +50,14 @@ pub(super) fn request(
     directory: &Path,
     export: bool,
 ) -> Result<mpsc::Receiver<TransferResult>, String> {
+    request_folder(directory, i32::from(export))
+}
+
+pub(super) fn request_voice(directory: &Path) -> Result<mpsc::Receiver<TransferResult>, String> {
+    request_folder(directory, 2)
+}
+
+fn request_folder(directory: &Path, mode: i32) -> Result<mpsc::Receiver<TransferResult>, String> {
     let (sender, receiver) = mpsc::channel();
     {
         let mut pending = PENDING
@@ -67,8 +75,8 @@ pub(super) fn request(
             env.call_method(
                 &activity,
                 jni_str!("requestProjectFolder"),
-                jni_sig!("(Ljava/lang/String;Z)V"),
-                &[JValue::Object(&directory), JValue::Bool(export)],
+                jni_sig!("(Ljava/lang/String;I)V"),
+                &[JValue::Object(&directory), JValue::Int(mode)],
             )?;
             Ok(())
         };

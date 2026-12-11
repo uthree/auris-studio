@@ -58,7 +58,9 @@ public final class SketchActivity extends NativeActivity {
     private AlertDialog textDialog;
     private DocumentRequest documentRequest;
     private String projectDirectory;
-    private boolean exportProject;
+    private static final int EXPORT_PROJECT = 1;
+    private static final int IMPORT_VOICE = 2;
+    private int folderMode;
     private AudioFocusRequest outputFocus;
     private long outputFocusId;
     private boolean outputFocusClosed;
@@ -363,7 +365,7 @@ public final class SketchActivity extends NativeActivity {
         return name;
     }
 
-    public void requestProjectFolder(String directory, boolean export) {
+    public void requestProjectFolder(String directory, int mode) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishProjectFolder(directory, false, "");
@@ -375,11 +377,11 @@ public final class SketchActivity extends NativeActivity {
             }
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if (export) {
+            if (mode == EXPORT_PROJECT) {
                 intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             }
             projectDirectory = directory;
-            exportProject = export;
+            folderMode = mode;
             try {
                 startActivityForResult(intent, PICK_PROJECT_FOLDER);
             } catch (RuntimeException error) {
@@ -394,17 +396,18 @@ public final class SketchActivity extends NativeActivity {
             return;
         }
         String directory = projectDirectory;
-        boolean export = exportProject;
+        int mode = folderMode;
         projectDirectory = null;
         Uri tree = data == null ? null : data.getData();
         if (result != RESULT_OK || tree == null) {
             finishProjectFolder(directory, false, "");
             return;
         }
-        new Thread(() -> transferProject(tree, directory, export), "Auris project transfer").start();
+        new Thread(() -> transferFolder(tree, directory, mode), "Auris folder transfer").start();
     }
 
-    private void transferProject(Uri tree, String directory, boolean export) {
+    private void transferFolder(Uri tree, String directory, int mode) {
+        boolean export = mode == EXPORT_PROJECT;
         Uri created = null;
         try {
             Path folder = Paths.get(directory);
@@ -421,7 +424,13 @@ public final class SketchActivity extends NativeActivity {
                 List<ProjectChild> children = projectChildren(tree, root);
                 long documents = children.stream().filter(child -> !child.directory
                     && child.name.toLowerCase(Locale.ROOT).endsWith(".auris")).count();
-                if (documents != 1) {
+                if (mode == IMPORT_VOICE) {
+                    String name = documentName(DocumentsContract.buildDocumentUriUsingTree(tree, root));
+                    if (!ShareFiles.validFileName(name)) {
+                        throw new IOException("The voice folder has an invalid name");
+                    }
+                    folder = Files.createDirectory(folder.resolve(name));
+                } else if (documents != 1) {
                     throw new IOException("Choose the folder containing one .auris file");
                 }
                 Set<String> parents = new HashSet<>();
@@ -440,8 +449,8 @@ public final class SketchActivity extends NativeActivity {
                     detail += ". Android could not remove the incomplete copy";
                 }
             }
-            finishProjectFolder(directory, false, "Could not " + (export ? "export" : "import")
-                + " project: " + detail);
+            String operation = mode == IMPORT_VOICE ? "import voice" : (export ? "export project" : "import project");
+            finishProjectFolder(directory, false, "Could not " + operation + ": " + detail);
         }
     }
 

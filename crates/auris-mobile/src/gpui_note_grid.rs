@@ -940,6 +940,10 @@ impl PianoRoll {
                 cx,
             );
         }));
+        #[cfg(target_os = "android")]
+        let lyric = super::singer::lyric_button(self.editor.as_ref().ok(), &selected, cx);
+        #[cfg(not(target_os = "android"))]
+        let lyric = None::<crate::gpui::AnyElement>;
         div()
             .flex()
             .flex_col()
@@ -1008,6 +1012,7 @@ impl PianoRoll {
                     )
                     .child(undo)
                     .child(redo)
+                    .children(lyric)
                     .children((!selected.is_empty()).then(|| {
                         button("delete-note", "Delete").on_click(cx.listener(
                             move |view, _, _, cx| {

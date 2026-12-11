@@ -997,6 +997,20 @@ impl Session {
         Some(result)
     }
 
+    /// Detaches other resident voice models so a memory-constrained frontend can release them
+    /// on its worker before loading another voice. Drop the returned value on that worker.
+    pub fn release_other_singer_models(&mut self, keep: &Path) -> impl Send + use<> {
+        let mut released = Vec::new();
+        self.voices.retain(|path, voice| {
+            if path == keep {
+                return true;
+            }
+            released.push(Arc::clone(&voice.model));
+            false
+        });
+        released
+    }
+
     fn begin_singer_voice_load_with_access(
         &mut self,
         file: &Path,
@@ -2165,6 +2179,33 @@ impl SingerVoiceLoadResult {
 }
 
 impl SingerLandingJob {
+    /// Renders and stages a take on a worker with the same cancellation boundaries for each GUI.
+    pub fn render(
+        self,
+        plan: &SingPlan,
+        model: &Mutex<VoiceModel>,
+        cancelled: &AtomicBool,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Option<SingerLandingResult>, SessionError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let render = model
+            .lock()
+            .expect("no thread panics holding a voice")
+            .sing_render_with(
+                &plan.frames,
+                &plan.score,
+                plan.speaker,
+                plan.seed,
+                |done, total| {
+                    progress(done, total);
+                    !cancelled.load(Ordering::Relaxed)
+                },
+            )?;
+        self.run(render, cancelled)
+    }
+
     /// Encodes and imports the take through a private sibling without changing the destination.
     pub fn run(
         self,
