@@ -1,5 +1,6 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
+use ::jni::{jni_sig, jni_str, objects::JString};
 use auris_session::SessionOptions;
 use gpui_mobile::{
     android::{init_logger, jni},
@@ -11,6 +12,12 @@ use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
+    if let Some(root) = app.internal_data_path() {
+        // Set the native environment before starting application workers or loading plugins.
+        // On a translated ABI, Java's Os.setenv updates the VM's environment, which can
+        // differ from the one read by packaged native libraries.
+        unsafe { std::env::set_var("XDG_DATA_HOME", root) };
+    }
     init_logger();
     jni::install_panic_hook();
     jni::init_platform(&app);
@@ -36,6 +43,10 @@ fn android_main(app: android_activity::AndroidApp) {
             options.autosave = true;
             options.autosave_interval = Duration::from_secs(3);
             options.recovery_directory = Some(root.join("Recovery"));
+            options.bundled_clap_files = bundled_clap_files().unwrap_or_else(|error| {
+                log::warn!("could not list the packaged CLAP libraries: {error}");
+                Vec::new()
+            });
             Ok(ProjectLibrary::new(root, options))
         })();
         let (editor, projects) = match projects {
@@ -47,6 +58,37 @@ fn android_main(app: android_activity::AndroidApp) {
         })
         .expect("open Android piano roll");
     });
+}
+
+fn bundled_clap_files() -> Result<Vec<PathBuf>> {
+    let directory = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let directory = env
+            .call_method(
+                &activity,
+                jni_str!("bundledClapDirectory"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )
+            .and_then(|value| value.l())
+            .and_then(|value| JString::cast_local(env, value))
+            .and_then(|directory| directory.try_to_string(env));
+        directory.map_err(|error| error.to_string())
+    })?;
+    let mut plugins = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_file()
+            && name
+                .to_str()
+                .is_some_and(|name| name.starts_with("libauris_clap_") && name.ends_with(".so"))
+        {
+            plugins.push(entry.path());
+        }
+    }
+    plugins.sort_unstable();
+    Ok(plugins)
 }
 
 fn safe_area() -> (f32, f32, f32, f32) {

@@ -18,6 +18,7 @@ import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.widget.EditText;
@@ -71,6 +72,10 @@ public final class SketchActivity extends NativeActivity {
         if (savedState == null) {
             viewProject(getIntent());
         }
+    }
+
+    public String bundledClapDirectory() {
+        return getApplicationInfo().nativeLibraryDir;
     }
 
     @Override

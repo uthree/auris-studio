@@ -259,6 +259,34 @@ SwiftShader, Vulkan aborted during shader initialization and OpenGL ES
 reported no compute workgroups. Physical-device GPU compatibility and audio
 latency still need testing.
 
+### Packaged CLAP plugins
+
+The GPUI APK can include Android-native CLAP libraries for the selected ABI.
+Pass each shared library to the packaging script and pass its redistribution
+notices with `-ClapNotice`.
+
+```powershell
+./tools/mobile-probe/package-android.ps1 -Gpui -Abi $abi `
+    -NativeLibrary "target/$target/debug/libauris_mobile.so" `
+    -ClapPlugin "C:/build/AmiSynth.clap" `
+    -ClapNotice "C:/build/AmiSynth-license.txt"
+```
+
+The output is `AurisGpuiClap-$abi.apk`. **Sound** lists the packaged
+instruments and **Effects → Add Effect** lists the packaged effects. Both use
+Auris's parameter controls. A project that names a desktop CLAP library uses
+the matching packaged CLAP id and keeps its original library reference when
+saved. Native code comes from the installed APK. Each plugin can use the
+app's private data directory through `XDG_DATA_HOME`. A project that first
+selected an Android plugin may need the library located again on a desktop.
+
+An ARM64 build running through the Android 14 emulator's translation loaded
+AmiSynth Synth and AmiSynth Tuning from a project written on Windows. The
+initial 48 kHz WAV matched the Windows render byte for byte. Edits to both
+plugins made through the Android parameter panels survived ZIP export and
+reopening with the Windows CLAP library. Both platforms rendered the edited
+project to identical WAVs.
+
 ## Session ownership
 
 A single executor thread owns the native session. The Android view sends

@@ -294,6 +294,10 @@ pub struct SessionOptions {
     /// A document's CLAP or VST3 plugin is loaded only from a plugin folder; anything else stays
     /// silent until its folder is listed here. See [`Session::set_plugin_paths`].
     pub plugin_paths: Vec<PathBuf>,
+    /// Trusted native CLAP libraries provided by the installed application package.
+    /// Project files do not configure this list. The package's CLAP ids are used when opening a
+    /// project that names another platform's copy of the same plugin.
+    pub bundled_clap_files: Vec<PathBuf>,
     /// The performance presets this installation keeps. `None` keeps saved presets in memory
     /// for the session's lifetime only.
     ///
@@ -318,6 +322,7 @@ impl Default for SessionOptions {
             recovery_directory: None,
             shipped_dictionary: true,
             plugin_paths: Vec::new(),
+            bundled_clap_files: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
         }
     }
@@ -935,6 +940,7 @@ impl Session {
             vst3: vst3::Vst3Plugins::default(),
             plugin_trust: plugin_trust::PluginTrust::new(&options.plugin_paths),
         };
+        session.hosted.load_bundled(&options.bundled_clap_files);
         session.install_library_fonts();
         session.install_shipped_dictionary();
         session.rebuild_graph();

@@ -5,8 +5,8 @@ use std::{
 
 use auris_session::prelude::{
     ClipId, DrumRole, Edit, EffectSlot, EffectSlotId, MidiClip, MixerStrip, Note, OfflineOptions,
-    ParamTarget, PluginCategory, Session, SessionOptions, TICKS_PER_QUARTER, TempoMap, Ticks,
-    TrackId, midi_name,
+    ParamTarget, PluginCategory, PluginKind, Session, SessionOptions, TICKS_PER_QUARTER, TempoMap,
+    Ticks, TrackId, midi_name,
 };
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1286,10 +1286,7 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn instrument_parameters(&mut self) -> Vec<(ParamDescriptor, f32)> {
         let track = self.track();
-        let Some(id) = self.current_instrument().map(str::to_owned) else {
-            return Vec::new();
-        };
-        let descriptors = self.session.param_descriptors(&id);
+        let descriptors = self.session.instrument_descriptors(track);
         self.parameter_values(&descriptors, |param| ParamTarget::Instrument {
             track,
             param,
@@ -1355,7 +1352,7 @@ impl Editor {
         Ok(())
     }
 
-    /// The built-in instruments the selected track may switch to, as id and name.
+    /// The built-in and packaged instruments the selected track may switch to, as id and name.
     ///
     /// File-based instruments have their own picker, where a sound can be chosen with its source.
     pub(super) fn instruments(&self) -> Vec<(String, String)> {
@@ -1372,6 +1369,15 @@ impl Editor {
                 descriptor.category == wanted && !descriptor.id.starts_with("auris.sampler.")
             })
             .map(|descriptor| (descriptor.id.to_string(), descriptor.name.to_string()))
+            .chain(
+                self.session
+                    .bundled_clap_plugins()
+                    .filter(|info| {
+                        info.kind == PluginKind::Instrument
+                            && (info.category == PluginCategory::Drum) == self.is_drum()
+                    })
+                    .map(|info| (info.auris_id(), info.name.clone())),
+            )
             .collect()
     }
 
@@ -1379,7 +1385,11 @@ impl Editor {
         if !self.instruments().iter().any(|(known, _)| known == id) {
             return Err("That instrument does not fit this track".into());
         }
-        self.session.set_track_instrument(self.track(), id)?;
+        if id.starts_with("clap:") {
+            self.session.set_bundled_clap_instrument(self.track(), id)?;
+        } else {
+            self.session.set_track_instrument(self.track(), id)?;
+        }
         Ok(())
     }
 
@@ -1528,12 +1538,18 @@ impl Editor {
         Ok(self.session.set_track_solo(self.track(), solo)?)
     }
 
-    /// The built-in effects a track may add, as id and name.
+    /// The built-in and packaged effects a track may add, as id and name.
     pub(super) fn effects(&self) -> Vec<(String, String)> {
         self.session
             .registry()
             .effects()
             .map(|descriptor| (descriptor.id.to_string(), descriptor.name.to_string()))
+            .chain(
+                self.session
+                    .bundled_clap_plugins()
+                    .filter(|info| info.kind == PluginKind::Effect)
+                    .map(|info| (info.auris_id(), info.name.clone())),
+            )
             .collect()
     }
 
@@ -1551,7 +1567,11 @@ impl Editor {
     }
 
     pub(super) fn add_insert(&mut self, owner: Option<TrackId>, id: &str) -> Result<()> {
-        self.session.add_effect(owner, id)?;
+        if id.starts_with("clap:") {
+            self.session.add_bundled_clap_effect(owner, id)?;
+        } else {
+            self.session.add_effect(owner, id)?;
+        }
         Ok(())
     }
 
@@ -1605,6 +1625,9 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn insert_name(&self, effect: &EffectSlot) -> String {
+        if let Some(name) = self.session.hosted_name(effect.id) {
+            return name.to_owned();
+        }
         self.session
             .registry()
             .descriptor(&effect.effect_id)

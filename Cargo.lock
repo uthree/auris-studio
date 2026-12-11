@@ -917,6 +917,7 @@ dependencies = [
  "gpui-mobile",
  "hound",
  "jni 0.22.4",
+ "log",
  "ndk-context",
  "serde",
  "serde_json",
