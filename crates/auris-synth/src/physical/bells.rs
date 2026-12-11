@@ -19,7 +19,7 @@ use std::f32::consts::TAU;
 use auris_core::motion::MotionVoice;
 use auris_core::{ParamDescriptor, ParamUnit};
 
-use super::bars::contact_spectrum;
+use super::bars::{Impact, contact_spectrum};
 use super::body::seeded;
 use super::rotors::{Rotor, Rotors, decay_rate, pole};
 use super::{Declick, Engine, Mute, Note, Performance, Quality, TICK, hertz};
@@ -205,6 +205,8 @@ struct Voice {
     last: f32,
     moving: f32,
     loudest: f32,
+    /// Metallic clapper or beater impact transient at the onset of the strike.
+    impact: Impact,
 }
 
 impl Voice {
@@ -307,6 +309,7 @@ impl Engine for Bells {
             voice.declick = Declick::default();
             voice.mute.open();
             voice.last = 0.0;
+            voice.impact.reset();
         }
     }
 
@@ -338,8 +341,9 @@ impl Engine for Bells {
         let contact = note.touch.unwrap_or(settings.position).clamp(0.0, 1.0);
         // A harder clapper and a harder blow both shorten the contact; a bigger bell holds
         // its clapper longer.
+        let hardness = self.performance.hardness(settings.hardness);
         let seconds = bell.contact()
-            * 6.0_f32.powf(0.5 - self.performance.hardness(settings.hardness))
+            * 6.0_f32.powf(0.5 - hardness)
             * note.velocity.max(0.05).powf(-0.2)
             * (REFERENCE_HZ / strike).clamp(0.2, 5.0).sqrt();
         let amplitude = note.velocity;
@@ -362,6 +366,36 @@ impl Engine for Bells {
         for half in &mut voice.halves {
             half.clear();
         }
+        voice.impact.reset();
+        let (impact_level, low_hz, high_hz, decay_s) = match bell {
+            Bell::Cast => (
+                amplitude * (0.18 + 0.32 * hardness),
+                2_200.0,
+                7_500.0 + 4_000.0 * hardness,
+                0.022 - 0.008 * hardness,
+            ),
+            Bell::Tubular => (
+                amplitude * (0.20 + 0.35 * hardness),
+                2_000.0,
+                8_000.0 + 4_500.0 * hardness,
+                0.016 - 0.006 * hardness,
+            ),
+            Bell::Hand => (
+                amplitude * (0.12 + 0.22 * hardness),
+                3_000.0,
+                8_500.0 + 4_000.0 * hardness,
+                0.009 - 0.003 * hardness,
+            ),
+            Bell::Bowl => (
+                amplitude * (0.10 + 0.16 * hardness),
+                700.0,
+                2_800.0 + 2_200.0 * hardness,
+                0.014 - 0.005 * hardness,
+            ),
+        };
+        voice
+            .impact
+            .trigger(note.seed, impact_level, low_hz, high_hz, decay_s, rate);
         voice.mute.open();
         voice.bell = bell;
         voice.pitch = pitch;
@@ -467,11 +501,12 @@ impl Engine for Bells {
         if tick {
             for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
                 voice.moving = voice.halves[0].settle(FLOOR) + voice.halves[1].settle(FLOOR);
-                if voice.moving == 0.0 || voice.mute.is_closed() {
+                if (voice.moving == 0.0 && !voice.impact.is_active()) || voice.mute.is_closed() {
                     voice.sounding = false;
                     for half in &mut voice.halves {
                         half.rest();
                     }
+                    voice.impact.reset();
                 }
             }
         }
@@ -492,7 +527,7 @@ impl Engine for Bells {
                 .zip(side.iter_mut())
             {
                 let gate = voice.mute.next();
-                let heard = (near + far) * gate + voice.declick.next();
+                let heard = (near + far + voice.impact.next()) * gate + voice.declick.next();
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.last = heard;
                 *to_mid += heard;
