@@ -11,7 +11,7 @@ rust-version.workspace = true
 crate-type = ["cdylib"]
 
 [features]
-gpui-experiment = ["dep:android-activity", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-mobile", "dep:serde", "dep:url"]
+gpui-experiment = ["dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-mobile", "dep:serde", "dep:url"]
 gpui-desktop-probe = ["dep:gpui"]
 
 [[example]]
@@ -23,6 +23,7 @@ gpui = { version = "=0.2.2", features = ["runtime_shaders"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"], optional = true }
+async-channel = { version = "2.5", optional = true }
 auris-agent = { workspace = true, optional = true }
 auris-i18n = { workspace = true, optional = true }
 auris-session.workspace = true

@@ -26,8 +26,9 @@ enum Selection<'a> {
         extensions: &'static [&'static str],
         limit: i64,
     },
-    ExportMidi {
+    Export {
         name: &'a str,
+        mime_type: &'a str,
     },
 }
 
@@ -88,8 +89,12 @@ pub(super) fn pick_import(
     )
 }
 
-pub(super) fn export_midi(path: &Path, name: &str) -> Result<mpsc::Receiver<PickResult>, String> {
-    request(path, Selection::ExportMidi { name })
+pub(super) fn export_file(
+    path: &Path,
+    name: &str,
+    mime_type: &str,
+) -> Result<mpsc::Receiver<PickResult>, String> {
+    request(path, Selection::Export { name, mime_type })
 }
 
 fn request(
@@ -106,7 +111,7 @@ fn request(
         }
         *pending = Some(PendingPick {
             location: location.to_path_buf(),
-            exporting: matches!(selection, Selection::ExportMidi { .. }),
+            exporting: matches!(selection, Selection::Export { .. }),
             sender,
         });
     }
@@ -128,13 +133,18 @@ fn request(
                         ],
                     )?;
                 }
-                Selection::ExportMidi { name } => {
+                Selection::Export { name, mime_type } => {
                     let name = env.new_string(name)?;
+                    let mime_type = env.new_string(mime_type)?;
                     env.call_method(
                         &activity,
-                        jni_str!("requestMidiExport"),
-                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
-                        &[JValue::Object(&path), JValue::Object(&name)],
+                        jni_str!("requestDocumentExport"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                        &[
+                            JValue::Object(&path),
+                            JValue::Object(&name),
+                            JValue::Object(&mime_type),
+                        ],
                     )?;
                 }
             }

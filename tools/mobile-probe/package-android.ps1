@@ -52,11 +52,16 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
     }
 }
 
-Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" @(
-    '--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes,
-    "$source/$activity.java"
+$javaSources = @("$source/$activity.java")
+$classFilter = "$activity*.class"
+if ($Gpui) {
+    $javaSources += @("$source/ProjectArchive.java", "$source/ShareFiles.java")
+    $classFilter = '*.class'
+}
+Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" (
+    @('--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes) + $javaSources
 )
-$javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter "$activity*.class"
+$javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter $classFilter
 Invoke-Checked "$buildTools/d8.bat" (
     @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
 )

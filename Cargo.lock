@@ -897,6 +897,7 @@ name = "auris-mobile"
 version = "0.25.0"
 dependencies = [
  "android-activity",
+ "async-channel 2.5.0",
  "auris-agent",
  "auris-i18n",
  "auris-session",

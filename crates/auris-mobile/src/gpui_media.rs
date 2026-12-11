@@ -39,7 +39,7 @@ impl ImportMedia {
     }
 }
 
-async fn picked_file(
+pub(super) async fn picked_file(
     executor: &BackgroundExecutor,
     receiver: Receiver<PickResult>,
 ) -> Result<Option<PathBuf>> {
@@ -177,7 +177,7 @@ impl PianoRoll {
                             .publish_midi_export(encoded)
                     })
                     .map_err(|error| error.to_string())??;
-                let reply = gpui_document_picker::export_midi(&report.path, &name)?;
+                let reply = gpui_document_picker::export_file(&report.path, &name, "audio/midi")?;
                 let written = picked_file(&executor, reply).await?;
                 Ok(written.map(|_| format!("Exported {} MIDI notes", report.notes)))
             }
@@ -189,7 +189,11 @@ impl PianoRoll {
         Ok(())
     }
 
-    fn finish_media_transfer(&mut self, status: Result<Option<String>>, cx: &mut Context<Self>) {
+    pub(super) fn finish_media_transfer(
+        &mut self,
+        status: Result<Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
         self.document_transfer = None;
         self.message = match status {
             Ok(notice) => notice.map(Into::into),

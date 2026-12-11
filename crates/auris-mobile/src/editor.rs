@@ -1826,18 +1826,26 @@ impl Editor {
     }
 
     pub(super) fn export_wave(&mut self, destination: &Path) -> Result<()> {
+        let (mut job, options) = self.prepare_wave_export();
+        job.render_to_wav(
+            destination,
+            &Default::default(),
+            &options,
+            &mut Default::default(),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn prepare_wave_export(&mut self) -> (auris_session::RenderJob, OfflineOptions) {
         let project = self.session.project();
         let end = project
             .tempo_map
             .ticks_to_samples(self.timeline_end(), project.sample_rate)
             .raw();
-        self.session.render_job().render_to_wav(
-            destination,
-            &Default::default(),
-            &OfflineOptions::default().with_range(0, end),
-            &mut Default::default(),
-        )?;
-        Ok(())
+        (
+            self.session.render_job(),
+            OfflineOptions::default().with_range(0, end),
+        )
     }
 
     #[cfg(target_os = "android")]

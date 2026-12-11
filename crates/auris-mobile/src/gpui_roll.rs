@@ -15,6 +15,10 @@ use crate::{
 mod projects;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_project_share.rs"]
+mod project_share;
+
+#[cfg(target_os = "android")]
 #[path = "gpui_media.rs"]
 mod media;
 
@@ -89,6 +93,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     project_browser: projects::ProjectBrowser,
     #[cfg(target_os = "android")]
+    _viewed_project_listener: Task<()>,
+    #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
@@ -158,6 +164,8 @@ impl PianoRoll {
             agent_poll: None,
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            _viewed_project_listener: Self::watch_viewed_projects(cx),
             #[cfg(target_os = "android")]
             document_transfer: None,
             #[cfg(target_os = "android")]

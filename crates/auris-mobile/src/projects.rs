@@ -344,6 +344,27 @@ fn find_document(dir: &Path) -> std::io::Result<Option<PathBuf>> {
     Ok(document)
 }
 
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+pub(super) fn archive_project_folder(root: &Path) -> Result<PathBuf> {
+    if find_document(root)?.is_some() {
+        return Ok(root.to_owned());
+    }
+    let mut project = None;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry.file_name() != "__MACOSX"
+            && find_document(&entry.path())?.is_some()
+            && project.replace(entry.path()).is_some()
+        {
+            return Err("The archive contains more than one project".into());
+        }
+    }
+    project.ok_or_else(|| {
+        "The archive has no .auris project at its root or in a project folder".into()
+    })
+}
+
 /// Keep names usable on the desktop as well as on the Android filesystem.
 fn project_name(name: &str) -> Result<&str> {
     let name = name.trim();

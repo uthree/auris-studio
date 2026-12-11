@@ -82,39 +82,68 @@ impl PianoRoll {
                     .child(page),
             );
         let content = content.when(!deleted, |content| {
-            content.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(button("project-new", "New Project").on_click(cx.listener(
-                        |view, _, _, cx| view.ask_project_name(NameAction::Create, "", cx),
-                    )))
-                    .child(
-                        button("project-import", "Import Folder").on_click(
+            content
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(button("project-new", "New Project").on_click(cx.listener(
+                            |view, _, _, cx| view.ask_project_name(NameAction::Create, "", cx),
+                        )))
+                        .child(button("project-import", "Import Folder").on_click(
                             cx.listener(|view, _, _, cx| view.transfer_folder(false, cx)),
-                        ),
-                    )
-                    .children(open.map(|_| {
-                        button("project-export", "Export Folder")
-                            .on_click(cx.listener(|view, _, _, cx| view.transfer_folder(true, cx)))
-                    }))
-                    .child(button("import-midi", "Import MIDI").on_click(cx.listener(
-                        |view, _, _, cx| view.import_media(super::media::ImportMedia::Midi, cx),
-                    )))
-                    .children(open.map(|_| {
-                        button("export-midi", "Export MIDI")
-                            .on_click(cx.listener(|view, _, _, cx| view.export_midi(cx)))
-                    }))
-                    .children(open.map(|editor| {
-                        let suggested = copy_name(editor.document());
-                        button("project-save-as", "Save As\u{2026}").on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.ask_project_name(NameAction::SaveAs, &suggested, cx)
-                            },
                         ))
-                    })),
-            )
+                        .children(open.map(|_| {
+                            button("project-export", "Export Folder").on_click(
+                                cx.listener(|view, _, _, cx| view.transfer_folder(true, cx)),
+                            )
+                        }))
+                        .child(button("import-midi", "Import MIDI").on_click(cx.listener(
+                            |view, _, _, cx| view.import_media(super::media::ImportMedia::Midi, cx),
+                        )))
+                        .children(open.map(|_| {
+                            button("export-midi", "Export MIDI")
+                                .on_click(cx.listener(|view, _, _, cx| view.export_midi(cx)))
+                        }))
+                        .children(open.map(|editor| {
+                            let suggested = copy_name(editor.document());
+                            button("project-save-as", "Save As\u{2026}").on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.ask_project_name(NameAction::SaveAs, &suggested, cx)
+                                },
+                            ))
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            button("open-project-file", "Open File")
+                                .on_click(cx.listener(|view, _, _, cx| view.open_project_file(cx))),
+                        )
+                        .children(
+                            open.map(|_| {
+                                [
+                                    button("export-project-zip", "Export ZIP").on_click(
+                                        cx.listener(|view, _, _, cx| {
+                                            view.export_project_archive(false, cx)
+                                        }),
+                                    ),
+                                    button("share-project", "Share Project").on_click(cx.listener(
+                                        |view, _, _, cx| view.export_project_archive(true, cx),
+                                    )),
+                                    button("share-wav", "Share WAV").on_click(
+                                        cx.listener(|view, _, _, cx| view.share_wave(cx)),
+                                    ),
+                                ]
+                            })
+                            .into_iter()
+                            .flatten(),
+                        ),
+                )
         });
         let Some(library) = &self.projects else {
             return content;
@@ -405,14 +434,22 @@ impl PianoRoll {
                 format!("Exported with {missing} assets that could not be copied").into()
             });
         } else {
-            self.prepare_project_switch()?;
-            let editor = self.project_library()?.install_import(&folder)?;
-            let notice = editor.missing_audio_notice();
-            self.replace_project(Ok(editor));
-            self.close_projects(cx);
-            self.message = notice.map(Into::into);
+            self.message = self.open_project_folder(&folder, cx)?.map(Into::into);
         }
         Ok(())
+    }
+
+    pub(super) fn open_project_folder(
+        &mut self,
+        folder: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<String>> {
+        self.prepare_project_switch()?;
+        let editor = self.project_library()?.install_import(folder)?;
+        let notice = editor.missing_audio_notice();
+        self.replace_project(Ok(editor));
+        self.close_projects(cx);
+        Ok(notice)
     }
 
     pub(super) fn prepare_project_switch(&mut self) -> Result<()> {

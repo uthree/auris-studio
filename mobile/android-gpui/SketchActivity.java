@@ -3,6 +3,7 @@ package org.auris.studio.gpui;
 import android.Manifest;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -10,6 +11,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
@@ -21,6 +23,7 @@ import android.webkit.MimeTypeMap;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.io.IOException;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.DirectoryStream;
@@ -45,6 +48,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
     private static native void finishMicrophonePermission(boolean granted);
     private static native void loseOutputFocus(long requestId);
+    private static native void receiveViewedProject(String uri);
 
     private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
@@ -58,6 +62,82 @@ public final class SketchActivity extends NativeActivity {
     private AudioFocusRequest outputFocus;
     private long outputFocusId;
     private boolean outputFocusClosed;
+
+    @Override
+    protected void onCreate(Bundle savedState) {
+        super.onCreate(savedState);
+        if (savedState == null) {
+            viewProject(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        viewProject(intent);
+    }
+
+    private void viewProject(Intent intent) {
+        Uri source = intent.getData();
+        if (Intent.ACTION_VIEW.equals(intent.getAction())
+                && source != null && "content".equals(source.getScheme())) {
+            receiveViewedProject(source.toString());
+        }
+    }
+
+    public String stageViewedProject(String source, String directory) {
+        try {
+            Uri uri = Uri.parse(source);
+            if (!"content".equals(uri.getScheme())) {
+                throw new IOException("Choose a project from an Android document provider");
+            }
+            String type = getContentResolver().getType(uri);
+            String extensions = "application/zip".equals(type) ? "zip,auris" : "auris,zip";
+            copyDocumentImport(uri, new DocumentRequest(directory, extensions, -1));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not open the project", error);
+        }
+    }
+
+    public String packProject(String folder, String destination) {
+        try {
+            ProjectArchive.pack(Paths.get(folder), Paths.get(destination));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not package the project", error);
+        }
+    }
+
+    public String unpackProject(String archive, String folder) {
+        try {
+            ProjectArchive.unpack(Paths.get(archive), Paths.get(folder));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not open the archive", error);
+        }
+    }
+
+    public String showFileShare(String path, String mimeType) {
+        try {
+            File file = new File(path);
+            Uri uri = ShareFiles.uriFor(this, file);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType(mimeType);
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.setClipData(ClipData.newUri(getContentResolver(), file.getName(), uri));
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, null));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not open Android sharing", error);
+        }
+    }
+
+    private static String transferError(String message, Exception error) {
+        String detail = error.getMessage();
+        return detail == null ? message : message + ": " + detail;
+    }
 
     public synchronized boolean acquireOutputFocus(long requestId) {
         if (outputFocusClosed || isFinishing()) {
@@ -155,9 +235,9 @@ public final class SketchActivity extends NativeActivity {
         requestDocument(intent, new DocumentRequest(directory, extensions, limit));
     }
 
-    public void requestMidiExport(String path, String suggestedName) {
+    public void requestDocumentExport(String path, String suggestedName, String mimeType) {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.setType("audio/midi");
+        intent.setType(mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
         requestDocument(intent, new DocumentRequest(path, null, -1));
     }
@@ -232,7 +312,7 @@ public final class SketchActivity extends NativeActivity {
                     detail += ". Android could not remove the incomplete MIDI file";
                 }
             }
-            finishDocumentPick(request.location, "", "Could not " + (exporting ? "export MIDI" : "import file")
+            finishDocumentPick(request.location, "", "Could not " + (exporting ? "export file" : "import file")
                 + ": " + detail);
         }
     }
@@ -247,7 +327,7 @@ public final class SketchActivity extends NativeActivity {
                 name = cursor.getString(0);
             }
         }
-        if (!validFileName(name)) {
+        if (!ShareFiles.validFileName(name)) {
             throw new IOException("Android returned an invalid file name");
         }
         String lower = name.toLowerCase(Locale.ROOT);
@@ -281,11 +361,6 @@ public final class SketchActivity extends NativeActivity {
             }
         }
         return name;
-    }
-
-    private static boolean validFileName(String name) {
-        return name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..")
-            && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
     }
 
     public void requestProjectFolder(String directory, boolean export) {
@@ -394,7 +469,7 @@ public final class SketchActivity extends NativeActivity {
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String name = cursor.getString(1);
-                if (id == null || !validFileName(name)) {
+                if (id == null || !ShareFiles.validFileName(name)) {
                     throw new IOException("The folder contains an invalid file name");
                 }
                 files.add(new ProjectChild(id, name, Document.MIME_TYPE_DIR.equals(cursor.getString(2))));
@@ -427,6 +502,9 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private String mimeType(String name) {
+        if (name.toLowerCase(Locale.ROOT).endsWith(".auris")) {
+            return "application/x-auris-project";
+        }
         int dot = name.lastIndexOf('.');
         String type = dot < 0 ? null : MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
