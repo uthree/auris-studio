@@ -712,6 +712,12 @@ fn migrate_private_assets_with_cancel(
         if !source.is_file() || !copied.insert(destination.clone()) {
             continue;
         }
+        if super::voice_banks::is_managed_entry(&source, from) {
+            if !super::voice_banks::copy_private_bank(&source, &destination, cancelled)? {
+                return Ok(false);
+            }
+            continue;
+        }
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         }

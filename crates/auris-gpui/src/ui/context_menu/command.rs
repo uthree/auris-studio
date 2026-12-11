@@ -195,6 +195,8 @@ pub enum MenuCommand {
     },
     /// Choose a voice file for one explicit singer track.
     ChooseSingerVoice(TrackId),
+    /// Import a complete local voice folder into the project.
+    ImportSingerVoiceBank(TrackId),
     /// Apply one installed voice to the explicit singer track.
     SingerVoice {
         /// The track to change.
@@ -1058,6 +1060,7 @@ impl AurisApp {
                 self.select_track(track);
                 self.choose_singer_voice(cx);
             }
+            MenuCommand::ImportSingerVoiceBank(track) => self.import_singer_voice_bank(track, cx),
             MenuCommand::SingerVoice { track, voice } => {
                 self.select_track(track);
                 self.choose_shelf_voice(track, voice, cx);

@@ -288,6 +288,13 @@ Voice Folder** to copy a complete DiffSinger or LeapSinger bank from
 Android's files. For DiffSinger, select the folder containing `dsconfig.yaml`
 and its model files. Imported banks live in the app's private voice library.
 
+Use **Import Voice Folder into Project** in the voice menu when a song needs
+to travel with its voice. It selects the imported bank for the track and
+copies its complete folder under the project. Save As, Export Folder and
+Export ZIP carry that copy, including the vocoder and any separate model
+data. The desktop voice menu offers the same command and can open the
+unpacked project on another computer.
+
 Add notes in **Roll**, then select one to edit its lyric, or select a phrase
 to write lyrics across its notes. Kana uses the built-in pronunciation
 table. Voices that accept hand-written phonemes also offer **Edit Phonemes**.

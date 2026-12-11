@@ -2673,12 +2673,12 @@ pub mod documents {
     //! [`Session::collect_assets`](crate::Session::collect_assets) is how somebody archiving a
     //! project asks for those too.
     //!
-    //! Save As copies project-local VOICEVOX connection files into the new folder and keeps
-    //! their references relative, so the saved project can synthesize after the original is
-    //! removed. External voices remain shared. Other project-local voicebanks retain an
-    //! absolute reference to their original entry, keeping their companion models together.
-    //! A connection that cannot be copied retains its original absolute reference and is
-    //! included in the save report's uncollected assets.
+    //! Save As carries project-local VOICEVOX connections and the offline banks imported into
+    //! the project's `Voices/` library. A DiffSinger or LeapSinger bank travels as a complete
+    //! directory, including its vocoder, dictionaries, and any separate model data. The saved
+    //! document keeps a relative entry path and can synthesize once the original is removed.
+    //! Shared library banks keep their external reference. An asset that cannot be copied
+    //! retains its original reference and appears in the save report's uncollected assets.
     //!
     //! # Finding a file that moved anyway
     //!

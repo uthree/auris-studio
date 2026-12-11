@@ -191,6 +191,7 @@ pub use session::{
 };
 pub use session::{ENVELOPE_PITCHES, SoundEnvelope};
 pub use session::{RecordQuantize, record_quantized};
+pub use session::{StagedVoiceBank, stage_project_voice_bank};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;
 pub use session::{

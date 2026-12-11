@@ -1495,6 +1495,71 @@ impl AurisApp {
         .detach();
     }
 
+    /// Imports a complete voice folder into this project and chooses it for the named track.
+    pub(crate) fn import_singer_voice_bank(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let Some(folder) = self.session.project_folder().map(Path::to_owned) else {
+            return;
+        };
+        let revision = self.session.revision();
+        let label = self.t(Key::SingerImportProjectFolder).to_string();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title(&label)
+                .pick_folder()
+                .await
+            else {
+                return;
+            };
+            let Some((id, cancelled, _)) = this
+                .update(cx, |this, _| {
+                    if this.session.project_folder() != Some(folder.as_path())
+                        || this.session.revision() != revision
+                    {
+                        return None;
+                    }
+                    this.start_background_command(label, false)
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let project = folder.clone();
+            let source = handle.path().to_owned();
+            let bank = cx
+                .background_executor()
+                .spawn(async move {
+                    auris_session::stage_project_voice_bank(&source, &project, &cancelled)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.finish_background_command(id)
+                    || this.session.project_folder() != Some(folder.as_path())
+                    || this.session.revision() != revision
+                {
+                    return;
+                }
+                match bank {
+                    Ok(Some(bank)) => this.load_singer_voice_selection(
+                        track,
+                        bank.entry().to_owned(),
+                        None,
+                        Some(bank),
+                        cx,
+                    ),
+                    Ok(None) => {
+                        this.set_status(this.t(Key::BackgroundCommandCancelled).to_string())
+                    }
+                    Err(error) => {
+                        this.set_failed_status(this.failure(Key::SingerImportProjectFolder, &error))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Moves the selected singer track to the next of its voice's speakers, round the list.
     ///
     /// A voice trained on several corpora carries one speaker per source; a single-speaker
@@ -1581,6 +1646,17 @@ impl AurisApp {
         speaker: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.load_singer_voice_selection(track, path, speaker, None, cx);
+    }
+
+    fn load_singer_voice_selection(
+        &mut self,
+        track: TrackId,
+        path: PathBuf,
+        speaker: Option<String>,
+        bank: Option<auris_session::StagedVoiceBank>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(current) = self
             .session
             .singer_voice_info(track)
@@ -1604,7 +1680,11 @@ impl AurisApp {
         // The selected voice has not changed yet, so keep its reusable cache and metadata if this
         // load fails. Only retire work whose completion would now contradict the pending choice.
         self.invalidate_pending_sung_preview();
-        let job = self.session.begin_singer_voice_load(&path);
+        let job = if bank.is_some() || self.session.is_project_voice_bank(&path) {
+            self.session.begin_local_singer_voice_load(&path)
+        } else {
+            self.session.begin_singer_voice_load(&path)
+        };
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -1617,7 +1697,7 @@ impl AurisApp {
                 match loaded {
                     Ok(Some(result)) => match this.session.continue_singer_voice_load(result) {
                         Some(voice) => {
-                            this.finish_apply_singer_voice(track, &voice, speaker.as_deref())
+                            this.finish_apply_singer_voice(track, &voice, speaker.as_deref(), bank)
                         }
                         None => this.set_status(this.t(Key::BackgroundCommandChanged).to_string()),
                     },
@@ -1637,12 +1717,23 @@ impl AurisApp {
         track: TrackId,
         voice: &auris_session::SingerVoiceLoadResult,
         speaker: Option<&str>,
+        bank: Option<auris_session::StagedVoiceBank>,
     ) {
+        if bank
+            .as_ref()
+            .is_some_and(|bank| !self.session.is_project_voice_bank(bank.entry()))
+        {
+            self.set_status(self.t(Key::BackgroundCommandChanged).to_string());
+            return;
+        }
         match self
             .session
             .set_singer_voice_selection_from_load(track, voice, speaker)
         {
             Ok(()) => {
+                if let Some(bank) = bank {
+                    bank.publish();
+                }
                 self.select_track(track);
                 self.invalidate_sung_previews();
                 self.sung_failures.remove(&track);

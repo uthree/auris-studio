@@ -208,7 +208,16 @@ impl AurisApp {
             .ok()
             .flatten()
             .map(|info| (info.path, info.speaker));
-        for voice in self.voice_list() {
+        let project_voices = self
+            .session
+            .project_voice_banks()
+            .into_iter()
+            .map(|(name, path)| auris_session::ShelfVoice {
+                name,
+                path,
+                style: None,
+            });
+        for voice in project_voices.chain(self.voice_list()) {
             let selected = current
                 .as_ref()
                 .is_some_and(|(path, speaker)| voice.is_selected(path, speaker.as_deref()));
@@ -218,10 +227,15 @@ impl AurisApp {
                 selected,
             );
         }
-        menu.separator().item(
-            self.t(Key::CmdChooseVoice),
-            MenuCommand::ChooseSingerVoice(track),
-        )
+        menu.separator()
+            .item(
+                self.t(Key::CmdChooseVoice),
+                MenuCommand::ChooseSingerVoice(track),
+            )
+            .item(
+                self.t(Key::SingerImportProjectFolder),
+                MenuCommand::ImportSingerVoiceBank(track),
+            )
     }
 
     /// A named list of speakers/styles, with the current one marked. Cold metadata is loaded

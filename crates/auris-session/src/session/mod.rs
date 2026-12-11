@@ -123,6 +123,8 @@ pub use workspace::workspace_relative;
 #[cfg(test)]
 mod shared_font_tests;
 mod singer;
+mod voice_banks;
+pub use voice_banks::{StagedVoiceBank, stage_project_voice_bank};
 pub mod source_material;
 mod spectrogram;
 mod step_input;

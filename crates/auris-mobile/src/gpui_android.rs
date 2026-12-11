@@ -28,7 +28,7 @@ fn android_main(app: android_activity::AndroidApp) {
             let cache = path_provider::cache_directory()?;
             std::fs::create_dir_all(&cache)?;
             // The session's temporary workspace must live in the app sandbox.
-            let _ = tempfile::env::override_temp_dir(&cache);
+            let _ = tempfile::env::override_temp_dir(&cache.canonicalize()?);
             let mut options =
                 SessionOptions::headless().with_soundfont_library(root.join("soundfonts.json"));
             options.audio = true;

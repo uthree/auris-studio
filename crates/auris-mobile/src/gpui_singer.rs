@@ -12,7 +12,7 @@ use std::{
 use auris_i18n::{Key, Language, messages};
 use auris_session::{
     SessionError, SingPlan, SingerLandingJob, SingerTakeState, SingerVoiceLoadResult,
-    library::installed_voices_in, prelude::TrackId,
+    StagedVoiceBank, library::installed_voices_in, prelude::TrackId, stage_project_voice_bank,
 };
 
 use crate::{
@@ -180,8 +180,22 @@ impl SingerPanel {
                     ))
                 }))
                 .child(
-                    button("import-voice-folder", Key::SingerImportFolder.get(LANGUAGE))
-                        .on_click(cx.listener(|view, _, _, cx| view.import_voice_folder(cx))),
+                    button("import-voice-folder", Key::SingerImportFolder.get(LANGUAGE)).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.import_voice_folder(track, false, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    button(
+                        "import-project-voice-folder",
+                        Key::SingerImportProjectFolder.get(LANGUAGE),
+                    )
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.import_voice_folder(track, true, cx)
+                        }),
+                    ),
                 ),
         )
     }
@@ -189,8 +203,14 @@ impl SingerPanel {
 
 enum Action {
     Choose(PathBuf),
+    ChooseProject(StagedVoiceBank),
     Speakers,
     Sing,
+}
+
+enum ImportedVoice {
+    Library,
+    Project(StagedVoiceBank),
 }
 
 impl PianoRoll {
@@ -204,15 +224,24 @@ impl PianoRoll {
     }
 
     fn show_singer_voices(&mut self, cx: &mut Context<Self>) {
-        let Ok(projects) = self.project_library() else {
-            return;
-        };
         self.singer.menu = if matches!(self.singer.menu, Menu::Voices(_)) {
             Menu::Hidden
         } else {
-            Menu::Voices(installed_voices_in(&[projects.voices_directory()]))
+            Menu::Voices(self.voice_choices())
         };
         cx.notify();
+    }
+
+    fn voice_choices(&self) -> Vec<(String, PathBuf)> {
+        let mut voices = self
+            .editor
+            .as_ref()
+            .ok()
+            .map_or_else(Vec::new, |editor| editor.session().project_voice_banks());
+        if let Ok(projects) = self.project_library() {
+            voices.extend(installed_voices_in(&[projects.voices_directory()]));
+        }
+        voices
     }
 
     fn show_singer_speakers(&mut self, track: TrackId, cx: &mut Context<Self>) {
@@ -256,6 +285,7 @@ impl PianoRoll {
             .singer_session();
         let path = match &action {
             Action::Choose(path) => path.clone(),
+            Action::ChooseProject(bank) => bank.entry().to_owned(),
             Action::Sing | Action::Speakers => {
                 if matches!(action, Action::Sing) {
                     session.preflight_singer_plan(track)?;
@@ -268,7 +298,9 @@ impl PianoRoll {
         };
         let release = session.release_other_singer_models(&path);
         let job = match action {
-            Action::Choose(_) => session.begin_local_singer_voice_load(&path),
+            Action::Choose(_) | Action::ChooseProject(_) => {
+                session.begin_local_singer_voice_load(&path)
+            }
             Action::Speakers | Action::Sing => session.begin_singer_track_voice_load(track)?,
         };
         let work = Arc::new(Work {
@@ -393,6 +425,10 @@ impl PianoRoll {
             };
             match action {
                 Action::Choose(_) => session.set_singer_voice_from_load(track, &load)?,
+                Action::ChooseProject(bank) => {
+                    session.set_singer_voice_from_load(track, &load)?;
+                    bank.publish();
+                }
                 Action::Speakers => self.singer.menu = Menu::Speakers,
                 Action::Sing => {
                     let plan = session.sing_plan_from_voice_load(track, None, &load)?;
@@ -446,15 +482,27 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn import_voice_folder(&mut self, cx: &mut Context<Self>) {
-        let result = self.start_voice_import(cx);
+    fn import_voice_folder(&mut self, track: TrackId, into_project: bool, cx: &mut Context<Self>) {
+        let result = self.start_voice_import(track, into_project, cx);
         if let Err(error) = result {
             self.report_singer_error(error, cx);
         }
     }
 
-    fn start_voice_import(&mut self, cx: &mut Context<Self>) -> Result<()> {
+    fn start_voice_import(
+        &mut self,
+        track: TrackId,
+        into_project: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         let shelf = self.project_library()?.voices_directory();
+        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        let document = editor.document().to_owned();
+        let project_folder = editor
+            .session()
+            .project_folder()
+            .ok_or("The project has no folder")?
+            .to_owned();
         let staging = tempfile::tempdir()?;
         let receiver = crate::gpui_project_picker::request_voice(staging.path())?;
         self.document_transfer = Some(Key::SingerImportingFolder.get(LANGUAGE));
@@ -467,8 +515,19 @@ impl PianoRoll {
                     Ok(Ok(true)) => {
                         break executor
                             .spawn(async move {
-                                install_voice_folder(staging.path(), &shelf)?;
-                                Ok(Some(installed_voices_in(&[shelf])))
+                                if into_project {
+                                    let folder = picked_voice_folder(staging.path())?;
+                                    let bank = stage_project_voice_bank(
+                                        &folder,
+                                        &project_folder,
+                                        &AtomicBool::new(false),
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                    Ok(bank.map(ImportedVoice::Project))
+                                } else {
+                                    install_voice_folder(staging.path(), &shelf)?;
+                                    Ok(Some(ImportedVoice::Library))
+                                }
                             })
                             .await;
                     }
@@ -483,7 +542,18 @@ impl PianoRoll {
             let _ = view.update(cx, |view, cx| {
                 view.document_transfer = None;
                 match completion {
-                    Ok(Some(voices)) => view.singer.menu = Menu::Voices(voices),
+                    Ok(Some(ImportedVoice::Library)) => {
+                        view.singer.menu = Menu::Voices(view.voice_choices())
+                    }
+                    Ok(Some(ImportedVoice::Project(bank))) => {
+                        if view
+                            .editor
+                            .as_ref()
+                            .is_ok_and(|editor| editor.document() == document)
+                        {
+                            view.run_singer_action(track, Action::ChooseProject(bank), cx);
+                        }
+                    }
                     Ok(None) => {}
                     Err(error) => view.report_singer_error(error, cx),
                 }
@@ -599,14 +669,10 @@ fn install_voice_folder(staging: &Path, shelf: &Path) -> std::result::Result<(),
     if installed_voices_in(&[staging.to_owned()]).is_empty() {
         return Err("Choose a folder containing dsconfig.yaml or a LeapSinger manifest".into());
     }
-    let folder = fs::read_dir(staging)
-        .map_err(|error| error.to_string())?
-        .next()
-        .ok_or("The voice folder is empty")?
-        .map_err(|error| error.to_string())?;
+    let folder = picked_voice_folder(staging)?;
     fs::create_dir_all(shelf).map_err(|error| error.to_string())?;
-    let name = folder.file_name();
-    let mut destination = shelf.join(&name);
+    let name = folder.file_name().ok_or("Invalid voice folder name")?;
+    let mut destination = shelf.join(name);
     let mut suffix = 2;
     while destination
         .try_exists()
@@ -615,5 +681,14 @@ fn install_voice_folder(staging: &Path, shelf: &Path) -> std::result::Result<(),
         destination = shelf.join(format!("{} ({suffix})", name.to_string_lossy()));
         suffix += 1;
     }
-    fs::rename(folder.path(), destination).map_err(|error| error.to_string())
+    fs::rename(folder, destination).map_err(|error| error.to_string())
+}
+
+fn picked_voice_folder(staging: &Path) -> std::result::Result<PathBuf, String> {
+    let folder = fs::read_dir(staging)
+        .map_err(|error| error.to_string())?
+        .next()
+        .ok_or("The voice folder is empty")?
+        .map_err(|error| error.to_string())?;
+    Ok(folder.path())
 }
