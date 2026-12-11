@@ -25,8 +25,8 @@ use gpui::{
 #[path = "video_export_ui.rs"]
 mod presentation;
 use presentation::{
-    COLOR_MODES, VideoToggle, half_second_step, preview_frame, preview_panel, preview_size,
-    size_label,
+    BACKGROUNDS, CAPTIONS, COLOR_MODES, VIVID, VideoColourSlot, VideoStep, VideoToggle,
+    preview_frame, preview_panel, preview_size, size_label,
 };
 
 use crate::app::{AurisApp, ExportState};
@@ -36,53 +36,6 @@ use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::prompt::PromptBody;
 use crate::ui::silent_export::PendingExport;
 use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled};
-
-/// Presets a palette or single-colour swatch's picker offers: bright enough to read on a dark
-/// background, and different enough from their neighbours to tell parts apart.
-const VIVID: [Color; 16] = [
-    Color(0x3d7bff),
-    Color(0x35d0e0),
-    Color(0x7cf08a),
-    Color(0xd8f04a),
-    Color(0xffb13d),
-    Color(0xff5f7a),
-    Color(0xb58cff),
-    Color(0x6fe3c1),
-    Color(0xff7ad9),
-    Color(0x9ad1ff),
-    Color(0xf4f1ea),
-    Color(0xffd84d),
-    Color(0x4dffb8),
-    Color(0xff8f4d),
-    Color(0x8f9bff),
-    Color(0x6fc3ff),
-];
-
-/// Background fills on offer: mostly dark, because coloured bars read best on dark, and one
-/// paper white for the people who want the opposite.
-const BACKGROUNDS: [Color; 6] = [
-    Color(0x000000),
-    // Dark, but each far enough from black and from the others to be told apart as a swatch:
-    // the first set were all within a few steps of black and read as five black squares.
-    Color(0x101c3a),
-    Color(0x262c36),
-    Color(0x2a1640),
-    Color(0x10301f),
-    Color(0xf4f1ea),
-];
-
-/// Colours the chord caption's picker offers: the whites and black that read over most
-/// backgrounds, then a few of the note presets.
-const CAPTIONS: [Color; 8] = [
-    Color(0xffffff),
-    Color(0xf4f1ea),
-    Color(0x000000),
-    Color(0xffd84d),
-    Color(0x9ad1ff),
-    Color(0x7cf08a),
-    Color(0xff8f4d),
-    Color(0xff7ad9),
-];
 
 /// What is known about the ffmpeg on this machine.
 #[derive(Clone, Debug, Default)]
@@ -98,81 +51,6 @@ pub(crate) enum FfmpegProbe {
     Missing(String),
 }
 
-/// One of the colours the video's look holds, as the picker addresses it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum VideoColourSlot {
-    /// An entry of the palette the tracks take in order.
-    Palette(usize),
-    /// The one colour every note takes.
-    Single,
-    /// The fill behind the notes.
-    Background,
-    /// The chord caption in the corner.
-    Chords,
-    /// The tempo and the beat counter in the other corner.
-    Meter,
-    /// The lyric subtitles along the bottom.
-    Lyrics,
-}
-
-impl VideoColourSlot {
-    /// The colour in this slot, or `None` for a palette entry past the end.
-    pub fn get(self, style: &NoteRollStyle) -> Option<Color> {
-        match self {
-            VideoColourSlot::Palette(index) => style.palette.get(index).copied(),
-            VideoColourSlot::Single => Some(style.single_color),
-            VideoColourSlot::Background => Some(style.background),
-            VideoColourSlot::Chords => Some(style.chord_color),
-            VideoColourSlot::Meter => Some(style.meter_color),
-            VideoColourSlot::Lyrics => Some(style.lyric_color),
-        }
-    }
-
-    /// Puts `color` in this slot; a palette entry past the end is left alone.
-    pub fn set(self, style: &mut NoteRollStyle, color: Color) {
-        match self {
-            VideoColourSlot::Palette(index) => {
-                if let Some(entry) = style.palette.get_mut(index) {
-                    *entry = color;
-                }
-            }
-            VideoColourSlot::Single => style.single_color = color,
-            VideoColourSlot::Background => style.background = color,
-            VideoColourSlot::Chords => style.chord_color = color,
-            VideoColourSlot::Meter => style.meter_color = color,
-            VideoColourSlot::Lyrics => style.lyric_color = color,
-        }
-    }
-
-    /// Whether the window shows this slot for `style`: a palette entry only while the notes are
-    /// coloured by palette, the single colour only while they take one, the caption's only while
-    /// it is drawn.
-    fn shown(self, style: &NoteRollStyle) -> bool {
-        match self {
-            VideoColourSlot::Palette(index) => {
-                style.coloring == NoteColoring::Palette && index < style.palette.len()
-            }
-            VideoColourSlot::Single => style.coloring == NoteColoring::Single,
-            VideoColourSlot::Background => true,
-            VideoColourSlot::Chords => style.chords,
-            VideoColourSlot::Meter => style.tempo || style.beat_counter,
-            VideoColourSlot::Lyrics => style.lyrics,
-        }
-    }
-
-    /// A stable name for element ids and test selectors.
-    fn id(self) -> String {
-        match self {
-            VideoColourSlot::Palette(index) => format!("palette-{index}"),
-            VideoColourSlot::Single => "single".to_owned(),
-            VideoColourSlot::Background => "background".to_owned(),
-            VideoColourSlot::Chords => "chords".to_owned(),
-            VideoColourSlot::Meter => "meter".to_owned(),
-            VideoColourSlot::Lyrics => "lyrics".to_owned(),
-        }
-    }
-}
-
 /// The window's state, kept on the document's view so the window itself stays a view.
 #[derive(Default)]
 pub(crate) struct VideoExportState {
@@ -180,7 +58,7 @@ pub(crate) struct VideoExportState {
     pub(crate) open: bool,
     /// The slot whose colour picker is open under its swatch, if one is. The picker keeps its
     /// own hue through grey; this only says where it is.
-    pub(crate) picking: Option<VideoColourSlot>,
+    picking: Option<VideoColourSlot>,
     /// Whether a save of a colour the picker is still moving is already on its way.
     colour_save_pending: bool,
     pub(crate) ffmpeg: FfmpegProbe,
@@ -275,25 +153,20 @@ impl AurisApp {
     }
 
     /// Opens the picker on `slot`, or closes it if it was already open there.
-    pub(crate) fn toggle_video_colour_picker(&mut self, slot: VideoColourSlot) {
+    fn toggle_video_colour_picker(&mut self, slot: VideoColourSlot) {
         let open_here = self.video_export.picking == Some(slot);
         self.video_export.picking =
             (!open_here && slot.get(&self.settings.video).is_some()).then_some(slot);
     }
 
     /// Puts a whole colour in a slot (a preset) and remembers it.
-    pub(crate) fn set_video_colour(&mut self, slot: VideoColourSlot, color: Color) {
+    fn set_video_colour(&mut self, slot: VideoColourSlot, color: Color) {
         self.edit_video_style(|style| slot.set(style, color));
     }
 
     /// Takes a colour the open picker has moved to. The look changes at once, so the preview
     /// follows the hand; the settings file is written a moment after the colour stops moving.
-    pub(crate) fn pick_video_colour(
-        &mut self,
-        slot: VideoColourSlot,
-        color: Color,
-        cx: &mut Context<Self>,
-    ) {
+    fn pick_video_colour(&mut self, slot: VideoColourSlot, color: Color, cx: &mut Context<Self>) {
         slot.set(&mut self.settings.video, color);
         if std::mem::replace(&mut self.video_export.colour_save_pending, true) {
             return;
@@ -757,13 +630,12 @@ impl AurisApp {
     /// A labelled value with buttons either side that step it.
     fn stepper(
         &self,
-        id: &'static str,
-        label: Key,
-        value: String,
+        control: VideoStep,
+        style: &NoteRollStyle,
         theme: &Theme,
         cx: &mut Context<Self>,
-        step: fn(&mut NoteRollStyle, f32),
     ) -> gpui::Div {
+        let id = control.id;
         let side = |name: &'static str, caption: &'static str, direction: f32| {
             button(
                 ElementId::NamedChild(Box::new(id.into()), name.into()),
@@ -773,7 +645,7 @@ impl AurisApp {
                 theme.accent,
                 theme,
                 cx.listener(move |this, _, _, cx| {
-                    this.edit_video_style(|style| step(style, direction));
+                    this.edit_video_style(|style| control.step(style, direction));
                     cx.notify();
                 }),
             )
@@ -789,7 +661,7 @@ impl AurisApp {
                     .text_xs()
                     .text_color(theme.text_muted)
                     .truncate()
-                    .child(self.t(label).to_string()),
+                    .child(self.t(control.label).to_string()),
             )
             .child(side("down", "−", -1.0))
             .child(
@@ -799,7 +671,7 @@ impl AurisApp {
                     .w(px(64.))
                     .text_xs()
                     .text_center()
-                    .child(value),
+                    .child(control.value(style, self.language())),
             )
             .child(side("up", "+", 1.0))
     }
@@ -984,26 +856,8 @@ impl AurisApp {
             }
             NoteColoring::Pitch => {
                 section = section
-                    .child(self.stepper(
-                        "video-hue-low",
-                        Key::VideoHueLow,
-                        format!("{:.0}°", style.low_hue.rem_euclid(360.0)),
-                        theme,
-                        cx,
-                        |style, direction| {
-                            style.low_hue = (style.low_hue + 20.0 * direction).rem_euclid(360.0)
-                        },
-                    ))
-                    .child(self.stepper(
-                        "video-hue-high",
-                        Key::VideoHueHigh,
-                        format!("{:.0}°", style.high_hue.rem_euclid(360.0)),
-                        theme,
-                        cx,
-                        |style, direction| {
-                            style.high_hue = (style.high_hue + 20.0 * direction).rem_euclid(360.0)
-                        },
-                    ));
+                    .child(self.stepper(presentation::LOW_HUE, style, theme, cx))
+                    .child(self.stepper(presentation::HIGH_HUE, style, theme, cx));
             }
             NoteColoring::Track => {}
         }
@@ -1066,22 +920,8 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.section(Key::VideoPadding, theme)
-            .child(self.stepper(
-                "video-lead-in",
-                Key::VideoLeadIn,
-                format!("{:.1} s", style.lead_in),
-                theme,
-                cx,
-                |style, direction| style.lead_in = half_second_step(style.lead_in, direction),
-            ))
-            .child(self.stepper(
-                "video-tail",
-                Key::VideoTail,
-                format!("{:.1} s", style.tail),
-                theme,
-                cx,
-                |style, direction| style.tail = half_second_step(style.tail, direction),
-            ))
+            .child(self.stepper(presentation::LEAD_IN, style, theme, cx))
+            .child(self.stepper(presentation::TAIL, style, theme, cx))
             .child(self.note(self.t(Key::VideoPaddingHint), theme))
     }
 
@@ -1179,17 +1019,7 @@ impl AurisApp {
             section = section
                 .child(images)
                 .child(self.note(&name, theme))
-                .child(self.stepper(
-                    "video-dim",
-                    Key::VideoDim,
-                    format!("{:.0}%", style.background_dim * 100.0),
-                    theme,
-                    cx,
-                    |style, direction| {
-                        style.background_dim =
-                            (style.background_dim + 0.05 * direction).clamp(0.0, 1.0);
-                    },
-                ));
+                .child(self.stepper(presentation::DIM, style, theme, cx));
         } else {
             section = section.child(images);
         }
@@ -1203,26 +1033,8 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.section(Key::VideoMotion, theme)
-            .child(self.stepper(
-                "video-speed",
-                Key::VideoSpeed,
-                format!("{:.0} s", style.seconds_visible),
-                theme,
-                cx,
-                |style, direction| {
-                    style.seconds_visible = (style.seconds_visible + direction).clamp(2.0, 30.0);
-                },
-            ))
-            .child(self.stepper(
-                "video-playhead",
-                Key::VideoPlayhead,
-                format!("{:.0}%", style.playhead * 100.0),
-                theme,
-                cx,
-                |style, direction| {
-                    style.playhead = (style.playhead + 0.05 * direction).clamp(0.0, 1.0);
-                },
-            ))
+            .child(self.stepper(presentation::SPEED, style, theme, cx))
+            .child(self.stepper(presentation::POSITION, style, theme, cx))
             .child(
                 div()
                     .flex()
@@ -1236,51 +1048,9 @@ impl AurisApp {
                     ))
                     .child(self.style_switch("video-flash", presentation::FLASH, style, cx)),
             )
-            .child(self.stepper(
-                "video-sink",
-                Key::VideoSink,
-                if style.sink <= 0.0 {
-                    self.t(Key::VideoParticlesOff).to_string()
-                } else {
-                    format!("{:.0}%", style.sink * 100.0)
-                },
-                theme,
-                cx,
-                |style, direction| {
-                    style.sink =
-                        (style.sink + 0.25 * direction).clamp(0.0, NoteRollStyle::MAX_SINK);
-                },
-            ))
-            .child(self.stepper(
-                "video-particles",
-                Key::VideoParticles,
-                if style.particles <= 0.0 {
-                    self.t(Key::VideoParticlesOff).to_string()
-                } else {
-                    format!("{:.0}%", style.particles * 100.0)
-                },
-                theme,
-                cx,
-                |style, direction| {
-                    style.particles = (style.particles + 0.25 * direction)
-                        .clamp(0.0, NoteRollStyle::MAX_PARTICLES);
-                },
-            ))
-            .child(self.stepper(
-                "video-parallax",
-                Key::VideoParallax,
-                if style.parallax <= 0.0 {
-                    self.t(Key::VideoParticlesOff).to_string()
-                } else {
-                    format!("{:.0}%", style.parallax * 100.0)
-                },
-                theme,
-                cx,
-                |style, direction| {
-                    style.parallax =
-                        (style.parallax + 0.25 * direction).clamp(0.0, NoteRollStyle::MAX_PARALLAX);
-                },
-            ))
+            .child(self.stepper(presentation::SINK, style, theme, cx))
+            .child(self.stepper(presentation::PARTICLES, style, theme, cx))
+            .child(self.stepper(presentation::PARALLAX, style, theme, cx))
             .child(
                 div()
                     .text_xs()
@@ -1288,38 +1058,9 @@ impl AurisApp {
                     .pt_1()
                     .child(self.t(Key::VideoNotes).to_string()),
             )
-            .child(self.stepper(
-                "video-thickness",
-                Key::VideoThickness,
-                format!("{:.0}%", style.note_thickness * 100.0),
-                theme,
-                cx,
-                |style, direction| {
-                    style.note_thickness = (style.note_thickness + 0.1 * direction).clamp(0.1, 1.0);
-                },
-            ))
-            .child(self.stepper(
-                "video-roundness",
-                Key::VideoRoundness,
-                format!("{:.0}%", style.note_roundness * 200.0),
-                theme,
-                cx,
-                |style, direction| {
-                    style.note_roundness =
-                        (style.note_roundness + 0.05 * direction).clamp(0.0, 0.5);
-                },
-            ))
-            .child(self.stepper(
-                "video-played",
-                Key::VideoPlayedOpacity,
-                format!("{:.0}%", style.played_opacity * 100.0),
-                theme,
-                cx,
-                |style, direction| {
-                    style.played_opacity =
-                        (style.played_opacity + 0.05 * direction).clamp(0.0, 1.0);
-                },
-            ))
+            .child(self.stepper(presentation::THICKNESS, style, theme, cx))
+            .child(self.stepper(presentation::ROUNDNESS, style, theme, cx))
+            .child(self.stepper(presentation::PLAYED, style, theme, cx))
     }
 }
 
@@ -1328,6 +1069,7 @@ mod tests {
     use super::*;
     use crate::harness;
     use gpui::TestAppContext;
+    use presentation::half_second_step;
 
     #[test]
     fn previews_keep_the_shape_of_the_video() {

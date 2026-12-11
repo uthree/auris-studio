@@ -74,6 +74,11 @@ impl ProjectLibrary {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn video_background_directory(&self) -> PathBuf {
+        self.root.join("VideoBackgrounds")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn recovery_directory(&self) -> PathBuf {
         self.root.join("Recovery")
     }

@@ -266,8 +266,12 @@ latency still need testing.
 **Projects → Export Video** previews the note roll at the current playhead and
 saves an MP4 through the Android document picker. The desktop and Android
 use the same score, frame renderer, preview, size and frame-rate choices,
-colouring modes, overlay switches, and padding steps. Android uses the
-system's AVC and AAC encoders and MP4 muxer. The mix is encoded as 48 kHz
+colouring modes and presets, overlay switches, and numeric style controls.
+The preview stays on screen as the settings scroll on Android. The colour
+picker offers hue, saturation, brightness and hexadecimal entry through the
+system keyboard. **Choose Image** imports a PNG, JPEG or WebP into app storage
+so the background can still be used after the source file moves. Android uses
+the system's AVC and AAC encoders and MP4 muxer. The mix is encoded as 48 kHz
 stereo audio. Encoder limits depend on the device and the selected size
 and frame rate. Cancelling a render leaves previously saved files intact.
 
@@ -275,6 +279,9 @@ The Android 14 emulator running the ARM64 build exported 1280 × 720
 landscape and 1080 × 1920 portrait MP4s at 24 fps with chords, tempo and a
 Japanese subtitle. The decoded soundtracks were silent before and after the
 mix. A 44.1 kHz project rendered to a 48 kHz soundtrack in both sizes.
+An imported PNG remained available after removing its source and restarting
+the editor. A second export retained the darkened image and a Japanese
+subtitle set to a custom hexadecimal colour.
 
 ### Packaged CLAP plugins
 
