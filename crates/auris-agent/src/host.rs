@@ -53,7 +53,17 @@ impl ToolHost {
     /// The compact schemas this worker's model is offered, without the tools its caller
     /// withheld ([`auris_session::AgentPreferences::withheld_tools`]).
     pub(crate) fn offered(&self) -> Vec<toolbox::live_agent::Definition> {
-        Self::definitions_for(false, self.bridge.withheld())
+        Self::definitions_for(self.bridge.hearing(), self.bridge.withheld())
+    }
+
+    /// Whether this worker's model accepts audio input and may call `listen`.
+    pub(crate) fn hearing(&self) -> bool {
+        self.bridge.hearing()
+    }
+
+    /// Queues clean `listen` report text and playable clips for the CLI backend's `result` event.
+    pub(crate) fn record_mcp_audition(&self, text: String, clips: Vec<Value>) {
+        self.bridge.push_mcp_audition(text, clips);
     }
 
     /// The compact schemas a model is offered; see [`Self::catalog_for`]. `withheld` names

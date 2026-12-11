@@ -9,8 +9,9 @@ take audio is not offered the tool, so no text ever stands in for listening.
 | Agent | `listen` |
 | --- | --- |
 | Desktop agent & Song Workshop composer, rig, OpenAI-compatible provider | Offered. The audio goes into the request that follows the tool result, and `enter_phase` appends ear-driven listening guidance for each phase. |
+| Desktop agent & Song Workshop composer, Codex | Offered when the selected model advertises `"audio"` in Codex `model/list` `inputModalities` (e.g. `gpt-6.3-astra`). Audio travels as MCP `audio/wav` content blocks, `enter_phase` appends ear-driven listening guidance, and audio attachments up to 50 MiB are forwarded as `localAudio`. Non-audio Codex models are not offered `listen`. |
 | Desktop agent & Song Workshop composer, rig, Ollama provider | Not offered: rig's Ollama adapter cannot send audio. Choose the OpenAI-compatible provider with `http://localhost:11434/v1` instead. |
-| Desktop agent & Song Workshop composer, Codex, Claude Code, OpenCode, Antigravity | Not offered: none of them can put audio in front of their model. |
+| Desktop agent & Song Workshop composer, Claude Code, OpenCode, Antigravity | Not offered: none of them can put audio in front of their model. |
 | `auris-mcp` (saved projects) | Offered. Answers with MCP audio content; whether the model hears it is up to the client. |
 
 For the OpenAI-compatible provider, an Ollama server (port 11434, path `/v1`) is asked through
@@ -51,9 +52,12 @@ The model then receives `before` (the retained baseline, unchanged) and then `af
   true-peak estimate is a 4× FIR interpolation, not a certified BS.1770 meter.
 * Listening saves nothing and adds no Undo step. It is a read: it asks no permission beyond the
   ordinary policy, and an `edit_project.listen` deny rule still stops it.
-* In the desktop agent the clips reach exactly one request. The model that wants to hear them again
-  calls `listen` again, which keeps the conversation's context from carrying several megabytes of
-  audio through every later step.
+* In the rig desktop agent the clips reach exactly one request. The model that wants to hear them
+  again calls `listen` again, which keeps the conversation's context from carrying several
+  megabytes of audio through every later step.
+* In Codex threads, MCP tool results stay in the provider thread history (OpenAI caps cumulative
+  decoded audio at 64 MiB per request across prior turns and tool outputs), so short focused
+  section/bar excerpts work best for iterative listening.
 
 `AURIS_AUDIO_INPUT_CONTRACT` applies here as it does to audio attachments: when it is set, every
 clip is checked against the agreed rates, channels, formats, durations and byte limits, and a

@@ -112,8 +112,8 @@ impl ServerHandler for LiveTools {
         request: CallToolRequestParams,
         context: RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let result = if request.name == crate::host::LISTEN {
-            // Not listed here: these runtimes have no way to put audio in front of their model.
+        let result = if request.name == crate::host::LISTEN && !self.host.hearing() {
+            // Not listed for non-hearing runtimes: they have no way to put audio in front of their model.
             Err("listen is not offered to this model: it cannot take audio input".into())
         } else if self.active.load(Ordering::Acquire) {
             tokio::select! {
@@ -151,6 +151,33 @@ impl ServerHandler for LiveTools {
                             ContentBlock::text(presentation.text),
                             ContentBlock::image(presentation.png, "image/png"),
                         ]),
+                        Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
+                    }
+                } else if let Some(audition) = reply.get("audition") {
+                    match serde_json::from_value::<auris_session::audio_audition::Audition>(
+                        audition.clone(),
+                    )
+                    .map_err(|e| e.to_string())
+                    .and_then(|audition| {
+                        let transfers = crate::worker::check_audition_contract(&audition)?;
+                        let mut text = audition.text();
+                        if !transfers.is_empty() {
+                            text.push_str(&format!(
+                                "\nAgreed audio transfer: {}",
+                                serde_json::Value::from(transfers)
+                            ));
+                        }
+                        let mut blocks = vec![ContentBlock::text(text.clone())];
+                        let mut clips = Vec::with_capacity(audition.clips.len());
+                        for clip in &audition.clips {
+                            blocks.push(ContentBlock::text(audition.caption(clip)));
+                            blocks.push(ContentBlock::audio(clip.wav_base64.clone(), "audio/wav"));
+                            clips.push(serde_json::json!(clip));
+                        }
+                        self.host.record_mcp_audition(text, clips);
+                        Ok(blocks)
+                    }) {
+                        Ok(blocks) => CallToolResult::success(blocks),
                         Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
                     }
                 } else {
@@ -384,5 +411,68 @@ mod tests {
             commands.send(json!({"event":"permission_result","id":permission["id"],"ok":true}).to_string()).unwrap();
             assert!(events.try_recv().is_err(), "A cancelled call requested a late edit");
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn non_hearing_live_mcp_omits_and_refuses_listen() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (bridge, _commands, _events) = crate::worker::test_bridge();
+            let mcp = LiveMcp::start(ToolHost::new(bridge)).await.unwrap();
+            mcp.set_active(true);
+            let client = reqwest::Client::new();
+            let request = |value: Value| {
+                client
+                    .post(&mcp.url)
+                    .bearer_auth(&mcp.token)
+                    .header("Accept", "application/json, text/event-stream")
+                    .json(&value)
+            };
+            let init = request(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"silent-fixture","version":"1"}}}))
+                .send()
+                .await
+                .unwrap();
+            let session = init
+                .headers()
+                .get("mcp-session-id")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            request(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .header("mcp-session-id", &session)
+                .send()
+                .await
+                .unwrap();
+            let listed = rpc_response(
+                &request(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+                    .header("mcp-session-id", &session)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+            );
+            assert!(
+                !listed["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == "listen")
+            );
+            let refused = rpc_response(
+                &request(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"listen","arguments":{"start_bar":1,"bars":1}}}))
+                    .header("mcp-session-id", &session)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+        })
+        .await
+        .unwrap();
     }
 }
