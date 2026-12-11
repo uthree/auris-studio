@@ -695,7 +695,8 @@ pub mod architecture {
     //! external approval protocol, so an ephemeral agent with no native tools returns structured
     //! toolbox requests. Auris validates and executes those through the same ToolHost and live
     //! permission checks; CLI shell/file tools are never enabled. Its private working folder
-    //! carries the agent and output schema, while authentication stays inside `agy`. Completed
+    //! carries the agent, output schema and an isolated `--gemini_dir` profile, while
+    //! authentication stays inside `agy`. Completed
     //! text is restored through the shared transcript; CLI session identifiers are never reused.
     //! The desktop executes [`live_agent::Command`](crate::live_agent::Command) against the
     //! currently open session, so changes appear immediately and remain unsaved and undoable.
