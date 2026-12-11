@@ -158,7 +158,7 @@ impl AurisApp {
                     menu.colour(
                         format!(
                             "{colour}: {}",
-                            crate::theme::palette_label(self.language(), index)
+                            auris_i18n::track_palette_label(self.language(), index)
                         ),
                         MenuCommand::SetTrackColor(track, *color),
                         self.theme.track_color(color.0),

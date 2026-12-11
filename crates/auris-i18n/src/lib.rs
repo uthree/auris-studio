@@ -56,6 +56,21 @@ mod generated {
 
 pub use generated::{Key, Language, t};
 
+/// The name of a track or library palette slot, in document order.
+pub fn track_palette_label(language: Language, index: usize) -> &'static str {
+    let key = match index {
+        0 => Key::TrackKindInstrument,
+        1 => Key::TrackKindAudio,
+        2 => Key::TrackKindDrum,
+        3 => Key::TrackKindBus,
+        4 => Key::TrackKindSinger,
+        5 => Key::ThemePaletteUnassigned1,
+        6 => Key::ThemePaletteUnassigned2,
+        _ => Key::ThemePaletteUnassigned3,
+    };
+    key.get(language)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

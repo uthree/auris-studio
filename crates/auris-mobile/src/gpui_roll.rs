@@ -72,6 +72,9 @@ mod audio;
 mod automation;
 #[path = "../../auris-gpui/src/ui/automation_geometry.rs"]
 mod automation_geometry;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/colour_swatch.rs"]
+mod colour_swatch;
 #[path = "gpui_harmony.rs"]
 mod harmony;
 #[cfg(target_os = "android")]

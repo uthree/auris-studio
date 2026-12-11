@@ -1255,6 +1255,16 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_track_color(
+        &mut self,
+        track: TrackId,
+        color: auris_session::prelude::Color,
+    ) -> Result<()> {
+        self.session.set_track_color(track, color)?;
+        Ok(())
+    }
+
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn rename_track(&mut self, track: TrackId, name: &str) -> Result<()> {
         let name = name.trim();

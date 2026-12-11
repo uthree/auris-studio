@@ -18,6 +18,7 @@ pub(crate) mod audio_player;
 pub mod automation;
 mod automation_geometry;
 pub(crate) mod chat_commands;
+mod colour_swatch;
 pub mod commands;
 pub(crate) mod comments;
 pub mod context_menu;

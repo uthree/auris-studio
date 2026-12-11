@@ -201,7 +201,10 @@ version of GPUI alongside the desktop frontend's version.
 
 **Tracks** adds and selects melodic and drum tracks and shows their colors.
 Use **Move up** or **Move down** to reorder the selected track. On Android,
-**Rename** opens a system text dialog. **Lanes** on a drum track opens the
+**Rename** opens a system text dialog. Choose **Colour** to apply one of the
+eight track palette slots shared with desktop. The selected slot is shown
+in the picker and the track's clips inherit it. Use **Undo** or **Redo** to
+review the change. **Lanes** on a drum track opens the
 lane list, where you can add a MIDI note from 0 to 127, rename its lane, or
 remove the assignment. Removing a lane leaves its recorded hits in the
 clip. The drum roll and lane list provide page controls for larger kits.

@@ -782,22 +782,6 @@ fn readable_on(color: Hsla, neutral: Hsla) -> Hsla {
     }
 }
 
-/// Localized names for the shared track and library palette slots.
-pub(crate) fn palette_label(language: auris_i18n::Language, index: usize) -> String {
-    use auris_i18n::{Key, t};
-    let key = match index {
-        0 => Key::TrackKindInstrument,
-        1 => Key::TrackKindAudio,
-        2 => Key::TrackKindDrum,
-        3 => Key::TrackKindBus,
-        4 => Key::TrackKindSinger,
-        5 => Key::ThemePaletteUnassigned1,
-        6 => Key::ThemePaletteUnassigned2,
-        _ => Key::ThemePaletteUnassigned3,
-    };
-    t(key, language).to_owned()
-}
-
 /// The application colour palette.
 #[derive(Clone, Debug)]
 pub struct Theme {

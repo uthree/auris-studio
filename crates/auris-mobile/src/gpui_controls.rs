@@ -26,6 +26,8 @@ pub(super) enum Panel {
     Harmony,
     Part,
     Tracks,
+    #[cfg(target_os = "android")]
+    TrackColor,
     Sound,
     SoundFonts,
     Parameters,
@@ -57,6 +59,8 @@ impl Panel {
             Self::Harmony => "Harmony",
             Self::Part => "Part",
             Self::Tracks => "Tracks",
+            #[cfg(target_os = "android")]
+            Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(auris_i18n::Language::English),
             Self::Sound => "Sound",
             Self::SoundFonts => "SoundFonts",
             Self::Parameters => "Parameters",
@@ -151,6 +155,19 @@ impl PianoRoll {
                     }
                 }))
                 .child(history_controls(cx)),
+            #[cfg(target_os = "android")]
+            Panel::TrackColor => content
+                .child(
+                    button("colour-back", "Tracks").on_click(cx.listener(|view, _, _, cx| {
+                        view.show_panel(Panel::Tracks, cx);
+                    })),
+                )
+                .children(
+                    editor
+                        .track_rows()
+                        .find(|track| track.selected)
+                        .map(|track| track_palette(track, cx)),
+                ),
             #[cfg(target_os = "android")]
             Panel::Sound if editor.is_singer() => self.singer.controls(content, editor, cx),
             Panel::Sound if !editor.accepts_generated_part(editor.track()) => {
@@ -279,16 +296,21 @@ fn track_actions(
     #[cfg(target_os = "android")]
     let actions = {
         let name = track.name.to_owned();
-        actions.child(button("rename-track", "Rename").on_click(cx.listener(
-            move |view, _, _, cx| {
-                view.request_editor_text(
-                    "Track name",
-                    &name,
-                    move |editor, value| editor.rename_track(id, value),
-                    cx,
-                );
-            },
-        )))
+        actions
+            .child(
+                button("rename-track", "Rename").on_click(cx.listener(move |view, _, _, cx| {
+                    view.request_editor_text(
+                        "Track name",
+                        &name,
+                        move |editor, value| editor.rename_track(id, value),
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                button("track-colour", Panel::TrackColor.label())
+                    .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::TrackColor, cx))),
+            )
     };
     actions.children(
         [
@@ -304,6 +326,38 @@ fn track_actions(
             })
         }),
     )
+}
+
+#[cfg(target_os = "android")]
+fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) -> Div {
+    use auris_i18n::{Language, track_palette_label};
+    use auris_session::prelude::Color;
+
+    let id = track.id;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .children(
+            Color::PALETTE
+                .into_iter()
+                .enumerate()
+                .map(|(index, colour)| {
+                    let selected = track.color == colour.0;
+                    button(
+                        ("track-colour", index),
+                        track_palette_label(Language::English, index),
+                    )
+                    .flex_shrink_0()
+                    .justify_between()
+                    .when(selected, |row| row.bg(rgb(0x26635f)))
+                    .child(super::colour_swatch::colour_swatch(rgb(colour.0).into()))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.show_panel(Panel::Tracks, cx);
+                        view.edit(|editor| editor.set_track_color(id, colour), cx);
+                    }))
+                }),
+        )
 }
 
 pub(super) fn history_controls(cx: &Context<PianoRoll>) -> Div {

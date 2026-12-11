@@ -17,6 +17,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarShow};
 
 use crate::app::AurisApp;
 use crate::theme::Metrics;
+use crate::ui::colour_swatch::colour_swatch;
 use crate::ui::icons::{Icon, icon};
 
 use super::MenuCommand;
@@ -568,15 +569,7 @@ impl AurisApp {
                                 .text_color(theme.text_muted)
                                 .child(keys)
                         }))
-                        .children(item.swatch.map(|colour| {
-                            div()
-                                .flex_shrink_0()
-                                .ml_2()
-                                .w(px(22.0))
-                                .h(px(10.0))
-                                .rounded(Metrics::RADIUS_XS)
-                                .bg(colour)
-                        }))
+                        .children(item.swatch.map(colour_swatch))
                         .when(enabled, |this| {
                             this.on_mouse_down(
                                 MouseButton::Left,
