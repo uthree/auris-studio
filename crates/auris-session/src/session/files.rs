@@ -177,7 +177,7 @@ pub struct OpenProjectResult {
     project: Project,
     assets: PreparedAssets,
     plugin_paths: Vec<PathBuf>,
-    portable_clap: super::portable_clap::PortableClapBindings,
+    portable_plugins: super::portable_plugin::PortablePluginBindings,
 }
 
 /// An archive copy plan captured without moving any bytes on the session thread.
@@ -309,7 +309,7 @@ impl OpenProjectJob {
             return Ok(None);
         };
         let trust = super::plugin_trust::PluginTrust::new(&self.plugin_paths);
-        let portable_clap = super::portable_clap::resolve(&project, &trust, cancelled);
+        let portable_plugins = super::portable_plugin::resolve(&project, &trust, cancelled);
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -320,7 +320,7 @@ impl OpenProjectJob {
             project,
             assets,
             plugin_paths: self.plugin_paths,
-            portable_clap,
+            portable_plugins,
         }))
     }
 }
@@ -1063,7 +1063,7 @@ impl Session {
         self.publish_monitors();
         self.close_input_if_idle();
         self.adopt_project(project);
-        self.refresh_portable_clap();
+        self.refresh_portable_plugins();
 
         let missing = self.reload_assets();
         // After the search, not before it. A project saved on another machine names the shipped
@@ -1125,9 +1125,9 @@ impl Session {
         self.close_input_if_idle();
         self.adopt_project(result.project);
         if self.plugin_trust.extra() == result.plugin_paths {
-            self.hosted.set_portable_bindings(result.portable_clap);
+            self.set_portable_plugin_bindings(result.portable_plugins);
         } else {
-            self.refresh_portable_clap();
+            self.refresh_portable_plugins();
         }
         let missing = self.install_prepared_assets(result.assets);
         self.install_library_fonts();
@@ -1448,7 +1448,7 @@ impl Session {
         self.hosted.clear();
         self.vst3.clear();
         self.adopt_project(project);
-        self.refresh_portable_clap();
+        self.refresh_portable_plugins();
         let missing = self.reload_assets();
         self.install_library_fonts();
         let missing = self.missing_assets(missing);

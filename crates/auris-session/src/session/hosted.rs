@@ -53,7 +53,7 @@ use crate::history::Edit;
 
 use super::Session;
 use super::plugin_trust::PluginTrust;
-use super::portable_clap::{PortableClap, PortableClapBindings};
+use super::portable_plugin::{self, PortablePluginBindings};
 
 /// Every hosted plugin this session has, and the files they came from.
 #[derive(Default)]
@@ -64,7 +64,7 @@ pub(super) struct HostedPlugins {
     /// Plugins supplied by the application package, indexed by their portable CLAP id.
     bundled: BTreeMap<String, (ClapPluginInfo, PathBuf)>,
     /// Local counterparts for Android-packaged libraries referenced by the current project.
-    portable: PortableClapBindings,
+    portable: Arc<PortablePluginBindings>,
     slots: BTreeMap<EffectSlotId, HostedSlot>,
     /// A track holds at most one instrument, so these are keyed by the track rather than by a
     /// slot of their own. Everything else about them is the same problem with the same answer.
@@ -135,7 +135,7 @@ impl HostedPlugins {
         self.bundled.get(id).map(|(_, file)| file.clone())
     }
 
-    pub(super) fn set_portable_bindings(&mut self, bindings: PortableClapBindings) {
+    pub(super) fn set_portable_bindings(&mut self, bindings: Arc<PortablePluginBindings>) {
         self.portable = bindings;
     }
 
@@ -143,12 +143,7 @@ impl HostedPlugins {
         if let Some(file) = self.bundled_file(id) {
             return Some(file);
         }
-        if let AssetPath::External(file) = stored
-            && let Some(key) = PortableClap::from_path(file, id, kind)
-        {
-            return self.portable.get(&key).cloned();
-        }
-        stored.resolve_for_automatic_access(None)
+        portable_plugin::requested_file(&self.portable, stored, crate::PluginFormat::Clap, id, kind)
     }
 
     pub(super) fn load_bundled(&mut self, files: &[PathBuf]) {
@@ -1070,15 +1065,6 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
 }
 
 impl Session {
-    pub(super) fn refresh_portable_clap(&mut self) {
-        self.hosted
-            .set_portable_bindings(super::portable_clap::resolve(
-                &self.project,
-                &self.plugin_trust,
-                &std::sync::atomic::AtomicBool::new(false),
-            ));
-    }
-
     /// Lists the CLAP instruments and effects provided by the application package.
     pub fn bundled_clap_plugins(&self) -> impl Iterator<Item = &ClapPluginInfo> {
         self.hosted.bundled.values().map(|(info, _)| info)

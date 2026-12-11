@@ -314,11 +314,23 @@ desktop project use the Android module while retaining its saved desktop
 library reference and VST3 state. The available controls come from the
 plugin's parameter interface. Native plugin windows are currently desktop-only.
 
+When a desktop opens a project that names a VST3 module from the Android APK,
+it looks for the same VST3 class ID and plugin kind in its standard VST3
+locations and in the folders configured in Auris. It tries the corresponding
+library filename first and can also use a uniquely matching renamed library.
+The project retains the Android library reference and its saved VST3 state.
+Missing or ambiguous matches leave the track silent or the insert bypassed.
+
 In the ARM64 build running through Android 14 emulator translation, a test
 tone instrument and gain insert produced the same 48 kHz WAV as Windows.
 The gain's initial setting was stored exclusively in the VST3 state payload.
 After edits to both plugins on Android, the ZIP reopened on Windows with
 the original library paths and rendered the same edited WAV as Android.
+
+For the reverse check, both VST3 plugins were selected and edited on Android.
+Windows rendered the exported project with both the original and renamed
+libraries. Both 48 kHz WAVs matched the Android export byte for byte. Saving
+on Windows kept the Android library references and both plugins' VST3 state.
 
 ## Session ownership
 

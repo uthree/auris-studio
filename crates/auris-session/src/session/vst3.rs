@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use auris_core::asset::AssetPath;
 use auris_core::param::{ParamDescriptor, ParamId};
@@ -15,10 +16,12 @@ use crate::history::Edit;
 
 use super::Session;
 use super::plugin_trust::PluginTrust;
+use super::portable_plugin::{self, PortablePluginBindings};
 
 #[derive(Default)]
 pub(super) struct Vst3Plugins {
     bundled: BundledVst3,
+    portable: Arc<PortablePluginBindings>,
     slots: BTreeMap<EffectSlotId, Vst3Slot>,
     instruments: BTreeMap<TrackId, Vst3Slot>,
     retiring: Vec<Vst3Plugin>,
@@ -43,6 +46,10 @@ struct Request<'a> {
 }
 
 impl Vst3Plugins {
+    pub(super) fn set_portable_bindings(&mut self, bindings: Arc<PortablePluginBindings>) {
+        self.portable = bindings;
+    }
+
     pub(super) fn load_bundled(&mut self, files: &[PathBuf]) {
         for file in files {
             // These paths come from the installed application package, never a project.
@@ -431,7 +438,7 @@ impl Vst3Plugins {
         offline: bool,
     ) -> PlacedEffects {
         self.sweep();
-        let wanted = effect_requests(project, &self.bundled);
+        let wanted = effect_requests(project, &self.bundled, &self.portable);
         retire_missing(&mut self.slots, &wanted, &mut self.retiring);
         let mut placed = PlacedEffects::new();
         for (id, request) in wanted {
@@ -477,7 +484,7 @@ impl Vst3Plugins {
         offline: bool,
     ) -> PlacedInstruments {
         self.sweep();
-        let wanted = instrument_requests(project, &self.bundled);
+        let wanted = instrument_requests(project, &self.bundled, &self.portable);
         retire_missing(&mut self.instruments, &wanted, &mut self.retiring);
         let mut placed = PlacedInstruments::new();
         for (track, request) in wanted {
@@ -703,6 +710,7 @@ fn plugin_request<'a>(
     kind: PluginKind,
     state: &'a PluginState,
     bundled: &BundledVst3,
+    portable: &PortablePluginBindings,
 ) -> Option<Request<'a>> {
     let class_id = id.strip_prefix(auris_vst3::ID_PREFIX)?;
     if let Some((class, file)) = bundled.get(&class_id.to_ascii_uppercase())
@@ -716,7 +724,13 @@ fn plugin_request<'a>(
         });
     }
     Some(Request {
-        file: stored.resolve_for_automatic_access(None)?,
+        file: portable_plugin::requested_file(
+            portable,
+            stored,
+            crate::PluginFormat::Vst3,
+            class_id,
+            kind,
+        )?,
         bundled: false,
         class_id: class_id.to_string(),
         state,
@@ -726,6 +740,7 @@ fn plugin_request<'a>(
 fn effect_requests<'a>(
     project: &'a Project,
     bundled: &BundledVst3,
+    portable: &PortablePluginBindings,
 ) -> BTreeMap<EffectSlotId, Request<'a>> {
     std::iter::once(&project.master)
         .chain(project.tracks.iter().map(|track| &track.mixer))
@@ -739,6 +754,7 @@ fn effect_requests<'a>(
                     PluginKind::Effect,
                     &slot.state,
                     bundled,
+                    portable,
                 )?,
             ))
         })
@@ -748,6 +764,7 @@ fn effect_requests<'a>(
 fn instrument_requests<'a>(
     project: &'a Project,
     bundled: &BundledVst3,
+    portable: &PortablePluginBindings,
 ) -> BTreeMap<TrackId, Request<'a>> {
     project
         .tracks
@@ -762,6 +779,7 @@ fn instrument_requests<'a>(
                     PluginKind::Instrument,
                     &instrument.instrument_state,
                     bundled,
+                    portable,
                 )?,
             ))
         })
@@ -930,10 +948,11 @@ mod tests {
         let track = project.add_instrument_track("Wrong kind", &id);
         assert!(project.set_hosted_instrument(track, &id, pc.clone()));
 
-        let effects = effect_requests(&project, &bundled);
+        let portable = PortablePluginBindings::new();
+        let effects = effect_requests(&project, &bundled, &portable);
         assert_eq!(effects[&slot].file, file);
         assert!(effects[&slot].bundled);
-        assert!(instrument_requests(&project, &bundled).is_empty());
+        assert!(instrument_requests(&project, &bundled, &portable).is_empty());
         assert_eq!(project.master.effects[0].file.as_ref(), Some(&pc));
     }
 
@@ -969,11 +988,13 @@ mod tests {
             assert_eq!(crate::PluginFormat::from_plugin_id(id), Some(format));
         }
         // The VST3 host must never claim the identically named CLAP instrument or insert.
-        let instruments = instrument_requests(&loaded, &BundledVst3::new());
+        let bundled = BundledVst3::new();
+        let portable = PortablePluginBindings::new();
+        let instruments = instrument_requests(&loaded, &bundled, &portable);
         assert_eq!(instruments.len(), 1);
         assert_eq!(instruments[&vst3_track].file, vst3_path);
         assert!(!instruments.contains_key(&clap_track));
-        let effects = effect_requests(&loaded, &BundledVst3::new());
+        let effects = effect_requests(&loaded, &bundled, &portable);
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[&vst3_effect].file, vst3_path);
         assert!(!effects.contains_key(&clap_effect));
@@ -998,6 +1019,13 @@ mod tests {
             )
             .unwrap();
 
-        assert!(!effect_requests(&project, &BundledVst3::new()).contains_key(&slot));
+        assert!(
+            !effect_requests(
+                &project,
+                &BundledVst3::new(),
+                &PortablePluginBindings::new()
+            )
+            .contains_key(&slot)
+        );
     }
 }
