@@ -11,11 +11,17 @@ use auris_session::{MidiImportResult, Session, prelude::Ticks};
 
 use crate::{
     editor::Result,
-    gpui::{BackgroundExecutor, Context},
+    gpui::{BackgroundExecutor, Context, Div, Stateful, prelude::*},
     gpui_document_picker::{self, PickResult},
 };
 
-use super::{Panel, PianoRoll};
+use super::{Panel, PianoRoll, button};
+
+pub(super) fn clap_import_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
+    button("import-clap", "Import CLAP…").on_click(cx.listener(|view, _, _, cx| {
+        view.report_project_operation(cx, PianoRoll::start_clap_import);
+    }))
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ImportMedia {
@@ -55,6 +61,36 @@ pub(super) async fn picked_file(
 }
 
 impl PianoRoll {
+    fn start_clap_import(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let staging = self.project_library()?.stage_clap_import()?;
+        let reply = gpui_document_picker::pick_import(staging.path(), &["clap", "so"], None)?;
+        self.document_transfer = Some("Importing CLAP…");
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let completed: Result<Option<String>> = async {
+                let Some(source) = picked_file(&executor, reply).await? else {
+                    return Ok(None);
+                };
+                let name = display_name(&source).into_owned();
+                let count = view
+                    .update(cx, |view, _| {
+                        let library = view
+                            .projects
+                            .as_mut()
+                            .ok_or("Project storage is unavailable")?;
+                        let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                        library.import_clap(staging, source, editor)
+                    })
+                    .map_err(|error| error.to_string())??;
+                Ok(Some(format!("Imported {name} ({count})")))
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
+        })
+        .detach();
+        Ok(())
+    }
+
     pub(super) fn import_media(&mut self, kind: ImportMedia, cx: &mut Context<Self>) {
         self.report_project_operation(cx, |view, cx| view.start_media_import(kind, cx));
     }

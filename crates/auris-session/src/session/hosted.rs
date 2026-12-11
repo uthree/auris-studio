@@ -148,8 +148,8 @@ impl HostedPlugins {
 
     pub(super) fn load_bundled(&mut self, files: &[PathBuf]) {
         for file in files {
-            // SAFETY: these paths come from the frontend's installed application package.
-            // Project files and user-selected data folders cannot contribute paths here.
+            // SAFETY: the frontend supplies these trusted paths from its installation or its
+            // library of explicitly imported plugins. Projects cannot contribute paths here.
             match unsafe { self.catalog(file) } {
                 Ok(plugins) => {
                     for info in plugins {
@@ -1065,12 +1065,60 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
 }
 
 impl Session {
-    /// Lists the CLAP instruments and effects provided by the application package.
+    /// Registers a CLAP file the user explicitly chose to install.
+    ///
+    /// Loading runs the selected library's code. `commit` publishes the trusted file after its
+    /// catalog has been checked. The current session only uses it once publication succeeds.
+    pub fn register_clap_library(
+        &mut self,
+        file: &Path,
+        commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<usize, SessionError> {
+        let already_loaded = self.hosted.libraries.contains_key(file);
+        let validated = (|| {
+            let catalog = self.hosted_plugins_in(file)?;
+            if catalog.is_empty() {
+                return Err(SessionError::PluginDiscovery(
+                    "the CLAP file has no plugins".into(),
+                ));
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            for info in &catalog {
+                if self.hosted.bundled.contains_key(&info.clap_id) || !ids.insert(&info.clap_id) {
+                    return Err(SessionError::PluginDiscovery(format!(
+                        "CLAP plugin {} is already registered",
+                        info.clap_id
+                    )));
+                }
+            }
+            commit().map_err(|error| SessionError::PluginDiscovery(error.to_string()))?;
+            Ok(catalog)
+        })();
+        let catalog = match validated {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                if !already_loaded {
+                    self.hosted.libraries.remove(file);
+                }
+                return Err(error);
+            }
+        };
+        let count = catalog.len();
+        for info in catalog {
+            self.hosted
+                .bundled
+                .insert(info.clap_id.clone(), (info, file.to_path_buf()));
+        }
+        self.invalidate_graph();
+        Ok(count)
+    }
+
+    /// Lists the CLAP instruments and effects from trusted application or imported libraries.
     pub fn bundled_clap_plugins(&self) -> impl Iterator<Item = &ClapPluginInfo> {
         self.hosted.bundled.values().map(|(info, _)| info)
     }
 
-    /// Changes an instrument track to a CLAP sound from the application package.
+    /// Changes an instrument track to a CLAP sound from a trusted library.
     pub fn set_bundled_clap_instrument(
         &mut self,
         track: TrackId,
@@ -1087,7 +1135,7 @@ impl Session {
         self.set_hosted_instrument(track, &file, id)
     }
 
-    /// Adds an effect from the application package to the selected track or the master.
+    /// Adds an effect from a trusted library to the selected track or the master.
     pub fn add_bundled_clap_effect(
         &mut self,
         owner: Option<TrackId>,

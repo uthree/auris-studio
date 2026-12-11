@@ -16,6 +16,15 @@ const PROJECTS: &str = "Projects";
 const TRASH: &str = "DeletedProjects";
 const ACTIVE: &str = "ActiveProject";
 
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+fn is_clap_library(path: &Path) -> bool {
+    path.extension()
+        .and_then(|suffix| suffix.to_str())
+        .is_some_and(|suffix| {
+            suffix.eq_ignore_ascii_case("clap") || suffix.eq_ignore_ascii_case("so")
+        })
+}
+
 #[derive(Clone)]
 pub(super) struct ProjectEntry {
     id: String,
@@ -47,6 +56,60 @@ pub(super) struct ProjectLibrary {
 impl ProjectLibrary {
     pub(super) fn new(root: PathBuf, options: SessionOptions) -> Self {
         Self { root, options }
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn imported_clap_files(root: &Path) -> Result<Vec<PathBuf>> {
+        let entries = match fs::read_dir(root.join("ClapPlugins")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || !entry.path().join("Installed").is_file() {
+                continue;
+            }
+            for file in fs::read_dir(entry.path())? {
+                let file = file?;
+                if file.file_type()?.is_file() && is_clap_library(&file.path()) {
+                    paths.push(file.path());
+                }
+            }
+        }
+        paths.sort_unstable();
+        Ok(paths)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn stage_clap_import(&self) -> Result<TempDir> {
+        let root = self.root.join("ClapPlugins");
+        fs::create_dir_all(&root)?;
+        Ok(tempfile::tempdir_in(root)?)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn import_clap(
+        &mut self,
+        installation: TempDir,
+        file: PathBuf,
+        editor: &mut Editor,
+    ) -> Result<usize> {
+        if file.parent() != Some(installation.path()) || !is_clap_library(&file) {
+            return Err("Choose an Android CLAP library (.clap or .so)".into());
+        }
+        let mut permissions = fs::metadata(&file)?.permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions)?;
+        fs::File::open(&file)?.sync_all()?;
+        // Keep the library at the same path passed to its init callback. An uncommitted
+        // directory is skipped on startup, including if the library crashes while loading.
+        let marker = installation.path().join("Installed");
+        let count = editor.register_clap_library(&file, || fs::File::create(marker).map(drop))?;
+        let _ = installation.keep();
+        self.options.bundled_clap_files.push(file);
+        Ok(count)
     }
 
     pub(super) fn agent_settings_path(&self) -> PathBuf {

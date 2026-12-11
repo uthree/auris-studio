@@ -250,21 +250,24 @@ pub(super) fn effect_catalog(editor: &Editor, master: bool, cx: &Context<PianoRo
     let owner = owner_for(master, editor);
     let mut effects = editor.effects();
     effects.sort_by(|a, b| a.1.cmp(&b.1));
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(navigate("catalog-back", "Effects", Panel::Effects, cx))
-        .children(effects.into_iter().enumerate().map(|(index, (id, name))| {
-            button(("catalog-effect", index), name)
-                .flex_shrink_0()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit(|editor| editor.add_insert(owner, &id), cx);
-                    if view.message.is_none() {
-                        view.show_panel(Panel::Effects, cx);
-                    }
-                }))
-        }))
+    let catalog = div().flex().flex_col().gap(px(6.)).child(navigate(
+        "catalog-back",
+        "Effects",
+        Panel::Effects,
+        cx,
+    ));
+    #[cfg(target_os = "android")]
+    let catalog = catalog.child(super::media::clap_import_button(cx));
+    catalog.children(effects.into_iter().enumerate().map(|(index, (id, name))| {
+        button(("catalog-effect", index), name)
+            .flex_shrink_0()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.edit(|editor| editor.add_insert(owner, &id), cx);
+                if view.message.is_none() {
+                    view.show_panel(Panel::Effects, cx);
+                }
+            }))
+    }))
 }
 
 pub(super) fn effect_editor(

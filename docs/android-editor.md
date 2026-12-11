@@ -304,52 +304,31 @@ An imported PNG remained available after removing its source and restarting
 the editor. A second export retained the darkened image and a Japanese
 subtitle set to a custom hexadecimal colour.
 
-### Packaged CLAP plugins
+### Import CLAP plugins
 
-The GPUI APK can include Android-native CLAP libraries for the selected ABI.
-Pass each shared library to the packaging script and pass its redistribution
-notices with `-ClapNotice`.
+Open **Sound** or **Effects → Add Effect** and choose **Import CLAP…**.
+Use the Android document picker to select a `.clap` or `.so` library built
+for Android and the app's ABI. The GPUI APK contains the host. The file you
+choose supplies native code that runs inside Auris.
 
-```powershell
-./tools/mobile-probe/package-android.ps1 -Gpui -Abi $abi `
-    -NativeLibrary "target/$target/debug/libauris_mobile.so" `
-    -ClapPlugin "C:/build/AmiSynth.clap" `
-    -ClapNotice "C:/build/AmiSynth-license.txt"
-```
+Auris keeps a private copy for future sessions. **Sound** lists its
+instruments and **Add Effect** lists its effects, with the same controls as
+other hosted plugins. Import leaves the current instrument and effects in
+place, and makes a previously unavailable matching plugin usable. Two
+libraries with the same CLAP ID cannot be installed together.
 
-The output is `AurisGpuiClap-$abi.apk`. **Sound** lists the packaged
-instruments and **Effects → Add Effect** lists the packaged effects. Both use
-Auris's parameter controls. A project that names a desktop CLAP library uses
-the matching packaged CLAP id and keeps its original library reference when
-saved. Native code comes from the installed APK. Each plugin can use the
-app's private data directory through `XDG_DATA_HOME`.
-
-When a desktop opens a project edited with an Android-packaged plugin, it
-looks for the same CLAP id and plugin kind in its standard CLAP locations
-and in the folders configured in Auris. The matching library filename is
-tried first, and a uniquely matching renamed library also works. The project
-keeps the original reference and plugin state. Missing or ambiguous matches
-leave the track silent or the insert bypassed until a matching installation
-is available.
-
-An ARM64 build running through the Android 14 emulator's translation loaded
-AmiSynth Synth and AmiSynth Tuning from a project written on Windows. The
-initial 48 kHz WAV matched the Windows render byte for byte. Edits to both
-plugins made through the Android parameter panels survived ZIP export and
-reopening with the Windows CLAP library. Both platforms rendered the edited
-project to identical WAVs.
-
-The reverse check used an AmiSynth Physical instrument and AmiSynth Tuning
-insert selected on Android. On Windows, the original and a renamed copy of
-the CLAP library each rendered the same 48 kHz WAV as Android. Saving the
-Windows project kept the Android references and both plugins' saved state.
+Project files keep their saved CLAP references and state. Android can resolve
+an existing desktop reference through the CLAP ID of an imported library.
+On desktop, Auris can match the same ID and kind in the configured plugin
+folders. A project or ZIP contains the reference and state so the receiving
+installation can use its own copy of the plugin.
 
 ### Packaged VST3 plugins
 
 Use `-Vst3Plugin` to supply a VST3 module compiled for the Android NDK and
 the APK's ABI. Pass the native shared library itself. The packager verifies
 the required module entry, exit and factory exports. Include redistribution
-notices using `-Vst3Notice`. An APK can include both VST3 and CLAP libraries.
+notices using `-Vst3Notice`.
 
 VST3 instruments and effects use the existing **Sound**, **Effects** and
 **Parameters** panels on Android. A matching package class ID lets an imported

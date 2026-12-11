@@ -43,15 +43,15 @@ fn android_main(app: android_activity::AndroidApp) {
             options.autosave = true;
             options.autosave_interval = Duration::from_secs(3);
             options.recovery_directory = Some(root.join("Recovery"));
-            let plugins = bundled_plugin_files().unwrap_or_else(|error| {
-                log::warn!("could not list the packaged plugin libraries: {error}");
+            options.bundled_clap_files =
+                ProjectLibrary::imported_clap_files(&root).unwrap_or_else(|error| {
+                    log::warn!("could not list the imported CLAP libraries: {error}");
+                    Vec::new()
+                });
+            options.bundled_vst3_files = bundled_vst3_files().unwrap_or_else(|error| {
+                log::warn!("could not list the packaged VST3 libraries: {error}");
                 Vec::new()
             });
-            (options.bundled_clap_files, options.bundled_vst3_files) =
-                plugins.into_iter().partition(|path| {
-                    path.file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with("libauris_clap_"))
-                });
             Ok(ProjectLibrary::new(root, options))
         })();
         let (editor, projects) = match projects {
@@ -65,7 +65,7 @@ fn android_main(app: android_activity::AndroidApp) {
     });
 }
 
-fn bundled_plugin_files() -> Result<Vec<PathBuf>> {
+fn bundled_vst3_files() -> Result<Vec<PathBuf>> {
     let directory = jni::with_env(|env| {
         let activity = jni::activity(env)?;
         let directory = env
@@ -85,10 +85,9 @@ fn bundled_plugin_files() -> Result<Vec<PathBuf>> {
         let entry = entry?;
         let name = entry.file_name();
         if entry.file_type()?.is_file()
-            && name.to_str().is_some_and(|name| {
-                name.ends_with(".so")
-                    && (name.starts_with("libauris_clap_") || name.starts_with("libauris_vst3_"))
-            })
+            && name
+                .to_str()
+                .is_some_and(|name| name.ends_with(".so") && name.starts_with("libauris_vst3_"))
         {
             plugins.push(entry.path());
         }

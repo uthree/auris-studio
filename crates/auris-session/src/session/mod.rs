@@ -295,8 +295,8 @@ pub struct SessionOptions {
     /// A document's CLAP or VST3 plugin is loaded only from a plugin folder; anything else stays
     /// silent until its folder is listed here. See [`Session::set_plugin_paths`].
     pub plugin_paths: Vec<PathBuf>,
-    /// Trusted native CLAP libraries provided by the installed application package.
-    /// Project files do not configure this list. The package's CLAP ids are used when opening a
+    /// Trusted native CLAP libraries provided by the frontend, including explicit user imports.
+    /// Project files do not configure this list. The CLAP ids are used when opening a
     /// project that names another platform's copy of the same plugin.
     pub bundled_clap_files: Vec<PathBuf>,
     /// Trusted Android-native VST3 libraries supplied by the installed application package.

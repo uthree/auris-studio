@@ -175,6 +175,8 @@ impl PianoRoll {
             }
             Panel::Sound => {
                 let current = editor.current_instrument();
+                #[cfg(target_os = "android")]
+                let content = content.child(super::media::clap_import_button(cx));
                 let content = content
                     .child(
                         button("show-soundfonts", "SoundFonts")

@@ -3,8 +3,6 @@ param(
     [ValidateSet('x86_64', 'arm64-v8a')][string] $Abi = 'x86_64',
     [switch] $Studio,
     [switch] $Gpui,
-    [string[]] $ClapPlugin = @(),
-    [string[]] $ClapNotice = @(),
     [string[]] $Vst3Plugin = @(),
     [string[]] $Vst3Notice = @(),
     [string] $Sdk = $env:ANDROID_HOME,
@@ -16,11 +14,8 @@ $ErrorActionPreference = 'Stop'
 if ($Studio -and $Gpui) {
     throw 'Choose either -Studio or -Gpui.'
 }
-if (($ClapPlugin.Count -or $Vst3Plugin.Count) -and !$Gpui) {
-    throw 'Packaged plugin libraries require -Gpui.'
-}
-if ($ClapNotice.Count -and !$ClapPlugin.Count) {
-    throw 'CLAP notices require a packaged CLAP library.'
+if ($Vst3Plugin.Count -and !$Gpui) {
+    throw 'Packaged VST3 libraries require -Gpui.'
 }
 if ($Vst3Notice.Count -and !$Vst3Plugin.Count) {
     throw 'VST3 notices require a packaged VST3 library.'
@@ -51,9 +46,6 @@ if ($Gpui) {
     $packagePath = 'org/auris/studio/gpui'
     $libraryName = 'libauris_mobile.so'
     $appName = 'AurisGpui'
-    if ($ClapPlugin.Count) {
-        $appName += 'Clap'
-    }
     if ($Vst3Plugin.Count) {
         $appName += 'Vst3'
     }
@@ -88,16 +80,13 @@ Invoke-Checked "$buildTools/d8.bat" (
 $library = Join-Path $lib $libraryName
 Copy-Item -LiteralPath $NativeLibrary -Destination $library
 Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $library)
-function Copy-PackagedPlugins([string] $Format, [string[]] $Plugins, [string[]] $Exports) {
-    foreach ($oldPlugin in Get-ChildItem -LiteralPath $lib -Filter "libauris_${Format}_*.so" -File) {
-        Remove-Item -LiteralPath $oldPlugin.FullName
-    }
+function Copy-PackagedVst3([string[]] $Plugins) {
     $names = @{}
     foreach ($plugin in $Plugins) {
         $path = (Resolve-Path -LiteralPath $plugin).Path
         $name = [IO.Path]::GetFileNameWithoutExtension($path).ToLowerInvariant() -replace '[^a-z0-9_]', '_'
         if ($names.ContainsKey($name)) {
-            throw "Two packaged $Format libraries have the same name: $name"
+            throw "Two packaged VST3 libraries have the same name: $name"
         }
         $names[$name] = $true
         $elf = & "$toolchain/bin/llvm-readelf.exe" --file-header --dyn-syms --wide $path
@@ -105,21 +94,23 @@ function Copy-PackagedPlugins([string] $Format, [string[]] $Plugins, [string[]] 
         if ($LASTEXITCODE -or !($elf -match "Machine:\s+$machine\s*$")) {
             throw "The library $path is not a shared library for $Abi."
         }
-        foreach ($export in $Exports) {
+        foreach ($export in @('ModuleEntry', 'ModuleExit', 'GetPluginFactory')) {
             if (!($elf -cmatch "GLOBAL\s+DEFAULT\s+\d+\s+$export\s*$")) {
-                throw "The $Format library $path does not export $export."
+                throw "The VST3 library $path does not export $export."
             }
         }
-        $target = Join-Path $lib "libauris_${Format}_$name.so"
+        $name = "libauris_vst3_$name.so"
+        $target = Join-Path $lib $name
         Copy-Item -LiteralPath $path -Destination $target
-        Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $target)
+        Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $target) | Out-Host
+        $name
     }
 }
-Copy-PackagedPlugins 'clap' $ClapPlugin @('clap_entry')
-Copy-PackagedPlugins 'vst3' $Vst3Plugin @('ModuleEntry', 'ModuleExit', 'GetPluginFactory')
+$nativeNames = @($libraryName) + @(Copy-PackagedVst3 $Vst3Plugin)
 if ($Abi -eq 'arm64-v8a') {
     $sharedCpp = 'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'
     Copy-Item -LiteralPath (Join-Path $toolchain $sharedCpp) -Destination $lib
+    $nativeNames += 'libc++_shared.so'
 }
 
 $unsigned = Join-Path $stage 'base.apk'
@@ -132,7 +123,7 @@ foreach ($oldNotice in Get-ChildItem -LiteralPath $assets -File) {
     Remove-Item -LiteralPath $oldNotice.FullName
 }
 Copy-Item -Path "$PSScriptRoot/../../licenses/*" -Destination $assets
-foreach ($notice in ($ClapNotice + $Vst3Notice)) {
+foreach ($notice in $Vst3Notice) {
     $path = (Resolve-Path -LiteralPath $notice).Path
     $target = Join-Path $assets ([IO.Path]::GetFileName($path))
     if (Test-Path -LiteralPath $target) {
@@ -145,8 +136,12 @@ Invoke-Checked "$buildTools/aapt2.exe" @(
     '-A', $assets,
     '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
 )
-Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" @(
-    '--update', '--file', $unsigned, '-C', $dex, 'classes.dex', '-C', $stage, 'lib'
+$archiveMembers = @('-C', $dex, 'classes.dex')
+foreach ($name in $nativeNames) {
+    $archiveMembers += @('-C', $stage, "lib/$Abi/$name")
+}
+Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" (
+    @('--update', '--file', $unsigned) + $archiveMembers
 )
 Invoke-Checked "$buildTools/zipalign.exe" @('-f', '-P', '16', '4', $unsigned, $aligned)
 if (!(Test-Path -LiteralPath $key)) {

@@ -1265,6 +1265,15 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn register_clap_library(
+        &mut self,
+        file: &Path,
+        commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<usize> {
+        Ok(self.session.register_clap_library(file, commit)?)
+    }
+
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn rename_track(&mut self, track: TrackId, name: &str) -> Result<()> {
         let name = name.trim();
