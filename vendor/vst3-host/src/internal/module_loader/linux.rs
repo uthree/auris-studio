@@ -8,14 +8,14 @@
 
 use super::{ModuleLoader, VstModule};
 use crate::error::{Error, Result};
-use std::path::Path;
+use std::{ffi::c_void, path::Path};
 use vst3::Steinberg::IPluginFactory;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use libloading::{Library, Symbol};
 
 /// Function signature for ModuleEntry
-type ModuleEntryFunc = unsafe extern "C" fn() -> bool;
+type ModuleEntryFunc = unsafe extern "C" fn(*mut c_void) -> bool;
 
 /// Function signature for ModuleExit
 type ModuleExitFunc = unsafe extern "C" fn() -> bool;
@@ -63,7 +63,7 @@ impl LinuxModule {
 
             // Step 1: Load the library
             log::debug!("Step 1: Loading shared object: {}", binary.display());
-            let library = Library::new(&binary).map_err(|e| {
+            let library = libloading::os::unix::Library::new(&binary).map_err(|e| {
                 // Diagnose an architecture mismatch from the ELF header when possible.
                 arch_mismatch_detail(&binary)
                     .map(Error::PluginLoadFailed)
@@ -71,6 +71,10 @@ impl LinuxModule {
                         Error::PluginLoadFailed(format!("Failed to load shared object: {}", e))
                     })
             })?;
+            // Preserve the dlopen handle expected by the SDK's ModuleEntry hook while
+            // still letting libloading own the matching dlclose.
+            let handle = library.into_raw();
+            let library: Library = libloading::os::unix::Library::from_raw(handle).into();
             log::debug!("Shared object loaded successfully");
 
             // Step 2: Get ModuleEntry function (REQUIRED)
@@ -96,7 +100,7 @@ impl LinuxModule {
 
             // Step 4: Call ModuleEntry (MUST be called before GetPluginFactory)
             log::debug!("Step 4: Calling ModuleEntry...");
-            let entry_result = module_entry();
+            let entry_result = module_entry(handle);
             if !entry_result {
                 return Err(Error::PluginLoadFailed(
                     "ModuleEntry function returned false".to_string(),

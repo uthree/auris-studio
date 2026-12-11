@@ -5,6 +5,8 @@ param(
     [switch] $Gpui,
     [string[]] $ClapPlugin = @(),
     [string[]] $ClapNotice = @(),
+    [string[]] $Vst3Plugin = @(),
+    [string[]] $Vst3Notice = @(),
     [string] $Sdk = $env:ANDROID_HOME,
     [string] $Ndk = $env:ANDROID_NDK_HOME,
     [string] $Jdk = $env:JAVA_HOME
@@ -14,11 +16,14 @@ $ErrorActionPreference = 'Stop'
 if ($Studio -and $Gpui) {
     throw 'Choose either -Studio or -Gpui.'
 }
-if ($ClapPlugin.Count -and !$Gpui) {
-    throw 'Packaged CLAP libraries require -Gpui.'
+if (($ClapPlugin.Count -or $Vst3Plugin.Count) -and !$Gpui) {
+    throw 'Packaged plugin libraries require -Gpui.'
 }
 if ($ClapNotice.Count -and !$ClapPlugin.Count) {
     throw 'CLAP notices require a packaged CLAP library.'
+}
+if ($Vst3Notice.Count -and !$Vst3Plugin.Count) {
+    throw 'VST3 notices require a packaged VST3 library.'
 }
 if (!$Sdk -or !$Ndk -or !$Jdk) {
     throw 'Set ANDROID_HOME, ANDROID_NDK_HOME and JAVA_HOME, or pass their paths as arguments.'
@@ -48,6 +53,9 @@ if ($Gpui) {
     $appName = 'AurisGpui'
     if ($ClapPlugin.Count) {
         $appName += 'Clap'
+    }
+    if ($Vst3Plugin.Count) {
+        $appName += 'Vst3'
     }
 }
 $stage = Join-Path $output "$appName-$Abi"
@@ -80,26 +88,35 @@ Invoke-Checked "$buildTools/d8.bat" (
 $library = Join-Path $lib $libraryName
 Copy-Item -LiteralPath $NativeLibrary -Destination $library
 Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $library)
-foreach ($oldPlugin in Get-ChildItem -LiteralPath $lib -Filter 'libauris_clap_*.so' -File) {
-    Remove-Item -LiteralPath $oldPlugin.FullName
-}
-$clapNames = @{}
-foreach ($plugin in $ClapPlugin) {
-    $path = (Resolve-Path -LiteralPath $plugin).Path
-    $name = [IO.Path]::GetFileNameWithoutExtension($path).ToLowerInvariant() -replace '[^a-z0-9_]', '_'
-    if ($clapNames.ContainsKey($name)) {
-        throw "Two packaged CLAP libraries have the same name: $name"
+function Copy-PackagedPlugins([string] $Format, [string[]] $Plugins, [string[]] $Exports) {
+    foreach ($oldPlugin in Get-ChildItem -LiteralPath $lib -Filter "libauris_${Format}_*.so" -File) {
+        Remove-Item -LiteralPath $oldPlugin.FullName
     }
-    $clapNames[$name] = $true
-    $elf = & "$toolchain/bin/llvm-readelf.exe" --file-header --dyn-syms --wide $path
-    $machine = if ($Abi -eq 'arm64-v8a') { 'AArch64' } else { 'Advanced Micro Devices X86-64' }
-    if ($LASTEXITCODE -or !($elf -match "Machine:\s+$machine\s*$") -or !($elf -match 'GLOBAL\s+DEFAULT\s+\d+\s+clap_entry\s*$')) {
-        throw "The library $path is not a CLAP shared library for $Abi."
+    $names = @{}
+    foreach ($plugin in $Plugins) {
+        $path = (Resolve-Path -LiteralPath $plugin).Path
+        $name = [IO.Path]::GetFileNameWithoutExtension($path).ToLowerInvariant() -replace '[^a-z0-9_]', '_'
+        if ($names.ContainsKey($name)) {
+            throw "Two packaged $Format libraries have the same name: $name"
+        }
+        $names[$name] = $true
+        $elf = & "$toolchain/bin/llvm-readelf.exe" --file-header --dyn-syms --wide $path
+        $machine = if ($Abi -eq 'arm64-v8a') { 'AArch64' } else { 'Advanced Micro Devices X86-64' }
+        if ($LASTEXITCODE -or !($elf -match "Machine:\s+$machine\s*$")) {
+            throw "The library $path is not a shared library for $Abi."
+        }
+        foreach ($export in $Exports) {
+            if (!($elf -cmatch "GLOBAL\s+DEFAULT\s+\d+\s+$export\s*$")) {
+                throw "The $Format library $path does not export $export."
+            }
+        }
+        $target = Join-Path $lib "libauris_${Format}_$name.so"
+        Copy-Item -LiteralPath $path -Destination $target
+        Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $target)
     }
-    $target = Join-Path $lib "libauris_clap_$name.so"
-    Copy-Item -LiteralPath $path -Destination $target
-    Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $target)
 }
+Copy-PackagedPlugins 'clap' $ClapPlugin @('clap_entry')
+Copy-PackagedPlugins 'vst3' $Vst3Plugin @('ModuleEntry', 'ModuleExit', 'GetPluginFactory')
 if ($Abi -eq 'arm64-v8a') {
     $sharedCpp = 'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'
     Copy-Item -LiteralPath (Join-Path $toolchain $sharedCpp) -Destination $lib
@@ -115,7 +132,7 @@ foreach ($oldNotice in Get-ChildItem -LiteralPath $assets -File) {
     Remove-Item -LiteralPath $oldNotice.FullName
 }
 Copy-Item -Path "$PSScriptRoot/../../licenses/*" -Destination $assets
-foreach ($notice in $ClapNotice) {
+foreach ($notice in ($ClapNotice + $Vst3Notice)) {
     $path = (Resolve-Path -LiteralPath $notice).Path
     $target = Join-Path $assets ([IO.Path]::GetFileName($path))
     if (Test-Path -LiteralPath $target) {

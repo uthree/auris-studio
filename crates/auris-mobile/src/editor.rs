@@ -1378,6 +1378,15 @@ impl Editor {
                     })
                     .map(|info| (info.auris_id(), info.name.clone())),
             )
+            .chain(
+                self.session
+                    .bundled_vst3_plugins()
+                    .filter(|info| {
+                        info.kind == PluginKind::Instrument
+                            && (info.category == PluginCategory::Drum) == self.is_drum()
+                    })
+                    .map(|info| (info.auris_id(), info.name.clone())),
+            )
             .collect()
     }
 
@@ -1387,6 +1396,8 @@ impl Editor {
         }
         if id.starts_with("clap:") {
             self.session.set_bundled_clap_instrument(self.track(), id)?;
+        } else if id.starts_with("vst3:") {
+            self.session.set_bundled_vst3_instrument(self.track(), id)?;
         } else {
             self.session.set_track_instrument(self.track(), id)?;
         }
@@ -1550,6 +1561,12 @@ impl Editor {
                     .filter(|info| info.kind == PluginKind::Effect)
                     .map(|info| (info.auris_id(), info.name.clone())),
             )
+            .chain(
+                self.session
+                    .bundled_vst3_plugins()
+                    .filter(|info| info.kind == PluginKind::Effect)
+                    .map(|info| (info.auris_id(), info.name.clone())),
+            )
             .collect()
     }
 
@@ -1569,6 +1586,8 @@ impl Editor {
     pub(super) fn add_insert(&mut self, owner: Option<TrackId>, id: &str) -> Result<()> {
         if id.starts_with("clap:") {
             self.session.add_bundled_clap_effect(owner, id)?;
+        } else if id.starts_with("vst3:") {
+            self.session.add_bundled_vst3_effect(owner, id)?;
         } else {
             self.session.add_effect(owner, id)?;
         }

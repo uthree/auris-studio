@@ -32,6 +32,9 @@ A `moduleinfo.json` that is empty or only whitespace is treated as absent, so th
 asked instead. Some shipping bundles carry a zero-byte file, which the published crate rejected as
 invalid JSON and so refused to load the plugin at all.
 
+The Linux and Android loader passes its `dlopen` handle to `ModuleEntry`.
+The SDK uses this handle to locate the loaded plugin module.
+
 On Windows, the loader keeps Dexed's DLL mapped until Auris exits. Dexed 1.1.0 can initialize
 Direct3D while Windows unloads the DLL under the loader lock, which hung project close and
 headless renders. The host still terminates the plugin instances and calls `ExitDll`.

@@ -301,6 +301,25 @@ insert selected on Android. On Windows, the original and a renamed copy of
 the CLAP library each rendered the same 48 kHz WAV as Android. Saving the
 Windows project kept the Android references and both plugins' saved state.
 
+### Packaged VST3 plugins
+
+Use `-Vst3Plugin` to supply a VST3 module compiled for the Android NDK and
+the APK's ABI. Pass the native shared library itself. The packager verifies
+the required module entry, exit and factory exports. Include redistribution
+notices using `-Vst3Notice`. An APK can include both VST3 and CLAP libraries.
+
+VST3 instruments and effects use the existing **Sound**, **Effects** and
+**Parameters** panels on Android. A matching package class ID lets an imported
+desktop project use the Android module while retaining its saved desktop
+library reference and VST3 state. The available controls come from the
+plugin's parameter interface. Native plugin windows are currently desktop-only.
+
+In the ARM64 build running through Android 14 emulator translation, a test
+tone instrument and gain insert produced the same 48 kHz WAV as Windows.
+The gain's initial setting was stored exclusively in the VST3 state payload.
+After edits to both plugins on Android, the ZIP reopened on Windows with
+the original library paths and rendered the same edited WAV as Android.
+
 ## Session ownership
 
 A single executor thread owns the native session. The Android view sends

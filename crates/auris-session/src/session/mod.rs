@@ -299,6 +299,9 @@ pub struct SessionOptions {
     /// Project files do not configure this list. The package's CLAP ids are used when opening a
     /// project that names another platform's copy of the same plugin.
     pub bundled_clap_files: Vec<PathBuf>,
+    /// Trusted Android-native VST3 libraries supplied by the installed application package.
+    /// Their class IDs also resolve references to the same plugins on desktop systems.
+    pub bundled_vst3_files: Vec<PathBuf>,
     /// The performance presets this installation keeps. `None` keeps saved presets in memory
     /// for the session's lifetime only.
     ///
@@ -324,6 +327,7 @@ impl Default for SessionOptions {
             shipped_dictionary: true,
             plugin_paths: Vec::new(),
             bundled_clap_files: Vec::new(),
+            bundled_vst3_files: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
         }
     }
@@ -942,6 +946,7 @@ impl Session {
             plugin_trust: plugin_trust::PluginTrust::new(&options.plugin_paths),
         };
         session.hosted.load_bundled(&options.bundled_clap_files);
+        session.vst3.load_bundled(&options.bundled_vst3_files);
         session.install_library_fonts();
         session.install_shipped_dictionary();
         session.rebuild_graph();

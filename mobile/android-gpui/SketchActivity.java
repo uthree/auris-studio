@@ -74,7 +74,7 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
-    public String bundledClapDirectory() {
+    public String bundledPluginDirectory() {
         return getApplicationInfo().nativeLibraryDir;
     }
 
