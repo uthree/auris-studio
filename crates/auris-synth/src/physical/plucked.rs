@@ -49,6 +49,8 @@ use auris_dsp::{Biquad, BiquadCoefficients};
 use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 use super::dials;
+use super::keywork::{HARP_HAND, HARP_PEDALS, Keywork};
+use super::pedals::{Pedals, right_foot};
 use super::rotors::{Rotor, Rotors, decay_rate, pole};
 use super::slap::{self, BASS_NECK, Blow, GUITAR_NECK, Slap, Stroke, Technique};
 use super::squeak::{Drag, Squeak};
@@ -163,6 +165,14 @@ const EVENING: f32 = 0.6;
 /// The velocity at which `Build::snap` is its first number: a middling pluck.
 const SNAP_AT: f32 = 0.65;
 
+/// The harp's decay control by default, in seconds at C3, and how much faster each octave up
+/// dies, as the power of frequency. Set on the 23 single notes of the VSCO-2 harp, E1 to F7,
+/// whose fundamentals lose 4.8 dB a second at C3 and nearly twice as much (an exponent of
+/// 0.93) each octave up: 1.4 dB a second at E1 and 95 at F7. A long bass string rings for half
+/// a minute and the top ones for well under a second.
+const HARP_DECAY: f32 = 28.0;
+const HARP_TRACKING: f32 = 0.93;
+
 /// Default share of the notes let go off a fretted wound string that squeak.
 const FINGER_NOISE: f32 = 0.35;
 /// Default velocity under which a note let go soon enough is a dead note: about 38 of 127.
@@ -206,6 +216,22 @@ const BUZZ_TOWARD: f32 = 0.5;
 /// How far down Fret Buzz takes the action at its top, as a share of the neck's own.
 const BUZZ_LOWER: f32 = 0.75;
 
+/// The harp's pedal noise, after its technique.
+const P_PEDAL_NOISE: u32 = 8;
+/// How hard a moved pedal knocks the base at the control's middle. Not measured: no recording
+/// to hand has a pedal change in it. It puts the knock's peak about 28 dB under a
+/// mezzo-forte F sharp 4's.
+const PEDAL_KNOCK: f32 = 0.016;
+/// How far either side of the middle the pedals of each foot are heard.
+const PEDAL_PAN: f32 = 0.2;
+/// The harp's hand noise, after its pedal noise.
+const P_HAND_NOISE: u32 = 9;
+/// How hard a hand laid on a string at full swing slaps it, at the control's middle: the
+/// string meets the palm and buzzes against it for a moment. Not measured. It puts the slap of
+/// a G3 stopped a fifth of a second after a forte pluck about 26 dB under the note's peak; a
+/// string that has nearly died away is barely heard being stopped.
+const HAND_KNOCK: f32 = 0.066;
+
 /// Whether a note let go after `seconds` at `velocity` is a dead note: soft, and over almost as
 /// soon as it began. A player who means the chk of a muted strum plays it lightly and lifts at
 /// once; a soft note held for any time is a soft note.
@@ -217,7 +243,7 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
     let (hardness, position, decay, damping, release) = match model {
         Model::ElectricGuitar => (0.3, 0.13, 9.0, 0.03, 0.1),
         Model::Bass => (0.35, 0.16, 35.0, 0.12, 0.1),
-        Model::Harp => (0.12, 0.42, 18.0, 0.35, super::LET_RING),
+        Model::Harp => (0.12, 0.42, HARP_DECAY, 0.35, super::LET_RING),
         _ => (0.2, 0.26, 12.5, 0.5, 0.12),
     };
     let mut descriptors = vec![
@@ -237,8 +263,7 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
             "Resonance Decay",
             0.1,
             match model {
-                Model::ElectricGuitar => 40.0,
-                Model::Bass => 40.0,
+                Model::ElectricGuitar | Model::Bass | Model::Harp => 40.0,
                 _ => 20.0,
             },
             decay,
@@ -335,6 +360,20 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
             .with_choices(TECHNIQUES),
         );
     }
+    if model == Model::Harp {
+        descriptors.push(ParamDescriptor::percent(
+            P_PEDAL_NOISE,
+            "pedal_noise",
+            "Pedal Noise",
+            0.5,
+        ));
+        descriptors.push(ParamDescriptor::percent(
+            P_HAND_NOISE,
+            "hand_noise",
+            "Hand Noise",
+            0.5,
+        ));
+    }
     if has_fretting_hand(model) {
         descriptors.push(ParamDescriptor::percent(
             finger_noise_param(model),
@@ -399,6 +438,10 @@ struct Settings {
     mute_length: f32,
     /// How far down the action is: zero leaves a plucked string clear of its frets.
     fret_buzz: f32,
+    /// How hard the harp's pedals knock as they move, and a hand stopping a string slaps it,
+    /// against a pluck's force.
+    pedal_knock: f32,
+    hand_knock: f32,
 }
 
 /// What differs between the three instruments and is not a control.
@@ -498,7 +541,7 @@ impl Build {
                 strings: &HARP_STRINGS,
                 stiffness: &HARP_STIFFNESS,
                 reference: 48.0,
-                tracking: 0.45,
+                tracking: HARP_TRACKING,
                 stopped: 0.0,
                 glide: 3.0,
                 wound: (1.0, 1.0),
@@ -658,6 +701,11 @@ pub(super) struct Plucked {
     /// The same hand sliding a held note along one, and the bends that say how it moves.
     drag: Drag,
     slide: Slide,
+    /// The harp's pedals, and the knocks of the ones that move.
+    pedals: Pedals,
+    keys: Keywork,
+    /// The harp's hands laid on strings to stop them.
+    hands: Keywork,
 }
 
 /// The bends heard so far, read as a hand that may be sliding along the neck.
@@ -690,7 +738,21 @@ impl Plucked {
             squeak: Squeak::default(),
             drag: Drag::default(),
             slide: Slide::default(),
+            pedals: Pedals::default(),
+            keys: Keywork::default(),
+            hands: Keywork::default(),
         }
+    }
+
+    /// A harp noise control read as a level: `full` at its middle, four times that at its top,
+    /// in proportion to its square so that the bottom of the travel is fine. Nothing on the
+    /// other models.
+    fn harp_noise(&self, params: &ParamBank, param: u32, full: f32) -> f32 {
+        if self.model != Model::Harp {
+            return 0.0;
+        }
+        let control = 2.0 * params.at(param);
+        full * control * control
     }
 
     fn is_electric(&self) -> bool {
@@ -970,10 +1032,15 @@ impl Engine for Plucked {
             self.tune_open_strings();
         }
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
+        self.keys.prepare(rate);
+        self.hands.prepare(rate);
         self.reset();
     }
 
     fn reset(&mut self) {
+        self.pedals.reset();
+        self.keys.reset();
+        self.hands.reset();
         for voice in &mut self.voices {
             voice.rotors.clear();
             voice.sounding = false;
@@ -1040,6 +1107,8 @@ impl Engine for Plucked {
             mute_velocity: self.fretting(params, mute_velocity_param(self.model)),
             mute_length: self.fretting(params, mute_length_param(self.model)),
             fret_buzz: self.fretting(params, fret_buzz_param(self.model)),
+            pedal_knock: self.harp_noise(params, P_PEDAL_NOISE, PEDAL_KNOCK),
+            hand_knock: self.harp_noise(params, P_HAND_NOISE, HAND_KNOCK),
         };
         if self.settings.tone > 0.0 {
             let coefficients = BiquadCoefficients::lowpass(
@@ -1068,6 +1137,18 @@ impl Engine for Plucked {
     }
 
     fn start(&mut self, index: usize, note: &Note, quality: Quality) {
+        if self.model == Model::Harp {
+            // A note whose letter's pedal is set otherwise needs a foot to move it first.
+            if let Some(letter) = self.pedals.play(note.pitch) {
+                let pan = if right_foot(letter) {
+                    PEDAL_PAN
+                } else {
+                    -PEDAL_PAN
+                };
+                let knock = self.settings.pedal_knock;
+                self.keys.strike(HARP_PEDALS, knock, pan, note.seed, 0.0);
+            }
+        }
         let (rate, settings) = (self.rate, self.settings);
         let stroke = settings.technique.stroke(note.pitch);
         // A harmonic is the octave of a string twice as long: the string an octave under
@@ -1298,6 +1379,18 @@ impl Engine for Plucked {
             let voice = &mut self.voices[index];
             let tuned = voice.tuned;
             voice.retune(tuned, rate);
+            // A harpist who does not let a string ring stops it with a hand, and the string
+            // slaps the palm as hard as it is still swinging.
+            if self.model == Model::Harp && self.settings.release < super::LET_RING {
+                let voice = &self.voices[index];
+                let swing = (voice.moving / voice.plucked.max(1.0e-9))
+                    .clamp(0.0, 1.0)
+                    .sqrt();
+                let level = self.settings.hand_knock * swing * (0.4 + 0.6 * voice.velocity);
+                let pan = voice.pan;
+                let seed = voice.seed.wrapping_add(0x5A17);
+                self.hands.strike(HARP_HAND, level, pan, seed, 0.0);
+            }
         }
     }
 
@@ -1464,6 +1557,13 @@ impl Engine for Plucked {
                 let amount = self.settings.body * (1.0 - self.settings.saddle);
                 self.body.process(bus_mid, bus_side, amount, width);
             }
+        }
+        // The pedals knock the base, which is heard beside the soundboard, not through it.
+        if self.keys.is_sounding() {
+            self.keys.render(bus_mid, bus_side, width);
+        }
+        if self.hands.is_sounding() {
+            self.hands.render(bus_mid, bus_side, width);
         }
         for frame in 0..frames {
             mid[frame] += bus_mid[frame];

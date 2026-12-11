@@ -31,7 +31,7 @@ that wave sample by sample.
 | Electric Guitar | Steel strings under a magnet, before the amplifier | Pick and pickup position, tone, pickup Q, decay per octave, technique |
 | Bass | Plucked bass strings under a pickup, or on an upright's body; slapped, a thumb thrown at the string and the frets the string comes down on | Hardness, position, body (zero is electric, one is upright), tone, technique |
 | Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes, finger noise |
-| Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique |
+| Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique, pedal noise, hand noise |
 | Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo, and on the vibraphone pedal noise and motor noise |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
@@ -206,7 +206,18 @@ Some of what these do is worth knowing before you hear it.
 - **A harp's notes ring on after the key is let go**, as a harpist leaves them: **Release**
   is a hand laid back on the strings, and at the top of its travel, where it rests, the hand
   stays off. Each note has its own string, plucked near its middle, so its even harmonics are
-  weak and its tone round; low strings ring for ten seconds and the top ones for two or three.
+  weak and its tone round. A string dies away nearly twice as fast for each octave up, as the
+  recorded harp's do: the lowest ring for half a minute and more, the top ones for under a
+  second. A harp has seven strings to the octave and seven pedals that sharpen or flatten
+  every string of one letter, so a note whose pedal is set for another needs a foot to move
+  it, and **Pedal Noise** is how hard that pedal knocks the base. MIDI says which key and not
+  which letter, so a note is spelled on a pedal already set for it where one is, as a natural
+  where a natural will do, and otherwise on whichever letter was played longest ago; a letter's
+  first note is taken to have been set before the piece began. A scale in one key therefore
+  moves nothing, and an F sharp after an F moves the F pedal. With **Release** below its top,
+  each string let go is stopped by a hand, and **Hand Noise** is how hard the string, still
+  swinging, slaps it: a note stopped at once slaps loudly, one that has nearly died away
+  barely. Both noises are guessed, not measured, and peak 26–28 dB under the note.
 - **A timpano is heard at the note, with a fifth and an octave over it.** A membrane's own
   overtones are nowhere near harmonic; the air in the kettle and the room bring the modes with
   one, two, three and four nodal diameters to a fifth, an octave and a tenth over the first.
@@ -404,8 +415,8 @@ sound goes on. Watching changes nothing that is heard.
 
 The instruments are checked against recordings of real ones with the tools under `tools/eval`,
 which render through the code the application runs. These are what they read on 2026-11-11,
-and on 2026-11-28 for the winds and the timpani; smaller is closer. The harp is not yet
-measured against recordings.
+on 2026-11-28 for the winds and the timpani, and on 2026-12-10 for the harp; smaller is
+closer.
 
 | Measure | Recorded | Reads | A model fitted to the same recordings |
 | --- | --- | --- | --- |
@@ -419,6 +430,7 @@ measured against recordings.
 | Hammered Strings, mel distance | hammered dulcimer | 0.234 | 0.241 |
 | Brass, first ten harmonics and the octave bands from 2 to 16 kHz | trumpet E3–B5, horn C2–B4, trombone E2–B3, tuba C1–B2, at *pp*, *mf*, *ff*; the middle note of each capture held out | 2.4, 3.0, 3.5, 4.0 dB | — |
 | Timpani, partials over time | five drums struck *forte*, 90–190 Hz | 2.0 dB | — |
+| Harp, decay rate of the fundamental | VSCO-2 harp, 23 notes E1–F7 | a factor of 1.25 (median, either way) | — |
 | Flute and double reeds, first ten harmonics | flute without vibrato, oboe, bassoon at *pp*, *mf*, *ff*; the middle note of each capture held out | 8.0, 10.7, 8.0 dB | — |
 
 The last column is the instruments these replaced, which were fitted to the recordings in the

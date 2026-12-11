@@ -70,6 +70,21 @@ struct Knock {
     sounding: bool,
 }
 
+/// A concert harp's pedals: a steel rod moved by the foot from one notch of its slot to the
+/// next, knocking the wooden base. Lower and longer than a valve. Nothing about it is measured.
+pub(super) const HARP_PEDALS: Mechanism = Mechanism {
+    hz: 420.0,
+    ring: 0.05,
+    tick: 0.6,
+};
+
+/// A harpist's palm laid on a swinging string: a dull slap, gone at once. Not measured either.
+pub(super) const HARP_HAND: Mechanism = Mechanism {
+    hz: 260.0,
+    ring: 0.02,
+    tick: 0.25,
+};
+
 /// The knocks of a player's fingers on their keys or valves.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Keywork {

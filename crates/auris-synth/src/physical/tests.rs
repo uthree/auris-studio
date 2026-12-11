@@ -213,7 +213,9 @@ fn struck_and_plucked_models_decay_while_bowed_and_blown_ones_sustain() {
     for model in Model::ALL {
         let mut rig = rig(model, 48_000.0);
         if !model.is_sustained() {
-            rig.set_param("decay", 0.8);
+            // The harp's decay is set at C3, and its A4 dies three times as fast as that.
+            let decay = if model == Model::Harp { 2.4 } else { 0.8 };
+            rig.set_param("decay", decay);
         }
         let samples = rig.render(96_000, &[on(home(model), 0.8)]);
         let early = rms(&samples[14_400..24_000]);
@@ -4090,6 +4092,109 @@ fn vibraphone_pedal_and_motor_do_not_depend_on_the_block_size() {
             vibraphone.set_param("bar", 1.0);
             vibraphone.set_param("motor_noise", 0.5);
             vibraphone.render_stereo(24_000, &events)
+        })
+        .collect();
+    assert!(renders[0] == renders[1] && renders[0] == renders[2]);
+}
+
+/// A run of notes a beat of 0.1 s apart, from `first`, at a mezzo-forte.
+fn run(keys: &[u8]) -> Vec<NoteEvent> {
+    keys.iter()
+        .enumerate()
+        .flat_map(|(at, key)| {
+            let frame = at as u32 * 4_800;
+            [
+                NoteEvent::note_on(frame, *key, 0.65),
+                off(frame + 4_000, *key),
+            ]
+        })
+        .collect()
+}
+
+/// The harp's sound with one control set, less the same with it at zero: what the control adds.
+fn harp_added(
+    key: &str,
+    settings: &[(&str, f32)],
+    frames: usize,
+    events: &[NoteEvent],
+) -> Vec<f32> {
+    let render = |level: f32| {
+        let mut harp = whole(Model::Harp);
+        for (name, value) in settings {
+            harp.set_param(name, *value);
+        }
+        harp.set_param(key, level);
+        harp.render(frames, events)
+    };
+    let (with, without) = (render(0.5), render(0.0));
+    with.iter().zip(&without).map(|(a, b)| a - b).collect()
+}
+
+#[test]
+fn a_harp_dies_away_faster_up_its_range_as_the_recorded_one_does() {
+    // Fitted on the VSCO-2 harp: 4.8 dB a second at C3, nearly twice that each octave up.
+    let rate_db = |pitch: u8| {
+        let audio = rig(Model::Harp, 48_000.0).render(96_000, &[on(pitch, 0.65)]);
+        let at = |from: usize| windowed(&audio[from..from + 9_600], 48_000.0, hz(pitch));
+        20.0 * (at(9_600) / at(9_600 + 24_000)).log10() / 0.5
+    };
+    let (c3, c6) = (rate_db(48), rate_db(84));
+    assert!((3.0..8.0).contains(&c3), "C3 loses {c3} dB a second");
+    assert!(
+        (4.5..10.0).contains(&(c6 / c3)),
+        "C6 loses {c6} dB a second, C3 {c3}"
+    );
+}
+
+#[test]
+fn a_harp_pedal_knocks_only_when_a_note_needs_it_moved() {
+    // C major and back: every letter's pedal is set before the piece, and none moves.
+    let diatonic = run(&[60, 62, 64, 65, 67, 65, 64, 62, 60]);
+    let quiet = harp_added("pedal_noise", &[], 48_000, &diatonic);
+    assert_eq!(peak(&quiet), 0.0, "a scale in one key moved a pedal");
+    // Then an F sharp: the F pedal goes down a notch, under the note it is moved for.
+    let chromatic = run(&[60, 62, 64, 65, 67, 66]);
+    let knock = harp_added("pedal_noise", &[], 48_000, &chromatic);
+    let at = 5 * 4_800;
+    assert_eq!(peak(&knock[..at]), 0.0);
+    let heard = peak_db(&knock[at..at + 4_800]);
+    let note = peak_db(&whole(Model::Harp).render(4_800, &[on(66, 0.65)]));
+    assert!(
+        (15.0..40.0).contains(&(note - heard)),
+        "the knock peaks {heard} dB, the note {note} dB"
+    );
+}
+
+#[test]
+fn a_harp_string_stopped_by_hand_slaps_it() {
+    // Let ring, nothing touches the string.
+    let events = [on(55, 0.8), off(9_600, 55)];
+    let ringing = harp_added("hand_noise", &[], 24_000, &events);
+    assert_eq!(peak(&ringing), 0.0);
+    // Damped, the hand meets it as it is let go.
+    let slap = harp_added("hand_noise", &[("release", 0.3)], 24_000, &events);
+    assert_eq!(peak(&slap[..9_600]), 0.0);
+    let heard = peak_db(&slap[9_600..14_400]);
+    let note = peak_db(&whole(Model::Harp).render(4_800, &[on(55, 0.8)]));
+    assert!(
+        (15.0..40.0).contains(&(note - heard)),
+        "the slap peaks {heard} dB, the note {note} dB"
+    );
+    // A string that has nearly died away is barely heard being stopped.
+    let late = [on(55, 0.8), off(240_000, 55)];
+    let faint = harp_added("hand_noise", &[("release", 0.3)], 250_000, &late);
+    assert!(peak_db(&faint[240_000..]) < heard - 10.0);
+}
+
+#[test]
+fn harp_pedals_and_hands_do_not_depend_on_the_block_size() {
+    let events = run(&[60, 61, 62, 63, 64, 65, 66, 67]);
+    let renders: Vec<_> = [64, 250, 1_024]
+        .into_iter()
+        .map(|block| {
+            let mut harp = Rig::new(Box::new(Physical::new(Model::Harp)), 48_000.0, block, 2);
+            harp.set_param("release", 0.3);
+            harp.render_stereo(48_000, &events)
         })
         .collect();
     assert!(renders[0] == renders[1] && renders[0] == renders[2]);
