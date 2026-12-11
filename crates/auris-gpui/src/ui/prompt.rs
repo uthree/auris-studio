@@ -2373,7 +2373,7 @@ impl AurisApp {
                 None,
             ),
             Question::SilentExport { tracks, .. } => (
-                crate::ui::silent_export::silence_body(self.language(), tracks).into(),
+                crate::ui::silent_export_ui::silence_body(self.language(), tracks).into(),
                 self.t(Key::SilentExportConfirm).into(),
                 None,
             ),

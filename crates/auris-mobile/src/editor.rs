@@ -1836,6 +1836,11 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn silent_tracks(&self) -> Vec<auris_session::prelude::SilentTrack> {
+        self.session.silent_tracks()
+    }
+
     pub(super) fn prepare_wave_export(&mut self) -> (auris_session::RenderJob, OfflineOptions) {
         let project = self.session.project();
         let end = project

@@ -19,6 +19,10 @@ mod projects;
 mod project_share;
 
 #[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/silent_export_ui.rs"]
+mod silent_export_ui;
+
+#[cfg(target_os = "android")]
 #[path = "gpui_media.rs"]
 mod media;
 
@@ -96,6 +100,8 @@ pub(super) struct PianoRoll {
     _viewed_project_listener: Task<()>,
     #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
+    #[cfg(target_os = "android")]
+    pending_wave_export: Option<project_share::PendingWaveExport>,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -168,6 +174,8 @@ impl PianoRoll {
             _viewed_project_listener: Self::watch_viewed_projects(cx),
             #[cfg(target_os = "android")]
             document_transfer: None,
+            #[cfg(target_os = "android")]
+            pending_wave_export: None,
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -277,6 +285,10 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if let Some(label) = self.document_transfer {
             return panel.child(label);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(warning) = self.render_wave_warning(cx) {
+            return panel.items_center().justify_center().child(warning);
         }
         #[cfg(target_os = "android")]
         if self.projects.is_some() && (self.project_browser.open || self.editor.is_err()) {

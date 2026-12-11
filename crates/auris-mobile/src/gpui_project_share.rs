@@ -1,13 +1,16 @@
 use std::{fs, path::Path, sync::atomic::AtomicBool, time::Duration};
 
+use auris_i18n::{Key, Language};
+use auris_session::prelude::SilentTrack;
+
 use crate::{
     editor::Result,
-    gpui::{Context, Task},
+    gpui::{Context, Div, Task, div, prelude::*, px, rgb},
     gpui_document_picker, gpui_file_exchange,
     projects::archive_project_folder,
 };
 
-use super::{PianoRoll, media::picked_file};
+use super::{PianoRoll, button, media::picked_file, silent_export_ui::silence_body};
 
 const ZIP: &str = "application/zip";
 const WAVE: &str = "audio/wav";
@@ -15,6 +18,11 @@ const WAVE: &str = "audio/wav";
 enum OpenProject {
     Picker,
     Viewed(String),
+}
+
+pub(super) struct PendingWaveExport {
+    share: bool,
+    silent: Vec<SilentTrack>,
 }
 
 impl PianoRoll {
@@ -140,28 +148,98 @@ impl PianoRoll {
         });
     }
 
-    pub(super) fn share_wave(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn export_wave(&mut self, share: bool, cx: &mut Context<Self>) {
         self.report_project_operation(cx, |view, cx| {
-            let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
-            let name = export_name(editor.document(), "wav");
-            let (mut job, options) = editor.prepare_wave_export();
-            view.start_file_export(
-                name,
-                WAVE,
-                true,
-                move |output| {
-                    job.render_to_wav(
-                        output,
-                        &Default::default(),
-                        &options,
-                        &mut Default::default(),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    Ok(0)
-                },
-                cx,
-            )
+            let editor = view.editor.as_ref().map_err(|_| "Open a project first")?;
+            let silent = editor.silent_tracks();
+            if silent.is_empty() {
+                return view.start_wave_export(share, cx);
+            }
+            view.pending_wave_export = Some(PendingWaveExport { share, silent });
+            Ok(())
         });
+    }
+
+    pub(super) fn render_wave_warning(&self, cx: &Context<Self>) -> Option<Div> {
+        let pending = self.pending_wave_export.as_ref()?;
+        let language = Language::English;
+        Some(
+            div()
+                .w_full()
+                .max_w(px(500.))
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .rounded_lg()
+                .bg(rgb(0x222733))
+                .p(px(14.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_lg()
+                        .child(Key::SilentExportTitle.get(language)),
+                )
+                .child(
+                    div()
+                        .id("silent-export-tracks")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(silence_body(language, &pending.silent)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            button("silent-export-cancel", Key::Cancel.get(language)).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.pending_wave_export = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button(
+                                "silent-export-confirm",
+                                Key::SilentExportConfirm.get(language),
+                            )
+                            .bg(rgb(0x26635f))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(pending) = view.pending_wave_export.take() {
+                                    view.report_project_operation(cx, |view, cx| {
+                                        view.start_wave_export(pending.share, cx)
+                                    });
+                                }
+                            })),
+                        ),
+                ),
+        )
+    }
+
+    fn start_wave_export(&mut self, share: bool, cx: &mut Context<Self>) -> Result<()> {
+        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let name = export_name(editor.document(), "wav");
+        let (mut job, options) = editor.prepare_wave_export();
+        self.start_file_export(
+            name,
+            WAVE,
+            share,
+            move |output| {
+                job.render_to_wav(
+                    output,
+                    &Default::default(),
+                    &options,
+                    &mut Default::default(),
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(0)
+            },
+            cx,
+        )
     }
 
     fn start_file_export(
@@ -198,7 +276,12 @@ impl PianoRoll {
                 } else {
                     let reply = gpui_document_picker::export_file(&destination, &name, mime_type)?;
                     let saved = picked_file(&executor, reply).await?;
-                    Ok(saved.map(|_| warning.unwrap_or_else(|| "Project archive exported".into())))
+                    let success = if mime_type == WAVE {
+                        "WAV exported"
+                    } else {
+                        "Project archive exported"
+                    };
+                    Ok(saved.map(|_| warning.unwrap_or_else(|| success.into())))
                 }
             }
             .await;

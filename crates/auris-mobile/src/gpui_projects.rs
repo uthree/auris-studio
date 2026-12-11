@@ -135,8 +135,11 @@ impl PianoRoll {
                                     button("share-project", "Share Project").on_click(cx.listener(
                                         |view, _, _, cx| view.export_project_archive(true, cx),
                                     )),
+                                    button("export-wav", "Export WAV").on_click(
+                                        cx.listener(|view, _, _, cx| view.export_wave(false, cx)),
+                                    ),
                                     button("share-wav", "Share WAV").on_click(
-                                        cx.listener(|view, _, _, cx| view.share_wave(cx)),
+                                        cx.listener(|view, _, _, cx| view.export_wave(true, cx)),
                                     ),
                                 ]
                             })
@@ -476,6 +479,7 @@ impl PianoRoll {
 
     pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
         self.disconnect_project_agent();
+        self.pending_wave_export = None;
         self.editor = editor;
         self.playhead = None;
         self.count_in_beats = 0;

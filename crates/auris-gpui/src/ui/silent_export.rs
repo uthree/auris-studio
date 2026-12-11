@@ -2,11 +2,10 @@
 //!
 //! A render does not fail for want of a sound: the track is written as silence and the export
 //! reports success. What is missing is known before a file is chosen, so it is said then. Whether
-//! there is anything to ask, and the words it is asked in, are free functions so that they can be
-//! tested without a window.
+//! there is anything to ask is decided independently of the window.
 
-use auris_i18n::{Key, Language, messages};
-use auris_session::prelude::{SilenceCause, SilentTrack};
+use auris_i18n::Key;
+use auris_session::prelude::SilentTrack;
 use gpui::Context;
 
 use crate::app::{AurisApp, ExportDialog};
@@ -30,52 +29,6 @@ pub(crate) fn silence_question(
         tracks: silent,
         export,
     })
-}
-
-/// The question's body: what exporting will do, then one line per cause.
-pub(crate) fn silence_body(language: Language, silent: &[SilentTrack]) -> String {
-    format!(
-        "{}\n\n{}",
-        Key::SilentExportBody.get(language),
-        silence_lines(language, silent).join("\n")
-    )
-}
-
-/// The silent tracks, gathered by what is missing, in track order of each cause's first track.
-///
-/// Gathered because one absent font usually silences most of a song, and its path repeated on a
-/// line per track buries the names.
-fn silence_lines(language: Language, silent: &[SilentTrack]) -> Vec<String> {
-    let mut groups: Vec<(&SilentTrack, Vec<&str>)> = Vec::new();
-    for track in silent {
-        let same = groups
-            .iter_mut()
-            .find(|(first, _)| (first.cause, &first.soundfont) == (track.cause, &track.soundfont));
-        match same {
-            Some((_, names)) => names.push(&track.name),
-            None => groups.push((track, vec![&track.name])),
-        }
-    }
-    groups
-        .into_iter()
-        .map(|(first, names)| {
-            let tracks = names.join(", ");
-            match (first.cause, &first.soundfont) {
-                (SilenceCause::MissingSoundfont, Some(path)) => {
-                    messages::silent_export_soundfont(language, tracks, path.display().to_string())
-                }
-                (SilenceCause::MissingSoundfont, None) => {
-                    messages::silent_export_no_sound(language, tracks)
-                }
-                (SilenceCause::MissingSample, _) => {
-                    messages::silent_export_sample(language, tracks)
-                }
-                (SilenceCause::MissingInstrument, _) => {
-                    messages::silent_export_instrument(language, tracks)
-                }
-            }
-        })
-        .collect()
 }
 
 impl AurisApp {
@@ -106,7 +59,9 @@ pub(crate) mod tests {
     use crate::actions;
     use crate::harness::{self, click, open, paint};
     use crate::ui::prompt::PromptBody;
-    use auris_session::prelude::{Note, SAMPLER_ID, Ticks, TrackId};
+    use crate::ui::silent_export_ui::{silence_body, silence_lines};
+    use auris_i18n::Language;
+    use auris_session::prelude::{Note, SAMPLER_ID, SilenceCause, Ticks, TrackId};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use std::path::{Path, PathBuf};
 
