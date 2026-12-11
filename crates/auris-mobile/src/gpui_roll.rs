@@ -462,7 +462,15 @@ impl Render for PianoRoll {
                 .children(self.message.clone());
         }
         if self.panel != Panel::Roll {
-            let panel = panel.children(self.message.clone());
+            let message = self.message.clone();
+            #[cfg(target_os = "android")]
+            let message = message.filter(|message| {
+                self.panel != Panel::Sound
+                    || !_editor.is_singer()
+                    || message.as_ref()
+                        != auris_i18n::Key::SingerCancelling.get(auris_i18n::Language::English)
+            });
+            let panel = panel.children(message);
             return panel.child(self.controls(cx));
         }
         panel

@@ -292,7 +292,8 @@ Add notes in **Roll**, then select one to edit its lyric, or select a phrase
 to write lyrics across its notes. Kana uses the built-in pronunciation
 table. Voices that accept hand-written phonemes also offer **Edit Phonemes**.
 Return to **Sound → Sing** to render the take. Rendering runs in the
-background, and a cancelled render keeps the preceding take.
+background. Cancellation waits for the current inference step to return
+and keeps the preceding take.
 
 The Android session probe also runs the same singer commands as the desktop.
 It makes a three-note singer track, chooses a locally staged DiffSinger voice,
