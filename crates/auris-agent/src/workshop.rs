@@ -22,6 +22,8 @@ mod digest;
 mod preview;
 #[cfg(test)]
 mod scenario_tests;
+mod timing;
+pub use timing::LiveTiming;
 
 /// An immutable audition of an unfinished candidate, separate from adoptable music.
 #[derive(Clone)]
@@ -97,6 +99,8 @@ pub struct Snapshot {
     /// When each running job was launched, so a card can count its production time up live on
     /// top of [`auris_session::workshop::Production::seconds`].
     pub running_since: BTreeMap<u64, std::time::Instant>,
+    /// Timing intervals that are still open in the current production jobs.
+    pub live_timings: BTreeMap<u64, LiveTiming>,
     /// The composer's own latest account of what it is doing, from its report_status calls.
     /// Shown only while its stage is the composer's; see [`Snapshot::status_line`].
     pub status: BTreeMap<u64, String>,
@@ -178,6 +182,7 @@ impl Workshop {
                         preview_errors: BTreeMap::new(),
                         progress: BTreeMap::new(),
                         running_since: BTreeMap::new(),
+                        live_timings: BTreeMap::new(),
                         status: BTreeMap::new(),
                         planning: false,
                         preferences: Preferences::default(),
@@ -515,7 +520,8 @@ fn numbered_choices(reply: &str) -> Option<(String, auris_session::choices::Choi
 }
 
 enum JobEvent {
-    Tool(u64, String, Option<bool>),
+    Tool(u64, String, Option<bool>, ToolObservation),
+    ModelWait(u64, Instant, bool),
     /// Input and output tokens one model turn reported.
     Tokens(u64, u64, u64),
     Progress(u64, String),
@@ -523,6 +529,11 @@ enum JobEvent {
     Preview(u64, Result<Preview, String>),
     Recovering(u64, u32, String),
     Done(u64, Result<Arc<SongCandidate>, String>),
+}
+
+struct ToolObservation {
+    call_id: String,
+    at: Instant,
 }
 
 /// The input and output tokens a worker event reports, if it reports any.
@@ -540,10 +551,11 @@ fn turn_tokens(event: &serde_json::Value) -> Option<(u64, u64)> {
 }
 
 // Backends can repeat call notifications while streaming. Count each invocation once,
-// and keep IDs local to an attempt because a restarted backend may reuse them.
+// and keep IDs local to a request because backends may reuse them.
 fn observe_tool_event(
     candidate: u64,
     event: &serde_json::Value,
+    at: Instant,
     calls: &mut BTreeMap<String, bool>,
     sender: &mpsc::Sender<JobEvent>,
 ) {
@@ -558,14 +570,23 @@ fn observe_tool_event(
     let id = event["call_id"].as_str().unwrap_or(name).to_owned();
     if let std::collections::btree_map::Entry::Vacant(entry) = calls.entry(id.clone()) {
         entry.insert(false);
-        let _ = sender.send(JobEvent::Tool(candidate, name.into(), None));
+        let _ = sender.send(JobEvent::Tool(
+            candidate,
+            name.into(),
+            None,
+            ToolObservation {
+                call_id: id.clone(),
+                at,
+            },
+        ));
     }
     if kind == "result" && calls.get(&id) == Some(&false) {
-        calls.insert(id, true);
+        calls.insert(id.clone(), true);
         let _ = sender.send(JobEvent::Tool(
             candidate,
             name.into(),
             Some(event["ok"] == true),
+            ToolObservation { call_id: id, at },
         ));
     }
 }
@@ -702,6 +723,7 @@ impl Owner {
                 preview_errors: BTreeMap::new(),
                 progress: BTreeMap::new(),
                 running_since: BTreeMap::new(),
+                live_timings: BTreeMap::new(),
                 status: BTreeMap::new(),
                 planning: false,
                 preferences,
@@ -752,6 +774,7 @@ impl Owner {
             preview_errors: self.snapshot.preview_errors.clone(),
             progress: self.snapshot.progress.clone(),
             running_since: self.snapshot.running_since.clone(),
+            live_timings: self.snapshot.live_timings.clone(),
             status: self.snapshot.status.clone(),
             planning: self.planner.is_some(),
             preferences: self.snapshot.preferences.clone(),
@@ -895,7 +918,7 @@ impl Owner {
             }
             while let Ok(event) = self.job_receiver.try_recv() {
                 match event {
-                    JobEvent::Tool(id, name, result) if self.jobs.contains_key(&id) => {
+                    JobEvent::Tool(id, name, result, observed) if self.jobs.contains_key(&id) => {
                         if let Some(candidate) = self
                             .snapshot
                             .document
@@ -904,7 +927,26 @@ impl Owner {
                             .flat_map(|r| &mut r.candidates)
                             .find(|c| c.id == id)
                         {
+                            let elapsed_us = match (self.snapshot.live_timings.get_mut(&id), result)
+                            {
+                                (Some(timing), None) => {
+                                    timing.tool_started(
+                                        &mut candidate.production.timing,
+                                        observed.at,
+                                        observed.call_id,
+                                        name.clone(),
+                                    );
+                                    0
+                                }
+                                (Some(timing), Some(_)) => timing.tool_finished(
+                                    &mut candidate.production.timing,
+                                    observed.at,
+                                    &observed.call_id,
+                                ),
+                                (None, _) => 0,
+                            };
                             let usage = candidate.tools.entry(name).or_default();
+                            usage.elapsed_us = usage.elapsed_us.saturating_add(elapsed_us);
                             match result {
                                 None => usage.total += 1,
                                 Some(true) => usage.succeeded += 1,
@@ -912,6 +954,28 @@ impl Owner {
                             }
                         }
                         self.publish(true);
+                    }
+                    JobEvent::ModelWait(id, at, waiting) if self.jobs.contains_key(&id) => {
+                        if let Some(timing) = self.snapshot.live_timings.get_mut(&id)
+                            && let Some(candidate) = self
+                                .snapshot
+                                .document
+                                .rounds
+                                .iter_mut()
+                                .flat_map(|r| &mut r.candidates)
+                                .find(|c| c.id == id)
+                        {
+                            if waiting {
+                                timing.model_wait(&mut candidate.production.timing, at, true);
+                            } else {
+                                timing.end_attempt(
+                                    &mut candidate.production.timing,
+                                    &mut candidate.tools,
+                                    at,
+                                );
+                            }
+                            self.publish(true);
+                        }
                     }
                     JobEvent::Tokens(id, input, output) if self.jobs.contains_key(&id) => {
                         if let Some(candidate) = self
@@ -955,6 +1019,13 @@ impl Owner {
                             .find(|c| c.id == id)
                         {
                             candidate.recoveries = count;
+                            if let Some(timing) = self.snapshot.live_timings.get_mut(&id) {
+                                timing.end_attempt(
+                                    &mut candidate.production.timing,
+                                    &mut candidate.tools,
+                                    Instant::now(),
+                                );
+                            }
                             for usage in candidate.tools.values_mut() {
                                 usage.interrupt();
                             }
@@ -984,6 +1055,7 @@ impl Owner {
                         self.snapshot.progress.remove(&id);
                         self.snapshot.status.remove(&id);
                         let started = self.snapshot.running_since.remove(&id);
+                        let timing = self.snapshot.live_timings.remove(&id);
                         // A single completed edit advances the selected song. Comparisons,
                         // older recovery jobs and a selection changed during production do not.
                         let advance_selection = !cancelled
@@ -1008,6 +1080,13 @@ impl Owner {
                                 .flat_map(|r| &mut r.candidates)
                                 .find(|c| c.id == id);
                             if let Some(entry) = entry {
+                                if let Some(mut timing) = timing {
+                                    timing.end_attempt(
+                                        &mut entry.production.timing,
+                                        &mut entry.tools,
+                                        Instant::now(),
+                                    );
+                                }
                                 for usage in entry.tools.values_mut() {
                                     usage.interrupt();
                                 }
@@ -1564,9 +1643,11 @@ impl Owner {
         self.snapshot
             .progress
             .insert(candidate.id, "planning".into());
+        let started = Instant::now();
+        self.snapshot.running_since.insert(candidate.id, started);
         self.snapshot
-            .running_since
-            .insert(candidate.id, std::time::Instant::now());
+            .live_timings
+            .insert(candidate.id, LiveTiming::new(started));
         let settings = self.settings.clone();
         let prefs = self.prefs.clone();
         let sender = self.job_sender.clone();
@@ -1628,6 +1709,7 @@ impl Owner {
                 self.jobs.remove(&id);
                 self.snapshot.progress.remove(&id);
                 self.snapshot.running_since.remove(&id);
+                self.snapshot.live_timings.remove(&id);
                 self.snapshot.error = Some(e.to_string());
             }
         }
@@ -1949,7 +2031,7 @@ pub fn compose_trial(
                 match event {
                     JobEvent::Progress(_, stage) => progress(format!("stage {stage}")),
                     JobEvent::Status(_, status) => progress(format!("status {status}")),
-                    JobEvent::Tool(_, name, Some(ok)) => {
+                    JobEvent::Tool(_, name, Some(ok), _) => {
                         progress(format!("tool {name} {}", if ok { "ok" } else { "FAILED" }))
                     }
                     JobEvent::Recovering(_, count, error) => {
@@ -2113,7 +2195,8 @@ fn compose_guided(
         }
     };
     prefs.withheld_tools = candidate_withheld(&prefs.policy.deny);
-    let worker = crate::Worker::spawn(prefs.clone(), None, true, None)?;
+    let epoch = Instant::now();
+    let worker = crate::Worker::spawn_workshop(prefs.clone(), epoch)?;
     let kept = folder.join(CHECKPOINT_RECORD);
     if checkpoint_exists && kept.is_file() {
         // A recovery resumes the record its checkpoint was saved with, phase and roles included.
@@ -2160,12 +2243,14 @@ fn compose_guided(
         "assignment",
         json!({"message":assignment,"backend":prefs.backend,"model":prefs.model}),
     );
+    let requested_at = Instant::now();
     reply(
         &worker,
         &mut log,
         &json!({"say": assignment.to_string(),"policy":prefs.policy,"attachments":references})
             .to_string(),
     )?;
+    let _ = sender.send(JobEvent::ModelWait(candidate.id, requested_at, true));
     let mut deadline = ComposerDeadline::new(Instant::now());
     let mut denials = 0;
     let mut lint_sends = 0;
@@ -2194,8 +2279,16 @@ fn compose_guided(
             }
             Err(_) => return Err("Candidate worker stopped".into()),
         };
-        deadline.heard(Instant::now());
-        observe_tool_event(candidate.id, &event, &mut tool_calls, sender);
+        let now = Instant::now();
+        let at = event["workshop_elapsed_us"]
+            .as_u64()
+            .and_then(|elapsed| epoch.checked_add(Duration::from_micros(elapsed)))
+            .unwrap_or(now);
+        deadline.heard(now);
+        observe_tool_event(candidate.id, &event, at, &mut tool_calls, sender);
+        if matches!(event["event"].as_str(), Some("answer" | "error" | "ended")) {
+            let _ = sender.send(JobEvent::ModelWait(candidate.id, at, false));
+        }
         if let Some((input, output)) = turn_tokens(&event) {
             let _ = sender.send(JobEvent::Tokens(candidate.id, input, output));
         }
@@ -2315,8 +2408,12 @@ fn compose_guided(
                         log.note("send_back", unresolved.clone());
                         let _ = sender.send(JobEvent::Progress(candidate.id, "arrange".into()));
                         deadline.sent_back();
+                        tool_calls.clear();
+                        log.begin_request();
+                        let requested_at = Instant::now();
                         reply(&worker, &mut log, &json!({"say": send_back(&unresolved).to_string(),"policy":prefs.policy})
                                 .to_string(),)?;
+                        let _ = sender.send(JobEvent::ModelWait(candidate.id, requested_at, true));
                         continue;
                     }
                     log.note("unresolved", unresolved);
@@ -2915,10 +3012,47 @@ mod tests {
             candidates: vec![assignment()],
         });
         owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        let started = Instant::now() - Duration::from_secs(90);
+        let at = |seconds| started + Duration::from_secs(seconds);
+        owner.snapshot.running_since.insert(1, started);
         owner
             .snapshot
-            .running_since
-            .insert(1, Instant::now() - Duration::from_secs(90));
+            .live_timings
+            .insert(1, LiveTiming::new(started));
+        for event in [
+            JobEvent::ModelWait(1, at(1), true),
+            JobEvent::Tool(
+                1,
+                "normalize_mix".into(),
+                None,
+                ToolObservation {
+                    call_id: "mix".into(),
+                    at: at(5),
+                },
+            ),
+            JobEvent::Tool(
+                1,
+                "normalize_mix".into(),
+                Some(true),
+                ToolObservation {
+                    call_id: "mix".into(),
+                    at: at(25),
+                },
+            ),
+            JobEvent::ModelWait(1, at(31), false),
+            JobEvent::ModelWait(1, at(70), true),
+            JobEvent::Tool(
+                1,
+                "inspect_audio".into(),
+                None,
+                ToolObservation {
+                    call_id: "inspection".into(),
+                    at: at(80),
+                },
+            ),
+        ] {
+            owner.job_sender.send(event).unwrap();
+        }
         // Turns add up, the send-backs and recoveries of one candidate included.
         for (input, output) in [(1200, 40), (300, 12)] {
             owner
@@ -2932,13 +3066,22 @@ mod tests {
             .unwrap();
         owner.tick();
         assert!(owner.snapshot.running_since.is_empty());
-        let production = store.load().unwrap().rounds[0].candidates[0].production;
+        assert!(owner.snapshot.live_timings.is_empty());
+        let document = store.load().unwrap();
+        let candidate = &document.rounds[0].candidates[0];
+        let production = candidate.production;
         assert_eq!(
             (production.input_tokens, production.output_tokens),
             (1500, 52)
         );
         assert_eq!(production.tokens(), 1552);
         assert!((90.0..95.0).contains(&production.seconds), "{production:?}");
+        assert_eq!(production.timing.model_wait_us, 20_000_000);
+        assert!((30_000_000..35_000_000).contains(&production.timing.tool_us));
+        assert_eq!(production.timing.other_us(), 40_000_000);
+        assert_eq!(candidate.tools["normalize_mix"].elapsed_us, 20_000_000);
+        assert_eq!(candidate.tools["inspect_audio"].interrupted, 1);
+        assert!(candidate.tools["inspect_audio"].elapsed_us >= 10_000_000);
     }
     #[test]
     fn a_conversation_at_work_keeps_working_while_another_is_open() {
@@ -2971,7 +3114,15 @@ mod tests {
         // The parked conversation still hears from its composer and saves what it hears.
         let job_sender = owner.parked["default"].job_sender.clone();
         job_sender
-            .send(JobEvent::Tool(1, "add_track".into(), None))
+            .send(JobEvent::Tool(
+                1,
+                "add_track".into(),
+                None,
+                ToolObservation {
+                    call_id: "add_track".into(),
+                    at: Instant::now(),
+                },
+            ))
             .unwrap();
         owner.tick_parked();
         assert_eq!(
@@ -3200,12 +3351,12 @@ mod tests {
             json!({"event":"result","call_id":"b","tool":"edit_notes","ok":false}),
             json!({"event":"result","call_id":"c","tool":"inspect_project","ok":true}),
         ] {
-            observe_tool_event(1, &event, &mut calls, &sender);
+            observe_tool_event(1, &event, Instant::now(), &mut calls, &sender);
         }
         let observed: Vec<_> = receiver
             .try_iter()
             .map(|event| match event {
-                JobEvent::Tool(id, name, result) => (id, name, result),
+                JobEvent::Tool(id, name, result, _) => (id, name, result),
                 _ => panic!("Expected a tool observation"),
             })
             .collect();
@@ -4390,7 +4541,7 @@ mod tests {
         let completed: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                JobEvent::Tool(_, name, Some(ok)) => Some((name.as_str(), *ok)),
+                JobEvent::Tool(_, name, Some(ok), _) => Some((name.as_str(), *ok)),
                 _ => None,
             })
             .collect();
@@ -4431,6 +4582,7 @@ mod tests {
             preview_errors: BTreeMap::new(),
             progress: BTreeMap::new(),
             running_since: BTreeMap::new(),
+            live_timings: BTreeMap::new(),
             status: BTreeMap::new(),
             planning: false,
             preferences: Preferences::default(),

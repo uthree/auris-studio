@@ -45,6 +45,15 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+fn timing_duration(microseconds: u64) -> String {
+    let seconds = microseconds as f64 / 1_000_000.0;
+    if seconds < 10.0 {
+        format!("{seconds:.1}s")
+    } else {
+        clock(seconds)
+    }
+}
+
 /// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
 fn compact(count: u64) -> String {
     let count_f = count as f64;
@@ -1783,6 +1792,11 @@ impl AurisApp {
         }
         // What the song has cost so far: the clock counts up while it is being made.
         let production = candidate.production;
+        let now = std::time::Instant::now();
+        let live_timing = snapshot.live_timings.get(&id);
+        let timing = live_timing.map_or(production.timing, |live| {
+            live.breakdown(production.timing, now)
+        });
         let seconds = production.seconds
             + snapshot
                 .running_since
@@ -1959,6 +1973,34 @@ impl AurisApp {
                     ),
             );
         }
+        if timing.elapsed_us > 0 {
+            let parts = [
+                (Key::WorkshopModelTime, timing.model_wait_us),
+                (Key::WorkshopToolsTime, timing.tool_us),
+                (Key::WorkshopHostTime, timing.other_us()),
+            ];
+            card = card.child(
+                div()
+                    .id(("song-timing", index))
+                    .debug_selector(move || format!("song-timing-{index}"))
+                    .flex()
+                    .flex_wrap()
+                    .gap(spacing.sm)
+                    .tooltip(super::tooltip::text_tip(
+                        self.t(Key::WorkshopTimingTip).to_owned(),
+                    ))
+                    .children(parts.map(|(key, duration)| {
+                        let share = duration as f64 * 100.0 / timing.elapsed_us as f64;
+                        Label::new(
+                            self.t(key)
+                                .replace("{time}", &timing_duration(duration))
+                                .replace("{percent}", &format!("{share:.0}")),
+                        )
+                        .size(TextSize::Small)
+                        .color(TextColor::Muted)
+                    })),
+            );
+        }
         if !candidate.tools.is_empty() {
             let opened = s.expanded_tools.contains(&id);
             let mut total = auris_session::workshop::ToolUsage::default();
@@ -2012,7 +2054,17 @@ impl AurisApp {
                         Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
                             .size(TextSize::Small),
                     );
-                for (name, usage) in &candidate.tools {
+                let mut tools_by_time: Vec<_> = candidate
+                    .tools
+                    .iter()
+                    .map(|(name, usage)| {
+                        let pending = live_timing.map_or(0, |live| live.pending_tool_us(name, now));
+                        (name, usage, usage.elapsed_us.saturating_add(pending))
+                    })
+                    .collect();
+                tools_by_time.sort_by_key(|(_, _, duration)| std::cmp::Reverse(*duration));
+                for (name, usage, duration) in tools_by_time {
+                    let counts = tool_counts(self.t(Key::WorkshopToolCounts), usage);
                     details = details.child(
                         div()
                             .flex()
@@ -2034,10 +2086,15 @@ impl AurisApp {
                                     .min_w_0()
                                     .text_size(theme.atelier.typography.size_sm)
                                     .child(div().child(name.clone()))
-                                    .child(div().text_color(theme.text_muted).child(tool_counts(
-                                        self.t(Key::WorkshopToolCounts),
-                                        usage,
-                                    ))),
+                                    .child(div().text_color(theme.text_muted).child(counts))
+                                    .when(duration > 0, |row| {
+                                        row.child(
+                                            div().text_color(theme.text_muted).child(
+                                                self.t(Key::WorkshopToolElapsed)
+                                                    .replace("{time}", &timing_duration(duration)),
+                                            ),
+                                        )
+                                    }),
                             ),
                     );
                 }
@@ -2787,6 +2844,7 @@ mod tests {
                 preview_errors: Default::default(),
                 progress: Default::default(),
                 running_since: Default::default(),
+                live_timings: Default::default(),
                 status: Default::default(),
                 planning: false,
                 preferences: Default::default(),
@@ -2820,6 +2878,7 @@ mod tests {
             preview_errors: Default::default(),
             progress: Default::default(),
             running_since: Default::default(),
+            live_timings: Default::default(),
             status: Default::default(),
             planning,
             preferences: Default::default(),
@@ -3629,6 +3688,7 @@ mod tests {
                     succeeded: 1,
                     failed: 1,
                     interrupted: 0,
+                    elapsed_us: 5_000_000,
                 },
             );
             snapshot.planning = true;
@@ -4150,6 +4210,11 @@ mod tests {
                         seconds: 125.0,
                         input_tokens: 48_000,
                         output_tokens: 2_000,
+                        timing: auris_session::workshop::ProductionTiming {
+                            elapsed_us: 125_000_000,
+                            model_wait_us: 50_000_000,
+                            tool_us: 60_000_000,
+                        },
                     },
                     direction: Direction {
                         title: "Draft".into(),
@@ -4207,6 +4272,7 @@ mod tests {
         // The card says what the song has cost rather than how long it lasts; the player's
         // own readout already says that.
         assert!(cx.debug_bounds("song-production-time-0").is_some());
+        assert!(cx.debug_bounds("song-timing-0").is_some());
         assert!(cx.debug_bounds("song-tokens-0").is_some());
         // The notes say which part is which by colour; no list of names under them, which
         // a narrow card would only cut off.

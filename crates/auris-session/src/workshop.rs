@@ -99,12 +99,35 @@ pub struct Production {
     pub input_tokens: u64,
     /// Tokens the model wrote, reasoning included where the backend counts it there.
     pub output_tokens: u64,
+    /// Breakdown recorded by the workshop, starting with the first instrumented attempt.
+    pub timing: ProductionTiming,
 }
 
 impl Production {
     /// Every token the production has cost.
     pub fn tokens(&self) -> u64 {
         self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
+/// Non-overlapping wall-clock times measured for a workshop candidate.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ProductionTiming {
+    /// Total elapsed time covered by the breakdown, in microseconds.
+    pub elapsed_us: u64,
+    /// Waiting for the model or its backend while no tool call was in flight.
+    pub model_wait_us: u64,
+    /// Elapsed time with one or more tool calls in flight, counted once.
+    pub tool_us: u64,
+}
+
+impl ProductionTiming {
+    /// Time in host work such as startup, recovery and final rendering, in microseconds.
+    pub fn other_us(self) -> u64 {
+        self.elapsed_us
+            .saturating_sub(self.model_wait_us)
+            .saturating_sub(self.tool_us)
     }
 }
 
@@ -142,6 +165,9 @@ pub struct ToolUsage {
     pub failed: u64,
     /// Calls interrupted before a result was received.
     pub interrupted: u64,
+    /// Sum of call durations in microseconds, including time spent in interrupted calls.
+    /// Calls that overlap each other still contribute their individual durations.
+    pub elapsed_us: u64,
 }
 
 impl ToolUsage {
@@ -1363,6 +1389,7 @@ mod tests {
             succeeded: 2,
             failed: 1,
             interrupted: 0,
+            elapsed_us: 4_000_000,
         };
         assert_eq!(usage.running(), 2);
         usage.interrupt();
@@ -1375,7 +1402,8 @@ mod tests {
                 total: 5,
                 succeeded: 2,
                 failed: 1,
-                interrupted: 2
+                interrupted: 2,
+                elapsed_us: 4_000_000,
             }
         );
         assert_eq!(restored.running(), 0);
@@ -1388,6 +1416,12 @@ mod tests {
             "ready": false, "error": null
         })).unwrap();
         assert!(candidate.tools.is_empty());
+        let previous: Production = serde_json::from_value(serde_json::json!({
+            "seconds": 45.0, "input_tokens": 3000, "output_tokens": 500
+        }))
+        .unwrap();
+        assert_eq!(previous.seconds, 45.0);
+        assert_eq!(previous.timing, ProductionTiming::default());
     }
     #[test]
     fn attached_files_follow_the_workshop_without_trusting_external_history_paths() {
