@@ -1,7 +1,8 @@
 //! Conversational song director and bounded, independently cancellable composers.
 
 use auris_session::workshop::{
-    Candidate, Direction, Document, Message, Preferences, Round, Selection, Store,
+    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, Message, Preferences, Round, Selection,
+    Store,
 };
 use auris_session::{AgentPreferences, Session, SessionOptions, Settings, SongCandidate, SongIdea};
 use serde_json::json;
@@ -85,6 +86,8 @@ pub struct Snapshot {
     pub document: Document,
     /// Completed candidates currently available for preview or adoption.
     pub candidates: BTreeMap<u64, Arc<SongCandidate>>,
+    /// Checkpoint projects available to open or save once the candidate stops.
+    pub checkpoints: BTreeMap<u64, PathBuf>,
     /// Latest in-progress auditions, which cannot be selected or saved as finished songs.
     pub previews: BTreeMap<u64, Preview>,
     /// Nonfatal audition failures; cleared after the next successful audition.
@@ -170,6 +173,7 @@ impl Workshop {
                         threads: Vec::new(),
                         document: Document::default(),
                         candidates: BTreeMap::new(),
+                        checkpoints: BTreeMap::new(),
                         previews: BTreeMap::new(),
                         preview_errors: BTreeMap::new(),
                         progress: BTreeMap::new(),
@@ -658,6 +662,16 @@ impl Owner {
                 Err(e) => error = Some(e),
             }
         }
+        let checkpoints = document
+            .rounds
+            .iter()
+            .flat_map(|round| &round.candidates)
+            .filter(|candidate| !candidate.ready)
+            .filter_map(|candidate| {
+                let path = store.candidate_path(candidate.id).join(CHECKPOINT_DOCUMENT);
+                path.is_file().then_some((candidate.id, path))
+            })
+            .collect();
         Self {
             lease: None,
             prefs: settings.agent.clone(),
@@ -683,6 +697,7 @@ impl Owner {
                 threads,
                 document,
                 candidates,
+                checkpoints,
                 previews: BTreeMap::new(),
                 preview_errors: BTreeMap::new(),
                 progress: BTreeMap::new(),
@@ -732,6 +747,7 @@ impl Owner {
             threads: self.snapshot.threads.clone(),
             document: self.snapshot.document.clone(),
             candidates: self.snapshot.candidates.clone(),
+            checkpoints: self.snapshot.checkpoints.clone(),
             previews: self.snapshot.previews.clone(),
             preview_errors: self.snapshot.preview_errors.clone(),
             progress: self.snapshot.progress.clone(),
@@ -1002,11 +1018,19 @@ impl Owner {
                                     Ok(candidate) => {
                                         entry.ready = true;
                                         entry.error = None;
+                                        self.snapshot.checkpoints.remove(&id);
                                         self.snapshot.previews.remove(&id);
                                         self.snapshot.preview_errors.remove(&id);
                                         self.snapshot.candidates.insert(id, candidate);
                                     }
-                                    Err(e) => entry.error = Some(e),
+                                    Err(e) => {
+                                        let path =
+                                            self.store.candidate_path(id).join(CHECKPOINT_DOCUMENT);
+                                        if path.is_file() {
+                                            self.snapshot.checkpoints.insert(id, path);
+                                        }
+                                        entry.error = Some(e);
+                                    }
                                 }
                             }
                         }
@@ -1741,7 +1765,7 @@ fn keep_record(worker: &crate::Worker, path: &std::path::Path) -> Result<(), Att
 }
 
 fn save_checkpoint(session: &mut Session, folder: &std::path::Path) -> Result<(), AttemptError> {
-    let path = folder.join("checkpoint/checkpoint.auris");
+    let path = folder.join(CHECKPOINT_DOCUMENT);
     if session.path() == Some(path.as_path()) {
         session
             .save(&path)
@@ -2039,7 +2063,7 @@ fn compose_guided(
         }
         Ok(())
     };
-    let checkpoint = folder.join("checkpoint/checkpoint.auris");
+    let checkpoint = folder.join(CHECKPOINT_DOCUMENT);
     let checkpoint_exists = checkpoint
         .try_exists()
         .map_err(|e| AttemptError::permanent(e.to_string()))?;
@@ -3958,8 +3982,15 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        let folder = store.candidate_path(1);
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        save_checkpoint(&mut session, &folder).unwrap();
         let (sender, _) = mpsc::channel();
         let mut owner = Owner::new(store, Settings::default(), sender);
+        assert_eq!(
+            owner.snapshot.checkpoints.get(&1),
+            Some(&folder.join(CHECKPOINT_DOCUMENT))
+        );
         let prefs = AgentPreferences {
             provider: "invalid-test-provider".into(),
             ..Default::default()
@@ -4395,6 +4426,7 @@ mod tests {
             threads: Vec::new(),
             document: Document::default(),
             candidates: BTreeMap::new(),
+            checkpoints: BTreeMap::new(),
             previews: BTreeMap::new(),
             preview_errors: BTreeMap::new(),
             progress: BTreeMap::new(),

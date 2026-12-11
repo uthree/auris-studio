@@ -214,7 +214,7 @@ pub use session::{
     TimbreSound, TimbreSource,
 };
 pub use session::{
-    SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice,
+    SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice, WorkshopDraft,
 };
 pub use session::{SoundFilter, SoundLibraryJob, SoundSearch, SoundSource};
 mod sound_character;

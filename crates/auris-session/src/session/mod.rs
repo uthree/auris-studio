@@ -36,7 +36,7 @@ pub mod audio_assets;
 mod composition_inspection;
 mod song_candidates;
 pub use song_candidates::{
-    SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice,
+    SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice, WorkshopDraft,
 };
 mod batch_editing;
 pub use batch_editing::{InstrumentParamChange, InstrumentParamEdit};
