@@ -14,6 +14,7 @@ use crate::dock::{Dock, Panel, PanelLayout, TimelineLane};
 use crate::gestures::past_drag_threshold;
 use crate::menu::MenuRow;
 use crate::theme::Theme;
+use crate::ui::audio_export_ui;
 use crate::ui::context_menu::MenuCommand;
 
 use crate::ui::drop::{drop_action, lanes_offset};
@@ -98,62 +99,24 @@ mod step_input_target_tests {
     }
 }
 
-fn export_dialog_rates(settings: ExportPreferences, project_rate: f64) -> Vec<Option<u32>> {
-    let rate_choices: &[u32] = if matches!(settings.format, AudioExportFormat::Mp3) {
-        &ExportPreferences::MP3_RATE_CHOICES
-    } else {
-        &AudioPreferences::RATE_CHOICES
-    };
-    let mut rates = Vec::new();
-    if settings
-        .format
-        .supports_sample_rate(project_rate.round().max(1.0) as u32)
-    {
-        rates.push(None);
-    }
-    rates.extend(rate_choices.iter().copied().map(Some));
-    if let Some(custom) = settings.sample_rate
-        && settings.format.supports_sample_rate(custom)
-        && !rate_choices.contains(&custom)
-    {
-        rates.push(Some(custom));
-    }
-    rates
-}
-
 fn export_dialog_controls(
     settings: ExportPreferences,
     project_rate: f64,
 ) -> Vec<ExportDialogControl> {
-    let mut controls = vec![
-        ExportDialogControl::Format(AudioExportFormat::Wav),
-        ExportDialogControl::Format(AudioExportFormat::Flac),
-        ExportDialogControl::Format(AudioExportFormat::Mp3),
-    ];
-    match settings.format {
-        AudioExportFormat::Wav => controls.extend([
-            ExportDialogControl::Depth(WavBitDepth::Int16),
-            ExportDialogControl::Depth(WavBitDepth::Int24),
-            ExportDialogControl::Depth(WavBitDepth::Float32),
-        ]),
-        AudioExportFormat::Flac => controls.extend([
-            ExportDialogControl::Depth(WavBitDepth::Int16),
-            ExportDialogControl::Depth(WavBitDepth::Int24),
-        ]),
-        AudioExportFormat::Mp3 => {}
-    }
+    let mut controls = Vec::from(audio_export_ui::FORMATS.map(ExportDialogControl::Format));
     controls.extend(
-        export_dialog_rates(settings, project_rate)
+        audio_export_ui::depths(settings.format)
+            .iter()
+            .copied()
+            .map(ExportDialogControl::Depth),
+    );
+    controls.extend(
+        audio_export_ui::rates(settings, project_rate)
             .into_iter()
             .map(ExportDialogControl::Rate),
     );
     if matches!(settings.format, AudioExportFormat::Mp3) {
-        controls.extend([
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps128),
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps192),
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps256),
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps320),
-        ]);
+        controls.extend(audio_export_ui::MP3_BITRATES.map(ExportDialogControl::Bitrate));
     } else if settings.dither_applies() {
         controls.push(ExportDialogControl::Dither);
     }
@@ -1034,54 +997,44 @@ impl AurisApp {
                 .expect("every rendered export option participates in keyboard focus");
             self.modal_focus.export_option(index).clone()
         };
-        let formats = [
-            AudioExportFormat::Wav,
-            AudioExportFormat::Flac,
-            AudioExportFormat::Mp3,
-        ]
-        .into_iter()
-        .map(|format| {
-            let focus = focus_for(ExportDialogControl::Format(format));
-            let id = match format {
-                AudioExportFormat::Wav => "export-format-wav",
-                AudioExportFormat::Flac => "export-format-flac",
-                AudioExportFormat::Mp3 => "export-format-mp3",
-            };
-            button_enabled(
-                id,
-                self.t(crate::i18n::audio_export_format_key(format)),
-                ButtonStyle::Normal,
-                ButtonState::Enabled(Latch::from(dialog.settings.format == format)),
-                theme.accent,
-                &theme,
-                cx.listener(move |this, _, _, cx| {
-                    let project_rate = this.project().sample_rate;
-                    if let Some(dialog) = this.export_dialog.as_mut() {
-                        dialog.settings.format = format;
-                        dialog.settings.normalize_for_project_rate(project_rate);
-                    }
-                    cx.notify();
-                }),
-            )
-            .track_focus(&focus)
-            .into_any_element()
-        })
-        .collect::<Vec<_>>();
-
-        let depth_choices = match dialog.settings.format {
-            AudioExportFormat::Wav => {
-                vec![WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
-            }
-            AudioExportFormat::Flac => vec![WavBitDepth::Int16, WavBitDepth::Int24],
-            AudioExportFormat::Mp3 => Vec::new(),
-        };
-        let depths = depth_choices
+        let formats = audio_export_ui::FORMATS
             .into_iter()
+            .map(|format| {
+                let focus = focus_for(ExportDialogControl::Format(format));
+                let id = match format {
+                    AudioExportFormat::Wav => "export-format-wav",
+                    AudioExportFormat::Flac => "export-format-flac",
+                    AudioExportFormat::Mp3 => "export-format-mp3",
+                };
+                button_enabled(
+                    id,
+                    self.t(audio_export_ui::format_key(format)),
+                    ButtonStyle::Normal,
+                    ButtonState::Enabled(Latch::from(dialog.settings.format == format)),
+                    theme.accent,
+                    &theme,
+                    cx.listener(move |this, _, _, cx| {
+                        let project_rate = this.project().sample_rate;
+                        if let Some(dialog) = this.export_dialog.as_mut() {
+                            dialog.settings.format = format;
+                            dialog.settings.normalize_for_project_rate(project_rate);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .track_focus(&focus)
+                .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        let depths = audio_export_ui::depths(dialog.settings.format)
+            .iter()
+            .copied()
             .map(|depth| {
                 let focus = focus_for(ExportDialogControl::Depth(depth));
                 button_enabled(
                     ("export-depth", u64::from(depth.bits())),
-                    self.t(crate::i18n::wav_bit_depth_key(depth)),
+                    self.t(audio_export_ui::depth_key(depth)),
                     ButtonStyle::Normal,
                     ButtonState::Enabled(Latch::from(dialog.settings.bit_depth == depth)),
                     theme.accent,
@@ -1098,22 +1051,13 @@ impl AurisApp {
             })
             .collect::<Vec<_>>();
 
-        let rates = export_dialog_rates(dialog.settings, project_rate);
+        let rates = audio_export_ui::rates(dialog.settings, project_rate);
         let rate_buttons = rates
             .into_iter()
             .map(|rate| {
                 let focus = focus_for(ExportDialogControl::Rate(rate));
                 let id = ("export-rate", u64::from(rate.unwrap_or(0)));
-                let label = rate.map_or_else(
-                    || {
-                        format!(
-                            "{} · {}",
-                            self.t(Key::ProjectRate),
-                            messages::rate_single(self.language(), project_rate / 1_000.0)
-                        )
-                    },
-                    |rate| messages::rate_single(self.language(), f64::from(rate) / 1_000.0),
-                );
+                let label = audio_export_ui::rate_label(self.language(), rate, project_rate);
                 button_enabled(
                     id,
                     label,
@@ -1134,33 +1078,28 @@ impl AurisApp {
             .collect::<Vec<_>>();
 
         let bitrates = if matches!(dialog.settings.format, AudioExportFormat::Mp3) {
-            [
-                Mp3Bitrate::Kbps128,
-                Mp3Bitrate::Kbps192,
-                Mp3Bitrate::Kbps256,
-                Mp3Bitrate::Kbps320,
-            ]
-            .into_iter()
-            .map(|bitrate| {
-                let focus = focus_for(ExportDialogControl::Bitrate(bitrate));
-                button_enabled(
-                    ("export-bitrate", u64::from(bitrate.kbps())),
-                    format!("{} kbps", bitrate.kbps()),
-                    ButtonStyle::Normal,
-                    ButtonState::Enabled(Latch::from(dialog.settings.mp3_bitrate == bitrate)),
-                    theme.accent,
-                    &theme,
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(dialog) = this.export_dialog.as_mut() {
-                            dialog.settings.mp3_bitrate = bitrate;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .track_focus(&focus)
-                .into_any_element()
-            })
-            .collect::<Vec<_>>()
+            audio_export_ui::MP3_BITRATES
+                .into_iter()
+                .map(|bitrate| {
+                    let focus = focus_for(ExportDialogControl::Bitrate(bitrate));
+                    button_enabled(
+                        ("export-bitrate", u64::from(bitrate.kbps())),
+                        format!("{} kbps", bitrate.kbps()),
+                        ButtonStyle::Normal,
+                        ButtonState::Enabled(Latch::from(dialog.settings.mp3_bitrate == bitrate)),
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(dialog) = this.export_dialog.as_mut() {
+                                dialog.settings.mp3_bitrate = bitrate;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .track_focus(&focus)
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };

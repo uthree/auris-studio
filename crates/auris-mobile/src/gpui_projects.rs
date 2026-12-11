@@ -4,6 +4,8 @@ use std::{
     time::Duration,
 };
 
+use auris_i18n::{Key, Language};
+
 use crate::{
     editor::{Editor, Result},
     gpui::{Context, Div, div, prelude::*, px, rgb},
@@ -135,12 +137,17 @@ impl PianoRoll {
                                     button("share-project", "Share Project").on_click(cx.listener(
                                         |view, _, _, cx| view.export_project_archive(true, cx),
                                     )),
-                                    button("export-wav", "Export WAV").on_click(
-                                        cx.listener(|view, _, _, cx| view.export_wave(false, cx)),
-                                    ),
-                                    button("share-wav", "Share WAV").on_click(
-                                        cx.listener(|view, _, _, cx| view.export_wave(true, cx)),
-                                    ),
+                                    button(
+                                        "export-audio",
+                                        Key::CmdExportWav.get(Language::English),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| view.show_audio_export(false, cx),
+                                    )),
+                                    button("share-audio", Key::ShareAudio.get(Language::English))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.show_audio_export(true, cx)
+                                        })),
                                 ]
                             })
                             .into_iter()
@@ -479,7 +486,7 @@ impl PianoRoll {
 
     pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
         self.disconnect_project_agent();
-        self.pending_wave_export = None;
+        self.audio_export.cancel();
         self.editor = editor;
         self.playhead = None;
         self.count_in_beats = 0;

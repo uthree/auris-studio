@@ -1841,6 +1841,25 @@ impl Editor {
         self.session.silent_tracks()
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn prepare_mix_export(
+        &mut self,
+        preferences: auris_session::ExportPreferences,
+    ) -> (
+        auris_session::RenderJob,
+        auris_session::prelude::AudioExportSettings,
+        OfflineOptions,
+    ) {
+        let sample_rate = preferences.sample_rate.map(f64::from);
+        let settings =
+            preferences.audio_settings(sample_rate.unwrap_or(self.project().sample_rate));
+        let options = OfflineOptions {
+            sample_rate,
+            ..OfflineOptions::whole_project()
+        };
+        (self.session.render_job_at(sample_rate), settings, options)
+    }
+
     pub(super) fn prepare_wave_export(&mut self) -> (auris_session::RenderJob, OfflineOptions) {
         let project = self.session.project();
         let end = project

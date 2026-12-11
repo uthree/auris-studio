@@ -19,6 +19,14 @@ mod projects;
 mod project_share;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_audio_export.rs"]
+mod audio_export;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/audio_export_ui.rs"]
+mod audio_export_ui;
+
+#[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/silent_export_ui.rs"]
 mod silent_export_ui;
 
@@ -101,7 +109,7 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
     #[cfg(target_os = "android")]
-    pending_wave_export: Option<project_share::PendingWaveExport>,
+    audio_export: audio_export::AudioExportState,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -175,7 +183,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             document_transfer: None,
             #[cfg(target_os = "android")]
-            pending_wave_export: None,
+            audio_export: audio_export::AudioExportState::new(projects.as_ref()),
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -287,8 +295,8 @@ impl Render for PianoRoll {
             return panel.child(label);
         }
         #[cfg(target_os = "android")]
-        if let Some(warning) = self.render_wave_warning(cx) {
-            return panel.items_center().justify_center().child(warning);
+        if let Some(dialog) = self.render_audio_export(cx) {
+            return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]
         if self.projects.is_some() && (self.project_browser.open || self.editor.is_err()) {

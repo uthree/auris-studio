@@ -13,6 +13,7 @@ pub mod analyser;
 pub mod arrangement;
 mod arrangement_paint;
 pub(crate) mod attachment_preview;
+pub(crate) mod audio_export_ui;
 pub(crate) mod audio_player;
 pub mod automation;
 pub(crate) mod chat_commands;

@@ -1337,22 +1337,18 @@ impl SettingsWindow {
         let mut file = FormGroup::new(self.t(Key::Export));
         let any_export = self.matches_section(Section::Export);
         if any_export {
-            let formats = [
-                AudioExportFormat::Wav,
-                AudioExportFormat::Flac,
-                AudioExportFormat::Mp3,
-            ]
-            .into_iter()
-            .map(|format| {
-                (
-                    format,
-                    crate::i18n::audio_export_format_key(format)
-                        .get(self.language)
-                        .to_owned(),
-                    String::new(),
-                )
-            })
-            .collect();
+            let formats = crate::ui::audio_export_ui::FORMATS
+                .into_iter()
+                .map(|format| {
+                    (
+                        format,
+                        crate::ui::audio_export_ui::format_key(format)
+                            .get(self.language)
+                            .to_owned(),
+                        String::new(),
+                    )
+                })
+                .collect();
             let format = self.dropdown(
                 "export-format",
                 formats,
@@ -1379,20 +1375,13 @@ impl SettingsWindow {
             file = file.child(FormField::new(self.t(Key::ExportFormat)).child(format));
 
             if !matches!(export.format, AudioExportFormat::Mp3) {
-                let depth_choices: &[WavBitDepth] = match export.format {
-                    AudioExportFormat::Wav => {
-                        &[WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
-                    }
-                    AudioExportFormat::Flac => &[WavBitDepth::Int16, WavBitDepth::Int24],
-                    AudioExportFormat::Mp3 => &[],
-                };
-                let depths = depth_choices
+                let depths = crate::ui::audio_export_ui::depths(export.format)
                     .iter()
                     .copied()
                     .map(|depth| {
                         (
                             depth,
-                            crate::i18n::wav_bit_depth_key(depth)
+                            crate::ui::audio_export_ui::depth_key(depth)
                                 .get(self.language)
                                 .to_owned(),
                             String::new(),

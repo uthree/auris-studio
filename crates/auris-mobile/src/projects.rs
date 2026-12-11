@@ -58,6 +58,11 @@ impl ProjectLibrary {
         self.root.join("MidiPreferences.json")
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn export_settings_path(&self) -> PathBuf {
+        self.root.join("ExportPreferences.json")
+    }
+
     /// An empty marker is an intentional return to the chooser, including after deleting the
     /// open project. A missing marker on an older installation selects the existing sketch.
     pub(super) fn startup(&self) -> Result<Editor> {

@@ -1,0 +1,77 @@
+//! Choices and labels shared by the desktop and mobile audio export forms.
+
+use auris_i18n::{Key, Language, messages};
+use auris_session::prelude::{
+    AudioExportFormat, AudioPreferences, ExportPreferences, Mp3Bitrate, WavBitDepth,
+};
+
+pub(crate) const FORMATS: [AudioExportFormat; 3] = [
+    AudioExportFormat::Wav,
+    AudioExportFormat::Flac,
+    AudioExportFormat::Mp3,
+];
+
+pub(super) const MP3_BITRATES: [Mp3Bitrate; 4] = [
+    Mp3Bitrate::Kbps128,
+    Mp3Bitrate::Kbps192,
+    Mp3Bitrate::Kbps256,
+    Mp3Bitrate::Kbps320,
+];
+
+pub(crate) fn depths(format: AudioExportFormat) -> &'static [WavBitDepth] {
+    match format {
+        AudioExportFormat::Wav => &[WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32],
+        AudioExportFormat::Flac => &[WavBitDepth::Int16, WavBitDepth::Int24],
+        AudioExportFormat::Mp3 => &[],
+    }
+}
+
+pub(super) fn rates(settings: ExportPreferences, project_rate: f64) -> Vec<Option<u32>> {
+    let rate_choices: &[u32] = if settings.format == AudioExportFormat::Mp3 {
+        &ExportPreferences::MP3_RATE_CHOICES
+    } else {
+        &AudioPreferences::RATE_CHOICES
+    };
+    let mut rates = Vec::new();
+    if settings
+        .format
+        .supports_sample_rate(project_rate.round().max(1.0) as u32)
+    {
+        rates.push(None);
+    }
+    rates.extend(rate_choices.iter().copied().map(Some));
+    if let Some(custom) = settings.sample_rate
+        && settings.format.supports_sample_rate(custom)
+        && !rate_choices.contains(&custom)
+    {
+        rates.push(Some(custom));
+    }
+    rates
+}
+
+pub(super) fn rate_label(language: Language, rate: Option<u32>, project_rate: f64) -> String {
+    match rate {
+        Some(rate) => messages::rate_single(language, f64::from(rate) / 1_000.0),
+        None => format!(
+            "{} · {}",
+            Key::ProjectRate.get(language),
+            messages::rate_single(language, project_rate / 1_000.0)
+        ),
+    }
+}
+
+pub(crate) fn format_key(format: AudioExportFormat) -> Key {
+    match format {
+        AudioExportFormat::Wav => Key::FormatWav,
+        AudioExportFormat::Flac => Key::FormatFlac,
+        AudioExportFormat::Mp3 => Key::FormatMp3,
+    }
+}
+
+pub(crate) fn depth_key(depth: WavBitDepth) -> Key {
+    match depth {
+        WavBitDepth::Int16 => Key::WavPcm16,
+        WavBitDepth::Int24 => Key::WavPcm24,
+        WavBitDepth::Float32 => Key::WavFloat32,
+    }
+}

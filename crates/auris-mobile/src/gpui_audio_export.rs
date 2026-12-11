@@ -1,0 +1,310 @@
+use auris_i18n::{Key, Language};
+use auris_session::{
+    ExportPreferences,
+    prelude::{AudioExportFormat, SilentTrack},
+    settings::{read_config_text, write_config_bytes},
+};
+
+use crate::{
+    editor::Result,
+    gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb},
+    projects::ProjectLibrary,
+};
+
+use super::{
+    PianoRoll, audio_export_ui, button, project_share::export_name, silent_export_ui::silence_body,
+};
+
+const LANGUAGE: Language = Language::English;
+
+#[derive(Clone, Copy)]
+struct AudioExport {
+    share: bool,
+    settings: ExportPreferences,
+}
+
+enum ExportPrompt {
+    Options(AudioExport),
+    SilentTracks(AudioExport, Vec<SilentTrack>),
+}
+
+pub(super) struct AudioExportState {
+    preferences: ExportPreferences,
+    prompt: Option<ExportPrompt>,
+}
+
+impl AudioExportState {
+    pub(super) fn new(projects: Option<&ProjectLibrary>) -> Self {
+        let preferences = projects
+            .and_then(|projects| read_config_text(&projects.export_settings_path()).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Self {
+            preferences,
+            prompt: None,
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.prompt = None;
+    }
+}
+
+impl PianoRoll {
+    pub(super) fn show_audio_export(&mut self, share: bool, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let mut settings = self.audio_export.preferences;
+        settings.normalize_for_project_rate(editor.project().sample_rate);
+        self.audio_export.prompt = Some(ExportPrompt::Options(AudioExport { share, settings }));
+        self.message = None;
+        cx.notify();
+    }
+
+    fn confirm_audio_export(&mut self, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            match view.audio_export.prompt.take() {
+                Some(ExportPrompt::Options(request)) => {
+                    view.remember_export_preferences(request.settings);
+                    let editor = view.editor.as_ref().map_err(|_| "Open a project first")?;
+                    let silent = editor.silent_tracks();
+                    if silent.is_empty() {
+                        view.start_audio_export(request, cx)?;
+                    } else {
+                        view.audio_export.prompt =
+                            Some(ExportPrompt::SilentTracks(request, silent));
+                    }
+                }
+                Some(ExportPrompt::SilentTracks(request, _)) => {
+                    view.start_audio_export(request, cx)?;
+                }
+                None => {}
+            }
+            Ok(())
+        });
+    }
+
+    fn remember_export_preferences(&mut self, preferences: ExportPreferences) {
+        if self.audio_export.preferences == preferences {
+            return;
+        }
+        self.audio_export.preferences = preferences;
+        if let Some(projects) = &self.projects
+            && let Err(error) = serde_json::to_vec(&preferences)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| write_config_bytes(&projects.export_settings_path(), &bytes))
+        {
+            eprintln!("Could not remember export preferences: {error}");
+        }
+    }
+
+    fn start_audio_export(&mut self, request: AudioExport, cx: &mut Context<Self>) -> Result<()> {
+        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let format = request.settings.format;
+        let name = export_name(editor.document(), format.extension());
+        let mime_type = match format {
+            AudioExportFormat::Wav => "audio/wav",
+            AudioExportFormat::Flac => "audio/flac",
+            AudioExportFormat::Mp3 => "audio/mpeg",
+        };
+        let (mut job, settings, options) = editor.prepare_mix_export(request.settings);
+        self.start_file_export(
+            name,
+            mime_type,
+            request.share,
+            move |output| {
+                job.render_to_audio(output, &settings, &options, &mut Default::default())
+                    .map_err(|error| error.to_string())?;
+                Ok(0)
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn render_audio_export(&self, cx: &Context<Self>) -> Option<Div> {
+        let (title, confirm, body) = match self.audio_export.prompt.as_ref()? {
+            ExportPrompt::Options(request) => {
+                let project_rate = self.editor.as_ref().ok()?.project().sample_rate;
+                let (title, confirm) = if request.share {
+                    (Key::ShareAudio.get(LANGUAGE), Key::Share.get(LANGUAGE))
+                } else {
+                    (Key::CmdExportWav.get(LANGUAGE), Key::Export.get(LANGUAGE))
+                };
+                (
+                    title,
+                    confirm,
+                    self.render_export_options(request.settings, project_rate, cx),
+                )
+            }
+            ExportPrompt::SilentTracks(_, silent) => (
+                Key::SilentExportTitle.get(LANGUAGE),
+                Key::SilentExportConfirm.get(LANGUAGE),
+                div().child(silence_body(LANGUAGE, silent)),
+            ),
+        };
+        Some(
+            div()
+                .w_full()
+                .max_w(px(520.))
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .rounded_lg()
+                .bg(rgb(0x222733))
+                .p(px(14.))
+                .child(div().flex_none().text_lg().child(title))
+                .child(
+                    div()
+                        .id("audio-export-scroll")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            button("audio-export-cancel", Key::Cancel.get(LANGUAGE)).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.audio_export.cancel();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("audio-export-confirm", confirm)
+                                .bg(rgb(0x26635f))
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.confirm_audio_export(cx)),
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_export_options(
+        &self,
+        settings: ExportPreferences,
+        project_rate: f64,
+        cx: &Context<Self>,
+    ) -> Div {
+        let formats = audio_export_ui::FORMATS.map(|format| {
+            export_choice(
+                ("export-format", format as usize),
+                audio_export_ui::format_key(format).get(LANGUAGE),
+                settings.format == format,
+                move |settings| settings.format = format,
+                cx,
+            )
+        });
+        let depths = audio_export_ui::depths(settings.format)
+            .iter()
+            .copied()
+            .map(|depth| {
+                export_choice(
+                    ("export-depth", u64::from(depth.bits())),
+                    audio_export_ui::depth_key(depth).get(LANGUAGE),
+                    settings.bit_depth == depth,
+                    move |settings| settings.bit_depth = depth,
+                    cx,
+                )
+            });
+        let rates = audio_export_ui::rates(settings, project_rate)
+            .into_iter()
+            .map(|rate| {
+                export_choice(
+                    ("export-rate", u64::from(rate.unwrap_or(0))),
+                    audio_export_ui::rate_label(LANGUAGE, rate, project_rate),
+                    settings.sample_rate == rate,
+                    move |settings| settings.sample_rate = rate,
+                    cx,
+                )
+            });
+        let mp3 = settings.format == AudioExportFormat::Mp3;
+        let options = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(export_group(Key::ExportFormat, formats))
+            .when(!mp3, |options| {
+                options.child(export_group(Key::ExportBitDepth, depths))
+            })
+            .child(export_group(Key::ExportRate, rates));
+        if mp3 {
+            let bitrates = audio_export_ui::MP3_BITRATES.map(|bitrate| {
+                export_choice(
+                    ("export-bitrate", u64::from(bitrate.kbps())),
+                    format!("{} kbps", bitrate.kbps()),
+                    settings.mp3_bitrate == bitrate,
+                    move |settings| settings.mp3_bitrate = bitrate,
+                    cx,
+                )
+            });
+            options.child(export_group(Key::ExportBitrate, bitrates))
+        } else {
+            let dither = if settings.dither_applies() {
+                export_choice(
+                    "export-dither",
+                    if settings.dither {
+                        Key::ValueOn
+                    } else {
+                        Key::ValueOff
+                    }
+                    .get(LANGUAGE),
+                    settings.dither,
+                    |settings| settings.dither = !settings.dither,
+                    cx,
+                )
+            } else {
+                button("export-dither-disabled", Key::ValueOff.get(LANGUAGE)).opacity(0.5)
+            };
+            options.child(
+                export_group(Key::ExportDither, [dither]).child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xa7b3c6))
+                        .child(Key::ExportDitherNote.get(LANGUAGE)),
+                ),
+            )
+        }
+    }
+}
+
+fn export_group(label: Key, buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(0xa7b3c6))
+                .child(label.get(LANGUAGE)),
+        )
+        .child(div().flex().flex_wrap().gap(px(6.)).children(buttons))
+}
+
+fn export_choice(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    change: impl Fn(&mut ExportPreferences) + 'static,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
+    button(id, label)
+        .when(selected, |choice| choice.bg(rgb(0x26635f)))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            let Ok(editor) = &view.editor else { return };
+            if let Some(ExportPrompt::Options(request)) = &mut view.audio_export.prompt {
+                change(&mut request.settings);
+                request
+                    .settings
+                    .normalize_for_project_rate(editor.project().sample_rate);
+                cx.notify();
+            }
+        }))
+}

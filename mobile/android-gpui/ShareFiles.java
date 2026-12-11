@@ -42,6 +42,12 @@ public final class ShareFiles extends ContentProvider {
         if (name.endsWith(".wav")) {
             return "audio/wav";
         }
+        if (name.endsWith(".flac")) {
+            return "audio/flac";
+        }
+        if (name.endsWith(".mp3")) {
+            return "audio/mpeg";
+        }
         if (name.endsWith(".auris.zip")) {
             return "application/zip";
         }
