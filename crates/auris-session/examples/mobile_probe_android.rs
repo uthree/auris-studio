@@ -14,6 +14,8 @@ use jni::{
 
 #[path = "mobile_probe/check.rs"]
 mod check;
+#[path = "mobile_probe/singer.rs"]
+mod singer;
 
 static CONTEXT: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 
@@ -25,6 +27,7 @@ pub extern "system" fn Java_org_auris_probe_MainActivity_runProbe<'caller>(
     application: JObject<'caller>,
     cache: JString<'caller>,
     play: jboolean,
+    sing: jboolean,
 ) -> JString<'caller> {
     env.with_env(|env| {
         let cache = cache.to_string();
@@ -45,7 +48,12 @@ pub extern "system" fn Java_org_auris_probe_MainActivity_runProbe<'caller>(
             }
             *context = Some(application);
         }
-        let report = match check::run(cache, play) {
+        let result = if sing {
+            singer::run(cache)
+        } else {
+            check::run(cache, play)
+        };
+        let report = match result {
             Ok(report) => report,
             Err(error) => format!("Probe failed: {error}"),
         };

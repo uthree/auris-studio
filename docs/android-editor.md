@@ -279,3 +279,40 @@ second bar and WAV export included both bars, totaling 256,000 frames at
 48 kHz.
 
 Physical-device audio latency remains unmeasured.
+
+## Offline singing probe
+
+The Android session probe also runs the same singer commands as the desktop.
+It makes a three-note singer track, chooses a locally staged DiffSinger voice,
+renders a take on the CPU, saves and reopens it, and checks that the resulting
+WAV contains finite, audible samples. The report includes model load and
+render times and the process's peak resident memory.
+
+Build the ARM64 probe with the toolchain variables from above and provide a
+complete DiffSinger voicebank including its vocoder. The
+[OpenCpop deployment at revision 3d85f7f](https://huggingface.co/spaces/SJTU/diffsinger-webui/tree/3d85f7ff2964a75cf79a25c2109dab93b4b84739/models/OpenCpop)
+contains the files used in the reference check.
+
+```powershell
+$syslib = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/29'
+cargo rustc --locked -p auris-session --example mobile_probe_android --target aarch64-linux-android -- -L $syslib
+./tools/mobile-probe/package-android.ps1 -Abi arm64-v8a -NativeLibrary 'target/aarch64-linux-android/debug/examples/libmobile_probe_android.so'
+adb install -r 'target/mobile-probe/apk/AurisMobileProbe-arm64-v8a.apk'
+
+$voiceFolder = 'C:/path/to/complete/voicebank'
+adb shell mkdir -p /data/local/tmp/auris-voice-test
+adb push $voiceFolder /data/local/tmp/auris-voice-test/TestVoice
+adb shell run-as org.auris.probe mkdir -p files/Voices
+adb shell 'tar -C /data/local/tmp/auris-voice-test -cf - TestVoice | run-as org.auris.probe tar -C files/Voices -xf -'
+adb shell am start -n org.auris.probe/.MainActivity --ez sing true --ez run true
+adb logcat -s AurisMobileProbe
+```
+
+The model is separate from the APK. Turn off the device's data and Wi-Fi
+connections before starting the probe to reproduce the offline check.
+
+The 498 MiB OpenCpop deployment completed the opt-in trained-model test on
+an Android 14 x86-64 emulator with no active network. With ONNX Runtime 1.31.0,
+the CPU generated 87,040 mono samples at 44.1 kHz. The three notes were each
+within half a cent of the written pitch. The process took 86.65 seconds to
+load the model and synthesize the phrase, with a peak RSS of about 539 MiB.

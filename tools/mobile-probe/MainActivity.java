@@ -16,7 +16,7 @@ public final class MainActivity extends Activity {
         System.loadLibrary("mobile_probe_android");
     }
 
-    private static native String runProbe(Context application, String cache, boolean play);
+    private static native String runProbe(Context application, String cache, boolean play, boolean sing);
 
     @Override
     public void onCreate(Bundle state) {
@@ -26,7 +26,8 @@ public final class MainActivity extends Activity {
         int padding = Math.round(20 * getResources().getDisplayMetrics().density);
         layout.setPadding(padding, padding, padding, padding);
         Button button = new Button(this);
-        button.setText("Run edit, export and playback checks");
+        boolean sing = getIntent().getBooleanExtra("sing", false);
+        button.setText(sing ? "Run offline singing check" : "Run edit, export and playback checks");
         layout.addView(button);
         TextView report = new TextView(this);
         report.setTextIsSelectable(true);
@@ -41,7 +42,7 @@ public final class MainActivity extends Activity {
             new Thread(() -> {
                 String result;
                 try {
-                    result = runProbe(getApplicationContext(), getCacheDir().getAbsolutePath(), true);
+                    result = runProbe(getApplicationContext(), getCacheDir().getAbsolutePath(), !sing, sing);
                 } catch (RuntimeException error) {
                     result = "Probe failed: " + error.getMessage();
                 }
