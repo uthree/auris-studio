@@ -12,6 +12,7 @@ use crate::{
     projects::ProjectEntry,
 };
 
+use super::recovery::RecoveryDialog;
 use super::{Panel, PianoRoll, button};
 
 #[derive(Default)]
@@ -109,7 +110,11 @@ impl PianoRoll {
                                 .on_click(cx.listener(|view, _, _, cx| view.export_midi(cx)))
                         }))
                         .children(open.map(|editor| {
-                            let suggested = copy_name(editor.document());
+                            let suggested = if editor.needs_save_as() {
+                                proposed_name(editor.document())
+                            } else {
+                                copy_name(editor.document())
+                            };
                             button("project-save-as", "Save As\u{2026}").on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.ask_project_name(NameAction::SaveAs, &suggested, cx)
@@ -154,6 +159,41 @@ impl PianoRoll {
                             .flatten(),
                         ),
                 )
+        });
+        let content = content.when(!deleted, |content| {
+            let unsaved = open.is_some_and(Editor::needs_save_as);
+            if !unsaved && !self.recovery.available() {
+                return content;
+            }
+            content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(self.recovery.available(), |actions| {
+                        actions.child(
+                            button("project-recovery", Key::Recover.get(Language::English))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.recovery.dialog = RecoveryDialog::Snapshot;
+                                    view.message = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(unsaved, |actions| {
+                        actions.child(
+                            button(
+                                "project-discard-unsaved",
+                                Key::DiscardUnsavedProject.get(Language::English),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.recovery.dialog = RecoveryDialog::DiscardCurrent;
+                                view.message = None;
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            )
         });
         let Some(library) = &self.projects else {
             return content;
@@ -289,6 +329,22 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn save_current_project(&mut self, cx: &mut Context<Self>) {
+        if let Ok(editor) = &self.editor
+            && editor.needs_save_as()
+        {
+            let suggested = proposed_name(editor.document());
+            self.ask_project_name(NameAction::SaveAs, &suggested, cx);
+            return;
+        }
+        self.report_project_operation(cx, |view, _| {
+            let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+            editor.save()?;
+            view.autosave.reset();
+            Ok(())
+        });
+    }
+
     fn ask_project_name(&mut self, action: NameAction, initial: &str, cx: &mut Context<Self>) {
         let title = match action {
             NameAction::Create => "New Project",
@@ -321,13 +377,14 @@ impl PianoRoll {
                 self.close_projects(cx);
             }
             NameAction::SaveAs => {
-                self.prepare_project_switch()?;
+                self.suspend_audio()?;
                 let library = self
                     .projects
                     .as_ref()
                     .ok_or("Project storage is unavailable")?;
                 let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
                 let missing = library.save_as(editor, name)?;
+                self.autosave.reset();
                 self.disconnect_project_agent();
                 self.close_projects(cx);
                 if missing != 0 {
@@ -465,6 +522,11 @@ impl PianoRoll {
     pub(super) fn prepare_project_switch(&mut self) -> Result<()> {
         self.suspend_audio()?;
         if let Ok(editor) = &mut self.editor {
+            if editor.needs_save_as() {
+                return Err(
+                    "Save or discard the recovered project before switching projects".into(),
+                );
+            }
             editor.save()?;
         }
         Ok(())
@@ -485,6 +547,8 @@ impl PianoRoll {
     }
 
     pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
+        self.autosave.reset();
+        self.recovery.dialog = RecoveryDialog::Hidden;
         self.disconnect_project_agent();
         self.audio_export.cancel();
         self.editor = editor;
@@ -525,5 +589,12 @@ fn copy_name(document: &Path) -> String {
     document.file_stem().map_or_else(
         || "Copy".to_owned(),
         |name| format!("{} Copy", name.to_string_lossy()),
+    )
+}
+
+fn proposed_name(document: &Path) -> String {
+    document.file_stem().map_or_else(
+        || "Recovered Project".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
     )
 }

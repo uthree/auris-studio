@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use auris_session::SessionOptions;
 use gpui_mobile::{
     android::{init_logger, jni},
@@ -27,6 +29,9 @@ fn android_main(app: android_activity::AndroidApp) {
                 SessionOptions::headless().with_soundfont_library(root.join("soundfonts.json"));
             options.audio = true;
             options.audio_suspended = true;
+            options.autosave = true;
+            options.autosave_interval = Duration::from_secs(3);
+            options.recovery_directory = Some(root.join("Recovery"));
             Ok(ProjectLibrary::new(root, options))
         })();
         let (editor, projects) = match projects {

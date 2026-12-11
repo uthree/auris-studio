@@ -1,0 +1,353 @@
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use auris_i18n::{Key, Language, messages};
+use auris_session::{IoError, RecoverySnapshot, Session, SessionError};
+
+use crate::{
+    editor::{Editor, Result},
+    gpui::{Context, Div, SharedString, Task, div, prelude::*, px, rgb},
+    projects::ProjectLibrary,
+};
+
+use super::{PianoRoll, button, recovery_ui};
+
+const LANGUAGE: Language = Language::English;
+
+#[derive(Default)]
+pub(super) struct Autosave {
+    writing: Option<Arc<AtomicBool>>,
+    pub(super) error: Option<SharedString>,
+}
+
+impl Autosave {
+    pub(super) fn reset(&mut self) {
+        if let Some(cancel) = self.writing.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.error = None;
+    }
+
+    fn set_error(&mut self, error: &SessionError, cx: &mut Context<PianoRoll>) {
+        let reason = match error {
+            SessionError::Io(IoError::Filesystem { source, .. }) => source.kind().to_string(),
+            _ => error.to_string(),
+        };
+        let action = Key::Autosave.get(LANGUAGE).to_lowercase();
+        let message: SharedString = messages::failed(LANGUAGE, action, reason).into();
+        if self.error.as_ref() != Some(&message) {
+            eprintln!("Could not autosave: {error}");
+            self.error = Some(message);
+            cx.notify();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum RecoveryDialog {
+    #[default]
+    Hidden,
+    Snapshot,
+    DiscardCurrent,
+}
+
+#[derive(Default)]
+pub(super) struct Recovery {
+    snapshots: Vec<RecoverySnapshot>,
+    pub(super) dialog: RecoveryDialog,
+}
+
+impl Recovery {
+    pub(super) fn startup(
+        projects: Option<&ProjectLibrary>,
+        cx: &Context<PianoRoll>,
+    ) -> (Self, Option<String>) {
+        let Some(projects) = projects else {
+            return (Self::default(), None);
+        };
+        let directory = projects.recovery_directory();
+        let cleanup = Session::begin_recovery_quarantine_cleanup_at(&directory);
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = cleanup.run() {
+                    eprintln!("Could not clean up discarded recovery data: {error}");
+                }
+            })
+            .detach();
+        match Session::recovery_snapshots_at(&directory) {
+            Ok(snapshots) => {
+                let dialog = if snapshots.is_empty() {
+                    RecoveryDialog::Hidden
+                } else {
+                    RecoveryDialog::Snapshot
+                };
+                (Self { snapshots, dialog }, None)
+            }
+            Err(error) => (Self::default(), Some(error.to_string())),
+        }
+    }
+
+    pub(super) fn available(&self) -> bool {
+        !self.snapshots.is_empty()
+    }
+
+    fn remove(&mut self, snapshot: &RecoverySnapshot) {
+        self.snapshots.retain(|entry| entry != snapshot);
+    }
+}
+
+impl PianoRoll {
+    pub(super) fn watch_autosave(cx: &mut Context<Self>) -> Task<()> {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                executor.timer(Duration::from_millis(500)).await;
+                let Ok(pending) = view.update(cx, |view, cx| {
+                    if view.document_transfer.is_some() {
+                        return None;
+                    }
+                    let editor = view.editor.as_mut().ok()?;
+                    match editor.autosave_job() {
+                        Ok(Some(job)) => {
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            view.autosave.writing = Some(Arc::clone(&cancel));
+                            Some((job, cancel))
+                        }
+                        Ok(None) => None,
+                        Err(error) => {
+                            view.autosave.set_error(&error, cx);
+                            None
+                        }
+                    }
+                }) else {
+                    break;
+                };
+                let Some((job, cancel)) = pending else {
+                    continue;
+                };
+                let worker_cancel = Arc::clone(&cancel);
+                let result = executor.spawn(async move { job.run(&worker_cancel) }).await;
+                let _ = view.update(cx, |view, cx| {
+                    if !view
+                        .autosave
+                        .writing
+                        .as_ref()
+                        .is_some_and(|writing| Arc::ptr_eq(writing, &cancel))
+                    {
+                        return;
+                    }
+                    view.autosave.writing = None;
+                    let Ok(editor) = &mut view.editor else { return };
+                    let published = result.and_then(|result| {
+                        result.map_or(Ok(false), |result| editor.finish_autosave(result, &cancel))
+                    });
+                    match published {
+                        Ok(true) => {
+                            if view.autosave.error.take().is_some() {
+                                cx.notify();
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => view.autosave.set_error(&error, cx),
+                    }
+                });
+            }
+        })
+    }
+
+    fn recover_project(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.recovery.snapshots.first().cloned() else {
+            return;
+        };
+        self.report_project_operation(cx, |view, cx| {
+            view.prepare_project_switch()?;
+            let (session, job, proposed_name) = view.project_library()?.prepare_recovery(&snapshot)?;
+            let executor = cx.background_executor().clone();
+            view.document_transfer = Some("Recovering project…");
+            cx.spawn(async move |view, cx| {
+                let recovered = executor.spawn(async move {
+                    job.run(&AtomicBool::new(false)).map_err(|error| error.to_string())
+                }).await;
+                let cleanup = view.update(cx, |view, cx| {
+                    view.document_transfer = None;
+                    let result: Result<_> = (|| {
+                        let recovered = recovered?.ok_or("Project recovery was cancelled")?;
+                        Editor::adopt_recovery(session, recovered, proposed_name)
+                    })();
+                    match result {
+                        Ok((editor, cleanup)) => {
+                            view.recovery.remove(&snapshot);
+                            let name = recovery_ui::name(&snapshot, LANGUAGE);
+                            let notice = editor.missing_audio_notice();
+                            view.replace_project(Ok(editor));
+                            view.close_projects(cx);
+                            let message = messages::recovered(LANGUAGE, name);
+                            view.message = Some(match notice {
+                                Some(notice) => format!("{message}. {notice}"),
+                                None => message,
+                            }.into());
+                            Some(cleanup)
+                        }
+                        Err(error) => {
+                            view.message = Some(error.to_string().into());
+                            cx.notify();
+                            None
+                        }
+                    }
+                }).ok().flatten();
+                if let Some(cleanup) = cleanup {
+                    executor.spawn(async move {
+                        if let Err(error) = cleanup.run() {
+                            eprintln!("Recovered the project but retained its source snapshot: {error}");
+                        }
+                    }).await;
+                }
+            }).detach();
+            Ok(())
+        });
+    }
+
+    fn discard_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.recovery.snapshots.first().cloned() else {
+            return;
+        };
+        let executor = cx.background_executor().clone();
+        self.document_transfer = Some("Discarding recovery…");
+        self.message = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let job = Session::begin_discard_recovery(&snapshot);
+            let discarded = executor
+                .spawn(async move {
+                    job.run(&AtomicBool::new(false))
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                match discarded {
+                    Ok(Some(discarded)) => {
+                        view.recovery.remove(&discarded);
+                        if !view.recovery.available() {
+                            view.recovery.dialog = RecoveryDialog::Hidden;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => view.message = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn discard_current_recovery(&mut self, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            view.suspend_audio()?;
+            let editor = view.project_library()?.startup();
+            let message = match &editor {
+                Ok(editor) => editor.missing_audio_notice(),
+                Err(error) => Some(error.to_string()),
+            };
+            view.replace_project(editor);
+            view.close_projects(cx);
+            view.message = message.map(Into::into);
+            Ok(())
+        });
+    }
+
+    pub(super) fn render_recovery(&self, cx: &Context<Self>) -> Option<Div> {
+        let (title, body, confirm) = match self.recovery.dialog {
+            RecoveryDialog::Hidden => return None,
+            RecoveryDialog::Snapshot => {
+                let snapshot = self.recovery.snapshots.first()?;
+                let name = recovery_ui::name(snapshot, LANGUAGE);
+                let source = snapshot
+                    .source_document()
+                    .and_then(Path::file_name)
+                    .map(Path::new);
+                (
+                    messages::recover_title(LANGUAGE, name),
+                    recovery_ui::body(source, LANGUAGE),
+                    Key::Recover,
+                )
+            }
+            RecoveryDialog::DiscardCurrent => (
+                Key::DiscardUnsavedProject.get(LANGUAGE).to_owned(),
+                Key::UnsavedBody.get(LANGUAGE).to_owned(),
+                Key::Discard,
+            ),
+        };
+        Some(
+            div()
+                .w_full()
+                .max_w(px(520.))
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .rounded_lg()
+                .bg(rgb(0x222733))
+                .p(px(14.))
+                .child(div().flex_none().text_lg().child(title))
+                .child(
+                    div()
+                        .id("recovery-message")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(body)
+                        .children(self.message.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            button("recovery-cancel", Key::Cancel.get(LANGUAGE)).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.recovery.dialog = RecoveryDialog::Hidden;
+                                    view.message = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .when(
+                            matches!(self.recovery.dialog, RecoveryDialog::Snapshot),
+                            |footer| {
+                                footer.child(
+                                    button("recovery-discard", Key::DiscardRecovery.get(LANGUAGE))
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| view.discard_recovery(cx)),
+                                        ),
+                                )
+                            },
+                        )
+                        .child(
+                            button("recovery-confirm", confirm.get(LANGUAGE))
+                                .bg(rgb(0x26635f))
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| match view.recovery.dialog {
+                                        RecoveryDialog::Snapshot => view.recover_project(cx),
+                                        RecoveryDialog::DiscardCurrent => {
+                                            view.discard_current_recovery(cx)
+                                        }
+                                        RecoveryDialog::Hidden => {}
+                                    },
+                                )),
+                        ),
+                ),
+        )
+    }
+}

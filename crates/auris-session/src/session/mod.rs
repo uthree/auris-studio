@@ -273,6 +273,12 @@ pub struct SessionOptions {
     /// hundred milliseconds and saves it once at the end on purpose, and a background snapshot
     /// in the middle would be work it does not use. See [`should_autosave`] for the policy.
     pub autosave: bool,
+    /// Minimum time between recovery snapshots. The desktop uses [`AUTOSAVE_INTERVAL`].
+    pub autosave_interval: std::time::Duration,
+    /// Persistent recovery registry for frontends that supply their own application storage.
+    ///
+    /// `None` uses the platform's default recovery directory.
+    pub recovery_directory: Option<PathBuf>,
     /// Load the Japanese dictionary the application ships with, when one is installed.
     ///
     /// `false` in a test for [`Self::shipped_fonts`]'s reason: whether the dictionary is
@@ -306,6 +312,8 @@ impl Default for SessionOptions {
             soundfont_library: Some(crate::settings::config_dir().join("soundfonts.json")),
             master_limiter: true,
             autosave: true,
+            autosave_interval: AUTOSAVE_INTERVAL,
+            recovery_directory: None,
             shipped_dictionary: true,
             plugin_paths: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
@@ -537,6 +545,8 @@ pub struct Session {
     saved_edit_project: Project,
     /// Whether a recovery snapshot is kept as the document changes. See [`should_autosave`].
     autosave: bool,
+    autosave_interval: std::time::Duration,
+    recovery_directory: Option<PathBuf>,
     /// When the document was last written, by any means. The autosave clock runs from here.
     last_save: Instant,
     /// The file's modification time as of this session's last read or write of it — what
@@ -768,7 +778,10 @@ impl Session {
     /// Never fails for want of audio hardware: the engine falls back to running silently, so a
     /// machine with no output device still edits and exports.
     pub fn new(options: SessionOptions) -> Result<Self, SessionError> {
-        let work_dir = autosave::create_session_workspace(options.autosave)?;
+        let work_dir = autosave::create_session_workspace(
+            options.autosave,
+            options.recovery_directory.as_deref(),
+        )?;
         let fonts = SoundFontBank::shared();
         let samples = SampleBank::shared();
         let registry = registry_with_samples(Arc::clone(&fonts), Arc::clone(&samples));
@@ -859,6 +872,8 @@ impl Session {
             work_dir,
             dirty: false,
             autosave: options.autosave,
+            autosave_interval: options.autosave_interval,
+            recovery_directory: options.recovery_directory,
             last_save: Instant::now(),
             disk_stamp: None,
             disk_fingerprint: None,

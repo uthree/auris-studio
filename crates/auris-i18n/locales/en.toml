@@ -1465,6 +1465,7 @@ UnsavedBody = "This project has changes that have not been saved. They cannot be
 Discard = "Discard"
 Recover = "Recover"
 DiscardRecovery = "Discard recovery"
+DiscardUnsavedProject = "Discard unsaved project"
 RecoveryUntitled = "Unsaved project"
 DocumentUntitled = "Untitled"
 RecoveryKeyboardHint = "Enter: recover · Delete: discard recovery · Esc: not now"

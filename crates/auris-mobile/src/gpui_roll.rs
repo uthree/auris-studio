@@ -31,6 +31,14 @@ mod audio_export_ui;
 mod silent_export_ui;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_recovery.rs"]
+mod recovery;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/recovery_ui.rs"]
+mod recovery_ui;
+
+#[cfg(target_os = "android")]
 #[path = "gpui_media.rs"]
 mod media;
 
@@ -110,6 +118,12 @@ pub(super) struct PianoRoll {
     document_transfer: Option<&'static str>,
     #[cfg(target_os = "android")]
     audio_export: audio_export::AudioExportState,
+    #[cfg(target_os = "android")]
+    recovery: recovery::Recovery,
+    #[cfg(target_os = "android")]
+    autosave: recovery::Autosave,
+    #[cfg(target_os = "android")]
+    _autosave_watcher: Task<()>,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -152,10 +166,13 @@ impl PianoRoll {
             view.midi_foreground(window.is_window_active(), cx);
         });
         #[cfg(target_os = "android")]
+        let (recovery, recovery_error) = recovery::Recovery::startup(projects.as_ref(), cx);
+        #[cfg(target_os = "android")]
         let message = match &editor {
             Ok(editor) => editor.missing_audio_notice().map(Into::into),
             Err(error) => Some(error.to_string().into()),
-        };
+        }
+        .or_else(|| recovery_error.map(Into::into));
         let panel = if editor.as_ref().is_ok_and(Editor::opens_in_arrangement) {
             Panel::Arrangement
         } else {
@@ -184,6 +201,12 @@ impl PianoRoll {
             document_transfer: None,
             #[cfg(target_os = "android")]
             audio_export: audio_export::AudioExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            recovery,
+            #[cfg(target_os = "android")]
+            autosave: Default::default(),
+            #[cfg(target_os = "android")]
+            _autosave_watcher: Self::watch_autosave(cx),
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -295,9 +318,21 @@ impl Render for PianoRoll {
             return panel.child(label);
         }
         #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_recovery(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
         if let Some(dialog) = self.render_audio_export(cx) {
             return panel.items_center().justify_center().child(dialog);
         }
+        #[cfg(target_os = "android")]
+        let panel = panel.children(self.autosave.error.clone().map(|message| {
+            div()
+                .text_sm()
+                .text_color(rgb(0xf0b47d))
+                .truncate()
+                .child(message)
+        }));
         #[cfg(target_os = "android")]
         if self.projects.is_some() && (self.project_browser.open || self.editor.is_err()) {
             return panel
@@ -338,8 +373,12 @@ impl Render for PianoRoll {
                         .on_click(toggle_playback),
                     )
                     .child(
-                        button("save", "Save")
-                            .on_click(cx.listener(|view, _, _, cx| view.edit(Editor::save, cx))),
+                        button("save", "Save").on_click(cx.listener(|view, _, _, cx| {
+                            #[cfg(target_os = "android")]
+                            view.save_current_project(cx);
+                            #[cfg(not(target_os = "android"))]
+                            view.edit(Editor::save, cx);
+                        })),
                     ),
             );
         let tabs = div()

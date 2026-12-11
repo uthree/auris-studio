@@ -73,6 +73,7 @@ mod roll_grid;
 mod roll_note;
 pub(crate) use roll_note::AUDITION_VELOCITY;
 mod recording_ui;
+mod recovery_ui;
 pub mod root;
 pub(crate) mod sample_map;
 pub(crate) mod score_layer;

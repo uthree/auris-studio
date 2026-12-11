@@ -63,6 +63,31 @@ impl ProjectLibrary {
         self.root.join("ExportPreferences.json")
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn recovery_directory(&self) -> PathBuf {
+        self.root.join("Recovery")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn prepare_recovery(
+        &self,
+        snapshot: &auris_session::RecoverySnapshot,
+    ) -> Result<(auris_session::Session, auris_session::RecoveryJob, String)> {
+        let session = auris_session::Session::new(self.options.clone())?;
+        let name = snapshot
+            .source_document()
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+            .or_else(|| snapshot.project_name())
+            .and_then(|name| project_name(name).ok())
+            .unwrap_or("Recovered Project");
+        let proposed = self
+            .available_name(name, None)
+            .map_or_else(|_| format!("{name} (Recovered)"), str::to_owned);
+        let job = session.begin_recover_autosave(snapshot)?;
+        Ok((session, job, format!("{proposed}.auris")))
+    }
+
     /// An empty marker is an intentional return to the chooser, including after deleting the
     /// open project. A missing marker on an older installation selects the existing sketch.
     pub(super) fn startup(&self) -> Result<Editor> {

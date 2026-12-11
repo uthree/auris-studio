@@ -948,12 +948,7 @@ impl Prompt {
 
 /// User-facing project name for one recovery entry, with a useful damaged-metadata fallback.
 pub(crate) fn recovery_name(snapshot: &RecoverySnapshot, language: Language) -> String {
-    snapshot
-        .project_name()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| Key::RecoveryUntitled.get(language).to_owned())
+    super::recovery_ui::name(snapshot, language)
 }
 
 /// The focused recovery decision for one registry entry.
@@ -2355,12 +2350,7 @@ impl AurisApp {
             Question::Recovery(snapshot) => (
                 format!(
                     "{}\n\n{}",
-                    snapshot.source_document().map_or_else(
-                        || self.t(Key::RecoveryUnsavedBody).to_owned(),
-                        |source| {
-                            messages::recovery_from(self.language(), source.display().to_string())
-                        },
-                    ),
+                    super::recovery_ui::body(snapshot.source_document(), self.language()),
                     self.t(Key::RecoveryKeyboardHint),
                 )
                 .into(),

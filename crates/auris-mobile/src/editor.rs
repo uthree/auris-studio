@@ -224,6 +224,25 @@ impl Editor {
         Ok(editor)
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn adopt_recovery(
+        mut session: Session,
+        recovery: auris_session::RecoveryResult,
+        proposed_name: String,
+    ) -> Result<(Self, auris_session::RecoveryCleanupJob)> {
+        let (missing_assets, cleanup) = session
+            .continue_recover_autosave(recovery)
+            .ok_or("The project changed during recovery")?;
+        let selected = session
+            .project()
+            .tracks
+            .first()
+            .map_or(TrackId(0), |track| track.id);
+        let mut editor = Self::with_document(session, PathBuf::from(proposed_name), selected);
+        editor.missing_assets = missing_assets;
+        Ok((editor, cleanup))
+    }
+
     fn with_document(session: Session, document: PathBuf, selected: TrackId) -> Self {
         Self {
             session,
@@ -1664,7 +1683,8 @@ impl Editor {
     }
 
     pub(super) fn save(&mut self) -> Result<()> {
-        if self.session.is_dirty() {
+        // A recovered score has a proposed name but no save path until the user chooses one.
+        if self.session.path().is_some() && self.session.is_dirty() {
             self.session.save(&self.document)?;
         }
         Ok(())
@@ -1673,6 +1693,27 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn session(&self) -> &Session {
         &self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn autosave_job(
+        &mut self,
+    ) -> std::result::Result<Option<auris_session::AutosaveJob>, auris_session::SessionError> {
+        self.session.begin_autosave_job()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn finish_autosave(
+        &mut self,
+        result: auris_session::AutosaveResult,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<bool, auris_session::SessionError> {
+        self.session.try_continue_autosave(result, cancelled)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn needs_save_as(&self) -> bool {
+        self.session.path().is_none()
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

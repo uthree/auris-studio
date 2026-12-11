@@ -1465,6 +1465,7 @@ UnsavedBody = "このプロジェクトには保存されていない変更が�
 Discard = "破棄"
 Recover = "復旧"
 DiscardRecovery = "復旧データを破棄"
+DiscardUnsavedProject = "未保存のプロジェクトを破棄"
 RecoveryUntitled = "未保存のプロジェクト"
 DocumentUntitled = "無題"
 RecoveryKeyboardHint = "Enter: 復旧 · Delete: 復旧データを破棄 · Esc: 今回はしない"
