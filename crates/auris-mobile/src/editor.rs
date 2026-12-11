@@ -66,6 +66,21 @@ pub(super) struct AudioPreview<'a> {
     pub(super) peaks: Option<&'a std::sync::Arc<WaveformPeaks>>,
     pub(super) offset_frames: u64,
     pub(super) length_frames: u64,
+    pub(super) fades: (u64, u64),
+    pub(super) curves: (
+        auris_session::prelude::FadeCurve,
+        auris_session::prelude::FadeCurve,
+    ),
+    pub(super) gain_db: f32,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
+pub(super) enum AudioClipEdit {
+    TrimStart(Ticks),
+    TrimEnd(Ticks),
+    FadeIn(Ticks),
+    FadeOut(Ticks),
 }
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -875,6 +890,9 @@ impl Editor {
                     peaks: self.session.waveform(clip.source),
                     offset_frames: clip.offset_frames,
                     length_frames: clip.length_frames,
+                    fades: (clip.fade_in_frames, clip.fade_out_frames),
+                    curves: (clip.fade_in_curve, clip.fade_out_curve),
+                    gain_db: clip.gain_db,
                 }),
             }))
     }
@@ -972,6 +990,81 @@ impl Editor {
         }
         self.finish_timeline_edit(follow);
         self.select_clip(id)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_audio_clip(&mut self, id: ClipId, edit: AudioClipEdit) -> Result<()> {
+        let project = self.session.project();
+        let clip = project
+            .audio_clip(id)
+            .ok_or("The audio clip is no longer present")?;
+        let content = project.audio_clip_length_ticks(clip);
+        let sounding = project.audio_clip_sounding_ticks(clip);
+        match edit {
+            AudioClipEdit::FadeIn(at) | AudioClipEdit::FadeOut(at) => {
+                let fade_in = matches!(edit, AudioClipEdit::FadeIn(_));
+                let distance = if fade_in {
+                    at - clip.start
+                } else {
+                    clip.start + sounding - at
+                };
+                let fraction =
+                    (distance.raw() as f64 / content.raw().max(1) as f64).clamp(0.0, 1.0);
+                let frames = (fraction * clip.length_frames as f64).round() as u64;
+                let (input, output) = if fade_in {
+                    (
+                        frames.min(clip.length_frames.saturating_sub(clip.fade_out_frames)),
+                        clip.fade_out_frames,
+                    )
+                } else {
+                    (
+                        clip.fade_in_frames,
+                        frames.min(clip.length_frames.saturating_sub(clip.fade_in_frames)),
+                    )
+                };
+                self.session.set_clip_fades(id, input, output)?;
+            }
+            AudioClipEdit::TrimStart(at) | AudioClipEdit::TrimEnd(at) => {
+                let follow = self.follow_timeline_loop();
+                self.session.begin_transaction(Edit::ResizeClip);
+                let result = if matches!(edit, AudioClipEdit::TrimStart(_)) {
+                    self.session.trim_clip_start(id, at)
+                } else {
+                    self.session.resize_clip(id, at)
+                };
+                if let Err(error) = result {
+                    self.session.revert_transaction();
+                    return Err(error.into());
+                }
+                self.finish_timeline_edit(follow);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn split_audio_clip(&mut self, id: ClipId, at: Ticks) -> Result<()> {
+        if self.session.project().audio_clip(id).is_none() {
+            return Err("The audio clip is no longer present".into());
+        }
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::SplitClip);
+        match self.session.split_clip(id, at) {
+            Ok(right) => {
+                self.finish_timeline_edit(follow);
+                self.select_clip(right)
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn set_audio_clip_gain(&mut self, id: ClipId, gain_db: f32) -> Result<()> {
+        self.session.set_clip_gain(id, gain_db)?;
+        Ok(())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -2844,6 +2937,97 @@ mod tests {
                 .skip(256_000)
                 .any(|sample| sample.unwrap() != 0)
         );
+    }
+
+    #[test]
+    fn audio_clip_edits_undo_individually_and_keep_the_imported_source() {
+        use auris_session::prelude::AudioBuffer;
+
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Tone.wav");
+        let mut wav = hound::WavWriter::create(
+            &source,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..96_000 {
+            wav.write_sample(0i16).unwrap();
+        }
+        wav.finalize().unwrap();
+
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor
+            .place_imported_audio(&source, AudioBuffer::new(1, 96_000, 48_000.0), Ticks::ZERO)
+            .unwrap();
+        let id = editor.selected_clip.unwrap();
+        let original = editor.session.project().audio_clip(id).unwrap().clone();
+        let quarter = Ticks::QUARTER;
+        editor
+            .edit_audio_clip(id, AudioClipEdit::TrimStart(quarter))
+            .unwrap();
+        editor
+            .edit_audio_clip(id, AudioClipEdit::TrimEnd(quarter * 3))
+            .unwrap();
+        editor
+            .edit_audio_clip(
+                id,
+                AudioClipEdit::FadeIn(quarter + Ticks(quarter.raw() / 2)),
+            )
+            .unwrap();
+        editor
+            .edit_audio_clip(
+                id,
+                AudioClipEdit::FadeOut(quarter * 2 + Ticks(quarter.raw() / 2)),
+            )
+            .unwrap();
+        editor.set_audio_clip_gain(id, -6.0).unwrap();
+        editor.split_audio_clip(id, quarter * 2).unwrap();
+
+        let right = editor.selected_clip.unwrap();
+        assert_ne!(id, right);
+        let project = editor.session.project();
+        let left_clip = project.audio_clip(id).unwrap();
+        let right_clip = project.audio_clip(right).unwrap();
+        assert_eq!(left_clip.source, original.source);
+        assert_eq!(right_clip.source, original.source);
+        assert_eq!(left_clip.offset_frames, 24_000);
+        assert_eq!(right_clip.offset_frames, 48_000);
+        assert_eq!(left_clip.length_frames, 24_000);
+        assert_eq!(right_clip.length_frames, 24_000);
+        assert_eq!(left_clip.fade_in_frames, 12_000);
+        assert_eq!(right_clip.fade_out_frames, 12_000);
+        assert_eq!(right_clip.gain_db, -6.0);
+        let preview = editor
+            .clip_rows(editor.track())
+            .find(|clip| clip.id == right)
+            .and_then(|clip| clip.audio)
+            .unwrap();
+        assert_eq!(preview.fades, (0, 12_000));
+        assert_eq!(preview.curves.1, right_clip.fade_out_curve);
+        assert_eq!(preview.gain_db, -6.0);
+
+        editor.undo();
+        let clip = |editor: &Editor| editor.session.project().audio_clip(id).unwrap().clone();
+        assert!(editor.session.project().audio_clip(right).is_none());
+        assert_eq!(clip(&editor).length_frames, 48_000);
+        editor.undo();
+        assert_eq!(clip(&editor).gain_db, 0.0);
+        editor.undo();
+        assert_eq!(clip(&editor).fade_out_frames, 0);
+        editor.undo();
+        assert_eq!(clip(&editor).fade_in_frames, 0);
+        editor.undo();
+        assert_eq!(clip(&editor).length_frames, 72_000);
+        editor.undo();
+        assert_eq!(clip(&editor).offset_frames, original.offset_frames);
+        assert_eq!(clip(&editor).length_frames, original.length_frames);
+        editor.redo();
+        assert_eq!(clip(&editor).offset_frames, 24_000);
     }
 
     #[test]

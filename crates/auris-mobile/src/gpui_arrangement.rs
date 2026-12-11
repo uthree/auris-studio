@@ -3,7 +3,7 @@ use std::rc::Rc;
 use auris_session::prelude::{ClipId, SignatureMap, Ticks, TrackId, loop_passes};
 
 use crate::{
-    editor::ClipRow,
+    editor::{AudioClipEdit, ClipRow},
     gpui::{
         Bounds, ContentMask, Context, Corners, Div, Hsla, Pixels, Point, canvas, div, fill, point,
         prelude::*, px, relative, rgb, size,
@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     Panel, PianoRoll,
-    arrangement_paint::{clip_notes, clip_title_strip, clip_waveform, region_tint},
+    arrangement_paint::{clip_fades, clip_notes, clip_title_strip, clip_waveform, region_tint},
     automation::AutomationEditor,
     automation_geometry, button,
     controls::history_controls,
@@ -26,6 +26,10 @@ const MIN_OVERVIEW_BARS: u32 = 32;
 const TITLE_HEIGHT: Pixels = px(17.);
 const LANE_HEIGHT: Pixels = px(42.);
 const LANE_GAP: Pixels = px(6.);
+const CLIP_INSET: Pixels = px(2.);
+const AUDIO_HANDLE_MIN_WIDTH: Pixels = px(20.);
+const AUDIO_HANDLE_REACH: Pixels = px(9.);
+const FADE_HANDLE_BAND: Pixels = px(10.);
 
 #[derive(Default)]
 pub(super) struct ArrangementState {
@@ -36,6 +40,7 @@ pub(super) struct ArrangementState {
     write_press: Option<(TrackId, Point<Pixels>)>,
     draft: Option<ClipDraft>,
     clip_drag: Option<ClipDrag>,
+    audio_drag: Option<AudioDrag>,
     ruler_gesture: RulerGesture,
     show_harmony: bool,
     pub(super) automation: AutomationEditor,
@@ -65,6 +70,103 @@ struct ClipDrag {
     start: Ticks,
     at: Pixels,
     target: Ticks,
+}
+
+#[derive(Clone, Copy)]
+struct AudioDrag {
+    id: ClipId,
+    track: TrackId,
+    handle: AudioHandle,
+    pointer_start: Pixels,
+    target: Ticks,
+}
+
+#[derive(Clone, Copy)]
+enum AudioHandle {
+    TrimStart(Ticks),
+    TrimEnd(Ticks),
+    FadeIn(Ticks),
+    FadeOut(Ticks),
+}
+
+impl AudioHandle {
+    fn at(self) -> Ticks {
+        match self {
+            Self::TrimStart(at) | Self::TrimEnd(at) | Self::FadeIn(at) | Self::FadeOut(at) => at,
+        }
+    }
+
+    fn edit(self, at: Ticks) -> AudioClipEdit {
+        match self {
+            Self::TrimStart(_) => AudioClipEdit::TrimStart(at),
+            Self::TrimEnd(_) => AudioClipEdit::TrimEnd(at),
+            Self::FadeIn(_) => AudioClipEdit::FadeIn(at),
+            Self::FadeOut(_) => AudioClipEdit::FadeOut(at),
+        }
+    }
+}
+
+impl AudioDrag {
+    fn target(
+        self,
+        range: Range,
+        area: Bounds<Pixels>,
+        x: Pixels,
+        signatures: &SignatureMap,
+    ) -> Ticks {
+        if (x - self.pointer_start).abs() < px(3.) {
+            return self.handle.at();
+        }
+        let delta = range.tick(area, x) - range.tick(area, self.pointer_start);
+        let at = (self.handle.at() + delta).max_zero();
+        match self.handle {
+            AudioHandle::TrimStart(_) | AudioHandle::TrimEnd(_) => snap_beat(at, signatures),
+            AudioHandle::FadeIn(_) | AudioHandle::FadeOut(_) => at,
+        }
+    }
+}
+
+fn audio_handle_at(
+    clip: &ClipRow<'_>,
+    range: Range,
+    row: Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> Option<AudioHandle> {
+    let audio = clip.audio.as_ref().filter(|_| clip.selected)?;
+    let start = clip.start;
+    let end = start + clip.content_length;
+    let sounding_end = start + clip.length;
+    if range.x(row, end) - range.x(row, start) <= AUDIO_HANDLE_MIN_WIDTH {
+        return None;
+    }
+
+    let y = position.y - row.origin.y - CLIP_INSET - TITLE_HEIGHT;
+    if y < px(0.) {
+        return None;
+    }
+    let handles = if y <= FADE_HANDLE_BAND {
+        let fade_ticks = |frames| {
+            Ticks(
+                (clip.content_length.raw() as f64 * frames as f64
+                    / audio.length_frames.max(1) as f64)
+                    .round() as i64,
+            )
+        };
+        [
+            AudioHandle::FadeIn(start + fade_ticks(audio.fades.0)),
+            AudioHandle::FadeOut(sounding_end - fade_ticks(audio.fades.1)),
+        ]
+    } else {
+        [AudioHandle::TrimStart(start), AudioHandle::TrimEnd(end)]
+    };
+
+    handles
+        .into_iter()
+        .filter(|handle| (range.start..=range.end).contains(&handle.at()))
+        .map(|handle| (handle, (position.x - range.x(row, handle.at())).abs()))
+        .filter(|(_, distance)| *distance <= AUDIO_HANDLE_REACH)
+        .min_by(|(_, a), (_, b)| f32::from(*a).total_cmp(&f32::from(*b)))
+        .map(|(handle, _)| handle)
 }
 
 #[derive(Clone, Copy)]
@@ -276,6 +378,50 @@ impl PianoRoll {
             cx.listener(|view, _, _, cx| view.import_media(super::media::ImportMedia::Audio, cx)),
         ));
 
+        let selected_audio = editor
+            .clip_rows(editor.track())
+            .find(|clip| clip.selected && clip.audio.is_some());
+        let audio_actions = selected_audio.map(|clip| {
+            let id = clip.id;
+            let start = clip.start;
+            let end = start + clip.content_length;
+            let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
+            let can_split = start < cursor && cursor < end;
+            #[cfg(target_os = "android")]
+            let split_label =
+                auris_i18n::Key::MenuSplitAtPlayhead.get(auris_i18n::Language::English);
+            #[cfg(not(target_os = "android"))]
+            let split_label = "Split at Playhead";
+            let split = button("audio-clip-split", split_label);
+            let split = if can_split {
+                split.on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.split_audio_clip(id, cursor), cx);
+                }))
+            } else {
+                split.opacity(0.5)
+            };
+            let actions = div().flex().flex_wrap().gap(LANE_GAP).child(split);
+            #[cfg(target_os = "android")]
+            let actions = {
+                use auris_i18n::{Key, Language};
+                let gain = clip.audio.as_ref().map_or(0.0, |audio| audio.gain_db);
+                actions.child(
+                    button("audio-clip-gain", Key::MenuClipGain.get(Language::English)).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                Key::SetClipGainTitle.get(Language::English),
+                                &format!("{gain:.2}"),
+                                move |editor, text| {
+                                    editor.set_audio_clip_gain(id, text.trim().parse()?)
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+                )
+            };
+            actions
+        });
         let ruler_lines = lines.clone();
         let ruler = div()
             .id("arrangement-ruler")
@@ -398,6 +544,10 @@ impl PianoRoll {
                         .draft
                         .filter(|draft| draft.track == track.id)
                         .map(|draft| draft.span(signatures)),
+                    state
+                        .audio_drag
+                        .filter(|drag| drag.track == track.id && drag.target != drag.handle.at())
+                        .map(|drag| drag.target),
                 );
                 div().flex().flex_col().gap(LANE_GAP).child(clips).children(
                     plots.get(&track.id).map(|plot| {
@@ -432,6 +582,28 @@ impl PianoRoll {
                 && let Some(plot) = plots.get(&track)
             {
                 view.automation_pointer(plot, range, row, phase, position, cx);
+                return;
+            }
+            if let Some(mut drag) = view.arrangement.audio_drag {
+                match phase {
+                    Pointer::Start => {}
+                    Pointer::Move => {
+                        drag.target = drag.target(range, area, position.x, &lane_signatures);
+                        view.arrangement.audio_drag = Some(drag);
+                    }
+                    Pointer::End => {
+                        view.arrangement.audio_drag = None;
+                        let target = drag.target(range, area, position.x, &lane_signatures);
+                        if target != drag.handle.at() {
+                            view.edit(
+                                |editor| editor.edit_audio_clip(drag.id, drag.handle.edit(target)),
+                                cx,
+                            );
+                        }
+                    }
+                    Pointer::Cancel => view.arrangement.audio_drag = None,
+                }
+                cx.notify();
                 return;
             }
             let track = hovered.and_then(|(lane, _)| match lane {
@@ -477,9 +649,23 @@ impl PianoRoll {
             }
             match phase {
                 Pointer::Start => {
-                    let (Some(track), Ok(editor)) = (track, &view.editor) else {
+                    let (Some(track), Some((_, row)), Ok(editor)) = (track, hovered, &view.editor)
+                    else {
                         return;
                     };
+                    let handle = editor.clip_rows(track).rev().find_map(|clip| {
+                        audio_handle_at(&clip, range, row, position).map(|handle| (clip.id, handle))
+                    });
+                    if let Some((id, handle)) = handle {
+                        state.audio_drag = Some(AudioDrag {
+                            id,
+                            track,
+                            handle,
+                            pointer_start: position.x,
+                            target: handle.at(),
+                        });
+                        return;
+                    }
                     let tick = range.tick(area, position.x);
                     let hit = editor
                         .clip_rows(track)
@@ -595,6 +781,7 @@ impl PianoRoll {
                     )))
                     .child(automation_action),
             )
+            .children(audio_actions)
             .children(automation_actions)
             .child(
                 div()
@@ -617,6 +804,7 @@ impl PianoRoll {
         div().flex().flex_col().min_h_0().flex_1().child(content)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn arrangement_lane<'a>(
         tint: u32,
         clips: impl Iterator<Item = ClipRow<'a>>,
@@ -625,6 +813,7 @@ impl PianoRoll {
         region: Option<(Ticks, Ticks)>,
         playhead: Option<Ticks>,
         draft: Option<(Ticks, Ticks)>,
+        audio_guide: Option<Ticks>,
     ) -> Div {
         let color: Hsla = rgb(tint & 0xffffff).into();
         div()
@@ -660,6 +849,18 @@ impl PianoRoll {
                 .size_full(),
             )
             .children(clips.filter_map(|clip| clip_element(clip, range, color)))
+            .children(
+                audio_guide
+                    .filter(|tick| (range.start..=range.end).contains(tick))
+                    .map(|tick| {
+                        div()
+                            .absolute()
+                            .left(relative(range.fraction(tick)))
+                            .h_full()
+                            .w(px(2.))
+                            .bg(rgb(0x52c9bc))
+                    }),
+            )
     }
 }
 
@@ -687,16 +888,25 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
         .audio
         .as_ref()
         .is_some_and(|audio| audio.peaks.is_none());
-    let preview = clip.audio.and_then(|audio| {
+    let preview = clip.audio.as_ref().and_then(|audio| {
         audio
             .peaks
             .map(|peaks| (peaks.clone(), audio.offset_frames, audio.length_frames))
     });
-    let title = if unavailable {
+    let fades = clip
+        .audio
+        .as_ref()
+        .map(|audio| (audio.length_frames, audio.fades, audio.curves));
+    let mut title = if unavailable {
         format!("{} (Missing audio)", clip.name)
     } else {
         clip.name.to_owned()
     };
+    if let Some(audio) = &clip.audio
+        && audio.gain_db != 0.0
+    {
+        title.push_str(&format!(" \u{00b7} {:+.1} dB", audio.gain_db));
+    }
     let leading = range.fraction(start);
     let drawn_width = range.fraction(start + length) - leading;
     let visible_width = right - left;
@@ -705,8 +915,8 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
             .absolute()
             .left(relative(left))
             .w(relative(visible_width))
-            .top(px(2.))
-            .h(LANE_HEIGHT - px(4.))
+            .top(CLIP_INSET)
+            .h(LANE_HEIGHT - CLIP_INSET * 2.)
             .overflow_hidden()
             .child(
                 canvas(
@@ -766,6 +976,54 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
                                     }
                                 },
                             );
+                        }
+                        if let Some((frames, fade, curves)) = fades {
+                            let content_width = unit * content_length.raw() as f32;
+                            if frames > 0 {
+                                let show_handles =
+                                    selected && content_width > AUDIO_HANDLE_MIN_WIDTH;
+                                let waveform = Bounds {
+                                    origin: point(full.origin.x, full.origin.y + TITLE_HEIGHT),
+                                    size: size(full.size.width, full.size.height - TITLE_HEIGHT),
+                                };
+                                let width = |count| {
+                                    f32::from(content_width) * (count as f64 / frames as f64) as f32
+                                };
+                                clip_fades(
+                                    window,
+                                    waveform,
+                                    (Some(width(fade.0)), Some(width(fade.1))),
+                                    curves,
+                                    (
+                                        Hsla {
+                                            a: 0.55,
+                                            ..rgb(0x151a23).into()
+                                        },
+                                        rgb(0xe0e8f5).into(),
+                                        show_handles.then(|| rgb(0x52c9bc).into()),
+                                    ),
+                                );
+                                if !show_handles {
+                                    return;
+                                }
+                                for edge in [waveform.origin.x, waveform.origin.x + content_width] {
+                                    let handle_width = px(3.);
+                                    let left = edge.clamp(
+                                        waveform.origin.x,
+                                        waveform.origin.x + waveform.size.width - handle_width,
+                                    );
+                                    window.paint_quad(fill(
+                                        Bounds {
+                                            origin: point(
+                                                left,
+                                                full.origin.y + full.size.height - px(7.),
+                                            ),
+                                            size: size(handle_width, px(7.)),
+                                        },
+                                        rgb(0xafd9d4),
+                                    ));
+                                }
+                            }
                         }
                     },
                 )

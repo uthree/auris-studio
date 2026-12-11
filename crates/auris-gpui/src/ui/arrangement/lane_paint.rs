@@ -317,21 +317,23 @@ pub(super) fn paint_lane(
                             |frames: u64| width * (frames as f64 / *length_frames as f64) as f32;
                         let last =
                             clip.start + offset + span >= clip.start + clip.sounding_length();
-                        paint::clip_fades(
+                        crate::ui::arrangement_paint::clip_fades(
                             window,
                             content_bounds,
-                            if index == 0 {
-                                fraction(*fade_in_frames)
-                            } else {
-                                0.0
-                            },
-                            if last {
-                                fraction(*fade_out_frames)
-                            } else {
-                                0.0
-                            },
+                            (
+                                Some(if index == 0 {
+                                    fraction(*fade_in_frames)
+                                } else {
+                                    0.0
+                                }),
+                                Some(if last {
+                                    fraction(*fade_out_frames)
+                                } else {
+                                    0.0
+                                }),
+                            ),
                             (*fade_in_curve, *fade_out_curve),
-                            theme,
+                            (theme.clip_fade_scrim, theme.text_muted, Some(theme.accent)),
                         );
                     }
                 }

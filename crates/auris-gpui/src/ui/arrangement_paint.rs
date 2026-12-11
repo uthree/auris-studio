@@ -1,10 +1,10 @@
 //! Shared painting primitives for the arrangement canvas.
 
-use auris_session::prelude::{Note, Ticks};
+use auris_session::prelude::{FadeCurve, Note, Ticks};
 
 #[cfg(target_os = "android")]
 use crate::gpui;
-use gpui::{Bounds, ContentMask, Corners, Hsla, Pixels, Window, fill, point, px, size};
+use gpui::{Bounds, ContentMask, Corners, Hsla, Pixels, Point, Window, fill, point, px, size};
 
 /// Paints a range clipped horizontally to the visible timeline.
 pub(super) fn region_tint(
@@ -143,5 +143,118 @@ pub(super) fn clip_waveform(
             },
             color,
         ));
+    }
+}
+
+/// How many segments a fade's ramp is drawn in.
+///
+/// A straight line needs one and gets sixteen, which costs nothing; a quarter of a sine over the
+/// width of a clip is smooth at this and visibly faceted at four.
+const FADE_STEPS: usize = 16;
+
+/// Draws an audio clip's fades over its content: a dimming wedge across what each fade takes
+/// away, the ramp itself, and a handle at the top of each ramp where a drag takes hold.
+///
+/// `widths` are the fade-in and fade-out in pixels, scaled by the caller from frame
+/// counts, so this stays a pure painter. The handles are drawn even for a fade of nothing —
+/// sitting against the waveform's edges, where a fade is first picked up — while the
+/// wedge and the ramp appear only once there is a fade to show.
+///
+pub(super) fn clip_fades(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    widths: (Option<f32>, Option<f32>),
+    curves: (FadeCurve, FadeCurve),
+    colors: (Hsla, Hsla, Option<Hsla>),
+) {
+    let width = f32::from(bounds.size.width);
+    let top = bounds.origin.y;
+    let bottom = bounds.origin.y + bounds.size.height;
+    let left = bounds.origin.x;
+    let right = bounds.origin.x + bounds.size.width;
+    let (scrim, line_color, handle_color) = colors;
+    let height = bottom - top;
+
+    if let Some(fade_in) = widths.0.filter(|width| *width > 0.5) {
+        let span = fade_in.min(width);
+        // The ramp as a run of points along the curve, and the wedge as the same run closed off
+        // above it, so the two cannot disagree about where the line is.
+        let ramp: Vec<Point<Pixels>> = (0..=FADE_STEPS)
+            .map(|step| {
+                let fraction = step as f32 / FADE_STEPS as f32;
+                let gain = curves.0.gain_in(fraction);
+                point(left + px(span * fraction), bottom - height * gain)
+            })
+            .collect();
+        let mut wedge = gpui::PathBuilder::fill();
+        wedge.move_to(ramp[0]);
+        for at in &ramp[1..] {
+            wedge.line_to(*at);
+        }
+        wedge.line_to(point(left + px(span), top));
+        wedge.line_to(point(left, top));
+        wedge.close();
+        if let Ok(path) = wedge.build() {
+            window.paint_path(path, scrim);
+        }
+        let mut line = gpui::PathBuilder::stroke(px(1.0));
+        line.move_to(ramp[0]);
+        for at in &ramp[1..] {
+            line.line_to(*at);
+        }
+        if let Ok(path) = line.build() {
+            window.paint_path(path, line_color);
+        }
+    }
+    if let Some(fade_out) = widths.1.filter(|width| *width > 0.5) {
+        let span = fade_out.min(width);
+        let start = right - px(span);
+        let ramp: Vec<Point<Pixels>> = (0..=FADE_STEPS)
+            .map(|step| {
+                let fraction = step as f32 / FADE_STEPS as f32;
+                let gain = curves.1.gain_out(fraction);
+                point(start + px(span * fraction), bottom - height * gain)
+            })
+            .collect();
+        let mut wedge = gpui::PathBuilder::fill();
+        wedge.move_to(ramp[0]);
+        for at in &ramp[1..] {
+            wedge.line_to(*at);
+        }
+        wedge.line_to(point(right, top));
+        wedge.line_to(point(start, top));
+        wedge.close();
+        if let Ok(path) = wedge.build() {
+            window.paint_path(path, scrim);
+        }
+        let mut line = gpui::PathBuilder::stroke(px(1.0));
+        line.move_to(ramp[0]);
+        for at in &ramp[1..] {
+            line.line_to(*at);
+        }
+        if let Ok(path) = line.build() {
+            window.paint_path(path, line_color);
+        }
+    }
+
+    let Some(handle_color) = handle_color else {
+        return;
+    };
+    let handle = px(7.0);
+    let handle_positions = [
+        widths.0.map(|fade| left + px(fade.clamp(0.0, width))),
+        widths.1.map(|fade| right - px(fade.clamp(0.0, width))),
+    ];
+    for x in handle_positions.into_iter().flatten() {
+        window.paint_quad(
+            fill(
+                Bounds {
+                    origin: point(x - handle / 2.0, top + px(1.0)),
+                    size: size(handle, handle),
+                },
+                handle_color,
+            )
+            .corner_radii(Corners::all(handle / 2.0)),
+        );
     }
 }

@@ -83,6 +83,14 @@ the desktop waveform renderer. Playback uses the session's tempo and
 placement. A missing audio file is reported and its clips are marked in
 the arrangement. The rest of the project can still play.
 
+Select an audio clip in **Arrangement** to edit it. Drag its body to move
+it, the light handles at the bottom to trim it, or the teal handles below
+the title to shape the fades. Trim snaps to beats. Fade drags follow the
+waveform. Tap the ruler inside the clip's first pass and choose **Split at
+Playhead** to make two clips. **Clip Gain** changes the selected clip's
+level in dB before track effects. Each edit is one Undo step and keeps
+the imported source file available.
+
 Use **Import Audio** in **Arrangement** to put an audio file on a new track
 at the playhead. The project gets its own copy in `Audio/`, and undo
 removes the placement. In **Projects**, **Import MIDI** creates a separate
