@@ -889,26 +889,25 @@ pub(crate) const SOUNDBOARD: BodySpec = BodySpec {
         lean: 0.3,
         seed: 0x0050_1A40,
     },
-    // A board is a poor radiator below its first modes — a low string's fundamental is
-    // twenty decibels under its strongest partials on the recorded grand, and that is this
-    // slope; it is at its best around a kilohertz, where the waves in it come to match the
-    // waves in the air; and above a few kilohertz its ribs divide it into patches too small
-    // to move much air.
+    // A board radiates less efficiently at its lowest fundamentals than around a kilohertz,
+    // yet a concert grand still carries real bass weight down to C1 — especially at soft
+    // touches where upper partials fade out and the fundamental and second partial carry the
+    // tone. Above a few kilohertz its ribs divide it into patches too small to move much air.
     tilt: &[
-        (40.0, -24.0),
-        (65.0, -14.0),
-        (130.0, -9.0),
-        (190.0, -1.5),
-        (260.0, 0.0),
+        (32.0, -9.0),
+        (55.0, -4.5),
+        (95.0, -1.5),
+        (150.0, 0.5),
+        (260.0, 0.5),
         (450.0, 0.0),
-        (1_000.0, 3.0),
+        (1_000.0, 1.8),
         (1_800.0, 1.0),
-        (4_000.0, -7.0),
-        (8_000.0, -15.0),
+        (4_000.0, -4.5),
+        (8_000.0, -10.5),
     ],
     direct_db: -4.0,
-    direct_span: (200.0, 2_200.0),
-    floor_hz: 42.0,
+    direct_span: (28.0, 3_000.0),
+    floor_hz: 22.0,
     reference: (150.0, 2_500.0),
 };
 
@@ -1074,6 +1073,130 @@ pub(crate) const VIOLIN: BodySpec = BodySpec {
     direct_span: (280.0, 1_800.0),
     floor_hz: 235.0,
     reference: (250.0, 4_000.0),
+};
+
+/// A cello body: deeper air and plate resonances than a scaled-down violin, broader wooden
+/// damping, and a gentler bridge hill near 1 kHz so low notes sound warm rather than reedy.
+pub(crate) const CELLO: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 98.0,
+            q: 11.0,
+            db: 5.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 132.0,
+            q: 16.0,
+            db: 2.0,
+            lean: 0.2,
+        },
+        Signature {
+            hz: 175.0,
+            q: 18.0,
+            db: 5.5,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 230.0,
+            q: 20.0,
+            db: 3.0,
+            lean: 0.25,
+        },
+        Signature {
+            hz: 310.0,
+            q: 22.0,
+            db: 1.0,
+            lean: -0.35,
+        },
+        Signature {
+            hz: 410.0,
+            q: 24.0,
+            db: 0.5,
+            lean: 0.4,
+        },
+    ],
+    crowd: Crowd {
+        span: (460.0, 4_200.0),
+        spacing: (28.0, 72.0),
+        q: (20.0, 30.0),
+        lean: 0.65,
+        seed: 0xCE11_0B0D,
+    },
+    tilt: &[
+        (65.0, -14.0),
+        (95.0, -1.5),
+        (175.0, 1.0),
+        (450.0, -1.5),
+        (950.0, 1.5),
+        (1_450.0, 1.0),
+        (2_400.0, -5.0),
+        (4_000.0, -14.0),
+        (6_000.0, -22.0),
+    ],
+    direct_db: -7.0,
+    direct_span: (110.0, 1_100.0),
+    floor_hz: 75.0,
+    reference: (95.0, 1_800.0),
+};
+
+/// A contrabass / upright bass body: broad low-Q Helmholtz and top-plate warmth with smooth
+/// high-frequency roll-off, avoiding the nasal midrange crowding of a scaled violin.
+pub(crate) const CONTRABASS: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 62.0,
+            q: 8.5,
+            db: 5.5,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 95.0,
+            q: 12.0,
+            db: 3.5,
+            lean: 0.15,
+        },
+        Signature {
+            hz: 126.0,
+            q: 14.0,
+            db: 4.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 185.0,
+            q: 16.0,
+            db: 1.5,
+            lean: 0.25,
+        },
+        Signature {
+            hz: 265.0,
+            q: 18.0,
+            db: 0.5,
+            lean: -0.3,
+        },
+    ],
+    crowd: Crowd {
+        span: (310.0, 2_400.0),
+        spacing: (22.0, 58.0),
+        q: (14.0, 22.0),
+        lean: 0.55,
+        seed: 0xBA55_B0D7,
+    },
+    tilt: &[
+        (40.0, -12.0),
+        (60.0, -1.0),
+        (120.0, 1.5),
+        (300.0, -1.0),
+        (650.0, 0.0),
+        (1_200.0, -4.5),
+        (2_200.0, -12.0),
+        (4_000.0, -22.0),
+        (6_000.0, -28.0),
+    ],
+    direct_db: -6.0,
+    direct_span: (65.0, 650.0),
+    floor_hz: 48.0,
+    reference: (60.0, 1_000.0),
 };
 
 /// A hammered dulcimer's shallow trapezoid: a small box, and a bright one.

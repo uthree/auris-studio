@@ -221,6 +221,11 @@ struct Wind {
     /// Output gain for this note's register: the air at the window is heard in proportion to
     /// how fast it changes, which favours high notes more than a listener does.
     loudness: f32,
+    /// Direct embouchure air radiated outside the bore (steady breath plus attack chiff),
+    /// shaped by a high-pass and a low-pass pole.
+    air_mix: f32,
+    air_hp: f32,
+    air_lp: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +240,10 @@ struct Voice {
     last: f32,
     /// Two stages of the jet's own smoothing of its turbulence.
     hiss: [f32; 2],
+    /// Direct embouchure air filter state (high-pass state, previous input, low-pass state).
+    air_hp: f32,
+    air_prev: f32,
+    air_lp: f32,
     /// The jet as the edge meets it: what crossed the window, less its fastest wobbles.
     swing: f32,
     /// The first puff of a tongued note, not yet in the pipe.
@@ -282,6 +291,9 @@ impl Default for Voice {
             breath: 0.0,
             last: 0.0,
             hiss: [0.0; 2],
+            air_hp: 0.0,
+            air_prev: 0.0,
+            air_lp: 0.0,
             swing: 0.0,
             kick: 0.0,
             loudness: 0.0,
@@ -323,6 +335,9 @@ impl Voice {
         self.breath = 0.0;
         self.last = 0.0;
         self.hiss = [0.0; 2];
+        self.air_hp = 0.0;
+        self.air_prev = 0.0;
+        self.air_lp = 0.0;
         self.swing = 0.0;
         self.kick = 0.0;
         self.pipe_delay = 0.0;
@@ -356,8 +371,9 @@ impl Voice {
         // A jet carries its slow wobbles across the window and smooths its fast ones away, so
         // the breath in the tone is a band of air around the top of the instrument's range
         // and not a hiss.
+        let raw_air = self.noise.next();
         let [first, second] = &mut self.hiss;
-        *first += wind.smooth * (self.noise.next() - *first);
+        *first += wind.smooth * (raw_air - *first);
         *second += wind.smooth * (*first - *second);
         let turbulence = wind.noise * self.breath * *second;
         self.jet.write(returning + turbulence);
@@ -374,10 +390,15 @@ impl Voice {
         self.kick *= wind.fade;
         let into = fed + MOUTH * returning + self.kick;
         self.pipe.write(into);
-        // What is heard is the air moving in and out of the window: the change in what is there.
+        // What is heard is the air moving in and out of the window: the change in what is there,
+        // together with direct embouchure air turbulence radiated outside the bore.
         let radiated = into - self.last;
         self.last = into;
-        radiated
+        let air_hp = wind.air_hp * (self.air_hp + raw_air - self.air_prev);
+        self.air_prev = raw_air;
+        self.air_hp = air_hp;
+        self.air_lp += (1.0 - wind.air_lp) * (air_hp - self.air_lp);
+        radiated + wind.air_mix * self.breath * self.air_lp
     }
 }
 
@@ -461,25 +482,34 @@ impl Flutes {
         if start {
             voice.pitch = target;
         } else {
+            // Fingered transitions snap in a few milliseconds; portamento uses a slower glide.
+            let glide_tau = if performance.portamento { 0.015 } else { 0.003 };
             voice.pitch +=
-                (target - voice.pitch) * (1.0 - (-1.0 / (0.015 * ticks_per_second)).exp());
+                (target - voice.pitch) * (1.0 - (-1.0 / (glide_tau * ticks_per_second)).exp());
         }
         let seconds = voice.spoke as f32 / ticks_per_second;
         let settled = ((seconds - 0.2) / 0.3).clamp(0.0, 1.0);
-        let depth = (settings.vibrato * 18.0 + performance.modulation * 35.0) * settled;
+        // Flute vibrato is primarily breath-pressure modulation (amplitude and overtone swell)
+        // with a modest accompanying pitch sway rather than a wide FM wobble.
+        let pitch_depth = (settings.vibrato * 6.5 + performance.modulation * 16.0) * settled;
+        let vib_amount = (settings.vibrato + performance.modulation * 1.4) * settled;
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
+        let vib_wave = (TAU * voice.vibrato).sin();
         voice.drift += (voice.noise.next() * 2.5 - voice.drift) * 0.02;
-        let cents = voice.drift + depth * (TAU * voice.vibrato).sin();
+        let cents = voice.drift + pitch_depth * vib_wave;
         let fundamental = hertz(voice.pitch + cents / 100.0).clamp(LOWEST_HZ, internal * 0.2);
         let pipe = settings.pipe;
         let corner =
             (pipe.corner_hz * (fundamental / 600.0).powf(pipe.corner_law)).max(2.5 * fundamental);
         let pole = lowpass_pole(corner, internal);
-        let breath = settings.pressure
+        let breath_mod = 1.0 + (0.14 * vib_amount).min(0.28) * vib_wave;
+        let breath = (settings.pressure
             * (0.1 + 0.9 * voice.velocity)
             * (0.25 + 0.75 * expression)
             * performance.breath.clamp(0.0, 1.0)
-            * voice.support;
+            * voice.support
+            * breath_mod)
+            .clamp(0.0, 1.0);
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
@@ -530,6 +560,9 @@ impl Flutes {
             pole,
             reflection,
             loudness: pipe.level * (pipe.register_hz / fundamental).powf(0.5).clamp(0.4, 2.5),
+            air_mix: settings.noise * pipe.breathy * (0.045 + 0.14 * (-seconds / 0.028).exp()),
+            air_hp: lowpass_pole(2_200.0_f32.min(internal * 0.35), internal),
+            air_lp: lowpass_pole(8_500.0_f32.min(internal * 0.42), internal),
         };
         // The pipe sounds the note whose whole period is one trip along it and back, less
         // what the end's filter keeps; the jet crosses the window in half of one.

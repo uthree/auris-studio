@@ -55,9 +55,14 @@ const P_LEVEL: u32 = 9;
 const P_BREATHING: u32 = 10;
 const P_LUNGS: u32 = 11;
 
-const DETUNE: [f32; SINGERS] = [-0.18, 0.16, -0.06, 0.08];
+const DETUNE: [f32; SINGERS] = [-0.15, 0.13, -0.05, 0.07];
 const LENGTH_VARIATION: [f32; SINGERS] = [-0.035, 0.025, -0.015, 0.035];
 const PAN: [f32; SINGERS] = [-0.9, -0.3, 0.3, 0.9];
+/// Staggered entry delays (seconds at full ensemble) so chord attacks breathe rather than lock
+/// on a single sample; singer 0 starts immediately to preserve event-frame timing.
+const ONSET_DELAY: [f32; SINGERS] = [0.0, 0.012, 0.022, 0.034];
+/// Gentle downward pitch scoop (semitones at full ensemble) as each singer settles onto pitch.
+const SCOOP: [f32; SINGERS] = [-0.14, -0.09, -0.05, -0.12];
 
 /// What each singer of a note has left when they breathe in, as a share of what they hold, and
 /// how full they breathe: a choir breathes a few at a time, and nobody is let run out.
@@ -83,6 +88,10 @@ struct Singer {
     /// Air let through the folds since the chest was last looked at, in cubic metres a second
     /// summed over samples.
     blown: f64,
+    /// Samples elapsed since this singer began the note, staggered entry countdown, and onset gain.
+    age_samples: u32,
+    onset_wait: u32,
+    onset_env: f32,
 }
 
 impl Singer {
@@ -99,10 +108,13 @@ impl Singer {
             support: 1.0,
             supported: 1.0,
             blown: 0.0,
+            age_samples: 0,
+            onset_wait: 0,
+            onset_env: 1.0,
         }
     }
 
-    fn reset(&mut self, index: usize, ensemble: f32, width: f32, hertz: f32) {
+    fn reset(&mut self, index: usize, ensemble: f32, width: f32, hertz: f32, sample_rate: f32) {
         self.tract.reset();
         self.folds.reset(hertz);
         self.vibrato_phase = index as f32 * 0.193 * ensemble;
@@ -111,13 +123,32 @@ impl Singer {
         self.noise_memory = 0.0;
         self.source_memory = 0.0;
         self.width = width;
+        self.age_samples = 0;
+        self.onset_wait = (ONSET_DELAY[index] * ensemble * sample_rate) as u32;
+        self.onset_env = if self.onset_wait > 0 { 0.0 } else { 1.0 };
     }
 
     /// One sample of this singer: `lung` is the subglottal pressure in pascals.
     fn next(&mut self, index: usize, frequency: f32, lung: f64, sound: &Sound) -> f32 {
-        let vibrato = (TAU * self.vibrato_phase).sin() * sound.vibrato;
+        if self.onset_wait > 0 {
+            self.onset_wait -= 1;
+            self.width += (sound.width - self.width) * sound.smoothing;
+            return 0.0;
+        }
+        let age_s = self.age_samples as f32 / sound.sample_rate.max(1.0);
+        self.age_samples = self.age_samples.saturating_add(1);
+        if self.onset_env < 1.0 {
+            let step = 1.0 / (0.025 * sound.sample_rate).max(1.0);
+            self.onset_env = (self.onset_env + step).min(1.0);
+        }
+        // Vibrato blooms after each singer settles onto the note instead of starting at frame 0.
+        let vib_delay = 0.22 + 0.06 * index as f32;
+        let vib_t = ((age_s - vib_delay) / 0.28).clamp(0.0, 1.0);
+        let vib_env = vib_t * vib_t * (3.0 - 2.0 * vib_t);
+        let vibrato = (TAU * self.vibrato_phase).sin() * sound.vibrato * vib_env;
         let drift = (TAU * self.drift_phase).sin() * 0.04 * sound.ensemble;
-        let pitch_offset = DETUNE[index] * sound.ensemble + vibrato + drift;
+        let scoop = SCOOP[index] * sound.ensemble * (-age_s / 0.032).exp();
+        let pitch_offset = DETUNE[index] * sound.ensemble + vibrato + drift + scoop;
         let frequency = (frequency * (pitch_offset / 12.0).exp2()).min(sound.sample_rate * 0.2);
         let vibrato_rate = 5.1 + (index as f32 - 1.5) * 0.31 * sound.ensemble;
         self.vibrato_phase = (self.vibrato_phase + vibrato_rate / sound.sample_rate).fract();
@@ -159,7 +190,7 @@ impl Singer {
         let radiated = self
             .tract
             .next(incoming as f32 + self.source_memory + turbulence);
-        radiated * SOURCE_SCALE
+        radiated * SOURCE_SCALE * self.onset_env
     }
 }
 
@@ -181,7 +212,7 @@ const LUNG_FLOOR: f32 = 900.0;
 /// Posterior glottal gap at full Breath, square metres before size scaling.
 const BREATHY_CHINK: f64 = 0.06e-4;
 /// Turbulence per pascal of glottal pressure drop, at the tract's pressure scale.
-const ASPIRATION: f32 = 0.012;
+const ASPIRATION: f32 = 0.016;
 
 struct ChoirVoice {
     singers: [Singer; SINGERS],
@@ -415,10 +446,18 @@ impl Choir {
             // A stolen voice keeps its sounding tract and takes the new note's larynx.
             for singer in &mut voice.singers {
                 singer.folds.choose_size(hertz);
+                singer.age_samples = 0;
             }
         } else {
+            let sample_rate = self.sound.sample_rate;
             for (index, singer) in voice.singers.iter_mut().enumerate() {
-                singer.reset(index, self.sound.ensemble, self.sound.width, hertz);
+                singer.reset(
+                    index,
+                    self.sound.ensemble,
+                    self.sound.width,
+                    hertz,
+                    sample_rate,
+                );
             }
         }
         for (singer, support) in voice.singers.iter_mut().zip(supports) {
@@ -695,7 +734,13 @@ impl Instrument for Choir {
         for voice in &mut self.voices {
             voice.envelope.silence();
             for (index, singer) in voice.singers.iter_mut().enumerate() {
-                singer.reset(index, self.sound.ensemble, self.sound.width, 220.0);
+                singer.reset(
+                    index,
+                    self.sound.ensemble,
+                    self.sound.width,
+                    220.0,
+                    self.sound.sample_rate,
+                );
             }
         }
         self.allocator.clear();

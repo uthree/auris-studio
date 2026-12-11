@@ -103,7 +103,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("vibrato", 0.4),
                             ("bow_pressure", 0.45),
                             ("release", 0.3),
-                            ("level", -13.0),
+                            ("level", -14.5),
                         ],
                     ),
                     (
@@ -116,7 +116,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("bow_pressure", 0.5),
                             ("bow_response", 0.06),
                             ("release", 0.35),
-                            ("level", -13.0),
+                            ("level", -14.1),
                         ],
                     ),
                     (
@@ -158,10 +158,13 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.15),
                             ("damping", 0.2),
                             ("sympathetic", 0.4),
-                            ("level", -11.0),
+                            ("level", -12.1),
                         ],
                     ),
-                    ("Bright piano", &[("hardness", 0.9), ("position", 0.1)]),
+                    (
+                        "Bright piano",
+                        &[("hardness", 0.9), ("position", 0.1), ("level", -13.2)],
+                    ),
                     (
                         "Honky-tonk piano",
                         &[("detune", 7.0), ("hardness", 0.6), ("level", -10.9)],
@@ -249,7 +252,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.3),
                             ("position", 0.25),
                             ("decay", 7.0),
-                            ("level", -9.0),
+                            ("level", -10.8),
                         ],
                     ),
                     // The hand over the last fret, the bone of the thumb, fresh strings and
@@ -375,7 +378,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("reed_stiffness", 0.32),
                             ("breath_noise", 0.07),
                             ("attack", 0.12),
-                            ("level", 2.5),
+                            ("level", 3.7),
                         ],
                     ),
                     (

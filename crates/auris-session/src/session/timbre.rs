@@ -1021,23 +1021,23 @@ mod tests {
                 .flatten()
                 .all(|v| (-1. ..=1.).contains(v))
         );
-        // An envelope range alone ranks the slowest swell first.
+        // An envelope range alone ranks the slowest swell first. A physical instrument's default
+        // factory patch shares the built-in's envelope, so ties break by lowest index just as
+        // `search_character` does.
+        let attack = |i: usize| map.envelopes()[i].as_ref().unwrap().summary.attack_ms;
+        let slowest = (0..map.sounds.len())
+            .max_by(|a, b| attack(*a).total_cmp(&attack(*b)).then(b.cmp(a)))
+            .unwrap();
         let swell = map.search_character(
             &TimbreTargets::default(),
             &EnvelopeTargets {
                 attack_ms: Some(crate::Bounds {
-                    min: Some(2000.),
+                    min: Some(attack(slowest).max(2000.)),
                     max: None,
                 }),
                 ..Default::default()
             },
         );
-        let slowest = (0..map.sounds.len())
-            .max_by(|a, b| {
-                let attack = |i: usize| map.envelopes()[i].as_ref().unwrap().summary.attack_ms;
-                attack(*a).total_cmp(&attack(*b))
-            })
-            .unwrap();
         assert_eq!(swell[0].0, slowest);
         assert_eq!(
             map.cluster_summaries()

@@ -36,6 +36,7 @@ use std::f32::consts::{PI, TAU};
 use auris_core::motion::{MOTION_BODY, MOTION_PARTIALS, MOTION_POINTS, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
 
+use super::bars::Impact;
 use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 #[cfg(feature = "physical-calibration")]
@@ -98,18 +99,51 @@ const TOUCH: f32 = 32.0;
 const DRIVE: f32 = 60.0;
 /// How hard a blow knocks the case, against how hard it drives a string.
 const KNOCK: f32 = 0.022;
-/// Time from note-on to keyframe impact, and half the impact pulse's duration.
+/// Time from note-on to keyframe impact, and half the impact pulse's duration at full velocity.
 const KEYBED_DELAY_MS: f32 = 2.5;
 const KEYBED_HALF_SECONDS: f32 = 0.000_35;
+/// Extra pulse width multiplier for the softest keybed landing, where the key cushions into felt.
+const KEYBED_SOFT_SPREAD: f32 = 2.5;
 /// Modes of the case and keybed that a blow knocks, and the span they lie across, in hertz.
-const CASE_MODES: usize = 32;
+const CASE_MODES: usize = 48;
 const CASE_SPAN: (f32, f32) = (45.0, 2_900.0);
-/// How fast the knock dies, in decibels per second: a third of a second to nothing.
-const CASE_DECAY: f32 = 170.0;
+/// Base decay of the wooden case and keybed, in decibels per second, plus frequency-proportional
+/// wood damping so upper modes die as a short wooden thud rather than ringing like a metal pipe.
+const CASE_DECAY: f32 = 185.0;
+const CASE_HF_DECAY: f32 = 0.28;
+/// Modes of the key-strike wooden soundboard/rim bloom (50–1,900 Hz) that supply the sustained
+/// sub-fundamental acoustic cloud heard under treble notes (especially C5–C7) without prolonging
+/// pedal-stop knocks.
+const BLOOM_MODES: usize = 36;
+const BLOOM_SPAN: (f32, f32) = (50.0, 2_900.0);
+const BLOOM_DECAY: f32 = 68.0;
+const BLOOM_HF_DECAY: f32 = 0.045;
+const BLOOM_DRIVE: f32 = 1.0;
+/// Share of a key strike's keybed/case impulse also injected into the soundboard before body
+/// radiation.
+const SOUNDBOARD_KNOCK: f32 = 0.28;
+/// Corner above which case modes roll off in amplitude, keeping the knock woody rather than papery.
+const CASE_ROLLOFF_HZ: f32 = 1_150.0;
 /// Below this the case moves less air, down to a wooden rim floor so treble blows retain
 /// their low-frequency thump without disturbing the 125–250 Hz band.
 const CASE_FLOOR: f32 = 320.0;
 const CASE_LOW_FLOOR: f32 = 0.14;
+/// Extra velocity exponent on the case/keybed knock so soft touches do not let the mechanical
+/// thud stand over the strings.
+const KNOCK_VELOCITY_EXPONENT: f32 = 0.8;
+/// Modes of the duplex scale (aliquot string terminations beyond the bridge) and cast-iron plate,
+/// which add the metallic shimmer of a concert grand from the upper-middle octave upward.
+const DUPLEX_MODES: usize = 36;
+const DUPLEX_SPAN: (f32, f32) = (2_000.0, 10_500.0);
+/// Fast decay (plate/aliquot attack) and slow decay (undamped duplex-wire sympathetic halo), in dB/s.
+const DUPLEX_FAST_DECAY: f32 = 72.0;
+const DUPLEX_SLOW_DECAY: f32 = 24.0;
+const DUPLEX_FAST_HF_DECAY: f32 = 0.008;
+const DUPLEX_SLOW_HF_DECAY: f32 = 0.003;
+/// How strongly a blow excites the duplex scale relative to the case knock, plus subtle continuous
+/// bridge coupling into the undamped duplex wires.
+const DUPLEX_DRIVE: f32 = 0.012;
+const DUPLEX_BRIDGE_DRIVE: f32 = 0.0022;
 /// A key struck more softly than this does not throw its hammer as far as the strings: it
 /// lifts the damper and nothing else, which is how a pianist takes a note silently to let
 /// its strings answer others.
@@ -123,25 +157,27 @@ const SILENT: f32 = 0.012;
 /// held it was not there. This is set so that the same band stands as far under on this
 /// piano, at the control's middle.
 const DAMPER_HISS: f32 = 0.05;
-/// Where the hiss is cut off below, in hertz: under it the strings themselves cover it.
+/// Band of the damper felt hiss, in hertz: below it the strings cover it, above it soft felt
+/// rolls off rather than sounding like open white noise.
 const HISS_FROM: f32 = 4_000.0;
-/// How quickly the hiss follows the swing of the strings it rubs, in seconds.
+const HISS_TO: f32 = 11_000.0;
+/// How quickly the hiss follows the swing of the strings it rubs, and how gently the damper
+/// settles onto them, in seconds.
 const HISS_FOLLOW: f32 = 0.004;
+const HISS_ENGAGE: f32 = 0.012;
 /// The touch whose knock on the keybed a sustain pedal knocks the case as hard as, sent all
-/// the way down: the pedal, its rod and the damper tray landing on their stops. Nothing here
-/// was measured; it is as hard as a soft key.
-const PEDAL_TOUCH: f32 = 0.4;
+/// the way down: the pedal, its rod and the damper tray landing on their stops.
+const PEDAL_TOUCH: f32 = 0.24;
 /// How hard the trapwork knocks as the pedal comes back up, against as it goes down.
 const PEDAL_UP: f32 = 0.7;
 /// How loud the felt of every damper is as it comes off the strings together, against the
 /// knock of the pedal: a brief rush of air and felt that the strings, freed by it, answer.
-/// Not measured either.
-const SWOOSH: f32 = 0.002;
+const SWOOSH: f32 = 0.0012;
 /// How long that rush takes to come up and to die, in seconds.
-const SWOOSH_RISE: f32 = 0.008;
-const SWOOSH_FALL: f32 = 0.040;
+const SWOOSH_RISE: f32 = 0.014;
+const SWOOSH_FALL: f32 = 0.042;
 /// Where the rush is cut off above and below, in hertz.
-const SWOOSH_BAND: (f32, f32) = (400.0, 5_000.0);
+const SWOOSH_BAND: (f32, f32) = (250.0, 2_400.0);
 
 /// The strings' own loss at the fundamental, in decibels per second, for each C from C1 to C8:
 /// the rate of the aftersound.
@@ -159,7 +195,7 @@ const AFTERSOUND: [f32; 8] = [1.839, 1.345, 1.495, 1.737, 2.614, 5.659, 14.08, 4
 /// times the old drain at C3 and C4, and the ear is what the measures are for. C3 then fell
 /// twice as fast as the Steinway's, whose E3 and G3 fall at 25 and 16 dB a second and C3 at
 /// 12, and it was brought back to twice.
-const BRIDGE: [f32; 8] = [1.499, 6.62, 20.1, 49.89, 19.38, 7.19, 9.785, 13.3];
+const BRIDGE: [f32; 8] = [1.499, 6.62, 20.1, 49.89, 19.38, 10.5, 9.785, 13.3];
 /// The loss the bridge's motion is scaled against: what a grand's middle C lost when the
 /// strings' levels were calibrated, so that draining one register harder does not move every
 /// other one.
@@ -175,10 +211,10 @@ const FRICTION: f32 = 0.9172;
 /// speeding up the 2–4 kHz tail.
 const FRICTION_KNEE: f32 = 5.0;
 /// Frequency above which extra high-frequency internal damping starts, in kilohertz.
-const HF_FRICTION_FROM: f32 = 4.5;
+const HF_FRICTION_FROM: f32 = 2.6;
 /// Slope of the extra high-frequency internal damping above [`HF_FRICTION_FROM`], in the same
 /// units as `grown(khz)`.
-const HF_FRICTION_SLOPE: f32 = 1.8;
+const HF_FRICTION_SLOPE: f32 = 2.2;
 /// How the hammers are voiced, for each C from C1 to C8: decades by which their felt is
 /// softer or stiffer than the published measurements, at half a millimetre of compression.
 /// A technician needles a grand's hammers until it sounds as it should, and these are needled
@@ -188,7 +224,7 @@ const HF_FRICTION_SLOPE: f32 = 1.8;
 /// one and eight kilohertz; they give within 11 dB of it now, at no cost to how each partial
 /// stands. The upper middle and treble (C4 to C8) are needled slightly softer to tame the
 /// excess 4–14 kHz metallic brightness relative to the recorded Steinway B.
-const FELT: [f32; 8] = [-0.4, -0.5, -0.5, -0.95, -1.15, -1.25, -0.85, -0.4];
+const FELT: [f32; 8] = [-0.35, -0.45, -0.45, -0.82, -0.75, -0.82, -0.80, -0.40];
 /// How much more steeply than measured the voiced felt stiffens as it is driven in, added to
 /// the exponent of its force law. It is what makes a soft blow so much rounder than a hard one.
 const FELT_SHAPE: f32 = 0.4;
@@ -202,7 +238,7 @@ const FELT_PIVOT: f32 = 5.0e-4;
 /// once more, by most of what their stronger [`BRIDGE`] takes from the strings, which would
 /// otherwise move the bridge as much further: a note that falls faster must start louder to
 /// stand as loud over its first half second, which is where its level was fitted.
-const REGISTER: [f32; 8] = [3.0, 1.0, -2.82, -3.78, 0.05, 3.1, 8.0, 11.0];
+const REGISTER: [f32; 8] = [3.0, 1.0, -2.82, -3.78, -0.7, 0.8, 6.2, 10.5];
 /// Damper time relative to the release control: bass dampers take longer to stop their strings.
 const DAMPER: [f32; 8] = [2.5, 2.0, 1.4, 1.0, 0.8, 0.7, 0.6, 0.6];
 /// Unison mistuning the hertz bound below applies to, in cents: a freshly tuned piano.
@@ -358,14 +394,28 @@ fn measured_partial(pitch: u8, order: usize) -> Partial {
     let Some(key) = usize::from(pitch).checked_sub(21) else {
         return Partial::default();
     };
+    // B4..=E5 (MIDI 71..=76) already had its decay columns dropped because the per-key fit
+    // failed to converge there; its gain column also carries deep harmonic notches (down to
+    // -22 dB on C#5's 2nd and 3rd partials), and F5..=C8 similarly notch out the 2nd partial
+    // by -8 to -15 dB, hollowing the treble into an electric-piano timbre. Let the physical
+    // laws carry B4..=E5 cleanly and prevent deep negative gain notches above E5.
+    if (71..=76).contains(&pitch) {
+        return Partial::default();
+    }
     let read = |rows: &[&[f32]; 88]| {
         rows.get(key)
             .and_then(|row| row.get(order))
             .copied()
             .unwrap_or(0.0)
     };
+    let gain_db = read(&piano_table::GAIN_DB);
+    let gain_db = if pitch >= 77 {
+        gain_db.clamp(-2.0, 3.0)
+    } else {
+        gain_db
+    };
     Partial {
-        gain_db: read(&piano_table::GAIN_DB),
+        gain_db,
         loss_db: read(&piano_table::LOSS_DB),
         bridge_db: read(&piano_table::BRIDGE_DB),
         after_db: read(&piano_table::AFTER_DB),
@@ -645,6 +695,8 @@ struct Voice {
     uneven: f32,
     /// How hard this blow knocks the case.
     knock: f32,
+    /// How strongly this blow excites the duplex scale's metallic shimmer.
+    duplex: f32,
     sounding: bool,
     held: bool,
     /// Released, but kept from its damper by a pedal.
@@ -667,6 +719,8 @@ struct Voice {
     stretched: f32,
     /// Its damper's felt, heard while it rubs strings that are still moving.
     felt: Felt,
+    /// Brief wooden-hammer contact transient on hammered dulcimer strikes.
+    impact: Impact,
 }
 
 impl Voice {
@@ -794,9 +848,10 @@ struct Keybed {
 impl Keybed {
     fn prepare(&mut self, rate: f32, delay_ms: f32) {
         let half_width = (rate * KEYBED_HALF_SECONDS).round().max(1.0) as usize;
+        let max_half = ((half_width as f32) * (1.0 + KEYBED_SOFT_SPREAD)).ceil() as usize;
         let delay = (rate * delay_ms * 0.001).round() as usize;
         *self = Self {
-            queue: vec![0.0; (delay + 2 * half_width).next_power_of_two()],
+            queue: vec![0.0; (delay + 2 * max_half).next_power_of_two()],
             delay,
             half_width,
             rate,
@@ -811,17 +866,27 @@ impl Keybed {
     }
 
     /// Paints a triangular force pulse with the given time integral into the shared queue.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn strike(&mut self, impulse: f32) {
+        self.strike_soft(impulse, 1.0);
+    }
+
+    /// Paints a velocity-shaped triangular force pulse: softer landings cushion into the keybed
+    /// felt over a wider pulse, keeping high-frequency click out of pianissimo touches.
+    fn strike_soft(&mut self, impulse: f32, velocity: f32) {
         if impulse == 0.0 || self.queue.is_empty() {
             return;
         }
+        let softness = (1.0 - velocity.clamp(0.0, 1.0)).powi(2);
+        let spread = 1.0 + KEYBED_SOFT_SPREAD * softness;
+        let half_width = ((self.half_width as f32) * spread).round().max(1.0) as usize;
         let mask = self.queue.len() - 1;
-        let centre = self.delay + self.half_width;
-        let end = self.delay + 2 * self.half_width;
-        let peak = impulse * self.rate / self.half_width as f32;
+        let centre = self.delay + half_width;
+        let end = self.delay + 2 * half_width;
+        let peak = impulse * self.rate / half_width as f32;
         for frame in self.delay..end {
             let distance = frame.abs_diff(centre);
-            let value = peak * (1.0 - distance as f32 / self.half_width as f32);
+            let value = peak * (1.0 - distance as f32 / half_width as f32);
             self.queue[(self.cursor + frame) & mask] += value;
         }
         self.remaining = self.remaining.max(end);
@@ -1110,6 +1175,7 @@ struct Case {
     modes: Rotors,
     ringing: bool,
     keybed: Keybed,
+    from_key: bool,
     #[cfg(feature = "physical-calibration")]
     keybed_override: Option<f32>,
     #[cfg(feature = "physical-calibration")]
@@ -1137,7 +1203,8 @@ impl Case {
         let delay_ms = KEYBED_DELAY_MS;
         self.keybed.prepare(rate, delay_ms);
         self.modes.prepare(CASE_MODES);
-        let nepers = CASE_DECAY * NEPERS_PER_DB;
+        // Normalise modal amplitude so increasing mode density keeps overall thud energy steady.
+        let density_scale = (32.0 / CASE_MODES as f32).sqrt();
         for index in 0..CASE_MODES {
             let along = (index as f32 + 0.5) / CASE_MODES as f32;
             let astray = 1.0 + 0.06 * (seeded(SEED, index as u32 * 2) - 0.5);
@@ -1146,8 +1213,11 @@ impl Case {
                 self.modes.set(index, Rotor::default());
                 continue;
             }
+            let nepers = (CASE_DECAY + CASE_HF_DECAY * hz) * NEPERS_PER_DB;
             let (cosine, sine) = pole(hz, nepers, rate);
-            let weight = (hz / CASE_FLOOR).min(1.0).powf(1.8).max(CASE_LOW_FLOOR);
+            let low_weight = (hz / CASE_FLOOR).min(1.0).powf(1.8).max(CASE_LOW_FLOOR);
+            let high_weight = 1.0 / (1.0 + (hz / CASE_ROLLOFF_HZ).powi(2)).sqrt();
+            let weight = low_weight * high_weight * density_scale;
             let angle = TAU * seeded(SEED, index as u32 * 2 + 1);
             self.modes.set(
                 index,
@@ -1167,11 +1237,12 @@ impl Case {
     fn reset(&mut self) {
         self.modes.rest();
         self.ringing = false;
+        self.from_key = false;
         self.keybed.reset();
     }
 
     /// Schedules the keybed's share of the knock, then returns the gain for the hammer's share.
-    fn strike(&mut self, key: u8, momentum: f32, knock: f32) -> f32 {
+    fn strike(&mut self, key: u8, momentum: f32, knock: f32, velocity: f32) -> f32 {
         let key = f32::from(key);
         // Keep the former drive in the bass and at C8, where the recording comparisons
         // favoured it. Taper separately at each end of the range.
@@ -1180,22 +1251,33 @@ impl Case {
             .clamp(0.0, 1.0);
         #[cfg(feature = "physical-calibration")]
         let blend = self.keybed_override.unwrap_or(blend);
-        let impulse = momentum * knock * blend;
+        let scaled = knock * velocity.clamp(0.0, 1.0).powf(KNOCK_VELOCITY_EXPONENT);
+        let impulse = momentum * scaled * blend;
         #[cfg(feature = "physical-calibration")]
         let impulse = impulse * self.keybed_gain;
-        self.keybed.strike(impulse);
-        knock * (1.0 - blend)
+        self.keybed.strike_soft(impulse, velocity);
+        self.from_key = true;
+        scaled * (1.0 - blend)
     }
 
     /// Knocks the case with `impulse`, as the keybed does, from something other than a key.
     fn knock(&mut self, impulse: f32) {
-        self.keybed.strike(impulse);
+        self.keybed.strike_soft(impulse, 0.15);
     }
 
-    /// Adds both kinds of knock to `out`. The caller has filled `force` with the hammer share.
-    fn process(&mut self, force: &mut [f32], struck: bool, out: &mut [f32]) {
+    /// Drains any pending keybed impact into `force`, returning `(landed, from_key)`.
+    fn drain(&mut self, force: &mut [f32]) -> (bool, bool) {
         let landed = self.keybed.drain(force);
-        if struck || landed {
+        let from_key = landed && self.from_key;
+        if landed {
+            self.from_key = false;
+        }
+        (landed, from_key)
+    }
+
+    /// Adds both kinds of knock to `out`. The caller has already drained `keybed` into `force`.
+    fn process(&mut self, force: &[f32], struck: bool, out: &mut [f32]) {
+        if struck {
             self.modes.ring_driven(force, out);
             self.ringing = true;
         } else if self.ringing {
@@ -1204,6 +1286,181 @@ impl Case {
     }
 
     /// Notes when the knock has died away, so that a silent piano does no work for it.
+    fn tick(&mut self) {
+        if self.ringing {
+            self.ringing = self.modes.settle(FLOOR) > 0.0;
+        }
+    }
+}
+
+/// Sustained wooden soundboard/rim bloom excited by key strikes (not pedal stops), filling the
+/// sub-fundamental aperiodic cloud heard under treble notes on a concert grand.
+#[derive(Clone, Debug, Default)]
+struct Bloom {
+    modes: Rotors,
+    ringing: bool,
+    mute: Mute,
+}
+
+impl Bloom {
+    fn prepare(&mut self, rate: f32) {
+        const SEED: u32 = 0x00B1_0030;
+        self.modes.prepare(BLOOM_MODES);
+        let density_scale = (32.0 / BLOOM_MODES as f32).sqrt();
+        for index in 0..BLOOM_MODES {
+            let along = (index as f32 + 0.5) / BLOOM_MODES as f32;
+            let astray = 1.0 + 0.07 * (seeded(SEED, index as u32 * 2) - 0.5);
+            let hz = BLOOM_SPAN.0 * (BLOOM_SPAN.1 / BLOOM_SPAN.0).powf(along) * astray;
+            if hz >= rate * 0.45 {
+                self.modes.set(index, Rotor::default());
+                continue;
+            }
+            let nepers = (BLOOM_DECAY + BLOOM_HF_DECAY * hz) * NEPERS_PER_DB;
+            let (cosine, sine) = pole(hz, nepers, rate);
+            let low_weight = (hz / CASE_FLOOR).min(1.0).powf(1.6).max(CASE_LOW_FLOOR);
+            let high_weight = 1.0 / (1.0 + (hz / CASE_ROLLOFF_HZ).powi(2)).sqrt();
+            let weight = low_weight * high_weight * BLOOM_DRIVE * density_scale;
+            let angle = TAU * seeded(SEED, index as u32 * 2 + 1);
+            self.modes.set(
+                index,
+                Rotor {
+                    cosine,
+                    sine,
+                    drive: DRIVE / rate,
+                    listen_re: weight * angle.cos(),
+                    listen_im: weight * angle.sin(),
+                },
+            );
+        }
+        self.modes.set_len(BLOOM_MODES);
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.modes.rest();
+        self.ringing = false;
+        self.mute.open();
+    }
+
+    fn open(&mut self) {
+        self.mute.open();
+    }
+
+    fn silence(&mut self, rate: f32) {
+        self.mute.close(rate);
+    }
+
+    fn process(&mut self, drive: &[f32], struck: bool, out: &mut [f32]) {
+        if !struck && !self.ringing {
+            return;
+        }
+        let mut buf = [0.0_f32; TICK];
+        let slice = &mut buf[..out.len()];
+        if struck {
+            self.modes.ring_driven(drive, slice);
+            self.ringing = true;
+        } else {
+            self.modes.ring(slice);
+        }
+        for (dst, &src) in out.iter_mut().zip(slice.iter()) {
+            *dst += src * self.mute.next();
+        }
+        if self.mute.is_closed() {
+            self.modes.rest();
+            self.ringing = false;
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.ringing {
+            self.ringing = self.modes.settle(FLOOR) > 0.0;
+        }
+    }
+}
+
+/// The duplex scale (short undamped string terminations beyond the bridge) and cast-iron plate
+/// modes that lend a concert grand its metallic upper-register shimmer.
+#[derive(Clone, Debug, Default)]
+struct Duplex {
+    modes: Rotors,
+    ringing: bool,
+    mute: Mute,
+}
+
+impl Duplex {
+    fn prepare(&mut self, rate: f32) {
+        const SEED: u32 = 0x00D0_71E5;
+        self.modes.prepare(DUPLEX_MODES);
+        let density_scale = (24.0 / DUPLEX_MODES as f32).sqrt();
+        for index in 0..DUPLEX_MODES {
+            let along = (index as f32 + 0.5) / DUPLEX_MODES as f32;
+            let astray = 1.0 + 0.08 * (seeded(SEED, index as u32 * 2) - 0.5);
+            let hz = DUPLEX_SPAN.0 * (DUPLEX_SPAN.1 / DUPLEX_SPAN.0).powf(along) * astray;
+            if hz >= rate * 0.45 {
+                self.modes.set(index, Rotor::default());
+                continue;
+            }
+            let slow = index % 2 == 1;
+            let (decay, hf_decay, layer_gain) = if slow {
+                (DUPLEX_SLOW_DECAY, DUPLEX_SLOW_HF_DECAY, 0.35)
+            } else {
+                (DUPLEX_FAST_DECAY, DUPLEX_FAST_HF_DECAY, 1.0)
+            };
+            let nepers = (decay + hf_decay * hz) * NEPERS_PER_DB;
+            let (cosine, sine) = pole(hz, nepers, rate);
+            let weight =
+                (0.65 + 0.35 * seeded(SEED, index as u32 * 3 + 7)) * layer_gain * density_scale;
+            let angle = TAU * seeded(SEED, index as u32 * 2 + 1);
+            self.modes.set(
+                index,
+                Rotor {
+                    cosine,
+                    sine,
+                    drive: DRIVE / rate,
+                    listen_re: weight * angle.cos(),
+                    listen_im: weight * angle.sin(),
+                },
+            );
+        }
+        self.modes.set_len(DUPLEX_MODES);
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.modes.rest();
+        self.ringing = false;
+        self.mute.open();
+    }
+
+    fn open(&mut self) {
+        self.mute.open();
+    }
+
+    fn silence(&mut self, rate: f32) {
+        self.mute.close(rate);
+    }
+
+    fn process(&mut self, drive: &[f32], struck: bool, out: &mut [f32]) {
+        if !struck && !self.ringing {
+            return;
+        }
+        let mut buf = [0.0_f32; TICK];
+        let slice = &mut buf[..out.len()];
+        if struck {
+            self.modes.ring_driven(drive, slice);
+            self.ringing = true;
+        } else {
+            self.modes.ring(slice);
+        }
+        for (dst, &src) in out.iter_mut().zip(slice.iter()) {
+            *dst += src * self.mute.next();
+        }
+        if self.mute.is_closed() {
+            self.modes.rest();
+            self.ringing = false;
+        }
+    }
+
     fn tick(&mut self) {
         if self.ringing {
             self.ringing = self.modes.settle(FLOOR) > 0.0;
@@ -1258,19 +1515,30 @@ impl Hiss {
 struct Felt {
     hiss: Hiss,
     swing: f32,
+    engaged: f32,
 }
 
 impl Felt {
     fn reset(&mut self, seed: u32) {
         self.hiss.reset(seed);
         self.swing = 0.0;
+        self.engaged = 0.0;
     }
 
     /// Adds to `strings` the hiss of a damper pressing `pressure` of its weight on them.
-    fn rub(&mut self, strings: &mut [f32], pressure: f32, follow: f32, high: f32) {
+    fn rub(
+        &mut self,
+        strings: &mut [f32],
+        pressure: f32,
+        follow: f32,
+        engage: f32,
+        high: f32,
+        low: f32,
+    ) {
         for sample in strings {
             self.swing += follow * (sample.abs() - self.swing);
-            *sample += pressure * self.swing * self.hiss.next(high, 0.0);
+            self.engaged += engage * (1.0 - self.engaged);
+            *sample += pressure * self.engaged * self.swing * self.hiss.next(high, low);
         }
     }
 }
@@ -1359,10 +1627,14 @@ pub(super) struct Struck {
     radiation: Option<PianoRadiation>,
     sympathetic: Sympathetic,
     case: Case,
+    bloom: Bloom,
+    duplex: Duplex,
     trapwork: Trapwork,
-    /// The step the dampers' hiss follows its strings with, and its high-pass pole.
+    /// The step the dampers' hiss follows its strings with, its settle ramp, and its filter poles.
     hiss_follow: f32,
+    hiss_engage: f32,
     hiss_high: f32,
+    hiss_low: f32,
     /// Set while the pedals are let go because everything was, which they do in silence.
     letting_go: bool,
     #[cfg(feature = "physical-calibration")]
@@ -1391,9 +1663,13 @@ impl Struck {
             radiation: None,
             sympathetic: Sympathetic::default(),
             case: Case::default(),
+            bloom: Bloom::default(),
+            duplex: Duplex::default(),
             trapwork: Trapwork::default(),
             hiss_follow: 0.0,
+            hiss_engage: 0.0,
             hiss_high: 0.0,
+            hiss_low: 0.0,
             letting_go: false,
             #[cfg(feature = "physical-calibration")]
             damper_gap: 0.0,
@@ -1977,10 +2253,14 @@ impl Engine for Struck {
         if self.is_piano() {
             self.sympathetic.prepare(rate);
             self.case.prepare(rate);
+            self.bloom.prepare(rate);
+            self.duplex.prepare(rate);
             self.trapwork.prepare(rate);
         }
         self.hiss_follow = 1.0 - (-1.0 / (HISS_FOLLOW * rate)).exp();
+        self.hiss_engage = 1.0 - (-1.0 / (HISS_ENGAGE * rate)).exp();
         self.hiss_high = (-TAU * HISS_FROM / rate).exp();
+        self.hiss_low = (-TAU * HISS_TO / rate).exp();
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -1996,6 +2276,7 @@ impl Engine for Struck {
             voice.declick = Declick::default();
             voice.mute.open();
             voice.last = 0.0;
+            voice.impact.reset();
         }
         self.body.reset();
         if let Some(radiation) = &mut self.radiation {
@@ -2003,6 +2284,8 @@ impl Engine for Struck {
         }
         if self.is_piano() {
             self.case.reset();
+            self.bloom.reset();
+            self.duplex.reset();
             self.trapwork.reset();
             self.sympathetic.reset();
             self.sympathetic
@@ -2166,6 +2449,16 @@ impl Engine for Struck {
         } else {
             0.0
         };
+        voice.duplex = if piano {
+            // Duplex scale & cast-iron plate shimmer: subtle even in the bass/tenor, rising
+            // through the upper treble as the aliquot scale opens up.
+            let upper = ((key - 54.0) / 24.0).clamp(0.0, 1.0);
+            DUPLEX_DRIVE / heavier
+                * (0.15 + 0.85 * upper * upper)
+                * note.velocity.clamp(0.0, 1.0).powf(0.6)
+        } else {
+            0.0
+        };
         voice.partials = partials;
         voice.pan = note.pan;
         voice.pan_now = note.pan * self.performance.width;
@@ -2178,6 +2471,17 @@ impl Engine for Struck {
         voice.loudest = 0.0;
         voice.stretch.reset();
         voice.felt.reset(note.seed ^ 0x00DA_3BE2);
+        voice.impact.reset();
+        if !piano {
+            voice.impact.trigger(
+                note.seed ^ 0xD01C_14E2,
+                note.velocity * (0.18 + 0.30 * hardness),
+                1_400.0,
+                4_500.0 + 4_500.0 * hardness,
+                0.004 - 0.001_5 * hardness,
+                rate,
+            );
+        }
         voice.stretched = if piano {
             dial(dials::STRETCH, STRETCH)
                 * (speed / GRAND_SPEED).powf(-dial(dials::STRETCH_TOUCH, STRETCH_TOUCH))
@@ -2200,10 +2504,12 @@ impl Engine for Struck {
             }
         } else {
             // A light wooden hammer faced with leather, on wires a fifth as heavy as a
-            // piano's.
+            // piano's. Treble courses are shorter and rebound faster, so effective hammer
+            // mass tapers upward while strike energy holds up across the upper bridge.
+            let register_lift = (fundamental / 293.66).clamp(1.0, 4.0);
             Blow {
-                speed: speed * 0.8 * evened,
-                mass: 1.6e-3,
+                speed: speed * 0.8 * evened * register_lift.powf(0.55),
+                mass: 1.6e-3 / register_lift.powf(0.45),
                 stiffness: 6.0e8 * felt,
                 exponent: 2.3,
                 loss: 0.05,
@@ -2263,9 +2569,11 @@ impl Engine for Struck {
         }
         if piano {
             let voice = &mut self.voices[index];
-            voice.knock = self
-                .case
-                .strike(string, blow.mass * blow.speed, voice.knock);
+            voice.knock =
+                self.case
+                    .strike(string, blow.mass * blow.speed, voice.knock, note.velocity);
+            self.bloom.open();
+            self.duplex.open();
         }
         self.string_up(index);
         if let Some(voice) = self.voices.get_mut(index) {
@@ -2310,6 +2618,10 @@ impl Engine for Struck {
             voice.mute.close(rate);
             voice.held = false;
             voice.deferred = false;
+        }
+        if self.is_piano() && !self.voices.iter().any(|voice| voice.held) {
+            self.bloom.silence(rate);
+            self.duplex.silence(rate);
         }
     }
 
@@ -2363,6 +2675,8 @@ impl Engine for Struck {
             }
             self.sympathetic.tick();
             self.case.tick();
+            self.bloom.tick();
+            self.duplex.tick();
             let mut ended = false;
             for index in 0..self.voices.len() {
                 #[cfg(feature = "physical-calibration")]
@@ -2389,12 +2703,16 @@ impl Engine for Struck {
         let (mut strings, mut force) = ([0.0_f32; TICK], [0.0_f32; TICK]);
         let mut knocks = [0.0_f32; TICK];
         let mut knocked = false;
+        let mut duplex_drive = [0.0_f32; TICK];
+        let mut duplexed = false;
         let mut sends = Sends::default();
         let route = self.radiation.is_some();
-        let (hiss, follow, high) = (
+        let (hiss, follow, engage, high, low) = (
             self.settings.damper_noise * DAMPER_HISS,
             self.hiss_follow,
+            self.hiss_engage,
             self.hiss_high,
+            self.hiss_low,
         );
         #[cfg(feature = "physical-calibration")]
         let tap = dial(dials::PIANO_TAP, 0.0) as u8;
@@ -2413,6 +2731,12 @@ impl Engine for Struck {
                     }
                     knocked = true;
                 }
+                if voice.duplex != 0.0 {
+                    for (sample, push) in duplex_drive.iter_mut().zip(force.iter()) {
+                        *sample += push * voice.duplex;
+                    }
+                    duplexed = true;
+                }
             } else if voice.stretch.is_active() {
                 let stretch = &mut voice.stretch;
                 voice.rotors.ring_with(strings, |im| stretch.step(im));
@@ -2420,7 +2744,20 @@ impl Engine for Struck {
                 voice.rotors.ring(strings);
             }
             if hiss > 0.0 && voice.damped > 0.0 && !voice.held {
-                voice.felt.rub(strings, hiss * voice.damped, follow, high);
+                let register_rub = ((f32::from(voice.key) - 36.0) / 14.0).clamp(0.45, 1.0);
+                voice.felt.rub(
+                    strings,
+                    hiss * voice.damped * register_rub,
+                    follow,
+                    engage,
+                    high,
+                    low,
+                );
+            }
+            if voice.impact.is_active() {
+                for sample in strings.iter_mut() {
+                    *sample += voice.impact.next();
+                }
             }
             #[cfg(feature = "physical-calibration")]
             if tap == 1 {
@@ -2463,6 +2800,29 @@ impl Engine for Struck {
         if tap == 3 {
             signal[..frames].copy_from_slice(bus_mid);
         }
+        let mut board_knock = false;
+        if self.is_piano() {
+            let (landed, from_key) = self.case.drain(&mut knocks[..frames]);
+            board_knock = knocked || from_key;
+            knocked |= landed;
+            if board_knock && SOUNDBOARD_KNOCK > 0.0 {
+                for (sample, &k) in bus_mid.iter_mut().zip(knocks[..frames].iter()) {
+                    *sample += k * SOUNDBOARD_KNOCK;
+                }
+            }
+            // Bridge vibration continuously excites the undamped duplex/treble wires at a very
+            // faint level so inter-partial metallic shimmer sustains naturally with the note.
+            if DUPLEX_BRIDGE_DRIVE > 0.0 {
+                let mut bridge_energy = false;
+                for (dst, &src) in duplex_drive[..frames].iter_mut().zip(bus_mid.iter()) {
+                    if src != 0.0 {
+                        *dst += src * DUPLEX_BRIDGE_DRIVE;
+                        bridge_energy = true;
+                    }
+                }
+                duplexed |= bridge_energy;
+            }
+        }
         self.body
             .process(bus_mid, bus_side, self.settings.body, width);
         #[cfg(feature = "physical-calibration")]
@@ -2470,7 +2830,10 @@ impl Engine for Struck {
             signal[..frames].copy_from_slice(bus_mid);
         }
         if self.is_piano() {
-            self.case.process(&mut knocks[..frames], knocked, bus_mid);
+            self.case.process(&knocks[..frames], knocked, bus_mid);
+            self.bloom.process(&knocks[..frames], board_knock, bus_mid);
+            self.duplex
+                .process(&duplex_drive[..frames], duplexed, bus_mid);
         }
         if let Some(radiation) = &mut self.radiation {
             radiation.process(&mut sends, bus_mid, bus_side, self.settings.body, width);

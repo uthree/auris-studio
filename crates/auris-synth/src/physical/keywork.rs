@@ -59,13 +59,21 @@ struct Knock {
     wait: u32,
     level: f32,
     pan: f32,
-    /// The ring, as a decaying phasor, and the tick of noise, as a decaying gain.
+    /// Two damped inharmonic modes (cup/frame body and upper mechanical click) plus filtered
+    /// felt/wood contact noise so key and pedal knocks sound mechanical rather than pitched.
     re: f32,
     im: f32,
     cosine: f32,
     sine: f32,
+    re2: f32,
+    im2: f32,
+    cosine2: f32,
+    sine2: f32,
     tick: f32,
     tick_level: f32,
+    tick_keep: f32,
+    noise_lp: f32,
+    lp_pole: f32,
     noise: u32,
     sounding: bool,
 }
@@ -157,24 +165,38 @@ impl Keywork {
         delay: f32,
     ) {
         let keep = (-6.9 / (mechanism.ring * self.rate)).exp();
-        let tick_keep = (-6.9 / (0.0015 * self.rate)).exp();
+        let keep2 = (-6.9 / ((mechanism.ring * 0.45).max(0.002) * self.rate)).exp();
+        let tick_seconds = (mechanism.ring * 0.22).clamp(0.002, 0.012);
+        let tick_keep = (-6.9 / (tick_seconds * self.rate)).exp();
         self.keep = keep;
         self.tick_keep = tick_keep;
-        let turn = std::f32::consts::TAU * mechanism.hz.min(self.rate * 0.45) / self.rate;
+        let detune = 1.0 + 0.15 * (seeded(seed, 70 + part) - 0.5);
+        let hz1 = (mechanism.hz * detune).min(self.rate * 0.44);
+        let hz2 = (mechanism.hz * 1.63 * detune).min(self.rate * 0.44);
+        let turn1 = std::f32::consts::TAU * hz1 / self.rate;
+        let turn2 = std::f32::consts::TAU * hz2 / self.rate;
+        let lp_hz = (mechanism.hz * 2.2).clamp(450.0, self.rate * 0.42);
+        let lp_pole = (-std::f32::consts::TAU * lp_hz / self.rate).exp();
         let Some(slot) = self.knocks.iter_mut().find(|knock| !knock.sounding) else {
             return;
         };
-        let detune = 1.0 + 0.15 * (seeded(seed, 70 + part) - 0.5);
         *slot = Knock {
             wait: 1 + (delay.max(0.0) * self.rate) as u32,
             level: level * (0.7 + 0.3 * seeded(seed, 80 + part)),
             pan,
             re: 0.0,
             im: 0.0,
-            cosine: (turn * detune).cos() * keep,
-            sine: (turn * detune).sin() * keep,
+            cosine: turn1.cos() * keep,
+            sine: turn1.sin() * keep,
+            re2: 0.0,
+            im2: 0.0,
+            cosine2: turn2.cos() * keep2,
+            sine2: turn2.sin() * keep2,
             tick: 0.0,
-            tick_level: mechanism.tick,
+            tick_level: (mechanism.tick * 1.35).min(1.2),
+            tick_keep,
+            noise_lp: 0.0,
+            lp_pole,
             noise: seed.wrapping_add(part.wrapping_mul(0x9E37_79B9)) | 1,
             sounding: true,
         };
@@ -187,15 +209,16 @@ impl Keywork {
 
     /// Adds the knocks to `mid` and `side`, `width` being how far the stereo field is spread.
     pub(super) fn render(&mut self, mid: &mut [f32], side: &mut [f32], width: f32) {
-        let tick_keep = self.tick_keep;
         for knock in self.knocks.iter_mut().filter(|knock| knock.sounding) {
             let pan = knock.pan * width;
             for (to_mid, to_side) in mid.iter_mut().zip(side.iter_mut()) {
                 if knock.wait > 0 {
                     knock.wait -= 1;
                     if knock.wait == 0 {
-                        // The pad lands: the cup is set ringing and the felt ticks.
-                        knock.im += knock.level;
+                        // The pad or stop lands: two damped inharmonic body modes plus a
+                        // band-limited felt/wood contact burst.
+                        knock.im += knock.level * 0.62;
+                        knock.im2 += knock.level * 0.35;
                         knock.tick = knock.level * knock.tick_level;
                     }
                     continue;
@@ -203,16 +226,22 @@ impl Keywork {
                 let (re, im) = (knock.re, knock.im);
                 knock.re = re * knock.cosine - im * knock.sine;
                 knock.im = re * knock.sine + im * knock.cosine;
+                let (re2, im2) = (knock.re2, knock.im2);
+                knock.re2 = re2 * knock.cosine2 - im2 * knock.sine2;
+                knock.im2 = re2 * knock.sine2 + im2 * knock.cosine2;
                 knock.noise ^= knock.noise << 13;
                 knock.noise ^= knock.noise >> 17;
                 knock.noise ^= knock.noise << 5;
                 let white = knock.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
-                let heard = knock.im + knock.tick * white;
-                knock.tick *= tick_keep;
+                knock.noise_lp += (1.0 - knock.lp_pole) * (white - knock.noise_lp);
+                let heard = knock.im + knock.im2 + knock.tick * knock.noise_lp;
+                knock.tick *= knock.tick_keep;
                 *to_mid += heard;
                 *to_side += heard * pan;
                 // Decided sample by sample, so that where a block ends changes nothing.
-                if knock.im.abs() + knock.re.abs() + knock.tick < 1.0e-7 {
+                if knock.im.abs() + knock.re.abs() + knock.im2.abs() + knock.re2.abs() + knock.tick
+                    < 1.0e-7
+                {
                     knock.sounding = false;
                     break;
                 }

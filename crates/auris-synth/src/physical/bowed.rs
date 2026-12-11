@@ -270,8 +270,13 @@ const INSTRUMENTS: &[Cow<'static, str>] = &[
     Cow::Borrowed("Contrabass"),
 ];
 
-/// Each body's resonances as a multiple of a violin's.
-const SCALES: [f32; 4] = [1.0, 0.84, 0.375, 0.23];
+/// Body spec and frequency scale for violin, viola, cello and contrabass.
+const BODIES: [(&body::BodySpec, f32); 4] = [
+    (&body::VIOLIN, 1.0),
+    (&body::VIOLIN, 0.84),
+    (&body::CELLO, 1.0),
+    (&body::CONTRABASS, 1.0),
+];
 
 /// The open strings of a violin, a viola, a cello and a bass, in hertz.
 const OPEN_STRINGS: [[f32; 4]; 4] = [
@@ -755,6 +760,8 @@ struct Voice {
     bow: Bow,
     /// Control ticks since the note began.
     age: usize,
+    /// Control ticks since the note began or slurred to a new pitch, for vibrato bloom.
+    slur_age: usize,
     level: f32,
 }
 
@@ -784,6 +791,7 @@ impl Default for Voice {
             mute: Mute::default(),
             bow: Bow::default(),
             age: 0,
+            slur_age: 0,
             level: 0.0,
         }
     }
@@ -934,8 +942,9 @@ impl Bowed {
                 (target - voice.pitch) * (1.0 - (-1.0 / (0.03 * ticks_per_second)).exp());
         }
         let seconds = voice.age as f32 / ticks_per_second;
-        // Vibrato comes in once a note has settled, never on its attack.
-        let settled = ((seconds - 0.18) / 0.3).clamp(0.0, 1.0);
+        let since_pitch = voice.slur_age as f32 / ticks_per_second;
+        // Vibrato comes in once a note (or a newly slurred pitch) has settled, never on its attack.
+        let settled = ((since_pitch - 0.18) / 0.3).clamp(0.0, 1.0);
         let settled = settled * settled * (3.0 - 2.0 * settled);
         let depth = (settings.vibrato * 32.0 + performance.modulation * 45.0) * settled;
         let fundamental = hertz(voice.pitch).max(LOWEST_HZ);
@@ -969,10 +978,13 @@ impl Bowed {
             0.0
         };
         // The most force a string takes at this speed and place before the bow crushes the
-        // note, by Schelleng's account. A harder key presses harder as well as bowing faster.
+        // note, by Schelleng's account. Low and middle registers ease the velocity-to-pressure
+        // slope so fortissimo stays bright instead of crushing, while upper positions keep full
+        // grip on the string.
         let limit = speed.max(0.02) / (position * (GRIP - SLIDE));
+        let vel_press = 0.12 + 0.08 * ((fundamental - 250.0) / 350.0).clamp(0.0, 1.0);
         let pressure =
-            (settings.pressure + 0.2 * (voice.velocity - 0.5) - lightened).clamp(0.0, 1.0);
+            (settings.pressure + vel_press * (voice.velocity - 0.5) - lightened).clamp(0.0, 1.0);
         let asked = (LIGHTEST * (HEAVIEST / LIGHTEST).powf(pressure) * lean).min(HEAVIEST);
         let ease = (EASE_PERIODS / fundamental).clamp(0.05, 0.4);
         // A tremolo's strokes are too short to ease into: each is played at the pressure asked
@@ -1039,11 +1051,15 @@ impl Bowed {
                 let tick = 1.0 / ticks_per_second;
                 player.draw(tick, hair, TURN_LONG * turn, lean);
             }
-            player.vibrato = (player.vibrato + player.rate / ticks_per_second).fract();
-            // No hand holds a pitch still: a cent or two of slow wander.
+            // No hand holds a pitch still: a cent or two of slow wander, which also gently
+            // breathes life into vibrato rate and depth so it does not sound like a fixed LFO.
             player.drift += (player.noise.next() * 1.8 - player.drift) * 0.03;
-            let cents =
-                player.detune + player.drift + depth * player.depth * (TAU * player.vibrato).sin();
+            let rate_sway = 1.0 + (0.04 * player.drift).clamp(-0.08, 0.08);
+            let depth_sway = 1.0 + (0.08 * player.drift).clamp(-0.15, 0.15);
+            player.vibrato = (player.vibrato + player.rate * rate_sway / ticks_per_second).fract();
+            let cents = player.detune
+                + player.drift
+                + depth * player.depth * depth_sway * (TAU * player.vibrato).sin();
             let hz = hertz(voice.pitch + cents / 100.0).max(LOWEST_HZ);
             let period = internal / hz - lowpass_delay(pole, TAU * hz / internal) * filter_share;
             if start {
@@ -1162,8 +1178,8 @@ impl Engine for Bowed {
             .collect();
         self.desks.prepare(voices);
         self.arms = vec![[Arm::default(); PLAYERS]; voices];
-        for (body, scale) in self.bodies.iter_mut().zip(SCALES) {
-            body.prepare(&body::VIOLIN, scale, rate);
+        for (body, (spec, scale)) in self.bodies.iter_mut().zip(BODIES) {
+            body.prepare(spec, scale, rate);
         }
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
@@ -1276,6 +1292,7 @@ impl Engine for Bowed {
         voice.pan_now = note.pan * width;
         voice.mute.open();
         voice.age = 0;
+        voice.slur_age = 0;
         voice.level = 1.0;
         for decimator in voice.decimators.iter_mut().chain(&mut voice.halvers) {
             decimator.reset();
@@ -1363,6 +1380,10 @@ impl Engine for Bowed {
         voice.key = note.pitch;
         voice.velocity = note.velocity;
         voice.held = true;
+        if apart.abs() >= 0.5 {
+            // Briefly steady the vibrato as the left hand arrives on the new pitch.
+            voice.slur_age = ((0.06 * self.rate / TICK as f32) as usize).min(voice.slur_age);
+        }
         self.desks.slur(index, note.pitch);
         let (body, sounding) = (voice.body, hertz(voice.key).max(LOWEST_HZ));
         let evened = self.bodies.get(body).map_or(1.0, |body| {
@@ -1421,6 +1442,7 @@ impl Engine for Bowed {
                 }
                 let voice = &mut self.voices[index];
                 voice.age += 1;
+                voice.slur_age += 1;
                 // A plucked note is over when it has died away, whether or not its key is.
                 let free = !voice.held || voice.technique == Technique::Pizzicato;
                 if voice.mute.is_closed() || (free && voice.level < 2.0e-5) {
