@@ -405,20 +405,25 @@ impl PianoRoll {
             let actions = {
                 use auris_i18n::{Key, Language};
                 let gain = clip.audio.as_ref().map_or(0.0, |audio| audio.gain_db);
-                actions.child(
-                    button("audio-clip-gain", Key::MenuClipGain.get(Language::English)).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.request_editor_text(
-                                Key::SetClipGainTitle.get(Language::English),
-                                &format!("{gain:.2}"),
-                                move |editor, text| {
-                                    editor.set_audio_clip_gain(id, text.trim().parse()?)
-                                },
-                                cx,
-                            );
-                        }),
-                    ),
-                )
+                actions
+                    .child(
+                        button("audio-clip-gain", Key::MenuClipGain.get(Language::English))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.request_editor_text(
+                                    Key::SetClipGainTitle.get(Language::English),
+                                    &format!("{gain:.2}"),
+                                    move |editor, text| {
+                                        editor.set_audio_clip_gain(id, text.trim().parse()?)
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        button("audio-clip-settings", Panel::AudioClip.label()).on_click(
+                            cx.listener(|view, _, _, cx| view.show_panel(Panel::AudioClip, cx)),
+                        ),
+                    )
             };
             actions
         });

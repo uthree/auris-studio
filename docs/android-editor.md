@@ -91,6 +91,14 @@ Playhead** to make two clips. **Clip Gain** changes the selected clip's
 level in dB before track effects. Each edit is one Undo step and keeps
 the imported source file available.
 
+With an audio clip selected, open **Clip** to choose **Straight** or
+**Equal Power** for either fade, remove fades, or **Crossfade** an overlap
+on the same track. Dragging a clip over another creates a crossfade when
+the meeting edges have no fades. That join is undone with the move.
+**Follow Tempo** stretches the clip from its recorded tempo. Tap the
+recorded tempo to edit it or clear the field to forget it and turn off
+tempo following.
+
 Use **Import Audio** in **Arrangement** to put an audio file on a new track
 at the playhead. The project gets its own copy in `Audio/`, and undo
 removes the placement. In **Projects**, **Import MIDI** creates a separate

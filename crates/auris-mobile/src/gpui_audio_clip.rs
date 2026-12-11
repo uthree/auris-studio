@@ -1,0 +1,173 @@
+use auris_i18n::{Key, Language, messages};
+use auris_session::prelude::{ClipId, FadeCurve};
+
+use crate::{
+    editor::AudioClipOption,
+    gpui::{Context, Div, Stateful, div, prelude::*, px, rgb},
+};
+
+use super::{
+    Panel, PianoRoll,
+    audio_clip_ui::{AudioClipOptions, FADE_SHAPES, parse_source_tempo},
+    button,
+    controls::history_controls,
+};
+
+const LANGUAGE: Language = Language::English;
+
+impl PianoRoll {
+    pub(super) fn render_audio_clip_options(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let panel = div()
+            .id("audio-clip-options")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button("audio-clip-back", Panel::Arrangement.label()).on_click(
+                            cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
+                        ),
+                    )
+                    .child(history_controls(cx)),
+            );
+        let Some((editor, id, name)) = self.editor.as_ref().ok().and_then(|editor| {
+            let (id, name) = editor.selected_audio_clip()?;
+            Some((editor, id, name))
+        }) else {
+            return panel;
+        };
+        let Some(options) = AudioClipOptions::read(editor.session(), id) else {
+            return panel;
+        };
+
+        panel
+            .child(div().truncate().child(name.to_owned()))
+            .children(options.can_crossfade.then(|| {
+                button("audio-clip-crossfade", Key::MenuCrossfade.get(LANGUAGE)).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.edit(
+                            |editor| editor.set_audio_clip_option(id, AudioClipOption::Crossfade),
+                            cx,
+                        );
+                    }),
+                )
+            }))
+            .children(
+                options
+                    .fade_in
+                    .map(|curve| fade_choices(id, Key::MenuFadeInShape, curve, true, cx)),
+            )
+            .children(
+                options
+                    .fade_out
+                    .map(|curve| fade_choices(id, Key::MenuFadeOutShape, curve, false, cx)),
+            )
+            .children(
+                (options.fade_in.is_some() || options.fade_out.is_some()).then(|| {
+                    button("audio-clip-clear-fades", Key::MenuClearFades.get(LANGUAGE)).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.edit(
+                                |editor| {
+                                    editor.set_audio_clip_option(id, AudioClipOption::ClearFades)
+                                },
+                                cx,
+                            );
+                        }),
+                    )
+                }),
+            )
+            .child(
+                button(
+                    "audio-clip-follow-tempo",
+                    checked_label(Key::MenuFollowTempo, options.follows_tempo),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(
+                        |editor| {
+                            editor.set_audio_clip_option(
+                                id,
+                                AudioClipOption::FollowTempo(!options.follows_tempo),
+                            )
+                        },
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                button(
+                    "audio-clip-source-tempo",
+                    options.source_tempo_label(LANGUAGE),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.request_editor_text(
+                        Key::SetClipSourceTempoTitle.get(LANGUAGE),
+                        &options.suggested_bpm.to_string(),
+                        move |editor, text| {
+                            let bpm = parse_source_tempo(text)
+                                .map_err(|()| messages::not_a_tempo(LANGUAGE, text))?;
+                            editor.set_audio_clip_option(id, AudioClipOption::SourceTempo(bpm))
+                        },
+                        cx,
+                    );
+                })),
+            )
+    }
+}
+
+fn fade_choices(
+    id: ClipId,
+    title: Key,
+    current: FadeCurve,
+    fade_in: bool,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let key = if fade_in {
+        "fade-in-shape"
+    } else {
+        "fade-out-shape"
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(title.get(LANGUAGE))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(
+                    FADE_SHAPES
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (curve, label))| {
+                            let selected = current == curve;
+                            let option = if fade_in {
+                                AudioClipOption::FadeIn(curve)
+                            } else {
+                                AudioClipOption::FadeOut(curve)
+                            };
+                            button((key, index), checked_label(label, selected))
+                                .min_w(px(132.))
+                                .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(
+                                        |editor| editor.set_audio_clip_option(id, option),
+                                        cx,
+                                    );
+                                }))
+                        }),
+                ),
+        )
+}
+
+fn checked_label(key: Key, selected: bool) -> String {
+    format!("{} {}", if selected { "✓" } else { " " }, key.get(LANGUAGE))
+}

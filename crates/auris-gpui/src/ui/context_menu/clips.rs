@@ -12,24 +12,13 @@ use auris_session::prelude::*;
 use gpui::{Pixels, Point};
 
 use crate::app::{AurisApp, FadeEdge};
+use crate::ui::audio_clip_ui::{AudioClipOptions, FADE_SHAPES};
 use crate::ui::prompt::{Prompt, PromptTarget};
 
 use super::{ContextMenu, MenuCommand};
 
 fn prompt_number(value: impl std::fmt::Display) -> String {
     value.to_string()
-}
-
-/// What the row that sets a clip's recorded tempo says.
-///
-/// A number where there is one, and plainly *not set* where there is not — the row is what tells
-/// somebody why the switch above it is doing nothing, so it has to say that rather than show a
-/// default that would look like an answer.
-pub fn source_tempo_label(bpm: Option<f64>, language: auris_i18n::Language) -> String {
-    match bpm {
-        Some(bpm) => messages::clip_source_tempo(language, bpm),
-        None => messages::clip_source_tempo_unknown(language),
-    }
 }
 
 /// The dynamic markings the note menu offers, and the MIDI velocity each one means.
@@ -75,6 +64,10 @@ impl AurisApp {
             .clip_extent(clip)
             .is_some_and(|(start, end)| splittable(playhead, start, end));
         let is_midi = self.session.midi_clip(clip).is_some();
+        let audio = AudioClipOptions::read(&self.session, clip);
+        let can_fade_in = audio.as_ref().is_some_and(|clip| clip.fade_in.is_some());
+        let can_fade_out = audio.as_ref().is_some_and(|clip| clip.fade_out.is_some());
+        let follows_tempo = audio.as_ref().is_some_and(|clip| clip.follows_tempo);
         let is_drum = self
             .project()
             .midi_clip(clip)
@@ -146,15 +139,14 @@ impl AurisApp {
             // Only where there is a join to shape. A row that answered "those clips do not
             // overlap" would be a row offering to do nothing, on every clip in the project.
             .item_if(
-                !is_midi && self.session.crossfade_partner(clip).is_some(),
+                audio.as_ref().is_some_and(|clip| clip.can_crossfade),
                 self.t(Key::MenuCrossfade),
                 MenuCommand::Crossfade(clip),
             )
             // A shape each, and only for an edge that has a fade to shape. What a crossfade sets
             // for itself, offered by hand for a join somebody made by dragging a fade instead.
             .item_if(
-                self.audio_clip_shape(clip)
-                    .is_some_and(|(_, _, _, _, fade_in, _)| fade_in > 0),
+                can_fade_in,
                 self.t(Key::MenuFadeInShape),
                 MenuCommand::ShowFadeShapePicker {
                     clip,
@@ -163,8 +155,7 @@ impl AurisApp {
                 },
             )
             .item_if(
-                self.audio_clip_shape(clip)
-                    .is_some_and(|(_, _, _, _, _, fade_out)| fade_out > 0),
+                can_fade_out,
                 self.t(Key::MenuFadeOutShape),
                 MenuCommand::ShowFadeShapePicker {
                     clip,
@@ -173,8 +164,7 @@ impl AurisApp {
                 },
             )
             .item_if(
-                self.audio_clip_shape(clip)
-                    .is_some_and(|(_, _, _, _, fade_in, fade_out)| fade_in > 0 || fade_out > 0),
+                can_fade_in || can_fade_out,
                 self.t(Key::MenuClearFades),
                 MenuCommand::ClearFades(clip),
             )
@@ -186,13 +176,16 @@ impl AurisApp {
                 self.t(Key::MenuFollowTempo),
                 MenuCommand::FollowTempo {
                     clip,
-                    follows: !self.session.clip_follows_tempo(clip),
+                    follows: !follows_tempo,
                 },
-                self.session.clip_follows_tempo(clip),
+                follows_tempo,
             )
             .item_if(
                 !is_midi,
-                source_tempo_label(self.session.clip_source_bpm(clip), self.language()),
+                audio.as_ref().map_or_else(
+                    || messages::clip_source_tempo_unknown(self.language()),
+                    |clip| clip.source_tempo_label(self.language()),
+                ),
                 MenuCommand::ClipSourceTempo(clip),
             )
             .item_if(
@@ -237,10 +230,7 @@ impl AurisApp {
             FadeEdge::Out => Key::MenuFadeOutShape,
         };
         let mut menu = ContextMenu::new(anchor, self.t(title));
-        for (curve, label) in [
-            (FadeCurve::Linear, Key::MenuFadeLinear),
-            (FadeCurve::EqualPower, Key::MenuFadeEqualPower),
-        ] {
+        for (curve, label) in FADE_SHAPES {
             menu = menu.toggle(
                 self.t(label),
                 MenuCommand::SetFadeCurve { clip, edge, curve },
@@ -325,19 +315,14 @@ impl AurisApp {
     /// believes nothing: the answer for material dropped into the piece it was made for is the
     /// piece's own tempo, and typing over a plausible number beats typing into an empty box.
     pub(crate) fn prompt_for_clip_source_tempo(&mut self, clip: ClipId) {
-        let Some(audio) = self.audio_clip(clip) else {
+        let Some(audio) = AudioClipOptions::read(&self.session, clip) else {
             return;
         };
-        let anchor = audio.anchored_at();
-        let current = self
-            .session
-            .clip_source_bpm(clip)
-            .unwrap_or_else(|| self.session.project().tempo_map.bpm_at(anchor));
         let title = self.t(Key::SetClipSourceTempoTitle);
         self.open_prompt(Prompt::new(
             title,
             PromptTarget::ClipSourceTempo(clip),
-            prompt_number(current),
+            prompt_number(audio.suggested_bpm),
         ));
     }
 

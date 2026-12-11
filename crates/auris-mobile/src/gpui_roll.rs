@@ -23,6 +23,14 @@ mod project_share;
 mod audio_export;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_audio_clip.rs"]
+mod audio_clip;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/audio_clip_ui.rs"]
+mod audio_clip_ui;
+
+#[cfg(target_os = "android")]
 #[path = "gpui_export_progress.rs"]
 mod export_progress;
 
@@ -501,6 +509,12 @@ impl Render for PianoRoll {
         if self.panel == Panel::Arrangement {
             return panel
                 .child(self.render_arrangement(cx))
+                .children(self.message.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::AudioClip {
+            return panel
+                .child(self.render_audio_clip_options(cx))
                 .children(self.message.clone());
         }
         if self.panel == Panel::Automation {

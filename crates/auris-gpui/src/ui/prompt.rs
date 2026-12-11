@@ -1377,18 +1377,15 @@ impl AurisApp {
             },
             // An empty box means "nobody knows", which is a thing a clip is allowed to say and
             // the only way back from a tempo typed in by mistake.
-            PromptTarget::ClipSourceTempo(clip) => match text.trim().is_empty() {
-                true => self.session.set_clip_source_bpm(clip, None),
-                false => match text.parse::<f64>() {
-                    Ok(bpm) if bpm.is_finite() && bpm > 0.0 => {
-                        self.session.set_clip_source_bpm(clip, Some(bpm))
-                    }
-                    _ => {
+            PromptTarget::ClipSourceTempo(clip) => {
+                match super::audio_clip_ui::parse_source_tempo(&text) {
+                    Ok(bpm) => self.session.set_clip_source_bpm(clip, bpm),
+                    Err(()) => {
                         self.reject_prompt(messages::not_a_tempo(self.language(), &text));
                         return;
                     }
-                },
-            },
+                }
+            }
             // A meter is refused rather than clamped, unlike a tempo: there is no nearest
             // signature to land on, and `TimeSignature::new` answering 5/3 with a silent 4/4
             // would be a box that changed the subject.

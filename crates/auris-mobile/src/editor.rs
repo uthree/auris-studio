@@ -83,6 +83,17 @@ pub(super) enum AudioClipEdit {
     FadeOut(Ticks),
 }
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[derive(Clone, Copy)]
+pub(super) enum AudioClipOption {
+    Crossfade,
+    FadeIn(auris_session::prelude::FadeCurve),
+    FadeOut(auris_session::prelude::FadeCurve),
+    ClearFades,
+    FollowTempo(bool),
+    SourceTempo(Option<f64>),
+}
+
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct RollNote {
@@ -988,6 +999,7 @@ impl Editor {
             self.session.revert_transaction();
             return Err(error.into());
         }
+        self.session.crossfade_landings(&[id]);
         self.finish_timeline_edit(follow);
         self.select_clip(id)
     }
@@ -1064,6 +1076,48 @@ impl Editor {
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn set_audio_clip_gain(&mut self, id: ClipId, gain_db: f32) -> Result<()> {
         self.session.set_clip_gain(id, gain_db)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn set_audio_clip_option(
+        &mut self,
+        id: ClipId,
+        option: AudioClipOption,
+    ) -> Result<()> {
+        match option {
+            AudioClipOption::Crossfade => {
+                let (partner, _) = self
+                    .session
+                    .crossfade_partner(id)
+                    .ok_or(auris_session::SessionError::NotOverlapping)?;
+                self.session.crossfade_clips(id, partner)?;
+            }
+            AudioClipOption::FadeIn(curve) => self.session.set_fade_in_curve(id, curve)?,
+            AudioClipOption::FadeOut(curve) => self.session.set_fade_out_curve(id, curve)?,
+            AudioClipOption::ClearFades => self.session.set_clip_fades(id, 0, 0)?,
+            AudioClipOption::FollowTempo(on) => {
+                self.edit_clip_tempo(|session| session.set_clip_follows_tempo(id, on))?;
+            }
+            AudioClipOption::SourceTempo(bpm) => {
+                self.edit_clip_tempo(|session| session.set_clip_source_bpm(id, bpm))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    fn edit_clip_tempo(
+        &mut self,
+        edit: impl FnOnce(&mut Session) -> std::result::Result<(), auris_session::SessionError>,
+    ) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::SetClipTempo);
+        if let Err(error) = edit(&mut self.session) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.finish_timeline_edit(follow);
         Ok(())
     }
 
@@ -2939,8 +2993,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn audio_clip_edits_undo_individually_and_keep_the_imported_source() {
+    fn open_editor_with_audio_clip() -> (tempfile::TempDir, Editor, ClipId) {
         use auris_session::prelude::AudioBuffer;
 
         let temp = tempfile::tempdir().unwrap();
@@ -2965,6 +3018,12 @@ mod tests {
             .place_imported_audio(&source, AudioBuffer::new(1, 96_000, 48_000.0), Ticks::ZERO)
             .unwrap();
         let id = editor.selected_clip.unwrap();
+        (temp, editor, id)
+    }
+
+    #[test]
+    fn audio_clip_edits_undo_individually_and_keep_the_imported_source() {
+        let (_temp, mut editor, id) = open_editor_with_audio_clip();
         let original = editor.session.project().audio_clip(id).unwrap().clone();
         let quarter = Ticks::QUARTER;
         editor
@@ -3028,6 +3087,70 @@ mod tests {
         assert_eq!(clip(&editor).length_frames, original.length_frames);
         editor.redo();
         assert_eq!(clip(&editor).offset_frames, 24_000);
+    }
+
+    #[test]
+    fn a_dragged_audio_join_and_its_clip_options_use_session_history() {
+        use auris_session::prelude::FadeCurve::{EqualPower, Linear};
+
+        let (_temp, mut editor, left) = open_editor_with_audio_clip();
+        let quarter = Ticks::QUARTER;
+        let cut = quarter * 2;
+        editor.split_audio_clip(left, cut).unwrap();
+        let right = editor.selected_clip.unwrap();
+        let track = editor.track();
+        assert!(
+            editor
+                .set_audio_clip_option(right, AudioClipOption::Crossfade)
+                .is_err()
+        );
+        editor.move_clip(right, cut, track, quarter).unwrap();
+        let clip = |editor: &Editor, id| editor.session.project().audio_clip(id).unwrap().clone();
+        assert_eq!(clip(&editor, left).fade_out_frames, 24_000);
+        assert_eq!(clip(&editor, right).fade_in_curve, EqualPower);
+        assert_eq!(clip(&editor, right).fade_in_frames, 24_000);
+        editor.undo();
+        assert_eq!(clip(&editor, right).start, cut);
+        assert_eq!(clip(&editor, right).fade_in_frames, 0);
+        assert_eq!(clip(&editor, left).fade_out_frames, 0);
+        editor.redo();
+
+        editor
+            .set_audio_clip_option(left, AudioClipOption::FadeOut(Linear))
+            .unwrap();
+        editor
+            .set_audio_clip_option(right, AudioClipOption::FadeIn(Linear))
+            .unwrap();
+        assert_eq!(clip(&editor, left).fade_out_curve, Linear);
+        assert_eq!(clip(&editor, right).fade_in_curve, Linear);
+        editor
+            .set_audio_clip_option(right, AudioClipOption::ClearFades)
+            .unwrap();
+        assert_eq!(clip(&editor, right).fade_in_frames, 0);
+        assert_eq!(clip(&editor, left).fade_out_frames, 24_000);
+        editor
+            .set_audio_clip_option(right, AudioClipOption::Crossfade)
+            .unwrap();
+        assert_eq!(clip(&editor, left).fade_out_curve, EqualPower);
+        assert_eq!(clip(&editor, right).fade_in_curve, EqualPower);
+        assert_eq!(clip(&editor, right).fade_in_frames, 24_000);
+
+        editor
+            .set_audio_clip_option(right, AudioClipOption::FollowTempo(true))
+            .unwrap();
+        assert_eq!(clip(&editor, right).source_bpm, Some(120.0));
+        editor
+            .set_audio_clip_option(right, AudioClipOption::SourceTempo(Some(60.0)))
+            .unwrap();
+        let audio = clip(&editor, right);
+        assert_eq!(editor.session.audio_clip_length_ticks(&audio), quarter);
+        editor
+            .set_audio_clip_option(right, AudioClipOption::SourceTempo(None))
+            .unwrap();
+        assert!(!clip(&editor, right).follows_tempo);
+        editor.undo();
+        assert!(clip(&editor, right).follows_tempo);
+        assert_eq!(clip(&editor, right).source_bpm, Some(60.0));
     }
 
     #[test]

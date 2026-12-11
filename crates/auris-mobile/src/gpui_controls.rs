@@ -21,6 +21,8 @@ use super::{
 pub(super) enum Panel {
     Roll,
     Arrangement,
+    #[cfg(target_os = "android")]
+    AudioClip,
     Automation,
     Timing,
     Harmony,
@@ -54,6 +56,8 @@ impl Panel {
         match self {
             Self::Roll => "Roll",
             Self::Arrangement => "Arrangement",
+            #[cfg(target_os = "android")]
+            Self::AudioClip => auris_i18n::Key::InspectorClip.get(auris_i18n::Language::English),
             Self::Automation => "Automation",
             Self::Timing => "Timing",
             Self::Harmony => "Harmony",
@@ -251,6 +255,8 @@ impl PianoRoll {
             Panel::Harmony => content.child(super::harmony::harmony_controls(editor, cx)),
             Panel::Part => content.child(super::part::part_controls(editor, &self.part, cx)),
             Panel::Roll | Panel::Arrangement | Panel::Automation => content,
+            #[cfg(target_os = "android")]
+            Panel::AudioClip => content,
         };
         content.into_any_element()
     }
