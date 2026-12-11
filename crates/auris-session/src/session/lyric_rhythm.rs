@@ -158,9 +158,14 @@ pub struct SectionRhythm {
     pub spots: Vec<RhythmSpot>,
 }
 
-/// The whole report.
+/// The whole report. `warnings` comes first so urgent synthesis or word-break issues stay on
+/// the first page even when a long song's per-line beat grids are paged.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LyricRhythmReport {
+    /// Habits to act on, or to keep with a reason.
+    pub warnings: Vec<String>,
+    /// Observations that need no action.
+    pub notes: Vec<String>,
     /// How to read each line's grid.
     pub legend: &'static str,
     /// What to read after acting on this report.
@@ -169,10 +174,6 @@ pub struct LyricRhythmReport {
     pub sections: Vec<SectionRhythm>,
     /// Line by line.
     pub lines: Vec<LineRhythm>,
-    /// Habits to act on, or to keep with a reason.
-    pub warnings: Vec<String>,
-    /// Observations that need no action.
-    pub notes: Vec<String>,
 }
 
 const LEGEND: &str = "Each line is drawn bar by bar from the bar it starts in: ‖ divides bars, | divides beats, and each token is one grid slot (grid_unit). A kana token is a note starting there with the moras it sings, - the note still sounding, _ silence, ~ a melisma carrying the vowel on, っ a closure. Two moras a beat in eighths is the usual pop pace: each two-mora foot (analyze_lyrics feet) then fills one beat.";
@@ -875,5 +876,30 @@ mod tests {
             let report = session.lyric_rhythm(track).unwrap();
             assert!(report.notes.iter().any(|n| n.contains("were not checked")));
         }
+    }
+
+    #[test]
+    fn warnings_serialize_before_sections_and_lines() {
+        let (mut session, track) = singing(
+            "たたたたたたたた",
+            None,
+            &[
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (3, 1),
+                (4, 1),
+                (5, 1),
+                (6, 1),
+                (7, 1),
+            ],
+        );
+        session.set_bpm(360.0);
+        let report = session.lyric_rhythm(track).unwrap();
+        let json = serde_json::to_string(&report).unwrap();
+        let w = json.find("\"warnings\"").unwrap();
+        let s = json.find("\"sections\"").unwrap();
+        let l = json.find("\"lines\"").unwrap();
+        assert!(w < s && s < l, "warnings must appear before grids: {json}");
     }
 }

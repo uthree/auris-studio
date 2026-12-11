@@ -218,6 +218,11 @@ pub fn tool_catalog() -> Vec<ToolDefinition> {
             analyze_chords::DESCRIPTION,
             analyze_chords::run,
         ),
+        definition::<transcribe_audio::Args>(
+            transcribe_audio::NAME,
+            transcribe_audio::DESCRIPTION,
+            transcribe_audio::run,
+        ),
         definition::<inspect_composition::Args>(
             inspect_composition::NAME,
             inspect_composition::DESCRIPTION,

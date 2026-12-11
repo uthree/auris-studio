@@ -2053,26 +2053,33 @@ fn compose_guided(
             ));
         }
     }
+    // Only the rig OpenAI-compatible backend can deliver audio input to the model; for
+    // every other backend, deny and withhold `listen` so text-only models never see it.
+    let may_hear =
+        matches!(prefs.backend.as_str(), "" | "rig") && prefs.provider.trim() == "openai";
+    let mut deny: Vec<String> = [
+        "search_internet",
+        "cli_command",
+        "cli_file_change",
+        "cli_file_read",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain(
+        CANDIDATE_NO_EFFECT
+            .iter()
+            .map(|tool| candidate_operation(tool)),
+    )
+    .collect();
+    if !may_hear {
+        deny.push("edit_project.listen".into());
+    }
     prefs.policy = auris_session::agent_policy::Policy {
         mode: auris_session::agent_policy::Mode::Edit,
         allow: vec![],
         // Denying the shell outright starts CLI runtimes without their own shell and file
         // tools, so a composer is never offered one only to have it refused.
-        deny: [
-            "search_internet",
-            "edit_project.listen",
-            "cli_command",
-            "cli_file_change",
-            "cli_file_read",
-        ]
-        .into_iter()
-        .map(String::from)
-        .chain(
-            CANDIDATE_NO_EFFECT
-                .iter()
-                .map(|tool| candidate_operation(tool)),
-        )
-        .collect(),
+        deny,
     };
     prefs.system_prompt = match guidance {
         Guidance::Full => format!(
@@ -2261,6 +2268,9 @@ fn compose_guided(
                 let answer = match result {
                     Ok(text) if action == "inspect_audio" => {
                         json!({"event":"edit_result","ok":true,"inspection":serde_json::from_str::<serde_json::Value>(&text).map_err(|e|e.to_string())?})
+                    }
+                    Ok(text) if action == "listen" => {
+                        json!({"event":"edit_result","ok":true,"audition":serde_json::from_str::<serde_json::Value>(&text).map_err(|e|e.to_string())?})
                     }
                     result => {
                         json!({"event":"edit_result","ok":result.is_ok(),"text":result.unwrap_or_else(|e|e)})
@@ -2478,7 +2488,6 @@ fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>,
 pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
     "script_tools",
     "edit_recipe",
-    "listen",
     "import_transcription",
     "preview",
     "audio_assets",
@@ -2570,9 +2579,18 @@ fn execute(
         let report = session.audio_inspection_job(&request)?.run(cancel)?;
         return serde_json::to_string(&report).map_err(|e| e.to_string());
     }
+    if let Some(request) = command.listening_request() {
+        let _gate = audio_gate(cancel)?;
+        let job = session.begin_listening_request(&request)?;
+        let result = job.run(cancel)?;
+        let audition = session.continue_listening(result)?;
+        return serde_json::to_string(&audition).map_err(|e| e.to_string());
+    }
     if matches!(
         command,
         auris_session::live_agent::Command::SoundDesign { .. }
+            | auris_session::live_agent::Command::MixBalance { .. }
+            | auris_session::live_agent::Command::ModulationSpectrum { .. }
     ) {
         let _gate = audio_gate(cancel)?;
         let result = session
@@ -4573,6 +4591,96 @@ mod tests {
         assert_eq!(
             assignment["conversation"].as_array().unwrap().len(),
             CONVERSATION_KEEP
+        );
+    }
+
+    #[test]
+    fn hearing_composer_can_call_listen_and_mix_balance_and_sees_listening_guidance() {
+        let call = |id: &str, name: &str, arguments: serde_json::Value| {
+            json!({"role":"assistant","tool_calls":[{"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}).to_string()
+        };
+        let enter_score = call(
+            "score-phase",
+            "production_record",
+            json!({"operation":{"kind":"enter_phase","phase":"score","reason":"new song","writing_order":"rhythm_first"}}),
+        );
+        let setup = call("setup-1", "add_track", json!({"name":"Kit","kind":"drum"}));
+        let phrase = call(
+            "phrase-1",
+            "generate_phrase",
+            json!({"track":1,"part":"drums","start_bar":1,"bars":2,"seed":42}),
+        );
+        let balance = call("balance-1", "mix_balance", json!({"start_bar":1,"bars":2}));
+        let audition = call("listen-1", "listen", json!({"start_bar":1,"bars":2}));
+        let help = call("help-1", "tool_help", json!({"name":"listen"}));
+        let answer = json!({"role":"assistant","content":"Finished"}).to_string();
+        let (url, seen) = crate::tests::mock_server(vec![
+            crate::tests::completion(&enter_score, "tool_calls"),
+            crate::tests::completion(&setup, "tool_calls"),
+            crate::tests::completion(&phrase, "tool_calls"),
+            crate::tests::completion(&balance, "tool_calls"),
+            crate::tests::completion(&audition, "tool_calls"),
+            crate::tests::completion(&help, "tool_calls"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+        ]);
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let result = compose(
+            &assignment(),
+            prefs,
+            Settings::default(),
+            dir.path().join("1"),
+            None,
+            &AtomicBool::new(false),
+            &sender,
+            &[],
+        )
+        .unwrap();
+        assert!(result.audio.peak() > 1e-8);
+        let completed: Vec<_> = receiver
+            .try_iter()
+            .filter_map(|event| match event {
+                JobEvent::Tool(_, name, Some(ok)) => Some((name, ok)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            completed.iter().any(|(n, ok)| n == "mix_balance" && *ok),
+            "{completed:?}"
+        );
+        assert!(
+            completed.iter().any(|(n, ok)| n == "listen" && *ok),
+            "{completed:?}"
+        );
+        assert!(
+            completed.iter().any(|(n, ok)| n == "tool_help" && *ok),
+            "{completed:?}"
+        );
+        let requests = seen.lock().unwrap();
+        // Mix phase instructions include hearing guidance for an audio-capable composer.
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.contains("Listening pass (audio input active):")),
+            "expected hearing phase instructions in mix phase"
+        );
+        // Listen delivered actual WAV audio to the next request.
+        assert!(
+            requests.iter().any(|r| r.contains("input_audio")),
+            "expected audio payload after listen tool call"
+        );
+        // tool_help exposed listen's schema when hearing is enabled.
+        assert!(
+            requests.iter().any(|r| r.contains("\"include_tail\"")),
+            "expected listen schema from tool_help"
         );
     }
 }

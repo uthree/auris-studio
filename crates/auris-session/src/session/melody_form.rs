@@ -401,6 +401,15 @@ fn form(project: &Project, track: TrackId) -> (Value, Vec<String>, Vec<String>) 
                 "All {} lines of {name} sing the same onsets and pitches; keep the motif's head and give the lines different jobs (state, answer, turn, land)",
                 form.len()
             ));
+        } else if super::melody_shape::is_chorus(name)
+            && form.len() >= 4
+            && form.len().is_multiple_of(2)
+            && form[..form.len() / 2] == form[form.len() / 2..]
+        {
+            warnings.push(format!(
+                "The second half of {name} ({}) repeats its first half note for note; vary the second half's peak, rhythm or landing so the chorus builds to a climax instead of looping verbatim",
+                form.join(" ")
+            ));
         }
     }
     let (top_entry, top_entry_lines) = entries
@@ -833,5 +842,32 @@ mod tests {
             .collect();
         assert_eq!(restated.len(), 1, "{warnings:?}");
         assert!(restated[0].contains("Verse 2"), "{restated:?}");
+    }
+
+    #[test]
+    fn verbatim_half_repeated_chorus_is_warned() {
+        // 4 lines in a Chorus: A B A B (identical halves).
+        let (mut project, track) = song(4, |index| {
+            let pitches: &[u8] = if index % 2 == 0 {
+                &[67, 69, 71, 74]
+            } else {
+                &[74, 72, 71, 69]
+            };
+            pitches
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| Note::new(p, Ticks(480 * i as i64), Ticks(400)))
+                .collect()
+        });
+        project
+            .sections
+            .set_point(Ticks::ZERO, Some("Chorus".into()));
+        let (_, warnings) = melody_form(&project, track);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("second half of Chorus") && w.contains("note for note")),
+            "{warnings:?}"
+        );
     }
 }

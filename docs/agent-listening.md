@@ -8,9 +8,9 @@ take audio is not offered the tool, so no text ever stands in for listening.
 
 | Agent | `listen` |
 | --- | --- |
-| Desktop agent, rig, OpenAI-compatible provider | Offered. The audio goes into the request that follows the tool result. |
-| Desktop agent, rig, Ollama provider | Not offered: rig's Ollama adapter cannot send audio. Choose the OpenAI-compatible provider with `http://localhost:11434/v1` instead. |
-| Desktop agent, Codex, Claude Code, OpenCode, Antigravity | Not offered: none of them can put audio in front of their model. |
+| Desktop agent & Song Workshop composer, rig, OpenAI-compatible provider | Offered. The audio goes into the request that follows the tool result, and `enter_phase` appends ear-driven listening guidance for each phase. |
+| Desktop agent & Song Workshop composer, rig, Ollama provider | Not offered: rig's Ollama adapter cannot send audio. Choose the OpenAI-compatible provider with `http://localhost:11434/v1` instead. |
+| Desktop agent & Song Workshop composer, Codex, Claude Code, OpenCode, Antigravity | Not offered: none of them can put audio in front of their model. |
 | `auris-mcp` (saved projects) | Offered. Answers with MCP audio content; whether the model hears it is up to the client. |
 
 For the OpenAI-compatible provider, an Ollama server (port 11434, path `/v1`) is asked through
@@ -24,25 +24,25 @@ attachments already trust it; a model that refuses will fail the request that ca
 {"start_bar": 9, "bars": 4}
 ```
 
-The answer is a report: `audition_id`, the document `revision`, the bar `range` and, for each
-clip, the exact measurements of the WAV delivered — sample and estimated true peak, RMS, any
-protective attenuation and a SHA-256. The audio itself arrives as a 48 kHz, 16-bit PCM, stereo WAV,
-each clip preceded by a caption naming it.
-
-To hear an edit, call it again on the same bars with the earlier ID:
+You can also target a named section (with optional 1-based `instance`), omit the range to hear the whole song (within the 10-minute cap), solo up to 16 tracks non-destructively via `tracks` (keeping buses they feed), or set `include_tail: true` to hear effect decay past the last bar:
 
 ```json
-{"start_bar": 9, "bars": 4, "compare_to": "audition:…"}
+{"section": "Chorus", "tracks": [2, 4], "include_tail": false}
 ```
 
-The model then receives `before` (the retained baseline, unchanged) and then `after` (the current
-render). Both share one protective gain, so their relative level is the mix's own. A tempo or meter
-change needs a new baseline, as does a different range.
+The answer is a report: `audition_id`, the document `revision`, the bar `range`, `solo_tracks`, objective `spectral` (6-band balance), `stereo` (`correlation`, `width_db`, `pan_balance`), and `crest_factor_db` measurements, and for each clip the exact measurements of the WAV delivered — sample and estimated true peak, RMS, any protective attenuation and a SHA-256. The audio itself arrives as a 48 kHz, 16-bit PCM, stereo WAV, each clip preceded by a caption naming it and whether it is the full mix or soloed tracks.
+
+To hear an edit, call it again on the same range, tracks and tail setting with the earlier ID:
+
+```json
+{"section": "Chorus", "tracks": [2, 4], "compare_to": "audition:…"}
+```
+
+The model then receives `before` (the retained baseline, unchanged) and then `after` (the current render). Both share one protective gain, so their relative level is the mix's own. A tempo, meter, range, track-list or tail change needs a new baseline.
 
 ## Limits
 
-* Any number of bars lasting at most ten minutes, starting inside the arrangement; rendered
-  without effect tails. The bound only refuses a range that is plainly a mistake.
+* Any number of bars lasting at most ten minutes, starting inside the arrangement; rendered without effect tails unless `include_tail: true` is passed. The bound only refuses a range that is plainly a mistake.
 * Up to the four latest excerpts are retained per open document, as long as they hold ten
   minutes of audio together; the newest is always kept. Replacing the document expires them.
   `auris-mcp` keeps the same bounded history for two projects in the running server.

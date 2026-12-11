@@ -51,6 +51,77 @@ pub const VOICE_LOWEST_HZ: f32 = 65.0;
 /// The highest fundamental followed: C6, over a soprano's comfortable top.
 pub const VOICE_HIGHEST_HZ: f32 = 1_050.0;
 
+/// The highest fundamental followed for an instrument melody: C7.
+pub const INSTRUMENT_HIGHEST_HZ: f32 = 2_100.0;
+
+/// The lowest fundamental followed for an instrument melody: A1.
+pub const INSTRUMENT_LOWEST_HZ: f32 = 55.0;
+
+/// Tuning profile for audio transcription.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscribeProfile {
+    /// Sung or hummed monophonic voice (YIN; tolerates vibrato and pitch scoops).
+    #[default]
+    Voice,
+    /// Plucked, struck or lead monophonic instrument (YIN; crisper attacks, softer re-strikes, wider range).
+    Instrument,
+    /// Polyphonic chords, piano, guitar or multi-instrument audio (bundled Basic Pitch ONNX model).
+    Polyphonic,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProfileParams {
+    lowest_hz: f32,
+    highest_hz: f32,
+    yin_threshold: f32,
+    confirm: usize,
+    release: usize,
+    restrike_db: f32,
+    shortest_seconds: f64,
+    scoop_seconds: f64,
+    merge_adjacent_same_pitch: bool,
+}
+
+impl TranscribeProfile {
+    fn params(self) -> ProfileParams {
+        match self {
+            Self::Voice => ProfileParams {
+                lowest_hz: VOICE_LOWEST_HZ,
+                highest_hz: VOICE_HIGHEST_HZ,
+                yin_threshold: THRESHOLD,
+                confirm: CONFIRM,
+                release: RELEASE,
+                restrike_db: RESTRIKE_DB,
+                shortest_seconds: SHORTEST_SECONDS,
+                scoop_seconds: SCOOP_SECONDS,
+                merge_adjacent_same_pitch: true,
+            },
+            Self::Instrument | Self::Polyphonic => ProfileParams {
+                lowest_hz: INSTRUMENT_LOWEST_HZ,
+                highest_hz: INSTRUMENT_HIGHEST_HZ,
+                yin_threshold: 0.18,
+                confirm: 3,
+                release: 4,
+                restrike_db: 4.0,
+                shortest_seconds: 0.045,
+                scoop_seconds: 0.0,
+                merge_adjacent_same_pitch: false,
+            },
+        }
+    }
+}
+
 /// The rate the input is decimated to, roughly; the factor is a whole number.
 const ANALYSIS_RATE: f64 = 16_000.0;
 
@@ -209,17 +280,24 @@ pub struct HumTracker {
     state: State,
     /// Every frame measured, when [`transcribe`] wants them read back.
     log: Option<Vec<Frame>>,
+    params: ProfileParams,
 }
 
 impl HumTracker {
-    /// A tracker for input at `rate` frames a second.
+    /// A tracker for input at `rate` frames a second, tuned for a sung or hummed voice.
     pub fn new(rate: f64) -> Self {
+        Self::with_profile(rate, TranscribeProfile::Voice)
+    }
+
+    /// A tracker for input at `rate` frames a second, using the selected [`TranscribeProfile`].
+    pub fn with_profile(rate: f64, profile: TranscribeProfile) -> Self {
+        let params = profile.params();
         let rate = rate.max(1.0);
         let factor = ((rate / ANALYSIS_RATE).round() as usize).max(1);
         let analysis = rate / factor as f64;
         let analysis_rate = analysis as f32;
-        let lag_min = ((analysis_rate / (VOICE_HIGHEST_HZ * 1.06)).floor() as usize).max(2);
-        let lag_max = ((analysis_rate / VOICE_LOWEST_HZ).ceil() as usize).max(lag_min + 2);
+        let lag_min = ((analysis_rate / (params.highest_hz * 1.06)).floor() as usize).max(2);
+        let lag_max = ((analysis_rate / params.lowest_hz).ceil() as usize).max(lag_min + 2);
         Self {
             factor,
             analysis_rate,
@@ -235,6 +313,7 @@ impl HumTracker {
             normalised: vec![1.0; lag_max + 1],
             state: State::Idle { run: Vec::new() },
             log: None,
+            params,
         }
     }
 
@@ -284,7 +363,7 @@ impl HumTracker {
                     x,
                     self.window,
                     self.lags,
-                    THRESHOLD,
+                    self.params.yin_threshold,
                     &mut self.difference,
                     &mut self.normalised,
                 )
@@ -305,6 +384,9 @@ impl HumTracker {
 
     /// Moves the note decision on by one frame.
     fn decide(&mut self, frame: Frame, out: &mut Vec<HumEvent>) {
+        let confirm = self.params.confirm;
+        let release = self.params.release;
+        let restrike_db = self.params.restrike_db;
         match &mut self.state {
             State::Idle { run } => {
                 if frame.semitone.is_none() {
@@ -313,7 +395,7 @@ impl HumTracker {
                 }
                 run.push(frame);
                 agree(run);
-                if run.len() >= CONFIRM {
+                if run.len() >= confirm {
                     let pitch = nearest(median(run));
                     let onset = run[0].start;
                     let loudest = run.iter().map(|f| f.db).fold(f32::MIN, f32::max);
@@ -337,7 +419,7 @@ impl HumTracker {
                     away.clear();
                     let (first, count) = quiet.get_or_insert((frame.start, 0));
                     *count += 1;
-                    if *count >= RELEASE {
+                    if *count >= release {
                         out.push(HumEvent::Off {
                             pitch,
                             frame: *first,
@@ -351,7 +433,7 @@ impl HumTracker {
                     return;
                 };
                 // Struck again: out of a dip and back up, deep enough both ways.
-                if *peak - trough.0 >= RESTRIKE_DB && frame.db - trough.0 >= RESTRIKE_DB {
+                if *peak - trough.0 >= restrike_db && frame.db - trough.0 >= restrike_db {
                     let ended = quiet.map_or(trough.1, |(first, _)| first);
                     out.push(HumEvent::Off {
                         pitch,
@@ -383,7 +465,7 @@ impl HumTracker {
                 }
                 away.push(frame);
                 agree(away);
-                if away.len() >= CONFIRM {
+                if away.len() >= confirm {
                     let moved = nearest(median(away));
                     if moved != pitch {
                         let at = away[0].start;
@@ -475,10 +557,31 @@ pub fn transcribe(
     rate: f64,
     control: &AnalysisControl,
 ) -> Result<Vec<TranscribedNote>, AnalysisError> {
+    transcribe_with_profile(samples, rate, TranscribeProfile::Voice, control)
+}
+
+/// Writes down the notes of a monophonic recording using the selected [`TranscribeProfile`].
+///
+/// Use [`TranscribeProfile::Voice`] for sung/hummed lines and [`TranscribeProfile::Instrument`]
+/// for struck or plucked monophonic instruments (such as solo piano or lead synth).
+pub fn transcribe_with_profile(
+    samples: &[f32],
+    rate: f64,
+    profile: TranscribeProfile,
+    control: &AnalysisControl,
+) -> Result<Vec<TranscribedNote>, AnalysisError> {
+    if profile == TranscribeProfile::Polyphonic {
+        return crate::basic_pitch::transcribe(
+            samples,
+            rate,
+            crate::basic_pitch::BasicPitchOptions::default(),
+            control,
+        );
+    }
     if !(rate.is_finite() && rate > 0.0) {
         return Err(AnalysisError::Invalid("the sample rate must be positive"));
     }
-    let mut tracker = HumTracker::new(rate);
+    let mut tracker = HumTracker::with_profile(rate, profile);
     tracker.log = Some(Vec::new());
     let mut events = Vec::new();
     let chunk = (rate as usize).max(1);
@@ -489,7 +592,7 @@ pub fn transcribe(
     tracker.finish(&mut events);
     control.check(1.0)?;
     let frames = tracker.log.take().unwrap_or_default();
-    let notes = refine(&pair(&events), &frames, rate);
+    let notes = refine(&pair(&events), &frames, rate, profile.params());
     Ok(notes)
 }
 
@@ -517,7 +620,12 @@ fn pair(events: &[HumEvent]) -> Vec<Span> {
 
 /// Reads each note's pitch from its middle, folds away notes too short to be meant, and scales
 /// velocity against the loudest note.
-fn refine(spans: &[Span], frames: &[Frame], rate: f64) -> Vec<TranscribedNote> {
+fn refine(
+    spans: &[Span],
+    frames: &[Frame],
+    rate: f64,
+    params: ProfileParams,
+) -> Vec<TranscribedNote> {
     // Pitch from the body: past a fifth of the note, short of its last tenth.
     let mut notes: Vec<Span> = spans
         .iter()
@@ -540,14 +648,15 @@ fn refine(spans: &[Span], frames: &[Frame], rate: f64) -> Vec<TranscribedNote> {
         .collect();
     // A note too short to be meant goes to its neighbour: the note it leads into, or failing that
     // the one it trails out of; on its own it was not a note.
-    let shortest = (SHORTEST_SECONDS * rate) as u64;
-    let scoop = (SCOOP_SECONDS * rate) as u64;
+    let shortest = (params.shortest_seconds * rate) as u64;
+    let scoop = (params.scoop_seconds * rate) as u64;
     let mut index = 0;
     while index < notes.len() {
         let (pitch, start, end) = notes[index];
-        let slides_in = notes.get(index + 1).is_some_and(|next| {
-            next.1 == end && (i16::from(next.0) - i16::from(pitch)).abs() <= SCOOP_SEMITONES
-        });
+        let slides_in = scoop > 0
+            && notes.get(index + 1).is_some_and(|next| {
+                next.1 == end && (i16::from(next.0) - i16::from(pitch)).abs() <= SCOOP_SEMITONES
+            });
         if end - start >= shortest && !(slides_in && end - start < scoop) {
             index += 1;
             continue;
@@ -559,14 +668,20 @@ fn refine(spans: &[Span], frames: &[Frame], rate: f64) -> Vec<TranscribedNote> {
         }
         notes.remove(index);
     }
-    // Two notes the body reading put on one pitch, with nothing between them, were one note.
-    let mut merged: Vec<Span> = Vec::with_capacity(notes.len());
-    for note in notes {
-        match merged.last_mut() {
-            Some(last) if last.0 == note.0 && last.2 == note.1 => last.2 = note.2,
-            _ => merged.push(note),
+    // Two notes the body reading put on one pitch, with nothing between them, were one note
+    // for vocal lines; struck instruments keep explicit re-strike boundaries.
+    let merged: Vec<Span> = if params.merge_adjacent_same_pitch {
+        let mut out: Vec<Span> = Vec::with_capacity(notes.len());
+        for note in notes {
+            match out.last_mut() {
+                Some(last) if last.0 == note.0 && last.2 == note.1 => last.2 = note.2,
+                _ => out.push(note),
+            }
         }
-    }
+        out
+    } else {
+        notes
+    };
     let level = |&(_, start, end): &Span| {
         frames
             .iter()

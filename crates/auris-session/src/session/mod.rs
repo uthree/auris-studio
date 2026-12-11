@@ -183,7 +183,8 @@ pub use plugin_relink::{
 };
 pub use readiness::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
 pub use recognition::{
-    AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription,
+    AudioAnalysisJob, AudioChordSummary, AudioTranscriptionReport, ChordAnalysisJob,
+    ChordAnalysisReport, ClipHumTranscription, PitchRegisterSummary, TranscribedNoteView,
 };
 pub use rhythm::{RhythmGrid, RhythmRow};
 pub use singer::{

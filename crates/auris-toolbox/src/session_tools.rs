@@ -90,18 +90,8 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                             .run(crate::cancellation::current().flag())?;
                         return serde_json::to_string(&report).map_err(|e| e.to_string());
                     }
-                    if let auris_session::live_agent::Command::Listen {
-                        start_bar,
-                        bars,
-                        compare_to,
-                    } = command
-                    {
-                        return crate::saved_listening::run(
-                            &mut session,
-                            start_bar,
-                            bars,
-                            compare_to.as_deref(),
-                        );
+                    if let Some(request) = command.listening_request() {
+                        return crate::saved_listening::run(&mut session, &request);
                     }
                     let before = command.is_mutating().then(|| session.project().clone());
                     let text = if command.needs_worker() {

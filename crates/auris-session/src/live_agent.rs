@@ -667,6 +667,26 @@ pub enum Command {
         #[schemars(range(min = 100.0, max = 20_000.0))]
         high_hz: Option<f64>,
     },
+    /// Measure per-track balance, 6-band spectral profile, stereo width/panning and vocal/foreground masking in one read-only call. Renders the mix and active tracks (at 24 kHz, up to 30 seconds) through their inserts, faders, pans and bus sends, reporting warnings first: 1–4 kHz presence masking against the foreground, buried/detached foreground, 2–5 kHz upper-mid harshness, 150–400 Hz low-mid buildup, centered backing crowding, mono collapse and flat chorus-vs-verse dynamics. Omit section and start_bar/bars to automatically analyze a chorus (or main section) and compare against a verse. Measurement, not listening; changes nothing.
+    MixBalance {
+        /// Primary section label as inspect_project lists it (e.g. サビ or Chorus); omit for auto-selection.
+        section: Option<String>,
+        /// Which occurrence of section, from 1; default the first.
+        #[schemars(range(min = 1))]
+        instance: Option<usize>,
+        /// First bar of an explicit range, from 1; give bars with it.
+        #[schemars(range(min = 1))]
+        start_bar: Option<u32>,
+        /// Number of bars in the explicit range, 1..32.
+        #[schemars(range(min = 1, max = 32))]
+        bars: Option<u32>,
+        /// Optional second section label (e.g. Verse 1 or Aメロ) to compare loudness and spectrum against.
+        compare_section: Option<String>,
+        /// Optional explicit foreground track IDs; inferred from singer/lead tracks when omitted.
+        #[serde(default)]
+        #[schemars(length(max = 16))]
+        foreground_tracks: Vec<u64>,
+    },
     /// Measure how each register's loudness repeats, in beats: a modulation spectrogram of the rendered mix (or one track), each octave band's envelope resampled onto the score's beat grid and Fourier-transformed again. Peaks say what pulses and how often: 1 cycle per beat is a hit on every beat, 2 eighths in 4/4, 4 sixteenths, 3 triplets, per_bar once a bar. Depth is the envelope's swing as a fraction of its mean (0.1 faint, 0.5 clear, above 1 separated hits); short hits also show at whole multiples of their rate, so the slowest strong peak is the pulse. Choose the region: section (every occurrence, or one with instance), each_section to compare all sections from one render, start_bar with bars, or nothing for the whole song; at most 240 seconds per region. Returns a picture (bands low to high, beat rates on a log axis) and per-band peaks and rhythm depths. Measurement, not listening; changes nothing.
     ModulationSpectrum {
         /// A section label exactly as inspect_project lists it, such as サビ.
@@ -689,15 +709,27 @@ pub enum Command {
         #[serde(default)]
         bands: crate::modulation::Bands,
     },
-    /// Hear the open song yourself: renders bars of the unsaved mix (as many as fit in ten minutes, starting inside the arrangement) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. To hear an edit, call it again on the same bars with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision and exact WAV measurements; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
+    /// Hear the open song yourself: renders a section, explicit bar range, or the whole unsaved mix (up to ten minutes) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. Supply tracks to solo one or more tracks non-destructively (e.g. [vocal, guitar] to hear masking, [drums, bass] for groove) without changing mixer switches; set include_tail true to hear ending reverb/release decay. To hear an edit, call it again on the same bars/section/tracks with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision, exact WAV measurements, spectral bands and stereo image; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
     Listen {
-        /// First bar, starting at 1.
+        /// A section label exactly as inspect_project lists it, such as サビ or Chorus.
+        section: Option<String>,
+        /// Which occurrence of section, from 1; default the first.
         #[schemars(range(min = 1))]
-        start_bar: u32,
-        /// Number of bars, at least 1, fitting at most ten minutes.
+        instance: Option<usize>,
+        /// First bar of an explicit range, starting at 1; give bars with it. Omit section and start_bar/bars for the whole song.
         #[schemars(range(min = 1))]
-        bars: u32,
-        /// Opaque audition_id from this open document, with the same bars and timing.
+        start_bar: Option<u32>,
+        /// Number of bars in an explicit range, at least 1, fitting at most ten minutes.
+        #[schemars(range(min = 1))]
+        bars: Option<u32>,
+        /// Optional track IDs (1..16) to solo non-destructively through their buses/master; omit for the full mix.
+        #[serde(default)]
+        #[schemars(length(max = 16))]
+        tracks: Vec<u64>,
+        /// Include instrument/reverb tail after the range (useful for endings/outros); default false.
+        #[serde(default)]
+        include_tail: bool,
+        /// Opaque audition_id from this open document, with the same bars, timing, tracks and include_tail.
         compare_to: Option<String>,
     },
 
@@ -889,6 +921,7 @@ impl Command {
             | Self::ListVoices { .. }
             | Self::InspectSinger { .. }
             | Self::InspectAudio { .. }
+            | Self::MixBalance { .. }
             | Self::ModulationSpectrum { .. }
             | Self::Listen { .. }
             | Self::ReadNotes { .. }
@@ -931,6 +964,30 @@ impl Command {
             high_hz: *high_hz,
         })
     }
+    /// The audition a `listen` command asks for; `None` for every other command.
+    pub fn listening_request(&self) -> Option<crate::audio_audition::ListeningRequest> {
+        let Self::Listen {
+            section,
+            instance,
+            start_bar,
+            bars,
+            tracks,
+            include_tail,
+            compare_to,
+        } = self
+        else {
+            return None;
+        };
+        Some(crate::audio_audition::ListeningRequest {
+            section: section.clone(),
+            instance: *instance,
+            start_bar: *start_bar,
+            bars: *bars,
+            tracks: tracks.clone(),
+            include_tail: *include_tail,
+            compare_to: compare_to.clone(),
+        })
+    }
 
     /// Whether execution requires detached work and an owner-side continuation.
     pub fn needs_worker(&self) -> bool {
@@ -952,6 +1009,7 @@ impl Command {
                 | Self::LoadSample { .. }
                 | Self::ImportMidi { .. }
                 | Self::Checkpoints { .. }
+                | Self::MixBalance { .. }
                 | Self::ModulationSpectrum { .. }
         )
     }
@@ -1460,6 +1518,7 @@ impl Session {
             | Command::LoadSample { .. }
             | Command::ImportMidi { .. }
             | Command::Checkpoints { .. }
+            | Command::MixBalance { .. }
             | Command::ModulationSpectrum { .. }) => {
                 let cancelled = std::sync::atomic::AtomicBool::new(false);
                 let mut job = self.begin_agent_job(command, crate::Settings::load())?;
@@ -1597,14 +1656,11 @@ impl Session {
                     .run(&std::sync::atomic::AtomicBool::new(false))?;
                 serde_json::to_string(&report).map_err(|e| e.to_string())
             }
-            Command::Listen {
-                start_bar,
-                bars,
-                compare_to,
-            } => {
+            Command::Listen { .. } => {
                 // The whole `Audition`, clips included: the door that delivers the audio
                 // parses it back, and a text-only door must not call this at all.
-                let job = self.begin_listening(start_bar, bars, compare_to.as_deref())?;
+                let request = command.listening_request().ok_or("Expected listen")?;
+                let job = self.begin_listening_request(&request)?;
                 let result = job.run(&std::sync::atomic::AtomicBool::new(false))?;
                 serde_json::to_string(&self.continue_listening(result)?).map_err(|e| e.to_string())
             }

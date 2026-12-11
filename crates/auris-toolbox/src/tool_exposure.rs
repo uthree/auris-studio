@@ -48,7 +48,7 @@ impl ToolGroups {
             text.push_str(match group.as_str() {
                 "manual" => "For SFX, find source pages with search_internet when available. audio_assets inspects their audio links, measures URLs before import, and crops/reverses clips with preserved source metadata. Use sound_design to compare workspace WAVs and preview instrument parameter edits before applying them. For ordinary composition, write parts note by note or start from a generate_phrase take and edit it. Establish vocal lyrics, section chords/form, instrument clips, purposeful handoffs/SFX, then effects and volume balance with the actual sounds; verify the final full mix. search_instruments selects sound_id; source/library restrict candidates and sound.library indexes libraries. setup_tracks creates tracks/sounds/clips atomically; edit_notes writes exact notes by song bar, beat and length_beats.",
                 "mix" => "For mixing, read mixer_graph for its strip nodes (tracks, buses, master), each with its inserts as effect:N IDs, and their outgoing edges; follow next_offset. Inserts process before the fader. Edit outputs, sidechains and inserts through mixer_graph; all output/sidechain cycles are rejected. Parallel effects use a bus. Inspect mixer parameters in native dB/pan units, and measure the same rendered range before and after edits. After sound changes remeasure loudness; normalize_mix moves source faders toward the target (default the style's level, else -14 LUFS; -1 dBTP) and leans on a master auris.fx.limiter kept last in the chain. Render inspects the encoded WAV; use verify_render for target, peak and ending checks. ",
-                "transcription" => "For transcription, analyze the source and fetch tool_help before applying recognized notes. ",
+                "transcription" => "For transcription, import the source audio as a guide track, run transcribe_audio (profile 'polyphonic' for chords/piano/mixes via bundled Basic Pitch ONNX, 'instrument' for solo melodies, or 'voice' for singing; returns exact-octave notes, key and chroma/chord anchors) and analyze_chords (works on both audio and note tracks), then refine the imported or edited MIDI against the guide using listen overlay when audio listening is available. Fetch tool_help before applying recognized drafts. ",
                 "vocals" => "For vocals, analyze_lyrics establishes readings and, with fit, whether each line fits its melody's notes (long vowels may share a note, っ is a rest); pass its note_reading to write_lyrics. diagnose_song checks shared phrases. Read notes before repair_lyrics, keep the template and keywords fixed, preview at most three alternatives and apply only a pass with the current revision. Recheck related phrases and meaning, then sing and confirm a current take. lyric_accent measures each section's melody against the words' spoken pitch accent; act on its warnings or say why the contour is deliberate. lyric_rhythm draws each sung line on its beat grid and reports pace, held endings, ん held long inside a line, rests inside a word and moras too short to sing; it does not replace lyric_accent, and both are read again after editing the notes; analyze_lyrics feet gives the two-mora feet to place on beats. ",
                 "composition" => "Rule-based writers: generate_phrase and accompaniment write one clip at a time on tracks you made; regeneration is an explicit edit. ",
                 _ => "",
@@ -80,11 +80,12 @@ impl ToolGroups {
 /// Primary task group for a saved-project callable.
 pub fn tool_group(name: &str) -> &'static str {
     match name {
-        "analyze_chords" | "import_transcription" => "transcription",
+        "analyze_chords" | "transcribe_audio" | "import_transcription" => "transcription",
         "write_lyrics" | "edit_lyrics" | "sing" | "list_voices" | "inspect_singer"
         | "set_singer_voice" | "edit_vocal_notes" | "analyze_lyrics" | "diagnose_song"
         | "repair_lyrics" | "lyric_accent" | "lyric_rhythm" => "vocals",
         "mixer_graph"
+        | "mix_balance"
         | "automation"
         | "normalize_mix"
         | "section_gain"

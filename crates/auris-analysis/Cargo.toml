@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 auris-core.workspace = true
+auris-onnx.workspace = true
+ort.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true

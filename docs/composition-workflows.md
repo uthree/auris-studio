@@ -30,7 +30,9 @@ The system prompt is only the common core: the rules that hold in every phase
 phase's own guidance, tool essentials and technique index come back as
 `phase_instructions` when a phase is entered and when the record is read,
 beside the record rather than inside its `read_report` pages; other record
-updates and project inspections leave them out. The technique index names
+updates and project inspections leave them out. When the controlling model takes
+audio input and is offered `listen`, `phase_instructions` also appends a bounded
+listening pass for that phase (score, arrangement or mix). The technique index names
 headings of [composition techniques](composition-techniques.md), which
 `search_documentation` returns. When the song's genre and usage are chosen
 (`edit_timeline` `set_style`, stored in the document), the instructions end
@@ -75,9 +77,6 @@ The score linter's warnings and errors are reported, not left to the prompt
 alone. Every `inspect_project` counts them under `phase_facts.lint`, and the
 score phase's checks list them as `lint_warnings_resolved`, which every later
 phase reads too. When a workshop composer reports a candidate finished with any
-left, the host sends it back with the first of them, at most twice; what remains
-after that is logged in `composer-log.jsonl` and the candidate is kept. Models
-that finish fast skip an instruction to lint; they do not skip a reply.
 left, the host sends it back with the first of them, at most twice; what remains
 after that is logged in `composer-log.jsonl` and the candidate is kept. Models
 that finish fast skip an instruction to lint; they do not skip a reply.

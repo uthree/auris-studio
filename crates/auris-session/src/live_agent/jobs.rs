@@ -23,6 +23,8 @@ pub enum AgentJob {
     History(Box<crate::CheckpointJob>),
     /// A read-only render measured as a modulation spectrogram.
     Modulation(Box<crate::modulation::ModulationJob>),
+    /// A read-only multi-track mix balance, masking and spectral check.
+    MixBalance(Box<crate::mix_balance::MixBalanceJob>),
 }
 
 /// A worker result returned to its originating owner for validation and publication.
@@ -41,6 +43,8 @@ pub enum AgentResult {
     History(Box<crate::CheckpointResult>),
     /// A modulation report of the document revision it was started from.
     Modulation(Box<crate::modulation::ModulationReport>),
+    /// A mix-balance report of the document revision it was started from.
+    MixBalance(Box<crate::mix_balance::MixBalanceReport>),
 }
 
 /// Another worker stage or the completed tool response.
@@ -70,6 +74,9 @@ impl AgentJob {
             Self::Modulation(job) => job
                 .run(cancelled)
                 .map(|report| AgentResult::Modulation(Box::new(report))),
+            Self::MixBalance(job) => job
+                .run(cancelled)
+                .map(|report| AgentResult::MixBalance(Box::new(report))),
         }
     }
 }
@@ -107,6 +114,25 @@ impl Session {
             } => self
                 .begin_agent_checkpoints(operation, expected_revision)
                 .map(|job| AgentJob::History(Box::new(job))),
+            Command::MixBalance {
+                section,
+                instance,
+                start_bar,
+                bars,
+                compare_section,
+                foreground_tracks,
+            } => {
+                let request = crate::mix_balance::MixBalanceRequest {
+                    section,
+                    instance,
+                    start_bar,
+                    bars,
+                    compare_section,
+                    foreground_tracks,
+                };
+                self.mix_balance_job(&request)
+                    .map(|job| AgentJob::MixBalance(Box::new(job)))
+            }
             Command::ModulationSpectrum {
                 section,
                 instance,
@@ -178,6 +204,9 @@ impl Session {
             // Read-only: the owner checked the revision before handing the result back. The
             // report travels whole; each door draws its picture with the toolbox's presenter.
             AgentResult::Modulation(report) => serde_json::to_string(&report)
+                .map(AgentStep::Done)
+                .map_err(|e| e.to_string()),
+            AgentResult::MixBalance(report) => serde_json::to_string(&report)
                 .map(AgentStep::Done)
                 .map_err(|e| e.to_string()),
         }

@@ -22,12 +22,20 @@ const STYLE_HEADING: &str = "\nThis song's style (where it differs from the gene
 /// `read_report` pages, and the one text a model must not miss would otherwise be behind them.
 /// Only entering a phase and reading the record carry them; every `put` repeating several
 /// kilobytes the model already has would cost more than it tells.
-fn record_view(record: &Record, document: &Value, instructions: bool) -> Result<Value, String> {
+fn record_view(
+    record: &Record,
+    document: &Value,
+    instructions: bool,
+    hearing: bool,
+) -> Result<Value, String> {
     let text = toolbox::present_domain_report(&record.view(document).to_string())?;
     let mut view: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if instructions && let Some(state) = &record.phase {
-        let mut text =
-            toolbox::composition_workflows::instructions(state.phase, state.writing_order);
+        let mut text = toolbox::composition_workflows::instructions_for(
+            state.phase,
+            state.writing_order,
+            hearing,
+        );
         if let Some(style) = toolbox::styles::guidance(&document["style"], state.phase) {
             text.push_str(STYLE_HEADING);
             text.push_str(&style);
@@ -131,6 +139,7 @@ impl Bridge {
             Operation::Remove { key } => Some(json!({"removed":key})),
             _ => None,
         };
+        let hearing = self.hearing();
         self.with_production(
             |state| {
                 if !state.document["revision"].is_string() {
@@ -148,7 +157,7 @@ impl Bridge {
                     answer["next"] = "production_record read shows the whole record.".into();
                     return Ok(answer);
                 }
-                let mut view = record_view(&state.record, &state.document, instructions)?;
+                let mut view = record_view(&state.record, &state.document, instructions, hearing)?;
                 view["persistence"] = json!(if state.history.is_some() {
                     "conversation"
                 } else {
@@ -185,7 +194,7 @@ impl Bridge {
         let view = self.with_production(
             |state| {
                 state.document = document.clone();
-                record_view(&state.record, &state.document, false)
+                record_view(&state.record, &state.document, false, false)
             },
             false,
         )?;
@@ -262,7 +271,7 @@ mod tests {
             )
             .unwrap();
         let styled = json!({"revision":"r","style":{"genre":"jazz","usage":"loop_bgm"}});
-        let text = record_view(&record, &styled, true).unwrap()["phase_instructions"]
+        let text = record_view(&record, &styled, true, false).unwrap()["phase_instructions"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -275,12 +284,25 @@ Usage: Loop background music."
             ),
             "{style}"
         );
-        let plain = record_view(&record, &json!({"revision":"r"}), true).unwrap();
+        let plain = record_view(&record, &json!({"revision":"r"}), true, false).unwrap();
         assert!(
             !plain["phase_instructions"]
                 .as_str()
                 .unwrap()
                 .contains("This song's style")
+        );
+        assert!(
+            !plain["phase_instructions"]
+                .as_str()
+                .unwrap()
+                .contains("Listening pass")
+        );
+        let hearing = record_view(&record, &json!({"revision":"r"}), true, true).unwrap();
+        assert!(
+            hearing["phase_instructions"]
+                .as_str()
+                .unwrap()
+                .contains("Listening pass")
         );
     }
 
@@ -297,7 +319,7 @@ Usage: Loop background music."
                 )
                 .unwrap();
         }
-        let view = record_view(&record, &json!({"revision":"today"}), false).unwrap();
+        let view = record_view(&record, &json!({"revision":"today"}), false, false).unwrap();
         assert!(view["report_id"].is_string());
         assert!(view.to_string().len() <= 8192);
         assert_eq!(record.entries.len(), 12);
@@ -314,12 +336,12 @@ Usage: Loop background music."
                 .unwrap(),
             )
             .unwrap();
-        let view = record_view(&record, &json!({"revision":"today"}), true).unwrap();
+        let view = record_view(&record, &json!({"revision":"today"}), true, false).unwrap();
         assert!(view["report_id"].is_string());
         let instructions = view["phase_instructions"].as_str().unwrap();
         assert!(instructions.starts_with("Arrangement phase"));
         assert!(instructions.contains("Techniques"));
-        let quiet = record_view(&record, &json!({"revision":"today"}), false).unwrap();
+        let quiet = record_view(&record, &json!({"revision":"today"}), false, false).unwrap();
         assert!(quiet.get("phase_instructions").is_none());
     }
     #[test]

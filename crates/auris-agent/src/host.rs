@@ -181,7 +181,7 @@ impl ToolHost {
             permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
             // tool_help, discover_tools and capabilities describe the catalog this model was
             // offered: a withheld tool found through discovery would be offered after all.
-            let mut catalog = Self::catalog();
+            let mut catalog = Self::catalog_for(self.bridge.hearing());
             catalog.retain(|tool| !self.bridge.withheld().contains(&tool.name));
             let result = toolbox::runtime::call_live_reference_in(name, args, &catalog)
                 .expect("registered reference tool");
@@ -287,13 +287,17 @@ impl ToolHost {
             // The desktop answers with the whole audition; its report is the production record.
             let report = reply["audition"]["report"].clone();
             if let Some(revision) = report["revision"].as_u64() {
-                self.bridge.observe_production(
-                    name,
-                    revision,
-                    args["start_bar"].as_u64().zip(args["bars"].as_u64()),
-                    None,
-                    report,
-                )?;
+                let range = report["range"]["start_bar"]
+                    .as_u64()
+                    .zip(report["range"]["bars"].as_u64());
+                // Solo listening does not verify the full mix, so record a track ID whenever
+                // tracks were isolated.
+                let solo_track = report["solo_tracks"]
+                    .as_array()
+                    .and_then(|tracks| tracks.first())
+                    .and_then(|t| t["track"].as_u64());
+                self.bridge
+                    .observe_production(name, revision, range, solo_track, report)?;
             }
         } else if reply["ok"] == true && name == "edit_timeline" {
             let mut value: Value = reply["text"]

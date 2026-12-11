@@ -6,7 +6,7 @@ use auris_session::mixer_graph::commands::GraphAction;
 /// The tool's wire name.
 pub const NAME: &str = "mixer_graph";
 /// The model-facing description shared with the MCP registration.
-pub const DESCRIPTION: &str = "Reads or edits the mixer DAG. Nodes are strips only: one per track, bus and the master (track:N, track:master). Each node lists its insert effects in processing order with stable effect:N IDs; effects are not nodes and are never connection endpoints. Start with operation {\"action\":\"read\"}; follow next_offset for more nodes and outgoing edges. Inserts process before the fader. connect adds a unity post-fader output from a track node to a bus node or track:master; add_output/set_output set an output's level and pre/post-fader tap; set_sidechain keys an effect from another track. All cycles are rejected before mutation. Parallel effects use a bus. Set track fader/pan/mute/solo, add/remove/move/enable effects and read/set effect parameters with operation objects. Reordering preserves effect IDs. Disconnect removes only that output; removing all outputs leaves the track disconnected. A write answers with what it changed and, for routing and effect-chain edits, that one node's row; read the graph again only to see other nodes. Changed operations are checkpointed and saved; reads and unchanged retries do not save.";
+pub const DESCRIPTION: &str = "Reads or edits the mixer DAG. Nodes are strips only: one per track, bus and the master (track:N, track:master). Each node lists its insert effects in processing order with stable effect:N IDs; effects are not nodes and are never connection endpoints. Start with operation {\"action\":\"read\"}; follow next_offset for more nodes and outgoing edges. Inserts process before the fader. connect adds a unity post-fader output from a track node to a bus node or track:master; add_output/set_output set an output's level and pre/post-fader tap; set_sidechain keys an effect from another track. All cycles are rejected before mutation. Parallel effects use a bus. Set track fader/pan/mute/solo, add/remove/move/enable effects (add_effect accepts optional params and returns the effect's parameter list), read/set one or many effect parameters (set_parameter / set_parameters), or bundle up to 16 writes into one atomic Undo step with action \"batch\". Reordering preserves effect IDs. Disconnect removes only that output; removing all outputs leaves the track disconnected. A write answers with what it changed and, for routing and effect-chain edits, that one node's row; read the graph again only to see other nodes. Changed operations are checkpointed and saved; reads and unchanged retries do not save.";
 
 /// A saved project and one shared graph operation.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -15,8 +15,8 @@ pub struct Args {
     /// Project handle or absolute .auris document path.
     pub project: String,
     /// Object with action read, connect, disconnect, add_effect, remove_effect, move_effect,
-    /// enable_effect, set_strip, set_outputs, add_output, set_output, set_sidechain, parameters
-    /// or set_parameter.
+    /// enable_effect, set_strip, set_outputs, add_output, set_output, set_sidechain, parameters,
+    /// set_parameter, set_parameters or batch.
     pub operation: GraphAction,
 }
 

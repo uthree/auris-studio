@@ -78,12 +78,15 @@ pub enum GraphAction {
         /// Which output to remove by its tap.
         pre_fader: Option<bool>,
     },
-    /// Append an effect to a strip's inserts, before its fader. input is the strip's track node ID; effect is an exact available_effects ID. Returns the new effect ID. Use a bus for parallel effects.
+    /// Append an effect to a strip's inserts, before its fader. input is the strip's track node ID; effect is an exact available_effects ID. Optional params sets initial native parameter values atomically on insert. Returns the new effect ID and its parameter keys/ranges. Use a bus for parallel effects.
     AddEffect {
         /// Input node ID, including track:master for the master strip.
         input: String,
         /// Exact available_effects ID returned by mixer_graph read.
         effect: String,
+        /// Optional map of parameter key to native value applied immediately on insert.
+        #[serde(default)]
+        params: Option<std::collections::BTreeMap<String, f32>>,
     },
     /// Remove an effect and its automation. Other effect IDs stay valid.
     RemoveEffect {
@@ -139,6 +142,19 @@ pub enum GraphAction {
         /// Value in the parameter's native units.
         value: f32,
     },
+    /// Set 1..32 static parameters on one effect atomically in a single Undo step. Validates every key, range and step before mutating.
+    SetParameters {
+        /// Exact effect ID (effect:N).
+        node: String,
+        /// Map of exact parameter key to value in native units.
+        params: std::collections::BTreeMap<String, f32>,
+    },
+    /// Apply 1..16 mixer write operations (such as multiple set_strip, add_output, add_effect or set_parameters edits) atomically in one call and one Undo step. Each item uses the same action object shape as a top-level mixer_graph operation; nested batch and read-only operations are refused.
+    Batch {
+        /// Ordered mixer write operation objects to execute together (each tagged by action).
+        #[schemars(length(min = 1, max = 16))]
+        operations: Vec<Value>,
+    },
 }
 
 impl GraphAction {
@@ -158,7 +174,9 @@ impl GraphAction {
             Self::SetOutput { .. } => "set_output",
             Self::Parameters { .. } => "parameters",
             Self::SetParameter { .. } => "set_parameter",
+            Self::SetParameters { .. } => "set_parameters",
             Self::SetStrip { .. } => "set_strip",
+            Self::Batch { .. } => "batch",
         }
     }
 
@@ -169,13 +187,17 @@ impl GraphAction {
 
     /// Whether the ordinary live-agent policy asks before removing content or connections.
     pub fn requires_confirmation(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Disconnect { .. }
-                | Self::RemoveEffect { .. }
-                | Self::SetOutputs { .. }
-                | Self::SetSidechain { .. }
-        )
+            | Self::RemoveEffect { .. }
+            | Self::SetOutputs { .. }
+            | Self::SetSidechain { .. } => true,
+            Self::Batch { operations } => operations.iter().any(|raw| {
+                serde_json::from_value::<Self>(raw.clone())
+                    .is_ok_and(|op| op.requires_confirmation())
+            }),
+            _ => false,
+        }
     }
 }
 
@@ -256,6 +278,14 @@ impl Session {
     /// Read or edit the mixer through stable graph identities. Validates before recording history.
     /// The caller owns persistence; live edits remain unsaved and saved-file tools checkpoint once.
     pub fn apply_mixer_graph(&mut self, operation: &GraphAction) -> Result<Value, String> {
+        self.apply_mixer_graph_inner(operation, false)
+    }
+
+    fn apply_mixer_graph_inner(
+        &mut self,
+        operation: &GraphAction,
+        in_transaction: bool,
+    ) -> Result<Value, String> {
         let error = |error: crate::SessionError| error.to_string();
         let mut changed = false;
         let mut result = Value::Null;
@@ -363,7 +393,9 @@ impl Session {
                     || mute.is_some_and(|value| value != strip.mute)
                     || solo.is_some_and(|value| value != strip.solo);
                 if changed {
-                    self.begin_transaction(Edit::ExternalChanges);
+                    if !in_transaction {
+                        self.begin_transaction(Edit::ExternalChanges);
+                    }
                     if let Some(gain) = gain_db {
                         self.set_param(
                             owner.map_or(ParamTarget::MasterGain, ParamTarget::TrackGain),
@@ -384,7 +416,9 @@ impl Session {
                     } else {
                         Ok(())
                     };
-                    self.end_transaction();
+                    if !in_transaction {
+                        self.end_transaction();
+                    }
                     update.map_err(error)?;
                 }
                 let strip = owner
@@ -465,10 +499,40 @@ impl Session {
                     }
                 }
             }
-            GraphAction::AddEffect { input, effect } => {
+            GraphAction::AddEffect {
+                input,
+                effect,
+                params,
+            } => {
                 let MixerNode(owner) = self.graph_node(input)?;
-                let slot = self.add_effect(owner, effect).map_err(error)?;
-                result = json!({"effect":effect_key(slot),"node":input});
+                let own_tx = !in_transaction && params.as_ref().is_some_and(|p| !p.is_empty());
+                if own_tx {
+                    self.begin_transaction(Edit::ExternalChanges);
+                }
+                let slot = match self.add_effect(owner, effect) {
+                    Ok(slot) => slot,
+                    Err(err) => {
+                        if own_tx {
+                            self.revert_transaction();
+                        }
+                        return Err(error(err));
+                    }
+                };
+                let key = effect_key(slot);
+                if let Some(params) = params
+                    && !params.is_empty()
+                    && let Err(err) = self.apply_effect_parameters(&key, params)
+                {
+                    if own_tx {
+                        self.revert_transaction();
+                    }
+                    return Err(err);
+                }
+                if own_tx {
+                    self.end_transaction();
+                }
+                let param_summary = self.compact_effect_parameters(&key)?;
+                result = json!({"effect":key,"node":input,"parameters":param_summary});
                 changed = true;
                 reshaped = Some(MixerNode(owner));
             }
@@ -534,17 +598,23 @@ impl Session {
                 let moved = move_pre_fader.map_or(tap, tap_of);
                 changed = gain_db.is_some_and(|value| value != output.gain_db) || moved != tap;
                 if changed {
-                    self.begin_transaction(Edit::ExternalChanges);
+                    if !in_transaction {
+                        self.begin_transaction(Edit::ExternalChanges);
+                    }
                     let applied = gain_db
                         .map_or(Ok(()), |gain| self.set_output_gain(track, to, tap, gain))
                         .and_then(|()| self.set_output_tap(track, to, tap, moved));
                     // Closed either way: an open transaction disables Undo and autosave.
                     match applied {
                         Ok(()) => {
-                            self.end_transaction();
+                            if !in_transaction {
+                                self.end_transaction();
+                            }
                         }
                         Err(failure) => {
-                            self.revert_transaction();
+                            if !in_transaction {
+                                self.revert_transaction();
+                            }
                             return Err(error(failure));
                         }
                     }
@@ -553,29 +623,68 @@ impl Session {
                 result = json!({"source":source,"target":target,"gain_db":gain_db.unwrap_or(output.gain_db),"pre_fader":moved == Tap::PreFader,"automated":self.is_automated(ParamTarget::Output {track, to, tap: moved})});
             }
             GraphAction::SetParameter { node, param, value } => {
-                let parameters = self.graph_parameter_targets(node)?;
-                let (target, descriptor) = parameters
-                    .iter()
-                    .find(|(_, descriptor)| descriptor.key.as_ref() == param)
-                    .ok_or("Unknown parameter key; use mixer_graph parameters")?;
-                if descriptor.read_only {
-                    return Err("parameter is read-only".into());
+                let mut one = std::collections::BTreeMap::new();
+                one.insert(param.clone(), *value);
+                let (did_change, applied) = self.apply_effect_parameters(node, &one)?;
+                changed = did_change;
+                result = applied.into_iter().next().unwrap_or(Value::Null);
+            }
+            GraphAction::SetParameters { node, params } => {
+                if params.is_empty() || params.len() > 32 {
+                    return Err("Supply 1..32 parameters".into());
                 }
-                if !value.is_finite() || !(descriptor.min..=descriptor.max).contains(value) {
-                    return Err(
-                        "value must be finite and within the parameter's native range".into(),
-                    );
+                if !in_transaction {
+                    self.begin_transaction(Edit::ExternalChanges);
                 }
-                if (descriptor.clamp(*value) - *value).abs() > 1e-5 {
-                    return Err(
-                        "value must match a native discrete choice or parameter step".into(),
-                    );
+                match self.apply_effect_parameters(node, params) {
+                    Ok((did_change, applied)) => {
+                        if !in_transaction {
+                            self.end_transaction();
+                        }
+                        changed = did_change;
+                        result = json!({"node":node,"updated":applied});
+                    }
+                    Err(err) => {
+                        if !in_transaction {
+                            self.revert_transaction();
+                        }
+                        return Err(err);
+                    }
                 }
-                changed = self.param_value(*target, descriptor) != *value;
-                if changed {
-                    self.set_param(*target, *value);
+            }
+            GraphAction::Batch { operations } => {
+                if operations.is_empty() || operations.len() > 16 {
+                    return Err("Supply 1..16 operations in a batch".into());
                 }
-                result = json!({"node":node,"param":param,"value":self.param_value(*target, descriptor),"automated":self.is_automated(*target)});
+                let mut parsed = Vec::with_capacity(operations.len());
+                for (index, raw) in operations.iter().enumerate() {
+                    let op: GraphAction = serde_json::from_value(raw.clone())
+                        .map_err(|err| format!("batch[{index}]: invalid operation: {err}"))?;
+                    if op.is_read_only() || matches!(op, GraphAction::Batch { .. }) {
+                        return Err(
+                            "Batch accepts only non-nested write operations (no read, parameters or nested batch)".into(),
+                        );
+                    }
+                    parsed.push(op);
+                }
+                self.begin_transaction(Edit::ExternalChanges);
+                let mut results = Vec::with_capacity(parsed.len());
+                for (index, op) in parsed.iter().enumerate() {
+                    match self.apply_mixer_graph_inner(op, true) {
+                        Ok(reply) => {
+                            if reply["changed"] == true {
+                                changed = true;
+                            }
+                            results.push(json!({"action":op.operation_name(),"changed":reply["changed"],"result":reply["result"]}));
+                        }
+                        Err(err) => {
+                            self.revert_transaction();
+                            return Err(format!("batch[{index}] ({}): {err}", op.operation_name()));
+                        }
+                    }
+                }
+                self.end_transaction();
+                result = json!({"operations":results});
             }
         }
         let mut answer = json!({"changed":changed,"result":result});
@@ -583,6 +692,70 @@ impl Session {
             answer["node"] = self.graph_node_report(node);
         }
         Ok(answer)
+    }
+
+    /// Validates and applies a map of effect parameters, returning whether any value changed and
+    /// the resulting parameter readback entries.
+    fn apply_effect_parameters(
+        &mut self,
+        node: &str,
+        params: &std::collections::BTreeMap<String, f32>,
+    ) -> Result<(bool, Vec<Value>), String> {
+        let targets = self.graph_parameter_targets(node)?;
+        let mut validated = Vec::with_capacity(params.len());
+        for (param, value) in params {
+            let (target, descriptor) = targets
+                .iter()
+                .find(|(_, descriptor)| descriptor.key.as_ref() == param)
+                .ok_or_else(|| {
+                    format!("Unknown parameter key '{param}'; use mixer_graph parameters")
+                })?;
+            if descriptor.read_only {
+                return Err(format!("parameter '{param}' is read-only"));
+            }
+            if !value.is_finite() || !(descriptor.min..=descriptor.max).contains(value) {
+                return Err(format!(
+                    "parameter '{param}' value {value} must be finite and within {}..{}",
+                    descriptor.min, descriptor.max
+                ));
+            }
+            if (descriptor.clamp(*value) - *value).abs() > 1e-5 {
+                return Err(format!(
+                    "parameter '{param}' value {value} must match a native discrete choice or parameter step"
+                ));
+            }
+            validated.push((*target, descriptor.clone(), param.clone(), *value));
+        }
+        let mut changed = false;
+        let mut entries = Vec::with_capacity(validated.len());
+        for (target, descriptor, param, value) in validated {
+            if self.param_value(target, &descriptor) != value {
+                self.set_param(target, value);
+                changed = true;
+            }
+            entries.push(json!({
+                "node": node,
+                "param": param,
+                "value": self.param_value(target, &descriptor),
+                "automated": self.is_automated(target),
+            }));
+        }
+        Ok((changed, entries))
+    }
+
+    /// Compact parameter summary (up to 16 writable controls) attached to `add_effect` so models
+    /// can configure built-in EQ/compressor/reverb/amp without an extra `parameters` round-trip.
+    fn compact_effect_parameters(&mut self, node: &str) -> Result<Vec<Value>, String> {
+        let targets = self.graph_parameter_targets(node)?;
+        Ok(targets
+            .into_iter()
+            .filter(|(_, d)| !d.read_only)
+            .take(16)
+            .map(|(target, d)| {
+                let value = self.param_value(target, &d);
+                json!({"key":d.key,"min":d.min,"max":d.max,"value":value})
+            })
+            .collect())
     }
 
     /// The track a model names as the source of a connection.

@@ -35,6 +35,35 @@ pub(super) fn deserialize_chords<'de, D: Deserializer<'de>>(
     }
 }
 
+/// Parses a pipe-delimited chart whose symbols may mix Roman numerals and absolute chord names
+/// (such as `D`, `G`, `A`, `Bm7`) resolved against `key`.
+fn parse_chart_in_key(text: &str, key: MusicalKey) -> Option<Chart> {
+    let text = text.trim();
+    if text.starts_with('@') || text.is_empty() {
+        return None;
+    }
+    let mut pieces: Vec<&str> = text.split('|').collect();
+    if pieces.first().is_some_and(|p| p.trim().is_empty()) {
+        pieces.remove(0);
+    }
+    if pieces.last().is_some_and(|p| p.trim().is_empty()) {
+        pieces.pop();
+    }
+    let mut bars = Vec::with_capacity(pieces.len());
+    for bar in pieces {
+        let bar = bar.trim();
+        if bar.is_empty() {
+            return None;
+        }
+        let mut chords = Vec::new();
+        for symbol in bar.split_whitespace() {
+            chords.push(Numeral::parse_in_key(symbol, key)?);
+        }
+        bars.push(chords);
+    }
+    (!bars.is_empty()).then(|| Chart::new(bars, auris_core::theory::chart::ChartOrigin::Given))
+}
+
 /// What one `edit_harmony` call writes or clears over its bar range.
 pub(super) struct HarmonyWrite<'a> {
     pub key: Option<&'a str>,
@@ -134,15 +163,14 @@ impl Session {
             .filter(|point| point.tick > start && point.tick < end)
             .map(|point| point.tick)
             .collect::<Vec<_>>();
+        let effective_key = key.unwrap_or_else(|| self.project().harmony.key_at(start));
         let chart = chords
             .map(|text| {
                 Chart::parse(text)
                     .filter(|chart| !chart.bars.is_empty())
-                    .map(|chart| {
-                        chart
-                            .spelled_in(key.unwrap_or_else(|| self.project().harmony.key_at(start)))
-                    })
-                    .ok_or_else(|| format!("invalid Roman-numeral chord chart: {text}"))
+                    .map(|chart| chart.spelled_in(effective_key))
+                    .or_else(|| parse_chart_in_key(text, effective_key))
+                    .ok_or_else(|| format!("invalid chord chart: {text}; use Roman numerals (I, IV, V, vi) or chord names (C, F, G, Am) in a bar array such as [\"I\",\"IV V\",\"vi\",\"V\"]"))
             })
             .transpose()?;
         self.begin_transaction(crate::Edit::StampProgression);
@@ -669,5 +697,30 @@ mod tests {
         assert_eq!(s.project(), &after);
         s.undo();
         assert_eq!(s.project(), &before);
+    }
+
+    #[test]
+    fn absolute_chord_symbols_resolve_in_key() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        edit(
+            &mut s,
+            serde_json::json!({
+                "start_bar": 1,
+                "bars": 4,
+                "key": "D major",
+                "chords": ["D", "G", "A", "Bm"]
+            }),
+        )
+        .unwrap();
+        for (bar, expected) in ["D", "G", "A", "Bm"].iter().enumerate() {
+            assert_eq!(
+                s.project()
+                    .harmony
+                    .chord_at(Ticks::QUARTER * (bar * 4) as i64)
+                    .unwrap()
+                    .to_string(),
+                *expected
+            );
+        }
     }
 }
