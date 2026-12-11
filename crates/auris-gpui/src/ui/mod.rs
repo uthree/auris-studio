@@ -46,6 +46,7 @@ pub(crate) mod missing_assets;
 pub mod mixer;
 pub(crate) mod mixer_graph;
 pub(crate) mod music_analysis;
+mod music_analysis_ui;
 pub(crate) mod note_snap;
 pub mod paint;
 pub mod palette;

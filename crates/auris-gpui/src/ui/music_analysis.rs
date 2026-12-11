@@ -1,5 +1,10 @@
 //! Worker-based CPU recognition and explicit acceptance in a dedicated panel.
 
+pub(crate) use super::music_analysis_ui::MusicAnalysisState;
+use super::music_analysis_ui::{
+    MusicAnalysisOutcome, MusicAnalysisViewState, PREVIEW_LIMIT, analysis_status,
+    music_analysis_view_state, scored_candidate, segment_heading,
+};
 use crate::{
     app::AurisApp,
     ui::{
@@ -24,53 +29,6 @@ pub(crate) enum AnalysisCommand {
     Drums,
     /// Progress and acceptance controls.
     Results,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum MusicAnalysisOutcome {
-    #[default]
-    Empty,
-    Stale,
-    Cancelled,
-    Failed(String),
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum MusicAnalysisViewState {
-    Empty,
-    Running,
-    Ready,
-    Stale,
-    Cancelled,
-    Failed,
-}
-
-fn music_analysis_view_state(
-    running: bool,
-    has_report: bool,
-    report_current: bool,
-    outcome: &MusicAnalysisOutcome,
-) -> MusicAnalysisViewState {
-    if running {
-        MusicAnalysisViewState::Running
-    } else if has_report {
-        if report_current {
-            MusicAnalysisViewState::Ready
-        } else {
-            MusicAnalysisViewState::Stale
-        }
-    } else {
-        match outcome {
-            MusicAnalysisOutcome::Empty => MusicAnalysisViewState::Empty,
-            MusicAnalysisOutcome::Stale => MusicAnalysisViewState::Stale,
-            MusicAnalysisOutcome::Cancelled => MusicAnalysisViewState::Cancelled,
-            MusicAnalysisOutcome::Failed(_) => MusicAnalysisViewState::Failed,
-        }
-    }
-}
-
-fn scored_candidate(label: &str, score_label: &str, score: f32) -> String {
-    format!("{label} · {score_label} {score:.2}")
 }
 
 #[cfg(test)]
@@ -361,52 +319,6 @@ mod tests {
     }
 }
 
-/// One active worker and its last result, owned by the frontend.
-#[derive(Default)]
-pub(crate) struct MusicAnalysisState {
-    generation: u64,
-    control: Option<AnalysisControl>,
-    /// Current draft, cleared when the document is replaced or the draft is accepted.
-    pub(crate) report: Option<ChordAnalysisReport>,
-    outcome: MusicAnalysisOutcome,
-}
-
-impl MusicAnalysisState {
-    /// Cancels pending work and invalidates any completion already queued for the UI.
-    pub(crate) fn cancel(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if let Some(control) = self.control.take() {
-            control.cancel();
-        }
-    }
-
-    /// Discards presentation state when a new document or analysis replaces it.
-    pub(crate) fn clear(&mut self) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Empty;
-    }
-
-    /// Records an explicit user cancellation after invalidating the active worker.
-    pub(crate) fn cancel_requested(&mut self) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Cancelled;
-    }
-
-    fn fail(&mut self, detail: String) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Failed(detail);
-    }
-
-    fn stale(&mut self) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Stale;
-    }
-}
-
 impl AurisApp {
     /// Dispatches the analysis menu against the current selection.
     pub(crate) fn open_analysis_command(
@@ -514,25 +426,7 @@ impl AurisApp {
 
     /// Schedules analysis of all pitched tracks or the selected note track.
     pub(crate) fn begin_chord_analysis(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
-        let tracks: Vec<_> = track.into_iter().collect();
-        let (from, to) = match track.and_then(|id| self.project().track(id)) {
-            Some(track) => {
-                let clips: Vec<_> = track.kind.note_clips().into_iter().flatten().collect();
-                (
-                    clips.iter().map(|c| c.start).min().unwrap_or(Ticks::ZERO),
-                    clips
-                        .iter()
-                        .map(|c| c.sounding_end())
-                        .max()
-                        .unwrap_or(Ticks::ZERO),
-                )
-            }
-            None => (Ticks::ZERO, self.project().end_tick()),
-        };
-        match self
-            .session
-            .chord_analysis_job(&tracks, from, to, Default::default())
-        {
+        match self.session.written_chord_analysis_job(track) {
             Ok(job) => self.start_music_worker(move |control| job.run(control), cx),
             Err(e) => self.fail_music_analysis(e.to_string()),
         }
@@ -593,10 +487,7 @@ impl AurisApp {
         + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.music_analysis.clear();
-        let generation = self.music_analysis.generation;
-        let control = AnalysisControl::default();
-        self.music_analysis.control = Some(control.clone());
+        let (generation, control) = self.music_analysis.start();
         self.analysis_panel = true;
         self.set_status(self.t(Key::AnalysisRunning));
         cx.spawn(async move |this, cx| {
@@ -605,10 +496,9 @@ impl AurisApp {
                 .spawn(async move { work(&control) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.music_analysis.generation != generation {
+                if !this.music_analysis.finish(generation) {
                     return;
                 }
-                this.music_analysis.control = None;
                 match result {
                     Ok(report) if this.music_report_current(&report) => {
                         this.music_analysis.report = Some(report);
@@ -715,7 +605,7 @@ impl AurisApp {
             )
         };
         lines.push(self.t(Key::AnalysisBeatUnits).into());
-        lines.extend(report.segments.iter().take(256).map(|s| {
+        lines.extend(report.segments.iter().take(PREVIEW_LIMIT).map(|s| {
             format!(
                 "{:.2}–{:.2}: {}",
                 s.start.raw() as f64 / 960.0,
@@ -724,7 +614,7 @@ impl AurisApp {
             )
             .into()
         }));
-        if report.segments.len() > 256 {
+        if report.segments.len() > PREVIEW_LIMIT {
             lines.push(self.t(Key::AnalysisPreviewLimit).into());
         }
         self.open_prompt(Prompt::notice(self.t(Key::AnalysisTitle), lines));
@@ -750,22 +640,14 @@ impl AurisApp {
             .into_any_element()
         };
         let view_state = self.music_analysis_state();
-        let state = match view_state {
-            MusicAnalysisViewState::Running => format!(
-                "{} {:.0}%",
-                self.t(Key::AnalysisMusicRunning),
-                self.music_analysis
-                    .control
-                    .as_ref()
-                    .map_or(0.0, |control| control.progress())
-                    * 100.0
-            ),
-            MusicAnalysisViewState::Ready => self.t(Key::AnalysisMusicReady).to_string(),
-            MusicAnalysisViewState::Stale => self.t(Key::AnalysisMusicStale).to_string(),
-            MusicAnalysisViewState::Cancelled => self.t(Key::AnalysisMusicCancelled).to_string(),
-            MusicAnalysisViewState::Failed => self.t(Key::AnalysisMusicFailed).to_string(),
-            MusicAnalysisViewState::Empty => self.t(Key::AnalysisMusicEmpty).to_string(),
-        };
+        let state = analysis_status(
+            self.language(),
+            view_state,
+            self.music_analysis
+                .control
+                .as_ref()
+                .map_or(0.0, AnalysisControl::progress),
+        );
         rows.push(
             div()
                 .debug_selector(|| "analysis-state".to_owned())
@@ -829,19 +711,15 @@ impl AurisApp {
                 .child(self.t(Key::AnalysisBeatUnits))
                 .into_any_element(),
         );
-        for (i, s) in report.segments.iter().take(256).enumerate() {
+        for (i, s) in report.segments.iter().take(PREVIEW_LIMIT).enumerate() {
             rows.push(
                 div()
                     .text_xs()
-                    .child(format!(
-                        "{:.2}–{:.2}{}",
-                        s.start.raw() as f64 / 960.0,
-                        s.end.raw() as f64 / 960.0,
-                        if s.reading.state == ChordState::Unknown {
-                            format!(" · {}", self.t(Key::AnalysisUnknown))
-                        } else {
-                            String::new()
-                        }
+                    .child(segment_heading(
+                        self.language(),
+                        s.start,
+                        s.end,
+                        s.reading.state,
                     ))
                     .into_any_element(),
             );
@@ -869,7 +747,7 @@ impl AurisApp {
                 );
             }
         }
-        if report.segments.len() > 256 {
+        if report.segments.len() > PREVIEW_LIMIT {
             rows.push(
                 div()
                     .text_xs()

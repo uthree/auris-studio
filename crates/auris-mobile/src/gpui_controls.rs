@@ -35,6 +35,8 @@ pub(super) enum Panel {
     Midi,
     #[cfg(target_os = "android")]
     Agent,
+    #[cfg(target_os = "android")]
+    Analysis,
 }
 
 impl Panel {
@@ -63,6 +65,8 @@ impl Panel {
             Self::Midi => "MIDI",
             #[cfg(target_os = "android")]
             Self::Agent => "Agent",
+            #[cfg(target_os = "android")]
+            Self::Analysis => "Analysis",
         }
     }
 }
@@ -211,7 +215,7 @@ impl PianoRoll {
                 cx,
             )),
             #[cfg(target_os = "android")]
-            Panel::Agent => content,
+            Panel::Agent | Panel::Analysis => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
             Panel::Harmony => content.child(super::harmony::harmony_controls(editor, cx)),
             Panel::Part => content.child(super::part::part_controls(editor, &self.part, cx)),

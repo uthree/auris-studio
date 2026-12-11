@@ -64,6 +64,12 @@ mod midi;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/midi_ui.rs"]
 mod midi_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_music_analysis.rs"]
+mod music_analysis;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/music_analysis_ui.rs"]
+mod music_analysis_ui;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
 #[path = "../../auris-gpui/src/ui/param_widget.rs"]
@@ -124,6 +130,10 @@ pub(super) struct PianoRoll {
     autosave: recovery::Autosave,
     #[cfg(target_os = "android")]
     _autosave_watcher: Task<()>,
+    #[cfg(target_os = "android")]
+    chord_analysis: music_analysis_ui::MusicAnalysisState,
+    #[cfg(target_os = "android")]
+    hum_analysis: music_analysis::HumAnalysis,
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
@@ -207,6 +217,10 @@ impl PianoRoll {
             autosave: Default::default(),
             #[cfg(target_os = "android")]
             _autosave_watcher: Self::watch_autosave(cx),
+            #[cfg(target_os = "android")]
+            chord_analysis: Default::default(),
+            #[cfg(target_os = "android")]
+            hum_analysis: Default::default(),
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -427,6 +441,10 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
             return panel.child(self.render_agent(cx));
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Analysis {
+            return panel.child(self.render_music_analysis(cx));
         }
         if self.panel == Panel::Arrangement {
             return panel

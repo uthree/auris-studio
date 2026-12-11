@@ -548,6 +548,8 @@ impl PianoRoll {
 
     pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
         self.autosave.reset();
+        self.chord_analysis.clear();
+        self.hum_analysis.cancel();
         self.recovery.dialog = RecoveryDialog::Hidden;
         self.disconnect_project_agent();
         self.audio_export.cancel();

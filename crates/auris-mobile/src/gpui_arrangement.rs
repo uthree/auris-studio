@@ -498,6 +498,8 @@ impl PianoRoll {
                     .then(|| "Tap an empty part of a track".into());
                 cx.notify();
             }));
+        #[cfg(target_os = "android")]
+        let controls = controls.child(super::music_analysis::analysis_button(cx));
         let content = div()
             .id("arrangement-view")
             .flex()

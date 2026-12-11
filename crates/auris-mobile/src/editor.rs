@@ -1696,6 +1696,38 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn selected_audio_clip(&self) -> Option<(ClipId, &str)> {
+        let id = self.selected_clip?;
+        let clip = self.project().audio_clip(id)?;
+        Some((id, &clip.name))
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn apply_chord_draft(
+        &mut self,
+        report: &auris_session::ChordAnalysisReport,
+        choice: Option<(usize, usize)>,
+    ) -> Result<()> {
+        if let Some((segment, candidate)) = choice {
+            self.session
+                .apply_chord_candidate(report, segment, candidate)?;
+        } else {
+            self.session.apply_chord_analysis(report)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn import_hum_notes(
+        &mut self,
+        report: &auris_session::ClipHumTranscription,
+        name: &str,
+    ) -> Result<()> {
+        let (_, clip) = self.session.import_hum_transcription(report, name)?;
+        self.select_clip(clip)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn autosave_job(
         &mut self,
     ) -> std::result::Result<Option<auris_session::AutosaveJob>, auris_session::SessionError> {
