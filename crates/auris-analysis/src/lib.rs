@@ -7,6 +7,8 @@
 
 pub mod transcription;
 
+pub mod audio_chords;
+pub mod basic_pitch;
 pub mod chords;
 pub mod hum;
 pub mod pitch;

@@ -46,7 +46,9 @@ pub mod agent_policy;
 mod audio_attachment;
 pub mod audio_audition;
 pub mod audio_inspection;
+pub mod audio_metrics;
 pub mod choices;
+pub mod mix_balance;
 pub mod modulation;
 pub use audio_attachment::{AudioAttachmentCopy, copy_audio_attachment, prepare_audio_attachment};
 pub mod audio_input;
@@ -109,9 +111,11 @@ pub mod voicevox_engine;
 pub use auris_analysis::transcription::{NoteTranscription, TranscribedNote, TranscriptionSource};
 mod transcription;
 mod transcription_draft;
+pub use auris_analysis::audio_chords::KeyCandidate;
 pub use auris_analysis::chords::{
     ChordCandidate, ChordOptions, ChordReading, ChordState, SymbolicChordSegment,
 };
+pub use auris_analysis::hum::TranscribeProfile;
 pub use auris_analysis::{AnalysisControl, AnalysisError};
 /// Workspace-owned error variants exposed for frontend localisation.
 pub use auris_core::CoreError;
@@ -177,7 +181,10 @@ pub use session::{
     quantized, read_soundfont, read_soundfont_onto, recovery_dir, shadows_musical_typing,
     take_fingerprint,
 };
-pub use session::{AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription};
+pub use session::{
+    AudioAnalysisJob, AudioChordSummary, AudioTranscriptionReport, ChordAnalysisJob,
+    ChordAnalysisReport, ClipHumTranscription, PitchRegisterSummary, TranscribedNoteView,
+};
 pub use session::{CheckpointJob, CheckpointOperation, CheckpointResult};
 pub use session::{ClipEvent, ClipEventKind, EventEdit, EventRef, clip_events};
 pub use session::{

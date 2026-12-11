@@ -197,11 +197,17 @@ accepts gain/pan. `set_outputs` replaces destinations atomically; `connect` adds
 unity post-fader output. `add_output` adds one with an initial level and pre/post-fader tap in
 one edit; `set_output` changes one named by source, target and `pre_fader`. There are no sends:
 a send is another output. `set_sidechain` keys an effect from another track, or clears it.
-Insert actions add/remove/move/enable effects and read/set native parameters.
+Insert actions add/remove/move/enable effects and read/set native parameters; `add_effect` accepts
+optional initial `params` and returns the effect's compact parameter summary, `set_parameters`
+updates 1..32 parameters on one effect atomically, and `batch` bundles 1..16 non-nested write
+operations into one call and one Undo step.
 All connections must form a DAG. See [Mixer signal flow](mixer-graph.md).
 
-Use numeric audio inspection for measurements, then finish every song with
-normalize_mix. It defaults to -14 LUFS under a -1 dBTP ceiling, preserves relative
+Use `inspect_audio` (levels, crest factor, stereo correlation/width/pan and 6-band spectral
+balance) and `mix_balance` (per-track stem balance against the foreground: 1–4 kHz masking,
+buried/detached foreground, nearly inaudible backing parts, 150–400 Hz low-mid buildup/masking,
+2–5 kHz harshness, stereo crowding/width and automatic Chorus-vs-Verse dynamic contrast) for
+objective mix diagnostics, then finish every song with `normalize_mix`. It defaults to -14 LUFS under a -1 dBTP ceiling, preserves relative
 balance and can stop short at fader or peak limits. New projects end their master in
 `auris.fx.limiter`; while it stays last in the chain, normalize_mix sets its ceiling to
 the requested one and lets the loudest moment go up to 6 dB into it. Without it the

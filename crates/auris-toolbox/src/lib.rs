@@ -67,7 +67,7 @@ pub use catalog::{ToolDefinition, argument_error_hint, parameter_schema, tool_ca
 pub use drums::analyze_drum_kit;
 pub use editing::{analyze_music, inspect_composition};
 pub use project_files::create_project;
-pub use recognition::analyze_chords;
+pub use recognition::{analyze_chords, transcribe_audio};
 pub use track_editing::convert_track_to_audio;
 
 /// Shared composition guidance for writing foreground phrases through any agent transport.
@@ -119,6 +119,7 @@ sound_design analyze and compare_to, then import_audio or load_sample only the s
 Search script_tools before writing a reusable script. Inspect the shared version before running it in the current project.
 For sample edits, request sound_design analyze with profile {} for short-time RMS, quiet regions and band energy over time. Use inspect_join for a cut or loop seam to measure each channel's sample step and find a nearby cut with a smaller step. Use the source_frame and clip_seconds coordinates to align edits.
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
+For audio transcription, import the audio onto a guide track, run transcribe_audio (profile 'polyphonic' for chords/piano/mixes via bundled Basic Pitch ONNX, 'instrument' for monophonic melodies, or 'voice' for singing) and analyze_chords (works on both audio and note tracks), then refine against the guide using listen overlay when audio listening is available.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
 give render, export_midi, export_timeline, verify_render, load_sample, import_audio and import_midi a relative path such as renders/mix.wav

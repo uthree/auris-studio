@@ -354,6 +354,10 @@ impl Bridge {
     pub(super) fn set_hearing(&self, hearing: bool) {
         self.0.hearing.store(hearing, Ordering::Relaxed);
     }
+    /// Whether this worker's model takes audio input and is offered `listen`.
+    pub(super) fn hearing(&self) -> bool {
+        self.0.hearing.load(Ordering::Relaxed)
+    }
     /// The audition waiting for delivery, taken: it reaches exactly one request.
     pub(super) fn take_audible(&self) -> Option<Message> {
         self.0.audible.lock().unwrap().take()
@@ -1768,16 +1772,13 @@ mod tests {
                     worker.send(&serde_json::json!({"event":"permission_result","id":event["id"],"ok":true}).to_string()).unwrap();
                 }
                 "edit" if event["command"]["action"] == "listen" => {
-                    let auris_session::live_agent::Command::Listen {
-                        start_bar,
-                        bars,
-                        compare_to,
-                    } = serde_json::from_value(event["command"].clone()).unwrap()
-                    else {
+                    let command: auris_session::live_agent::Command =
+                        serde_json::from_value(event["command"].clone()).unwrap();
+                    let Some(request) = command.listening_request() else {
                         unreachable!()
                     };
                     let reply = session
-                        .begin_listening(start_bar, bars, compare_to.as_deref())
+                        .begin_listening_request(&request)
                         .and_then(|job| job.run(&AtomicBool::new(false)))
                         .and_then(|result| session.continue_listening(result));
                     let reply = match reply {
