@@ -100,3 +100,47 @@ def test_level_gives_back_the_level_a_table_gives_a_key():
         assert np.ptp(levelled[pitch][0]) == 0.0
         for column in range(1, 4):
             assert np.array_equal(levelled[pitch][column], keys[pitch][column])
+
+
+def test_shipped_keeps_only_the_gains_where_the_decay_is_dropped():
+    ones = np.ones(table.PARTIALS)
+    low, high = table.DECAY_DROPPED
+    captures = [
+        {"pitch": pitch, "dynamic": dynamic}
+        for pitch in (low - 1, low, high)
+        for dynamic in ("mf", "ff")
+    ]
+    tables = [
+        (ones, 2 * ones, 3 * ones, 4 * ones),
+        (ones, 4 * ones, 5 * ones, 6 * ones),
+    ]
+    keys = table.shipped(captures, tables * 3)
+    assert [float(column[0]) for column in keys[low - 1]] == [1.0, 3.0, 4.0, 5.0]
+    for pitch in (low, high):
+        gain, *decay = keys[pitch]
+        assert np.all(gain == 1.0)
+        assert all(np.all(column == 0.0) for column in decay)
+
+
+def tone(pitch, rates, seconds=3.6):
+    """A note of eight partials, partial n falling `rates[n]` dB/s, from silence."""
+    t = np.arange(round(seconds * table.RATE)) / table.RATE
+    f0 = table.character.hz(pitch)
+    out = np.zeros_like(t)
+    for n, rate in enumerate(rates):
+        out += 10 ** (-n / 20 - rate * t / 20) * np.sin(2 * np.pi * (n + 1) * f0 * t)
+    return out
+
+
+def test_fall_error_reads_how_much_further_a_render_falls():
+    reference = tone(60, [4.0] * 8)
+    # The take as recorded: a second of the room's noise before the blow, enough for the
+    # quietest tenth of its frames to be noise.
+    noise = 1e-6 * np.random.default_rng(0).standard_normal(table.RATE)
+    recording = np.concatenate([noise, reference])
+    same = table.fall_error(recording, reference, reference, 60)
+    faster = table.fall_error(recording, reference, tone(60, [8.0] * 8), 60)
+    assert same < 0.5
+    # 4 dB/s more over 0.9, 1.9 and 2.9 s past the first reading: their rms.
+    expected = 4.0 * np.sqrt(np.mean(np.square([0.9, 1.9, 2.9])))
+    assert abs(faster - expected) < 1.0
