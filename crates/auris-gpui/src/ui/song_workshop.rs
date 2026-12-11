@@ -7,8 +7,9 @@ use crate::app::{AurisApp, Pane};
 use atelier::{Badge, Button, IconName, Label, ListItem, SectionHeader, TextColor, TextSize, Tone};
 use auris_agent::workshop::{Command, Snapshot, Workshop};
 use auris_i18n::{Key, messages};
-use auris_session::SongCandidate;
+use auris_session::{SongCandidate, WorkshopDraft};
 use gpui::{AnyElement, Context, FocusHandle, IntoElement, Window, div, prelude::*};
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -77,6 +78,39 @@ mod preview;
 mod queue;
 mod threads;
 
+#[derive(Clone)]
+enum CandidateProject {
+    Finished(Arc<SongCandidate>),
+    Checkpoint(PathBuf),
+}
+
+impl CandidateProject {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Finished(a), Self::Finished(b)) => Arc::ptr_eq(a, b),
+            (Self::Checkpoint(a), Self::Checkpoint(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn draft(&self) -> Result<WorkshopDraft, auris_session::SessionError> {
+        match self {
+            Self::Finished(song) => Ok(song.draft()),
+            Self::Checkpoint(path) => WorkshopDraft::load(path),
+        }
+    }
+
+    fn save_as(
+        &self,
+        path: &Path,
+    ) -> Result<auris_session::SaveReport, auris_session::SessionError> {
+        match self {
+            Self::Finished(song) => song.save_as(path),
+            Self::Checkpoint(checkpoint) => WorkshopDraft::save_checkpoint_as(checkpoint, path),
+        }
+    }
+}
+
 pub(crate) struct SongWorkshop {
     pub(crate) identity: u64,
     pub(crate) references: super::agent_chat::music::MusicReferences,
@@ -135,6 +169,32 @@ pub(crate) struct SongWorkshop {
 }
 
 impl SongWorkshop {
+    fn candidate_project(&self, index: usize) -> Option<CandidateProject> {
+        let snapshot = self.snapshot.as_ref()?;
+        let entry = snapshot
+            .document
+            .rounds
+            .iter()
+            .flat_map(|round| &round.candidates)
+            .nth(index)?;
+        if snapshot.progress.contains_key(&entry.id) || self.switching {
+            return None;
+        }
+        if entry.ready {
+            snapshot
+                .candidates
+                .get(&entry.id)
+                .cloned()
+                .map(CandidateProject::Finished)
+        } else {
+            snapshot
+                .checkpoints
+                .get(&entry.id)
+                .cloned()
+                .map(CandidateProject::Checkpoint)
+        }
+    }
+
     /// Release outdated audition snapshots once playback and preparation are idle.
     pub(super) fn sync_idle_auditions(&mut self) -> bool {
         let mut changed = false;
@@ -985,7 +1045,13 @@ impl AurisApp {
         cx.notify();
     }
 
-    fn open_workshop_editor(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_workshop_editor(
+        &mut self,
+        id: u64,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.commit_midi_draft() {
             cx.notify();
             return;
@@ -999,17 +1065,7 @@ impl AurisApp {
         let Some(snapshot) = &s.snapshot else {
             return;
         };
-        if !snapshot
-            .document
-            .rounds
-            .iter()
-            .flat_map(|round| &round.candidates)
-            .any(|candidate| candidate.id == id && candidate.ready)
-            || snapshot.progress.contains_key(&id)
-        {
-            return;
-        }
-        let Some(candidate) = snapshot.candidates.get(&id).cloned() else {
+        let Some(source) = s.candidate_project(index) else {
             return;
         };
         let Some(folder) = self
@@ -1028,18 +1084,21 @@ impl AurisApp {
         document.draft_attachments = s.references.attachments.clone();
         let identity = s.identity;
         s.submitted = true;
+        let loading = source.clone();
         let view = cx.entity().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        auris_agent::workshop::handoff(
+                        let draft = loading.draft().map_err(|error| error.to_string())?;
+                        let conversation = auris_agent::workshop::handoff(
                             folder,
                             unsaved,
                             auris_session::workshop::Store::library(),
                             document,
-                        )
+                        )?;
+                        Ok::<_, String>((draft, conversation))
                     })
                     .await;
                 let _ = view.update_in(cx, |this, window, cx| {
@@ -1052,10 +1111,8 @@ impl AurisApp {
                     s.submitted = false;
                     if this.session.revision() != revision
                         || s.snapshot.as_ref().and_then(|s| s.document.selected) != selected
-                        || s.snapshot
-                            .as_ref()
-                            .and_then(|s| s.candidates.get(&id))
-                            .is_none_or(|current| !Arc::ptr_eq(current, &candidate))
+                        || s.candidate_project(index)
+                            .is_none_or(|current| !current.matches(&source))
                     {
                         s.error = Some(
                             "The selected song changed while opening the editor. Try again.".into(),
@@ -1065,8 +1122,8 @@ impl AurisApp {
                     }
                     match result {
                         Err(e) => s.error = Some(e),
-                        Ok((store, id)) => {
-                            if let Err(e) = this.session.adopt_song_candidate(&candidate) {
+                        Ok((draft, (store, id))) => {
+                            if let Err(e) = this.session.adopt_workshop_draft(draft) {
                                 s.error = Some(e.to_string());
                                 cx.notify();
                                 return;
@@ -1088,11 +1145,17 @@ impl AurisApp {
     }
 
     /// Asks where to keep one draft as a project of its own, without adopting it.
-    fn save_song_candidate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_song_candidate(
+        &mut self,
+        index: usize,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(state) = &self.song_workshop else {
             return;
         };
-        let Some(candidate) = state.candidates[index].clone() else {
+        let Some(candidate) = state.candidate_project(index) else {
             return;
         };
         let identity = state.identity;
@@ -1102,11 +1165,7 @@ impl AurisApp {
             .spawn(cx, async move |cx| {
                 let handle = rfd::AsyncFileDialog::new()
                     .set_title(Key::DialogSaveProject.get(language))
-                    .set_file_name(format!(
-                        "{}.{}",
-                        candidate.idea.title,
-                        auris_session::PROJECT_EXTENSION
-                    ))
+                    .set_file_name(format!("{}.{}", title, auris_session::PROJECT_EXTENSION))
                     .add_filter(
                         Key::FilterProject.get(language),
                         &[auris_session::PROJECT_EXTENSION],
@@ -1123,17 +1182,26 @@ impl AurisApp {
     }
 
     /// Writes a draft at the chosen path off the window thread and marks its card.
-    pub(crate) fn finish_save_song_candidate(
+    fn finish_save_song_candidate(
         &mut self,
         identity: u64,
         index: usize,
-        candidate: Arc<SongCandidate>,
+        candidate: CandidateProject,
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .song_workshop
+            .as_ref()
+            .filter(|state| state.identity == identity)
+            .and_then(|state| state.candidate_project(index))
+            .is_none_or(|current| !current.matches(&candidate))
+        {
+            return;
+        }
         let view = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let kept = Arc::clone(&candidate);
+            let kept = candidate.clone();
             let saved = cx
                 .background_executor()
                 .spawn(async move { kept.save_as(&path) })
@@ -1151,9 +1219,9 @@ impl AurisApp {
                 else {
                     return;
                 };
-                if !state.candidates[index]
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &candidate))
+                if state
+                    .candidate_project(index)
+                    .is_none_or(|current| !current.matches(&candidate))
                 {
                     return;
                 }
@@ -2044,6 +2112,7 @@ impl AurisApp {
             ),
         );
         let usable = ready && !running && !s.switching;
+        let can_open_or_save = s.candidate_project(index).is_some();
         if let Some(song) = &s.candidates[index] {
             let lyrics = song.lyrics();
             if !lyrics.is_empty() {
@@ -2080,6 +2149,7 @@ impl AurisApp {
             rateable,
             cx,
         ));
+        let title = candidate.direction.title.clone();
         card.child(
             div()
                 .flex()
@@ -2095,9 +2165,9 @@ impl AurisApp {
                 )
                 .child(
                     Button::new(("song-editor", index), self.t(Key::WorkshopOpenEditor))
-                        .disabled(!usable || s.busy() || self.agent_chat.busy)
+                        .disabled(!can_open_or_save || s.busy() || self.agent_chat.busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_workshop_editor(id, window, cx);
+                            this.open_workshop_editor(id, index, window, cx);
                         })),
                 )
                 .child(
@@ -2135,9 +2205,9 @@ impl AurisApp {
                     Button::new(("song-save", index), self.t(Key::WorkshopSave))
                         .ghost()
                         .icon(IconName::Folder)
-                        .disabled(!usable)
+                        .disabled(!can_open_or_save)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.save_song_candidate(index, window, cx)
+                            this.save_song_candidate(index, title.clone(), window, cx)
                         })),
                 ),
         )
@@ -2701,6 +2771,7 @@ mod tests {
                 threads: Vec::new(),
                 document: Default::default(),
                 candidates: Default::default(),
+                checkpoints: Default::default(),
                 previews: Default::default(),
                 preview_errors: Default::default(),
                 progress: Default::default(),
@@ -2733,6 +2804,7 @@ mod tests {
             threads: Vec::new(),
             document,
             candidates: Default::default(),
+            checkpoints: Default::default(),
             previews: Default::default(),
             preview_errors: Default::default(),
             progress: Default::default(),
@@ -4675,6 +4747,8 @@ mod tests {
     fn an_unchosen_draft_is_kept_as_a_project_without_touching_the_open_one(
         cx: &mut gpui::TestAppContext,
     ) {
+        use auris_session::workshop::{Candidate, Direction, Round};
+
         let (app, cx) = crate::harness::open(cx);
         cx.update(|window, cx| app.update(cx, |app, cx| app.open_song_workshop(window, cx)));
         make_ready(&app, cx);
@@ -4684,13 +4758,37 @@ mod tests {
         let before = app.read_with(cx, |app, _| app.session.project().clone());
         let identity = app.update(cx, |app, _| {
             let state = app.song_workshop.as_mut().unwrap();
-            state.candidates[1] = Some(Arc::clone(&candidate));
+            let snapshot = state.snapshot.as_mut().unwrap();
+            snapshot.document.rounds.push(Round {
+                after_message: 0,
+                candidates: vec![Candidate {
+                    id: 1,
+                    parent: None,
+                    ready: true,
+                    error: None,
+                    recoveries: 0,
+                    tools: Default::default(),
+                    feedback: None,
+                    production: Default::default(),
+                    direction: Direction {
+                        title: candidate.idea.title.clone(),
+                        description: String::new(),
+                        instructions: String::new(),
+                        protected_tracks: Vec::new(),
+                        sources: Vec::new(),
+                    },
+                }],
+            });
+            snapshot.candidates.insert(1, Arc::clone(&candidate));
             state.identity
         });
         for _ in 0..2 {
-            let (candidate, chosen) = (Arc::clone(&candidate), chosen.clone());
+            let (candidate, chosen) = (
+                CandidateProject::Finished(Arc::clone(&candidate)),
+                chosen.clone(),
+            );
             app.update(cx, |app, cx| {
-                app.finish_save_song_candidate(identity, 1, candidate, chosen, cx)
+                app.finish_save_song_candidate(identity, 0, candidate, chosen, cx)
             });
             cx.run_until_parked();
         }
@@ -4698,13 +4796,107 @@ mod tests {
         assert!(document.is_file());
         app.read_with(cx, |app, _| {
             let state = app.song_workshop.as_ref().unwrap();
-            assert_eq!(state.saved[1].as_deref(), Some(document.as_path()));
+            assert_eq!(state.saved[0].as_deref(), Some(document.as_path()));
             // The second save named the same folder, and was refused rather than replacing it.
-            assert!(state.errors[1].is_some());
-            assert!(state.saved[0].is_none() && state.saved[2].is_none());
+            assert!(state.errors[0].is_some());
+            assert!(state.saved[1].is_none() && state.saved[2].is_none());
             assert_eq!(app.session.project(), &before);
         });
     }
+    #[gpui::test]
+    fn a_stopped_checkpoint_can_be_saved_and_opened_without_an_audition(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use auris_session::workshop::{Candidate, Direction, Message, Round};
+
+        let root = tempfile::tempdir().unwrap();
+        let song = rendered_candidate("Checkpoint");
+        let checkpoint = song
+            .save_as(&root.path().join("checkpoint.auris"))
+            .unwrap()
+            .document;
+        let original = std::fs::read(&checkpoint).unwrap();
+        let chosen = root.path().join("My Draft.auris");
+        let (app, cx) = crate::harness::open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.show_project_chooser(window, cx);
+                app.open_song_workshop(window, cx);
+            })
+        });
+        make_ready(&app, cx);
+        let before = app.update(cx, |app, _| {
+            let workshop = app.song_workshop.as_mut().unwrap();
+            let snapshot = workshop.snapshot.as_mut().unwrap();
+            snapshot.document.messages.push(Message {
+                text: "Draft in progress".into(),
+                user: false,
+                attachments: Vec::new(),
+                references: Vec::new(),
+                choices: None,
+            });
+            snapshot.document.rounds.push(Round {
+                after_message: 1,
+                candidates: vec![Candidate {
+                    id: 1,
+                    parent: None,
+                    ready: false,
+                    error: Some("Stopped".into()),
+                    recoveries: 0,
+                    tools: Default::default(),
+                    feedback: None,
+                    production: Default::default(),
+                    direction: Direction {
+                        title: song.idea.title.clone(),
+                        description: String::new(),
+                        instructions: String::new(),
+                        protected_tracks: Vec::new(),
+                        sources: Vec::new(),
+                    },
+                }],
+            });
+            assert!(workshop.candidate_project(0).is_none());
+            app.project().clone()
+        });
+        app.update(cx, |app, cx| {
+            let workshop = app.song_workshop.as_mut().unwrap();
+            let snapshot = workshop.snapshot.as_mut().unwrap();
+            snapshot.checkpoints.insert(1, checkpoint.clone());
+            snapshot.progress.insert(1, "stopping".into());
+            assert!(workshop.candidate_project(0).is_none());
+            workshop.snapshot.as_mut().unwrap().progress.clear();
+            let source = workshop.candidate_project(0).unwrap();
+            let identity = workshop.identity;
+            app.finish_save_song_candidate(identity, 0, source, chosen, cx);
+        });
+        cx.run_until_parked();
+        let document = root.path().join("My Draft/My Draft.auris");
+        assert!(document.is_file());
+        app.read_with(cx, |app, _| {
+            let workshop = app.song_workshop.as_ref().unwrap();
+            assert_eq!(workshop.saved[0].as_deref(), Some(document.as_path()));
+            assert!(!workshop.snapshot.as_ref().unwrap().document.rounds[0].candidates[0].ready);
+            assert_eq!(app.project(), &before);
+        });
+        crate::harness::resize(&app, cx, gpui::size(gpui::px(1400.), gpui::px(1100.)));
+        crate::harness::click("song-editor-0", cx);
+        cx.run_until_parked();
+        app.update(cx, |app, _| {
+            assert!(app.song_workshop.is_none());
+            assert!(
+                app.project()
+                    .creation_brief
+                    .as_deref()
+                    .unwrap()
+                    .contains("Checkpoint")
+            );
+            assert_ne!(app.session.path(), Some(checkpoint.as_path()));
+            app.session.undo();
+            assert_eq!(app.project(), &before);
+        });
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), original);
+    }
+
     #[gpui::test]
     fn a_sheet_left_behind_the_chooser_does_not_take_the_workshop_text(
         cx: &mut gpui::TestAppContext,

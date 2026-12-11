@@ -523,6 +523,9 @@ struct Activity {
     at: u64,
 }
 
+/// Project file within a workshop candidate's folder that recovery resumes.
+pub const CHECKPOINT_DOCUMENT: &str = "checkpoint/checkpoint.auris";
+
 impl Store {
     /// Hold one process-wide workshop owner until its worker exits.
     pub fn lease(&self) -> Result<std::fs::File, String> {
