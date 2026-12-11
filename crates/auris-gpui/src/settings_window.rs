@@ -1374,7 +1374,7 @@ impl SettingsWindow {
             );
             file = file.child(FormField::new(self.t(Key::ExportFormat)).child(format));
 
-            if !matches!(export.format, AudioExportFormat::Mp3) {
+            if export.format.has_bit_depth() {
                 let depths = crate::ui::audio_export_ui::depths(export.format)
                     .iter()
                     .copied()
@@ -1411,13 +1411,19 @@ impl SettingsWindow {
             } else {
                 &AudioPreferences::RATE_CHOICES
             };
-            export_rates.extend(rate_choices.iter().copied().map(|rate| {
-                (
-                    Some(rate),
-                    messages::rate_single(self.language, f64::from(rate) / 1000.0),
-                    String::new(),
-                )
-            }));
+            export_rates.extend(
+                rate_choices
+                    .iter()
+                    .copied()
+                    .filter(|rate| export.format.supports_sample_rate(*rate))
+                    .map(|rate| {
+                        (
+                            Some(rate),
+                            messages::rate_single(self.language, f64::from(rate) / 1000.0),
+                            String::new(),
+                        )
+                    }),
+            );
             if let Some(rate) = export.sample_rate
                 && export.format.supports_sample_rate(rate)
                 && !rate_choices.contains(&rate)
@@ -1470,6 +1476,28 @@ impl SettingsWindow {
                     cx,
                 );
                 file = file.child(FormField::new(self.t(Key::ExportBitrate)).child(bitrate));
+            } else if export.format == AudioExportFormat::Ogg {
+                use crate::ui::audio_export_ui::{VORBIS_QUALITIES, vorbis_quality_label};
+                let options = VORBIS_QUALITIES
+                    .into_iter()
+                    .map(|quality| (quality, vorbis_quality_label(quality), String::new()))
+                    .collect();
+                let quality = self.dropdown(
+                    "export-vorbis-quality",
+                    options,
+                    &export.vorbis_quality,
+                    |this, vorbis_quality, cx| {
+                        this.apply_export(
+                            ExportPreferences {
+                                vorbis_quality,
+                                ..this.export
+                            },
+                            cx,
+                        );
+                    },
+                    cx,
+                );
+                file = file.child(FormField::new(self.t(Key::ExportVorbisQuality)).child(quality));
             } else {
                 // A yes-or-no that applies at once: a switch beside its label. Where dither
                 // cannot apply (float) it stays off and out of reach rather than lying.

@@ -104,6 +104,7 @@ sha2 = "0.11"
 symphonia = { version = "0.6", features = ["all"] }
 tempfile = "3"
 thiserror = "2.0"
+vorbis_rs = "0.5.6"
 # Forked: the published API's bus-aware processing path takes host mutexes in the audio
 # callback and silently drops MIDI once its fixed event queue fills. Auris' render graph owns a
 # plugin instance outright, so the fork exposes that single-owner, preallocated RT path without

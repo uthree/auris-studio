@@ -2,14 +2,22 @@
 
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::{
-    AudioExportFormat, AudioPreferences, ExportPreferences, Mp3Bitrate, WavBitDepth,
+    AudioExportFormat, AudioPreferences, ExportPreferences, Mp3Bitrate, VorbisQuality, WavBitDepth,
 };
 
-pub(crate) const FORMATS: [AudioExportFormat; 3] = [
+pub(crate) const FORMATS: [AudioExportFormat; 4] = [
     AudioExportFormat::Wav,
     AudioExportFormat::Flac,
     AudioExportFormat::Mp3,
+    AudioExportFormat::Ogg,
 ];
+
+pub(crate) const VORBIS_QUALITIES: [VorbisQuality; 3] =
+    [VorbisQuality::Q3, VorbisQuality::Q5, VorbisQuality::Q8];
+
+pub(crate) fn vorbis_quality_label(quality: VorbisQuality) -> String {
+    format!("Q{}", quality.level())
+}
 
 pub(super) const MP3_BITRATES: [Mp3Bitrate; 4] = [
     Mp3Bitrate::Kbps128,
@@ -22,7 +30,7 @@ pub(crate) fn depths(format: AudioExportFormat) -> &'static [WavBitDepth] {
     match format {
         AudioExportFormat::Wav => &[WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32],
         AudioExportFormat::Flac => &[WavBitDepth::Int16, WavBitDepth::Int24],
-        AudioExportFormat::Mp3 => &[],
+        AudioExportFormat::Mp3 | AudioExportFormat::Ogg => &[],
     }
 }
 
@@ -39,7 +47,13 @@ pub(super) fn rates(settings: ExportPreferences, project_rate: f64) -> Vec<Optio
     {
         rates.push(None);
     }
-    rates.extend(rate_choices.iter().copied().map(Some));
+    rates.extend(
+        rate_choices
+            .iter()
+            .copied()
+            .filter(|rate| settings.format.supports_sample_rate(*rate))
+            .map(Some),
+    );
     if let Some(custom) = settings.sample_rate
         && settings.format.supports_sample_rate(custom)
         && !rate_choices.contains(&custom)
@@ -65,6 +79,7 @@ pub(crate) fn format_key(format: AudioExportFormat) -> Key {
         AudioExportFormat::Wav => Key::FormatWav,
         AudioExportFormat::Flac => Key::FormatFlac,
         AudioExportFormat::Mp3 => Key::FormatMp3,
+        AudioExportFormat::Ogg => Key::FormatOgg,
     }
 }
 

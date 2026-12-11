@@ -80,6 +80,7 @@ $apk = Join-Path $output "$appName-$Abi.apk"
 $key = Join-Path $output 'debug.jks'
 Invoke-Checked "$buildTools/aapt2.exe" @(
     'link', '-I', $androidJar, '--debug-mode',
+    '-A', (Join-Path $PSScriptRoot '../../licenses'),
     '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
 )
 Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" @(

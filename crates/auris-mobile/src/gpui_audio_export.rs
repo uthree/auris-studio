@@ -105,6 +105,7 @@ impl PianoRoll {
             AudioExportFormat::Wav => "audio/wav",
             AudioExportFormat::Flac => "audio/flac",
             AudioExportFormat::Mp3 => "audio/mpeg",
+            AudioExportFormat::Ogg => "audio/ogg",
         };
         let (mut job, settings, options) = editor.prepare_mix_export(request.settings);
         self.start_file_export(
@@ -230,7 +231,7 @@ impl PianoRoll {
             .flex_col()
             .gap(px(12.))
             .child(export_group(Key::ExportFormat, formats))
-            .when(!mp3, |options| {
+            .when(settings.format.has_bit_depth(), |options| {
                 options.child(export_group(Key::ExportBitDepth, depths))
             })
             .child(export_group(Key::ExportRate, rates));
@@ -245,6 +246,17 @@ impl PianoRoll {
                 )
             });
             options.child(export_group(Key::ExportBitrate, bitrates))
+        } else if settings.format == AudioExportFormat::Ogg {
+            let quality = audio_export_ui::VORBIS_QUALITIES.map(|quality| {
+                export_choice(
+                    ("export-vorbis-quality", u64::from(quality.level())),
+                    audio_export_ui::vorbis_quality_label(quality),
+                    settings.vorbis_quality == quality,
+                    move |settings| settings.vorbis_quality = quality,
+                    cx,
+                )
+            });
+            options.child(export_group(Key::ExportVorbisQuality, quality))
         } else {
             let dither = if settings.dither_applies() {
                 export_choice(

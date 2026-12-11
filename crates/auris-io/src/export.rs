@@ -1,4 +1,4 @@
-//! Writing rendered audio out as WAV, FLAC or MP3.
+//! Writing rendered audio out as WAV, FLAC, MP3 or Ogg Vorbis.
 //!
 //! [`AudioExportWriter`] accepts bounded render blocks and keeps the destination private until
 //! the codec is finalised. The buffer convenience functions use the same incremental encoder, so
@@ -6,12 +6,14 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::num::{NonZeroU8, NonZeroU32};
 use std::path::{Path, PathBuf};
 
 use auris_core::AudioBuffer;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use rusty_mp3::{Mp3Encode, header::FrameHeader};
 use tempfile::NamedTempFile;
+use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoder, VorbisEncoderBuilder};
 
 use crate::error::{IoError, Result};
 
@@ -27,6 +29,8 @@ pub enum AudioExportFormat {
     Flac,
     /// Lossy MPEG-1 Audio Layer III.
     Mp3,
+    /// Ogg container with lossy Vorbis audio.
+    Ogg,
 }
 
 impl AudioExportFormat {
@@ -36,6 +40,7 @@ impl AudioExportFormat {
             Self::Wav => "wav",
             Self::Flac => "flac",
             Self::Mp3 => "mp3",
+            Self::Ogg => "ogg",
         }
     }
 
@@ -44,7 +49,13 @@ impl AudioExportFormat {
         match self {
             Self::Wav | Self::Flac => sample_rate > 0,
             Self::Mp3 => matches!(sample_rate, 32_000 | 44_100 | 48_000),
+            Self::Ogg => (8_000..=192_000).contains(&sample_rate),
         }
+    }
+
+    /// Whether this format stores PCM at a selectable sample depth.
+    pub fn has_bit_depth(self) -> bool {
+        matches!(self, Self::Wav | Self::Flac)
     }
 }
 
@@ -72,6 +83,31 @@ impl Mp3Bitrate {
             Self::Kbps192 => 192,
             Self::Kbps256 => 256,
             Self::Kbps320 => 320,
+        }
+    }
+}
+
+/// Variable-bitrate quality used by the Vorbis encoder.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum VorbisQuality {
+    /// Q3, a smaller file.
+    Q3,
+    /// Q5, the default balance of quality and file size.
+    #[default]
+    Q5,
+    /// Q8, high quality.
+    Q8,
+}
+
+impl VorbisQuality {
+    /// Numeric quality on the usual Vorbis scale from 0 to 10.
+    pub fn level(self) -> u8 {
+        match self {
+            Self::Q3 => 3,
+            Self::Q5 => 5,
+            Self::Q8 => 8,
         }
     }
 }
@@ -174,6 +210,8 @@ pub struct AudioExportSettings {
     pub dither: bool,
     /// Constant bitrate for MP3 output.
     pub mp3_bitrate: Mp3Bitrate,
+    /// Variable-bitrate quality for Ogg Vorbis output.
+    pub vorbis_quality: VorbisQuality,
 }
 
 impl Default for AudioExportSettings {
@@ -184,6 +222,7 @@ impl Default for AudioExportSettings {
             sample_rate: 48_000,
             dither: false,
             mp3_bitrate: Mp3Bitrate::default(),
+            vorbis_quality: VorbisQuality::default(),
         }
     }
 }
@@ -316,7 +355,7 @@ pub fn write_audio_with_progress(
         writer.write_range(buffer, start, end)?;
         match settings.format {
             AudioExportFormat::Wav if end < frames => report_progress(progress, end, frames)?,
-            AudioExportFormat::Flac | AudioExportFormat::Mp3 => {
+            AudioExportFormat::Flac | AudioExportFormat::Mp3 | AudioExportFormat::Ogg => {
                 report_fraction(progress, end as f32 / frames as f32 * 0.9)?;
             }
             AudioExportFormat::Wav => {}
@@ -385,6 +424,10 @@ enum AudioEncoder {
         header: FrameHeader,
         output: BufWriter<File>,
         pending: Vec<Vec<f32>>,
+    },
+    Vorbis {
+        encoder: Box<VorbisEncoder<BufWriter<File>>>,
+        planar: Vec<Vec<f32>>,
     },
 }
 
@@ -483,6 +526,21 @@ impl AudioExportWriter {
                         .collect(),
                     header,
                     output,
+                }
+            }
+            AudioExportFormat::Ogg => {
+                let rate = NonZeroU32::new(settings.sample_rate).expect("validated export rate");
+                let channels = NonZeroU8::new(channels as u8).expect("validated channel count");
+                let mut builder = VorbisEncoderBuilder::new(rate, channels, BufWriter::new(file))
+                    .map_err(|error| vorbis_error(path, error))?;
+                builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr {
+                    target_quality: f32::from(settings.vorbis_quality.level()) / 10.0,
+                });
+                AudioEncoder::Vorbis {
+                    encoder: Box::new(builder.build().map_err(|error| vorbis_error(path, error))?),
+                    planar: (0..channels.get())
+                        .map(|_| Vec::with_capacity(EXPORT_CHUNK_FRAMES))
+                        .collect(),
                 }
             }
         };
@@ -612,16 +670,18 @@ impl AudioExportWriter {
                 pending,
             }) => {
                 for (channel, plane) in planes.iter().enumerate() {
-                    pending[channel].extend((start..end).map(|frame| {
-                        let sample = plane[frame];
-                        if sample.is_finite() {
-                            sample.clamp(-1.0, 1.0)
-                        } else {
-                            0.0
-                        }
-                    }));
+                    pending[channel].extend(plane[start..end].iter().copied().map(lossy_sample));
                 }
                 write_complete_mp3_frames(encoder, header, pending, output, &self.path)?;
+            }
+            Some(AudioEncoder::Vorbis { encoder, planar }) => {
+                for (channel, plane) in planar.iter_mut().zip(planes) {
+                    channel.clear();
+                    channel.extend(plane[start..end].iter().copied().map(lossy_sample));
+                }
+                encoder
+                    .encode_audio_block(planar)
+                    .map_err(|error| vorbis_error(&self.path, error))?;
             }
             None => {
                 return Err(export_error(
@@ -711,6 +771,11 @@ impl AudioExportWriter {
             AudioEncoder::Flac { writer, .. } => writer
                 .finalize()
                 .map_err(|error| flac_error(&self.path, error))?,
+            AudioEncoder::Vorbis { encoder, .. } => encoder
+                .finish()
+                .map_err(|error| vorbis_error(&self.path, error))?
+                .flush()
+                .map_err(|error| IoError::from_fs(&self.path, error))?,
             AudioEncoder::Mp3 {
                 mut encoder,
                 header,
@@ -818,6 +883,24 @@ fn validate_export_geometry(
                 ));
             }
         }
+        AudioExportFormat::Ogg => {
+            if !(1..=2).contains(&channels) {
+                return Err(IoError::VorbisWrite(format!(
+                    "Ogg Vorbis export needs mono or stereo audio, got {channels} channels"
+                )));
+            }
+            if !settings.format.supports_sample_rate(settings.sample_rate) {
+                return Err(IoError::VorbisWrite(format!(
+                    "{} Hz is outside the Ogg Vorbis export range of 8000 to 192000 Hz",
+                    settings.sample_rate
+                )));
+            }
+            if expected_frames == 0 {
+                return Err(IoError::VorbisWrite(
+                    "cannot encode a file containing no audio".to_string(),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -827,6 +910,7 @@ fn export_error(format: AudioExportFormat, message: String) -> IoError {
         AudioExportFormat::Wav => IoError::WavWrite(message),
         AudioExportFormat::Flac => IoError::FlacWrite(message),
         AudioExportFormat::Mp3 => IoError::Mp3Write(message),
+        AudioExportFormat::Ogg => IoError::VorbisWrite(message),
     }
 }
 
@@ -889,6 +973,21 @@ fn flac_error(path: &Path, error: flac_codec::Error) -> IoError {
 
 fn mp3_error(path: &Path, error: rusty_mp3::Error) -> IoError {
     IoError::Mp3Write(format!("{}: {error}", path.display()))
+}
+
+fn vorbis_error(path: &Path, error: vorbis_rs::VorbisError) -> IoError {
+    match error {
+        vorbis_rs::VorbisError::Io(source) => IoError::from_fs(path, source),
+        other => IoError::VorbisWrite(format!("{}: {other}", path.display())),
+    }
+}
+
+fn lossy_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn wav_error(path: &Path, error: hound::Error) -> IoError {
@@ -1390,6 +1489,67 @@ mod tests {
         assert_eq!(decoded.channel_count, 2);
         assert!(decoded.buffer.frame_count() >= buffer.frame_count());
         assert!(decoded.buffer.peak() > 0.1, "the decoded MP3 is not silent");
+    }
+
+    #[test]
+    fn ogg_vorbis_encodes_mono_and_stereo_with_the_declared_rate_and_duration() {
+        for (rate, channels, quality) in [
+            (8_000, 1, VorbisQuality::Q3),
+            (44_100, 2, VorbisQuality::Q5),
+            (96_000, 2, VorbisQuality::Q8),
+            (192_000, 2, VorbisQuality::Q5),
+        ] {
+            let file = TempFile::new("export.ogg");
+            let frames = rate as usize / 5 + 29;
+            let source = tone_buffer(frames);
+            let buffer =
+                AudioBuffer::from_planar(source.channels()[..channels].to_vec(), f64::from(rate))
+                    .unwrap();
+            let settings = AudioExportSettings {
+                format: AudioExportFormat::Ogg,
+                sample_rate: rate,
+                vorbis_quality: quality,
+                ..AudioExportSettings::default()
+            };
+            let mut writer =
+                AudioExportWriter::create(file.path(), channels, frames, &settings).unwrap();
+            for start in (0..frames).step_by(997) {
+                writer
+                    .write(&slice(&buffer, start, (start + 997).min(frames)))
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            assert_eq!(&std::fs::read(file.path()).unwrap()[..4], b"OggS");
+            let decoded = crate::decode_audio_file(file.path()).unwrap();
+            assert_eq!(decoded.source_sample_rate, f64::from(rate));
+            assert_eq!(decoded.channel_count, channels);
+            assert_eq!(decoded.buffer.frame_count(), frames);
+            assert!(
+                decoded.buffer.peak() > 0.1,
+                "the decoded Vorbis audio is silent"
+            );
+        }
+    }
+
+    #[test]
+    fn cancelling_a_vorbis_export_discards_the_staged_stream() {
+        let folder = TempFile::new("cancelled-vorbis-export");
+        std::fs::create_dir(folder.path()).unwrap();
+        let path = folder.path().join("preserved.ogg");
+        std::fs::write(&path, b"previous complete export").unwrap();
+        let settings = AudioExportSettings {
+            format: AudioExportFormat::Ogg,
+            ..AudioExportSettings::default()
+        };
+        let result = write_audio_with_progress(
+            &path,
+            &tone_buffer(EXPORT_CHUNK_FRAMES * 3),
+            &settings,
+            &mut |fraction| fraction < 0.5,
+        );
+        assert!(matches!(result, Err(IoError::ExportCancelled)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous complete export");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -785,6 +785,10 @@ fn io_error_text(error: &IoError, language: Language) -> String {
             format!("failed to write MP3 file: {detail}"),
             format!("MP3ファイルを書き込めませんでした: {detail}"),
         ),
+        IoError::VorbisWrite(detail) => (
+            format!("failed to write Ogg Vorbis file: {detail}"),
+            format!("Ogg Vorbisファイルを書き込めませんでした: {detail}"),
+        ),
         IoError::ExportCancelled => (
             "audio export cancelled".to_string(),
             "オーディオの書き出しを中止しました".to_string(),

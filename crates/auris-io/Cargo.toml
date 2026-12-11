@@ -21,3 +21,4 @@ serde_json.workspace = true
 symphonia.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+vorbis_rs.workspace = true

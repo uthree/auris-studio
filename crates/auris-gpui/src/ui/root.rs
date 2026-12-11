@@ -29,6 +29,7 @@ enum ExportDialogControl {
     Depth(WavBitDepth),
     Rate(Option<u32>),
     Bitrate(Mp3Bitrate),
+    VorbisQuality(VorbisQuality),
     Dither,
 }
 
@@ -115,10 +116,16 @@ fn export_dialog_controls(
             .into_iter()
             .map(ExportDialogControl::Rate),
     );
-    if matches!(settings.format, AudioExportFormat::Mp3) {
-        controls.extend(audio_export_ui::MP3_BITRATES.map(ExportDialogControl::Bitrate));
-    } else if settings.dither_applies() {
-        controls.push(ExportDialogControl::Dither);
+    match settings.format {
+        AudioExportFormat::Mp3 => {
+            controls.extend(audio_export_ui::MP3_BITRATES.map(ExportDialogControl::Bitrate));
+        }
+        AudioExportFormat::Ogg => {
+            controls
+                .extend(audio_export_ui::VORBIS_QUALITIES.map(ExportDialogControl::VorbisQuality));
+        }
+        _ if settings.dither_applies() => controls.push(ExportDialogControl::Dither),
+        _ => {}
     }
     controls
 }
@@ -1005,6 +1012,7 @@ impl AurisApp {
                     AudioExportFormat::Wav => "export-format-wav",
                     AudioExportFormat::Flac => "export-format-flac",
                     AudioExportFormat::Mp3 => "export-format-mp3",
+                    AudioExportFormat::Ogg => "export-format-ogg",
                 };
                 button_enabled(
                     id,
@@ -1104,6 +1112,39 @@ impl AurisApp {
             Vec::new()
         };
 
+        let quality = (dialog.settings.format == AudioExportFormat::Ogg).then(|| {
+            let choices = audio_export_ui::VORBIS_QUALITIES.map(|quality| {
+                let focus = focus_for(ExportDialogControl::VorbisQuality(quality));
+                button_enabled(
+                    ("export-vorbis-quality", u64::from(quality.level())),
+                    audio_export_ui::vorbis_quality_label(quality),
+                    ButtonStyle::Normal,
+                    ButtonState::Enabled(Latch::from(dialog.settings.vorbis_quality == quality)),
+                    theme.accent,
+                    &theme,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(dialog) = this.export_dialog.as_mut() {
+                            dialog.settings.vorbis_quality = quality;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .track_focus(&focus)
+                .into_any_element()
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(self.t(Key::ExportVorbisQuality)),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(choices))
+        });
+
         let dither = if dialog.settings.dither_applies() {
             let focus = focus_for(ExportDialogControl::Dither);
             button_enabled(
@@ -1178,24 +1219,21 @@ impl AurisApp {
                                 )
                                 .child(div().flex().flex_wrap().gap_2().children(formats)),
                         )
-                        .when(
-                            !matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportBitDepth)),
-                                        )
-                                        .child(div().flex().flex_wrap().gap_2().children(depths)),
-                                )
-                            },
-                        )
+                        .when(dialog.settings.format.has_bit_depth(), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportBitDepth)),
+                                    )
+                                    .child(div().flex().flex_wrap().gap_2().children(depths)),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -1227,30 +1265,28 @@ impl AurisApp {
                                 )
                             },
                         )
-                        .when(
-                            !matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportDither)),
-                                        )
-                                        .child(dither)
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_faint)
-                                                .child(self.t(Key::ExportDitherNote)),
-                                        ),
-                                )
-                            },
-                        )
+                        .children(quality)
+                        .when(dialog.settings.format.has_bit_depth(), |dialog_view| {
+                            dialog_view.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(self.t(Key::ExportDither)),
+                                    )
+                                    .child(dither)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_faint)
+                                            .child(self.t(Key::ExportDitherNote)),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2348,6 +2384,7 @@ impl AurisApp {
             ExportDialogControl::Depth(depth) => dialog.settings.bit_depth = depth,
             ExportDialogControl::Rate(rate) => dialog.settings.sample_rate = rate,
             ExportDialogControl::Bitrate(bitrate) => dialog.settings.mp3_bitrate = bitrate,
+            ExportDialogControl::VorbisQuality(quality) => dialog.settings.vorbis_quality = quality,
             ExportDialogControl::Dither if dialog.settings.dither_applies() => {
                 dialog.settings.dither = !dialog.settings.dither;
             }
@@ -3903,7 +3940,9 @@ mod window_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32};
 
-    use auris_session::prelude::{AudioExportFormat, Mp3Bitrate, Ticks, WavBitDepth};
+    use auris_session::prelude::{
+        AudioExportFormat, Mp3Bitrate, Ticks, VorbisQuality, WavBitDepth,
+    };
     use gpui::{TestAppContext, px, size};
 
     use crate::actions;
@@ -4103,6 +4142,29 @@ mod window_tests {
             let tentative = this.export_dialog.expect("the choices stay open").settings;
             assert_eq!(tentative.format, AudioExportFormat::Mp3);
             assert_eq!(tentative.mp3_bitrate, Mp3Bitrate::Kbps320);
+            assert_eq!(this.settings.export, saved, "nothing was committed yet");
+        });
+
+        click("export-format-ogg", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let controls = super::export_dialog_controls(
+                this.export_dialog.unwrap().settings,
+                this.project().sample_rate,
+            );
+            assert!(!controls.iter().any(|choice| {
+                matches!(
+                    choice,
+                    super::ExportDialogControl::Depth(_) | super::ExportDialogControl::Dither
+                )
+            }));
+        });
+        click("export-vorbis-quality-8", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let tentative = this.export_dialog.expect("the choices stay open").settings;
+            assert_eq!(tentative.format, AudioExportFormat::Ogg);
+            assert_eq!(tentative.vorbis_quality, VorbisQuality::Q8);
             assert_eq!(this.settings.export, saved, "nothing was committed yet");
         });
 

@@ -39,7 +39,8 @@ pub use assets::{byte_size, copy_into, find_named, link_or_copy_into};
 pub use error::{IoError, MidiExportResource, MidiImportResource, Result};
 pub use export::{
     AudioExportFormat, AudioExportSettings, AudioExportWriter, Mp3Bitrate, StagedAudioExport,
-    WavBitDepth, WavExportSettings, write_audio, write_audio_with_progress, write_wav,
+    VorbisQuality, WavBitDepth, WavExportSettings, write_audio, write_audio_with_progress,
+    write_wav,
 };
 pub use import::{
     DecodedAudio, decode_audio_file, import_audio_file, resample_buffer, supported_extensions,

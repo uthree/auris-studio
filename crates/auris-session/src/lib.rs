@@ -389,8 +389,8 @@ pub mod prelude {
     pub use auris_engine::{AudioDeviceInfo, MeterBank, OfflineOptions, RenderProgress};
     pub use auris_gpu::WaveformPeaks;
     pub use auris_io::{
-        AudioExportFormat, AudioExportSettings, Mp3Bitrate, SoundFontPreset, WavBitDepth,
-        WavExportSettings,
+        AudioExportFormat, AudioExportSettings, Mp3Bitrate, SoundFontPreset, VorbisQuality,
+        WavBitDepth, WavExportSettings,
     };
     pub use auris_sampler::{
         AUDIO_SAMPLER_ID, AUDIO_SAMPLER_LOOP_KEY, DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES,

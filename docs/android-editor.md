@@ -90,6 +90,10 @@ project with the file's tracks, tempo changes, and meter. **Export MIDI**
 writes the current score with the desktop MIDI encoder. Choose the
 destination in the [Android document picker](https://developer.android.com/training/data-storage/shared/documents-files#create-file).
 
+**Export Audio** and **Share Audio** use the desktop export choices for WAV, FLAC, MP3 and
+Ogg Vorbis. Select Ogg Vorbis to choose the sample rate and a variable-bitrate quality of Q3,
+Q5, or Q8. Q5 is the default.
+
 The piano roll opens with one bar in view. Tap an empty grid cell to add a note or tap an existing
 note to select it. Tap a piano key or drum lane label to hear that sound,
 or tap a grid cell to hear the note you add or select. Audition uses the
