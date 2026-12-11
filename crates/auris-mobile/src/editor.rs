@@ -1352,6 +1352,99 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn automation_choices(&mut self, track: TrackId) -> Vec<(ParamTarget, String)> {
+        let Some(strip) = self.strip(Some(track)) else {
+            return Vec::new();
+        };
+        let inserts: Vec<_> = strip
+            .effects
+            .iter()
+            .map(|effect| (effect.id, self.insert_name(effect)))
+            .collect();
+        let mut choices: Vec<_> = [ParamTarget::TrackGain(track), ParamTarget::TrackPan(track)]
+            .into_iter()
+            .filter_map(|target| {
+                let descriptor = Session::mixer_descriptor(target)?;
+                Some((target, descriptor.name.to_string()))
+            })
+            .collect();
+        let instrument = self.session.instrument_descriptors(track);
+        choices.extend(instrument.iter().filter(|p| !p.read_only).map(|param| {
+            (
+                ParamTarget::Instrument {
+                    track,
+                    param: param.id,
+                },
+                format!("Instrument · {}", param.name),
+            )
+        }));
+        for (slot, name) in inserts {
+            let descriptors = self.session.effect_descriptors(slot);
+            choices.extend(descriptors.iter().filter(|p| !p.read_only).map(|param| {
+                (
+                    ParamTarget::Effect {
+                        track: Some(track),
+                        slot,
+                        param: param.id,
+                    },
+                    format!("{name} · {}", param.name),
+                )
+            }));
+        }
+        choices
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn automation_parameter(
+        &mut self,
+        target: ParamTarget,
+    ) -> Option<(ParamDescriptor, f32)> {
+        let descriptor = self.session.automatable(target)?;
+        let resting = self.session.param_value(target, &descriptor);
+        Some((descriptor, resting))
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn write_automation(
+        &mut self,
+        target: ParamTarget,
+        from: Option<Ticks>,
+        to: Ticks,
+        value: f32,
+    ) -> Result<()> {
+        if let Some(from) = from {
+            self.session
+                .move_automation_point(target, from, to, value)
+                .ok_or("That automation point is unavailable")?;
+        } else {
+            self.session.set_automation_point(target, to, value);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_automation_point(&mut self, target: ParamTarget, at: Ticks) -> Result<()> {
+        self.session.remove_automation_point(target, at);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn change_automation_curve(
+        &mut self,
+        target: ParamTarget,
+        curve: auris_session::prelude::AutomationCurve,
+    ) -> Result<()> {
+        self.session.set_automation_curve(target, curve);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn clear_automation(&mut self, target: ParamTarget) -> Result<()> {
+        self.session.clear_automation(target);
+        Ok(())
+    }
+
     /// The built-in and packaged instruments the selected track may switch to, as id and name.
     ///
     /// File-based instruments have their own picker, where a sound can be chosen with its source.

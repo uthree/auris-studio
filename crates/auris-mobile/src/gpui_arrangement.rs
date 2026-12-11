@@ -13,7 +13,8 @@ use crate::{
 use super::{
     Panel, PianoRoll,
     arrangement_paint::{clip_notes, clip_title_strip, clip_waveform, region_tint},
-    button,
+    automation::AutomationEditor,
+    automation_geometry, button,
     controls::history_controls,
     harmony::harmony_lanes,
     pointer_input::{Pointer, pointer_input},
@@ -37,6 +38,7 @@ pub(super) struct ArrangementState {
     clip_drag: Option<ClipDrag>,
     ruler_gesture: RulerGesture,
     show_harmony: bool,
+    pub(super) automation: AutomationEditor,
 }
 
 impl ArrangementState {
@@ -100,7 +102,7 @@ impl ClipDraft {
 }
 
 #[derive(Clone, Copy)]
-struct Range {
+pub(super) struct Range {
     start: Ticks,
     end: Ticks,
 }
@@ -110,11 +112,11 @@ impl Range {
         (tick - self.start).raw() as f32 / (self.end - self.start).raw() as f32
     }
 
-    fn x(self, area: Bounds<Pixels>, tick: Ticks) -> Pixels {
+    pub(super) fn x(self, area: Bounds<Pixels>, tick: Ticks) -> Pixels {
         area.origin.x + area.size.width * self.fraction(tick)
     }
 
-    fn tick(self, area: Bounds<Pixels>, x: Pixels) -> Ticks {
+    pub(super) fn tick(self, area: Bounds<Pixels>, x: Pixels) -> Ticks {
         let at = ((x - area.origin.x) / area.size.width.max(px(1.))).clamp(0., 1.);
         self.start + Ticks((at * (self.end - self.start).raw() as f32).round() as i64)
     }
@@ -156,12 +158,38 @@ fn snap_beat(tick: Ticks, signatures: &SignatureMap) -> Ticks {
     start + (tick - start).snap_nearest(signatures.signature_at(start).ticks_per_beat())
 }
 
+#[derive(Clone, Copy)]
+enum TrackLane {
+    Clips(TrackId),
+    Automation(TrackId),
+}
+
+fn track_lane_bounds(
+    rows: &[TrackLane],
+    area: Bounds<Pixels>,
+) -> impl Iterator<Item = (TrackLane, Bounds<Pixels>)> + '_ {
+    rows.iter().copied().scan(area.origin.y, move |top, lane| {
+        let height = match lane {
+            TrackLane::Clips(_) => LANE_HEIGHT,
+            TrackLane::Automation(_) => automation_geometry::ROW_HEIGHT,
+        };
+        let bounds = Bounds {
+            origin: point(area.origin.x, *top),
+            size: size(area.size.width, height),
+        };
+        *top += height + LANE_GAP;
+        Some((lane, bounds))
+    })
+}
+
 impl PianoRoll {
-    pub(super) fn render_arrangement(&self, cx: &Context<Self>) -> Div {
-        let Ok(editor) = &self.editor else {
+    pub(super) fn render_arrangement(&mut self, cx: &Context<Self>) -> Div {
+        let Ok(editor) = &mut self.editor else {
             return div();
         };
         let state = &self.arrangement;
+        let plots = state.automation.plots(editor);
+        let editor = self.editor.as_ref().expect("open editor");
         let signatures = editor.signatures();
         let timeline_end = editor.timeline_end();
         let harmony = editor.harmony();
@@ -298,7 +326,14 @@ impl PianoRoll {
             }
         });
         let tracks: Vec<_> = editor.track_rows().collect();
-        let lane_tracks: Vec<_> = tracks.iter().map(|track| track.id).collect();
+        let lane_rows: Vec<_> = tracks
+            .iter()
+            .flat_map(|track| {
+                let id = track.id;
+                std::iter::once(TrackLane::Clips(id))
+                    .chain(plots.contains_key(&id).then_some(TrackLane::Automation(id)))
+            })
+            .collect();
         let labels = div()
             .w(key_width)
             .flex_shrink_0()
@@ -306,7 +341,7 @@ impl PianoRoll {
             .flex_col()
             .gap(LANE_GAP)
             .children(tracks.iter().enumerate().map(|(index, track)| {
-                div()
+                let label = div()
                     .id(("arrangement-track", index))
                     .h(LANE_HEIGHT)
                     .flex_shrink_0()
@@ -323,7 +358,13 @@ impl PianoRoll {
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.edit(|editor| editor.select(index as i32), cx);
-                    }))
+                    }));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(LANE_GAP)
+                    .child(label)
+                    .children(plots.get(&track.id).map(|plot| plot.label(cx)))
             }));
         let lanes = div()
             .id("arrangement-lanes")
@@ -346,7 +387,7 @@ impl PianoRoll {
                         clip.start = drag.target;
                         Some(clip)
                     });
-                Self::arrangement_lane(
+                let clips = Self::arrangement_lane(
                     track.color,
                     existing.chain(moved),
                     range,
@@ -357,16 +398,46 @@ impl PianoRoll {
                         .draft
                         .filter(|draft| draft.track == track.id)
                         .map(|draft| draft.span(signatures)),
+                );
+                div().flex().flex_col().gap(LANE_GAP).child(clips).children(
+                    plots.get(&track.id).map(|plot| {
+                        plot.lane_view(range, track.color, lines.clone(), region, playhead)
+                    }),
                 )
             }));
+        let automation_action = self.automation_action(editor.track(), cx);
+        let automation_actions = self.automation_lane_actions(&plots, cx);
         let lane_signatures = signatures.clone();
         let lanes = pointer_input(lanes, cx, move |view, area, phase, position, cx| {
-            let lane = ((position.y - area.origin.y) / (LANE_HEIGHT + LANE_GAP)).floor();
-            let track = if lane >= 0. {
-                lane_tracks.get(lane as usize).copied()
-            } else {
-                None
-            };
+            let hovered = track_lane_bounds(&lane_rows, area).find(|(_, row)| {
+                position.y >= row.origin.y && position.y < row.origin.y + row.size.height
+            });
+            if let Some(target) = view.arrangement.automation.dragging() {
+                if let Some((plot, row)) =
+                    track_lane_bounds(&lane_rows, area).find_map(|(lane, bounds)| match lane {
+                        TrackLane::Automation(track) => plots
+                            .get(&track)
+                            .filter(|plot| plot.target == target)
+                            .map(|plot| (plot, bounds)),
+                        TrackLane::Clips(_) => None,
+                    })
+                {
+                    view.automation_pointer(plot, range, row, phase, position, cx);
+                } else {
+                    view.arrangement.automation.cancel_drag();
+                }
+                return;
+            }
+            if let (Pointer::Start, Some((TrackLane::Automation(track), row))) = (phase, hovered)
+                && let Some(plot) = plots.get(&track)
+            {
+                view.automation_pointer(plot, range, row, phase, position, cx);
+                return;
+            }
+            let track = hovered.and_then(|(lane, _)| match lane {
+                TrackLane::Clips(track) => Some(track),
+                TrackLane::Automation(_) => None,
+            });
             let state = &mut view.arrangement;
             if state.write_mode {
                 match phase {
@@ -521,8 +592,10 @@ impl PianoRoll {
                             view.arrangement.show_harmony = true;
                             view.show_panel(Panel::Harmony, cx);
                         },
-                    ))),
+                    )))
+                    .child(automation_action),
             )
+            .children(automation_actions)
             .child(
                 div()
                     .flex()
@@ -713,7 +786,7 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
     )
 }
 
-fn paint_timeline(
+pub(super) fn paint_timeline(
     window: &mut crate::gpui::Window,
     area: Bounds<Pixels>,
     range: Range,

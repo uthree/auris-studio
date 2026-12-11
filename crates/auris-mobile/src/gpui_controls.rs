@@ -21,6 +21,7 @@ use super::{
 pub(super) enum Panel {
     Roll,
     Arrangement,
+    Automation,
     Timing,
     Harmony,
     Part,
@@ -51,6 +52,7 @@ impl Panel {
         match self {
             Self::Roll => "Roll",
             Self::Arrangement => "Arrangement",
+            Self::Automation => "Automation",
             Self::Timing => "Timing",
             Self::Harmony => "Harmony",
             Self::Part => "Part",
@@ -80,6 +82,7 @@ impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.grid.cancel_paste();
         if self.panel != panel {
+            self.arrangement.automation.cancel_drag();
             self.lane_page = None;
             self.parameter_preview = None;
             self.parameter_choice = None;
@@ -228,7 +231,7 @@ impl PianoRoll {
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
             Panel::Harmony => content.child(super::harmony::harmony_controls(editor, cx)),
             Panel::Part => content.child(super::part::part_controls(editor, &self.part, cx)),
-            Panel::Roll | Panel::Arrangement => content,
+            Panel::Roll | Panel::Arrangement | Panel::Automation => content,
         };
         content.into_any_element()
     }

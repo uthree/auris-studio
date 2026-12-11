@@ -68,6 +68,10 @@ mod arrangement;
 mod arrangement_paint;
 #[path = "gpui_audio.rs"]
 mod audio;
+#[path = "gpui_automation.rs"]
+mod automation;
+#[path = "../../auris-gpui/src/ui/automation_geometry.rs"]
+mod automation_geometry;
 #[path = "gpui_harmony.rs"]
 mod harmony;
 #[cfg(target_os = "android")]
@@ -495,6 +499,9 @@ impl Render for PianoRoll {
             return panel
                 .child(self.render_arrangement(cx))
                 .children(self.message.clone());
+        }
+        if self.panel == Panel::Automation {
+            return panel.child(self.render_automation_choices(cx));
         }
         if self.panel != Panel::Roll {
             let message = self.message.clone();

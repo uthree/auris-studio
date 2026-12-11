@@ -142,6 +142,16 @@ bars. Clip positions and loop ranges are part of the saved
 project and can be undone and redone. The arrangement shares the desktop
 MIDI thumbnail, clip title strip and loop shading.
 
+Select a track in **Arrangement** and tap **Automation** to open a lane
+under the track. Choose volume, pan, or a writable instrument or effect
+parameter. Tap the lane to add a point, or drag a point to change its time
+and value. **Snap** follows the project's grid. Use **Linear** or **Hold**
+to set how the parameter changes between points. **Delete Point** removes
+the selected point and **Clear Automation** erases the selected parameter's
+automation. **Hide Lane** closes the lane and keeps its points.
+One drag takes one **Undo** or **Redo**. The arrangement on both platforms
+uses the same curve and point drawing code and the same session edits.
+
 Tap the bar-and-beat readout next to **Play** to open the transport controls.
 **Cycle** switches the saved loop on or off. **Rewind** returns the playhead
 to the start, and **Go to** accepts the desktop position format, such as

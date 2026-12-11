@@ -35,7 +35,8 @@ pub(super) fn paint_automation(
     view: &crate::ui::timeline::TimelineView,
     theme: &Theme,
 ) {
-    use crate::ui::automation::{curve_polyline, point_positions, value_to_y};
+    use crate::ui::automation::value_to_y;
+    use crate::ui::automation_geometry::paint_curve;
 
     paint::rect(window, bounds, theme.surface_sunken);
     // Where the parameter rests with nothing written, so the eye has a datum to read the curve
@@ -51,24 +52,15 @@ pub(super) fn paint_automation(
 
     match &row.lane {
         None => paint::hline(window, bounds, datum, theme.text_faint),
-        Some(lane) => {
-            paint::polyline(
-                window,
-                &curve_polyline(lane, row.range, view, bounds),
-                px(1.5),
-                row.color,
-            );
-            for at in point_positions(lane, row.range, view, bounds) {
-                paint::rect(
-                    window,
-                    Bounds {
-                        origin: point(at.x - POINT_RADIUS, at.y - POINT_RADIUS),
-                        size: size(POINT_RADIUS * 2.0, POINT_RADIUS * 2.0),
-                    },
-                    row.color,
-                );
-            }
-        }
+        Some(lane) => paint_curve(
+            window,
+            lane,
+            row.range,
+            |tick| view.tick_to_x(tick),
+            bounds,
+            row.color,
+            None,
+        ),
     }
 
     paint::label(
@@ -80,12 +72,6 @@ pub(super) fn paint_automation(
         theme.text_faint,
     );
 }
-
-/// Half the side of the square drawn at each automation point.
-///
-/// Smaller than the grab: a handle that filled its own tolerance would leave no lane between two
-/// points to add a third one in.
-const POINT_RADIUS: Pixels = px(3.0);
 
 /// The name strip and its ink, including the body underneath a muted strip.
 fn clip_title_colors(
