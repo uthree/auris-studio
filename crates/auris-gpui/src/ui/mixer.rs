@@ -1,5 +1,6 @@
 //! The mixer: one channel strip per track, plus the master bus.
 
+use super::mixer_graph::output_levels_shown;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 
@@ -621,20 +622,6 @@ impl AurisApp {
                     ))),
             )
             .into_any_element()
-    }
-}
-
-/// Whether a strip shows a level row for each of its outputs.
-///
-/// Every track has at least one output, and nearly every track has exactly one: to the master or
-/// a bus, at unity after the fader. A level row for that one would repeat the fader beside it on
-/// every strip, so it is drawn only once there is something it could say — a second output, a
-/// level that is not unity, or a copy taken before the fader.
-pub(crate) fn output_levels_shown(outputs: &[Output]) -> bool {
-    match outputs {
-        [] => false,
-        [only] => only.gain_db != 0.0 || only.tap == Tap::PreFader,
-        _ => true,
     }
 }
 

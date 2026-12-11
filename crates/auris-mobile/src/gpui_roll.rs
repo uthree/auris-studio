@@ -74,6 +74,9 @@ mod mixer_routing_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_routing.rs"]
 mod routing;
+#[cfg(target_os = "android")]
+#[path = "gpui_signal_flow.rs"]
+mod signal_flow;
 use controls::Panel;
 
 #[path = "gpui_arrangement.rs"]
@@ -196,6 +199,8 @@ pub(super) struct PianoRoll {
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
     arrangement: arrangement::ArrangementState,
+    #[cfg(target_os = "android")]
+    signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
     parameter_preview: Option<(ParamTarget, f32)>,
@@ -294,6 +299,8 @@ impl PianoRoll {
             lane_page: None,
             grid: note_grid::GridState::default(),
             arrangement: arrangement::ArrangementState::default(),
+            #[cfg(target_os = "android")]
+            signal_flow: None,
             master_mixer: false,
             effect_in_editor: None,
             parameter_preview: None,
@@ -422,6 +429,13 @@ impl Render for PianoRoll {
         let Ok(_editor) = &self.editor else {
             return panel.children(self.editor.as_ref().err().map(ToString::to_string));
         };
+
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::SignalFlow {
+            return panel
+                .child(self.render_signal_flow(window, cx))
+                .children(self.message.clone());
+        }
 
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
         #[cfg(target_os = "android")]

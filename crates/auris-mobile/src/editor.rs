@@ -2065,6 +2065,11 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn mixer_session(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn singer_session(&mut self) -> &mut Session {
         &mut self.session
     }

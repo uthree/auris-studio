@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 use crate::PixelsExt;
 use std::collections::{HashMap, HashSet};
 
@@ -55,6 +56,13 @@ pub struct FlowState {
     // Interaction state
     pub drag_state: Option<DragState>,
     pub pan_drag: Option<PanDragState>,
+    #[cfg(target_os = "android")]
+    pub(crate) pinch: Option<crate::touch::Pinch>,
+    #[cfg(target_os = "android")]
+    pub(crate) touch_moved: bool,
+    /// Card tapped with a finger, for the owner to open that strip if appropriate.
+    #[cfg(target_os = "android")]
+    pub pending_node_activation: Option<NodeId>,
     pub connecting: Option<ConnectionDraft>,
     pub selection_box: Option<SelectionBox>,
     // Undo/redo
@@ -115,6 +123,12 @@ impl FlowState {
             handle_bounds: HashMap::new(),
             drag_state: None,
             pan_drag: None,
+            #[cfg(target_os = "android")]
+            pinch: None,
+            #[cfg(target_os = "android")]
+            touch_moved: false,
+            #[cfg(target_os = "android")]
+            pending_node_activation: None,
             connecting: None,
             selection_box: None,
             undo_stack: Vec::new(),

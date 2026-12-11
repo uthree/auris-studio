@@ -254,6 +254,10 @@ impl PianoRoll {
         };
         let mut repaint = self.panel == Panel::Mixer;
         #[cfg(target_os = "android")]
+        {
+            repaint |= self.panel == Panel::SignalFlow && !self.project_browser.open;
+        }
+        #[cfg(target_os = "android")]
         if editor.session().is_recording() {
             self.recording.peak = editor.session().input_peak();
             match editor.poll_recording() {

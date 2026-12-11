@@ -31,6 +31,7 @@ enum NameAction {
 
 impl PianoRoll {
     pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
+        self.watch_signal_flow(false);
         let recording = self.is_recording();
         self.project_browser = ProjectBrowser {
             open: true,
@@ -363,6 +364,7 @@ impl PianoRoll {
     }
 
     pub(super) fn close_projects(&mut self, cx: &mut Context<Self>) {
+        self.watch_signal_flow(self.panel == Panel::SignalFlow);
         self.project_browser = ProjectBrowser::default();
         self.message = None;
         cx.notify();
@@ -599,6 +601,7 @@ impl PianoRoll {
         self.lane_page = None;
         self.grid = Default::default();
         self.arrangement = Default::default();
+        self.signal_flow = None;
         self.master_mixer = false;
         self.effect_in_editor = None;
         self.parameter_preview = None;

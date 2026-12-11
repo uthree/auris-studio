@@ -3,7 +3,7 @@ use auris_session::prelude::{ParamDescriptor, ParamTarget};
 use crate::{
     editor::Editor,
     gpui::{
-        AnyElement, Context, Div, FocusHandle, PathBuilder, Rgba, ScrollStrategy,
+        AnyElement, Context, Div, FocusHandle, PathBuilder, Rgba, ScrollStrategy, Stateful,
         UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, relative, rgb,
         uniform_list,
     },
@@ -34,6 +34,8 @@ pub(super) enum Panel {
     SoundFonts,
     Parameters,
     Mixer,
+    #[cfg(target_os = "android")]
+    SignalFlow,
     #[cfg(target_os = "android")]
     Routing,
     Effects,
@@ -74,6 +76,8 @@ impl Panel {
             Self::Parameters => "Parameters",
             Self::Mixer => "Mixer",
             #[cfg(target_os = "android")]
+            Self::SignalFlow => auris_i18n::Key::MixerGraph.get(auris_i18n::Language::English),
+            #[cfg(target_os = "android")]
             Self::Routing => auris_i18n::Key::MenuRouteTo.get(auris_i18n::Language::English),
             Self::Effects => "Effects",
             Self::EffectCatalog => "Add Effect",
@@ -100,6 +104,8 @@ impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.grid.cancel_paste();
         if self.panel != panel {
+            #[cfg(target_os = "android")]
+            self.watch_signal_flow(panel == Panel::SignalFlow);
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
             self.parameter_preview = None;
@@ -283,7 +289,7 @@ impl PianoRoll {
             Panel::Part => content.child(super::part::part_controls(editor, &self.part, cx)),
             Panel::Roll | Panel::Arrangement | Panel::Automation => content,
             #[cfg(target_os = "android")]
-            Panel::AudioClip => content,
+            Panel::AudioClip | Panel::SignalFlow => content,
         };
         content.into_any_element()
     }
@@ -396,13 +402,20 @@ fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) ->
 }
 
 pub(super) fn history_controls(cx: &Context<PianoRoll>) -> Div {
+    history_controls_with(cx, |label| button(label, label))
+}
+
+pub(super) fn history_controls_with(
+    cx: &Context<PianoRoll>,
+    make_button: impl Fn(&'static str) -> Stateful<Div>,
+) -> Div {
     div().flex().gap(px(6.)).children(
         [
             ("Undo", Editor::undo as fn(&mut Editor)),
             ("Redo", Editor::redo),
         ]
         .map(|(label, action)| {
-            button(label, label).on_click(cx.listener(move |view, _, _, cx| {
+            make_button(label).on_click(cx.listener(move |view, _, _, cx| {
                 view.edit(
                     |editor| {
                         action(editor);

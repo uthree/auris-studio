@@ -914,6 +914,7 @@ dependencies = [
  "auris-session",
  "auris-toolbox",
  "gpui",
+ "gpui-flow",
  "gpui-mobile",
  "hound",
  "image",
@@ -3842,6 +3843,7 @@ name = "gpui-flow"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "gpui-pre",
 ]
 
 [[package]]

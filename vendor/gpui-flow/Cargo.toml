@@ -10,8 +10,11 @@ readme = "README.md"
 keywords = ["gpui", "flow", "graph", "node-editor", "react-flow"]
 categories = ["gui", "graphics"]
 
-[dependencies]
+[target.'cfg(not(target_os = "android"))'.dependencies]
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+gpui-pre = { version = "=0.3.12", default-features = false }
 
 [profile.dev]
 debug = "limited"

@@ -68,7 +68,14 @@ pub(super) fn mixer_controls(
         .child(navigate("mixer-inserts", "Effects", Panel::Effects, cx))
         .child(history_controls(cx));
     #[cfg(target_os = "android")]
-    let toolbar = toolbar.child(super::routing::add_bus_button(cx));
+    let toolbar = toolbar
+        .child(navigate(
+            "mixer-graph",
+            Panel::SignalFlow.label(),
+            Panel::SignalFlow,
+            cx,
+        ))
+        .child(super::routing::add_bus_button(cx));
     let controls = div()
         .flex()
         .flex_col()
@@ -130,6 +137,15 @@ fn meter(
 }
 
 pub(super) fn level_meter(title: &'static str, reading: MeterReading, clipped: bool) -> Div {
+    scaled_level_meter(title, reading, clipped, 1.0)
+}
+
+pub(super) fn scaled_level_meter(
+    title: &'static str,
+    reading: MeterReading,
+    clipped: bool,
+    scale: f32,
+) -> Div {
     let peak = gain_to_db(reading.peak());
     let label = if peak <= -60. {
         "— dBFS".into()
@@ -140,7 +156,7 @@ pub(super) fn level_meter(title: &'static str, reading: MeterReading, clipped: b
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
+        .gap(px(4. * scale))
         .flex_shrink_0()
         .child(
             div()
@@ -150,11 +166,11 @@ pub(super) fn level_meter(title: &'static str, reading: MeterReading, clipped: b
                 .child(title)
                 .child(label),
         )
-        .child(div().h(px(14.)).child(channel_meter(
+        .child(div().h(px(14. * scale)).child(channel_meter(
             reading,
             clipped,
             Axis::Horizontal,
-            px(14.),
+            px(14. * scale),
             MeterLook {
                 background: rgb(0x242b38).into(),
                 levels: [
