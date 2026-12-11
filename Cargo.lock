@@ -898,6 +898,7 @@ version = "0.25.0"
 dependencies = [
  "android-activity",
  "auris-agent",
+ "auris-i18n",
  "auris-session",
  "auris-toolbox",
  "gpui",

@@ -13,7 +13,7 @@ use gpui::{Pixels, Point, SharedString};
 
 use crate::app::AurisApp;
 use crate::ui::automation::automation_offer;
-use crate::ui::transport_bar::input_label;
+use crate::ui::recording_ui::{input_choices, input_label};
 
 use super::{ContextMenu, MenuCommand};
 
@@ -563,8 +563,8 @@ impl AurisApp {
                 current.is_none(),
             )
             .separator();
-        for first in 0..channels {
-            let input = InputChannels::mono(first);
+        let (mono, stereo) = input_choices(channels);
+        for input in mono {
             menu = menu.toggle(
                 input_label(input),
                 MenuCommand::SetTrackInput {
@@ -579,8 +579,7 @@ impl AurisApp {
         }
         // Pairs from the odd-numbered channels only. An interface's stereo inputs are 1-2 and
         // 3-4; offering 2-3 as well would double the list to describe a cable nobody has.
-        for first in (0..channels.saturating_sub(1)).step_by(2) {
-            let input = InputChannels::stereo(first);
+        for input in stereo {
             menu = menu.toggle(
                 input_label(input),
                 MenuCommand::SetTrackInput {

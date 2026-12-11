@@ -112,6 +112,20 @@ fn meter(
     } else {
         MeterReading::default()
     };
+    level_meter("Level", reading, clipped).children(clipped.then(|| {
+        button("clear-clips", "Clear clip indicators")
+            .bg(rgb(0xe47472))
+            .text_color(rgb(0x171b24))
+            .on_click(cx.listener(|view, _, _, cx| {
+                if let Ok(editor) = &mut view.editor {
+                    editor.clear_meter_clips();
+                    cx.notify();
+                }
+            }))
+    }))
+}
+
+pub(super) fn level_meter(title: &'static str, reading: MeterReading, clipped: bool) -> Div {
     let peak = gain_to_db(reading.peak());
     let label = if peak <= -60. {
         "— dBFS".into()
@@ -129,7 +143,7 @@ fn meter(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child("Level")
+                .child(title)
                 .child(label),
         )
         .child(div().h(px(14.)).child(channel_meter(
@@ -147,17 +161,6 @@ fn meter(
                 clip: clip_color.into(),
             },
         )))
-        .children(clipped.then(|| {
-            button("clear-clips", "Clear clip indicators")
-                .bg(clip_color)
-                .text_color(rgb(0x171b24))
-                .on_click(cx.listener(|view, _, _, cx| {
-                    if let Ok(editor) = &mut view.editor {
-                        editor.clear_meter_clips();
-                        cx.notify();
-                    }
-                }))
-        }))
 }
 
 pub(super) fn effect_chain(editor: &Editor, master: bool, cx: &Context<PianoRoll>) -> Div {

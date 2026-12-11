@@ -4,7 +4,9 @@
 use super::transport_position::POSITION_UNIT;
 pub use super::transport_position::{format_position, parse_position};
 
-use auris_i18n::{Key, Language, messages};
+#[cfg(test)]
+use auris_i18n::Language;
+use auris_i18n::{Key, messages};
 use auris_session::ToolbarItem;
 use auris_session::prelude::*;
 use auris_session::session::MonitorStatus;
@@ -17,6 +19,7 @@ use crate::theme::Metrics;
 use crate::ui::context_menu::count_in_label;
 use crate::ui::icons::Icon;
 use crate::ui::prompt::{Prompt, PromptTarget};
+use crate::ui::recording_ui::{input_label, recording_summary};
 use crate::ui::widgets::{ButtonStyle, MeterReading, button, channel_meter, icon_button, readout};
 
 /// Grid divisions offered in the transport bar, as a fraction of a quarter note.
@@ -90,42 +93,6 @@ fn monitor_gap_baseline(status: Option<&MonitorStatus>) -> u64 {
 
 /// What a finished take gets reported as.
 ///
-/// A free function because the answers are a decision — the two that produced no clip in
-/// particular, neither of which is a failure and both of which read as one unless they are said
-/// out loud — and a decision in a view is a decision with no test.
-///
-/// The count only appears once there is more than one track to count. A band going down at once
-/// wants to know all four arrived; somebody recording a vocal does not need telling it was one.
-pub(crate) fn recording_summary(report: &RecordingReport, language: Language) -> String {
-    let duration = Seconds(report.seconds()).format_clock();
-    match (report.clips(), report.dropped_frames) {
-        // Played, but not where the punch was. Nothing is wrong with the microphone and saying
-        // "the take was empty" would send somebody to check it.
-        (0, _) if report.outside_punch() => messages::recorded_outside_punch(language),
-        (0, _) => messages::recorded_nothing(language),
-        (1, 0) => messages::recorded_take(language, &duration),
-        // The take is kept and usable, and everything after the gap has moved earlier by that
-        // much. Something a person needs told now rather than found in a mix next week.
-        (1, dropped) => messages::recorded_with_gaps(language, &duration, dropped),
-        (tracks, 0) => messages::recorded_takes(language, tracks, &duration),
-        (tracks, dropped) => {
-            messages::recorded_takes_with_gaps(language, tracks, &duration, dropped)
-        }
-    }
-}
-
-/// How a run of input channels is written for a person: from one, and a pair joined by a dash.
-///
-/// Every channel below this line is counted from zero, and every channel printed on the back of
-/// an interface is counted from one. The number somebody is looking at while they choose is the
-/// one on the box.
-pub(crate) fn input_label(input: InputChannels) -> String {
-    match input.count {
-        1 => format!("{}", input.first + 1),
-        _ => format!("{}-{}", input.first + 1, input.end()),
-    }
-}
-
 /// What is going wrong with a take while it runs.
 ///
 /// The session has counted both of these since recording was written and neither has ever been

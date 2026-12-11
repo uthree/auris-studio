@@ -1670,6 +1670,101 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn recording_session(&self) -> &Session {
+        &self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn input_channels(&mut self) -> usize {
+        self.session.input_channel_count()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_record_device(&mut self, device: Option<String>) -> Result<()> {
+        let mut preferences = self.session.audio_preferences().clone();
+        preferences.input_device = device;
+        self.session.set_audio_preferences(preferences)?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_record_input(
+        &mut self,
+        track: TrackId,
+        input: Option<auris_session::InputChannels>,
+    ) -> Result<()> {
+        if let Some(input) = input {
+            self.session.arm_track(track, Some(input))?;
+        } else {
+            self.session.disarm_track(track);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn add_record_track(&mut self, name: &str) {
+        self.selected = self.session.add_audio_track(name);
+        self.selected_clip = None;
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn start_recording(&mut self, cue: Option<Ticks>) -> Result<()> {
+        let selected = Some(self.track());
+        let targets = self.session.record_targets(selected);
+        if targets.is_empty() {
+            return Err("Select or add an audio track to record".into());
+        }
+        let channels = self.input_channels();
+        if targets.iter().any(|arm| arm.input.end() > channels) {
+            return Err("An armed track uses channels unavailable on this input".into());
+        }
+        if let Some(cue) = cue {
+            self.session.seek(cue);
+        }
+        self.start_audio()?;
+        let started = match cue {
+            Some(cue) => self.session.start_recording_from(selected, cue),
+            None => self.session.start_recording(selected),
+        };
+        if let Err(error) = started {
+            if cue.is_some() {
+                self.stop()?;
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn stop_recording(&mut self) -> Result<Option<auris_session::RecordingReport>> {
+        if !self.session.is_recording() {
+            return Ok(None);
+        }
+        let report = self.session.stop_recording()?;
+        self.save_recording(report).map(Some)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn poll_recording(&mut self) -> Result<Option<auris_session::RecordingReport>> {
+        self.session
+            .finish_punch()
+            .map(|report| self.save_recording(report?))
+            .transpose()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    fn save_recording(
+        &mut self,
+        report: auris_session::RecordingReport,
+    ) -> Result<auris_session::RecordingReport> {
+        if let Some(clip) = report.takes.iter().find_map(|take| take.clip) {
+            self.select_clip(clip)?;
+            self.save()?;
+        }
+        Ok(report)
+    }
+
     pub(super) fn export_project(&mut self, destination: &Path) -> Result<()> {
         self.save()?;
         std::fs::copy(&self.document, destination)?;

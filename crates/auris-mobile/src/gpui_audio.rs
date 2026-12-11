@@ -86,7 +86,7 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn release_audition(&mut self) -> bool {
+    pub(super) fn release_audition(&mut self) -> bool {
         let note = self
             .audio
             .audition
@@ -107,16 +107,22 @@ impl PianoRoll {
         let was_playing = std::mem::take(&mut self.audio.playing);
         self.count_in_beats = 0;
         if let Ok(editor) = &mut self.editor {
+            #[cfg(target_os = "android")]
+            let recorded = editor.stop_recording();
             let stopped = editor.stop();
             if was_playing {
                 self.playhead = Some(editor.playhead());
+            }
+            #[cfg(target_os = "android")]
+            if let Some(report) = recorded? {
+                self.report_recording(report);
             }
             stopped?;
         }
         Ok(())
     }
 
-    fn ensure_audio_poll(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_audio_poll(&mut self, cx: &mut Context<Self>) {
         if self.audio.active() {
             return;
         }
@@ -151,6 +157,29 @@ impl PianoRoll {
             }
         };
         let mut repaint = self.panel == Panel::Mixer;
+        #[cfg(target_os = "android")]
+        if editor.recording_session().is_recording() {
+            self.recording.peak = editor.recording_session().input_peak();
+            match editor.poll_recording() {
+                Ok(Some(report)) => self.report_recording(report),
+                Ok(None) => {
+                    if editor
+                        .recording_session()
+                        .recording_status()
+                        .is_some_and(|status| !status.running)
+                    {
+                        self.detach_poll();
+                        self.stop_audio(cx);
+                        let report = self.message.take().unwrap_or_default();
+                        self.message = Some(format!("Input disconnected. {report}").into());
+                        cx.notify();
+                        return false;
+                    }
+                }
+                Err(error) => self.message = Some(error.to_string().into()),
+            }
+            repaint = true;
+        }
         if self.audio.playing && (self.playhead != Some(position) || self.count_in_beats != beats) {
             self.playhead = Some(position);
             self.count_in_beats = beats;

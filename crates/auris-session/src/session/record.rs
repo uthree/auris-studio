@@ -664,6 +664,26 @@ impl Session {
     /// pin the next one there too, so selecting another track and pressing Record again would
     /// quietly record onto the first — which is the sequence this whole fallback exists to fix.
     pub fn start_recording(&mut self, selected: Option<TrackId>) -> Result<(), SessionError> {
+        self.begin_recording(selected, None)
+    }
+
+    /// Starts an audio take and playback at a cue, using the count-in for that position.
+    ///
+    /// Like [`Self::start_recording`], explicit audio arms take precedence over the selection.
+    /// The cue form requires an audio destination.
+    pub fn start_recording_from(
+        &mut self,
+        selected: Option<TrackId>,
+        cue: Ticks,
+    ) -> Result<(), SessionError> {
+        self.begin_recording(selected, Some(cue.max_zero()))
+    }
+
+    fn begin_recording(
+        &mut self,
+        selected: Option<TrackId>,
+        cue: Option<Ticks>,
+    ) -> Result<(), SessionError> {
         if self.take.is_some() || self.note_take.is_some() {
             return Err(SessionError::AlreadyRecording);
         }
@@ -675,9 +695,11 @@ impl Session {
             // A track that holds notes records what the typing keyboard plays onto it, which
             // needs no device and no folder. See `note_take`.
             if let Some(track) = selected.filter(|track| {
-                self.project
-                    .track(*track)
-                    .is_some_and(|found| found.kind.holds_notes())
+                cue.is_none()
+                    && self
+                        .project
+                        .track(*track)
+                        .is_some_and(|found| found.kind.holds_notes())
             }) {
                 return self.start_note_take(track);
             }
@@ -760,12 +782,24 @@ impl Session {
             }
         }
 
+        let count = self.count_in_at(cue.unwrap_or_else(|| self.playhead()));
+        self.engine
+            .expect_count_in(count.map_or(0, |count| count.remaining_frames));
+        if let Some(cue) = cue {
+            self.seek(cue);
+        }
+        // The writer treats an idle, drained pool as the end of a take. Mark it active before
+        // the thread can observe it, even if the caller is preempted as the thread starts.
+        let capture = self.input.as_ref().expect("the input was just opened");
+        capture.begin_take();
         let writer = match std::thread::Builder::new()
             .name("auris-record".to_string())
             .spawn(move || write_take(reader, streams))
         {
             Ok(writer) => writer,
             Err(error) => {
+                capture.end_take();
+                self.engine.expect_count_in(0);
                 let path = files
                     .first()
                     .map(|file| file.path.clone())
@@ -781,25 +815,14 @@ impl Session {
             }
         };
 
-        // The count is written down before it is asked for, and before the take opens, so that a
-        // first block arriving in the gap between the command and the audio thread picking it up
-        // finds a count rather than a zero — see `EngineHandle::expect_count_in`.
-        let count = self.count_in();
-        self.engine
-            .expect_count_in(count.map_or(0, |count| count.remaining_frames));
-
-        // Last, so the callback starts feeding the pool with a writer already draining it.
-        self.input
-            .as_ref()
-            .expect("the input was just opened")
-            .begin_take();
-
         // And the transport after that, because a count-in is a thing the transport does: the
         // file is already open, so what the count occupies at the head of it is trimmed off on
         // the way to becoming a clip rather than missed.
         self.counting = count;
         if let Some(count) = count {
             self.send(EngineCommand::CountIn(count));
+        }
+        if cue.is_some() || count.is_some() {
             self.play();
         }
         self.take = Some(Take {

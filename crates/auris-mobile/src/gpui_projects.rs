@@ -28,12 +28,16 @@ enum NameAction {
 
 impl PianoRoll {
     pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
+        let recording = self.is_recording();
         self.project_browser = ProjectBrowser {
             open: true,
             ..ProjectBrowser::default()
         };
         self.grid.cancel_paste();
         self.message = None;
+        if recording {
+            self.stop_audio(cx);
+        }
         cx.notify();
     }
 

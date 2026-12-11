@@ -30,6 +30,8 @@ pub(super) enum Panel {
     #[cfg(target_os = "android")]
     DrumLanes,
     #[cfg(target_os = "android")]
+    Recording,
+    #[cfg(target_os = "android")]
     Agent,
 }
 
@@ -53,6 +55,8 @@ impl Panel {
             Self::EffectParameters => "Effect Parameters",
             #[cfg(target_os = "android")]
             Self::DrumLanes => "Drum Lanes",
+            #[cfg(target_os = "android")]
+            Self::Recording => "Record",
             #[cfg(target_os = "android")]
             Self::Agent => "Agent",
         }
@@ -189,6 +193,12 @@ impl PianoRoll {
             )),
             #[cfg(target_os = "android")]
             Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
+            #[cfg(target_os = "android")]
+            Panel::Recording => content.child(super::recording::recording_controls(
+                editor,
+                &self.recording,
+                cx,
+            )),
             #[cfg(target_os = "android")]
             Panel::Agent => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),

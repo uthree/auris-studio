@@ -1,8 +1,10 @@
 package org.auris.studio.gpui;
 
+import android.Manifest;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
@@ -36,13 +38,56 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
+    private static native void finishMicrophonePermission(boolean granted);
 
     private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
+    private static final int MICROPHONE_PERMISSION = 44;
+    private boolean requestingMicrophone;
+    private boolean microphoneGrantedOnFocus;
     private AlertDialog textDialog;
     private DocumentRequest documentRequest;
     private String projectDirectory;
     private boolean exportProject;
+
+    public void requestMicrophonePermission() {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                finishMicrophonePermission(false);
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                finishMicrophonePermission(true);
+            } else {
+                requestingMicrophone = true;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                        MICROPHONE_PERMISSION);
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == MICROPHONE_PERMISSION) {
+            requestingMicrophone = false;
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted && !hasWindowFocus()) {
+                microphoneGrantedOnFocus = true;
+            } else {
+                finishMicrophonePermission(granted);
+            }
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && microphoneGrantedOnFocus) {
+            microphoneGrantedOnFocus = false;
+            finishMicrophonePermission(checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED);
+        }
+    }
 
     private static final class DocumentRequest {
         final String location;
@@ -418,6 +463,11 @@ public final class SketchActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (requestingMicrophone || microphoneGrantedOnFocus) {
+            requestingMicrophone = false;
+            microphoneGrantedOnFocus = false;
+            finishMicrophonePermission(false);
+        }
         if (documentRequest != null) {
             finishDocumentPick(documentRequest.location, "", "");
             documentRequest = null;

@@ -44,6 +44,12 @@ mod part;
 mod part_recipe;
 #[path = "gpui_pointer_input.rs"]
 mod pointer_input;
+#[cfg(target_os = "android")]
+#[path = "gpui_recording.rs"]
+mod recording;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/recording_ui.rs"]
+mod recording_ui;
 #[path = "../../auris-gpui/src/ui/roll_grid.rs"]
 mod roll_grid;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
@@ -81,6 +87,8 @@ pub(super) struct PianoRoll {
     insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
+    #[cfg(target_os = "android")]
+    recording: recording::RecordingState,
     playhead: Option<Ticks>,
     count_in_beats: u32,
     transport_open: bool,
@@ -141,6 +149,8 @@ impl PianoRoll {
             #[cfg(not(target_os = "android"))]
             message: None,
             audio: audio::AudioState::default(),
+            #[cfg(target_os = "android")]
+            recording: Default::default(),
             playhead: None,
             count_in_beats: 0,
             transport_open: false,
@@ -315,12 +325,13 @@ impl Render for PianoRoll {
                         view.show_projects(cx);
                     })),
                 )
-                .child(div().min_w_0().truncate().child(
+                .child(div().flex_1().min_w_0().truncate().child(
                     _editor.document().file_stem().map_or_else(
                         || "Project".into(),
                         |name| name.to_string_lossy().into_owned(),
                     ),
-                )),
+                ))
+                .child(self.record_button(cx)),
         );
         let panel = panel
             .child(toolbar)
