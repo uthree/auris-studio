@@ -2,13 +2,18 @@ use auris_session::prelude::{ParamDescriptor, ParamTarget};
 
 use crate::{
     editor::Editor,
-    gpui::{AnyElement, Context, Div, div, prelude::*, px, rgb},
+    gpui::{
+        AnyElement, Context, Div, FocusHandle, PathBuilder, Rgba, ScrollStrategy,
+        UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, relative, rgb,
+        uniform_list,
+    },
 };
 
 use super::{
     PianoRoll, button,
     mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
     param_widget::{ParamControl, SliderLook, control_for, slider_face, slider_fill_for},
+    picker_label::bounded_picker_label,
     pointer_input::{Pointer, pointer_input},
 };
 
@@ -77,6 +82,7 @@ impl PianoRoll {
         if self.panel != panel {
             self.lane_page = None;
             self.parameter_preview = None;
+            self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
         self.panel = panel;
@@ -418,11 +424,8 @@ pub(super) fn parameter_row(
     if descriptor.read_only {
         return row.child(label).child(readout);
     }
-    let control = control_for(&descriptor);
-    match control {
-        ParamControl::Toggle | ParamControl::Choice
-            if control == ParamControl::Toggle || descriptor.choices.is_empty() =>
-        {
+    match control_for(&descriptor) {
+        ParamControl::Toggle => {
             let next = descriptor.next_discrete_value(value);
             row.child(label)
                 .child(
@@ -433,24 +436,219 @@ pub(super) fn parameter_row(
                     )),
                 )
         }
-        ParamControl::Choice => row.child(label).child(
+        ParamControl::Choice if !descriptor.choices.is_empty() => row.child(label).child(
             div()
-                .flex()
-                .flex_wrap()
-                .gap(px(4.))
                 .id(("choice", param.index()))
-                .children(descriptor.choices.iter().enumerate().map(|(index, label)| {
-                    let option = descriptor.discrete_value(index);
-                    button(index, label.to_string())
-                        .bg(rgb(if value == option { 0x26635f } else { 0x354760 }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_parameter(target, option), cx);
-                        }))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .h(px(36.))
+                .px(px(12.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(rgb(0x3c4659))
+                .bg(rgb(0x242b38))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(bounded_picker_label(readout)),
+                )
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        |bounds, (), window, _| {
+                            let origin = bounds.origin;
+                            let mut chevron = PathBuilder::stroke(px(1.25));
+                            chevron.move_to(origin + point(px(2.), px(4.)));
+                            chevron.line_to(origin + point(px(6.), px(8.)));
+                            chevron.line_to(origin + point(px(10.), px(4.)));
+                            if let Ok(path) = chevron.build() {
+                                window.paint_path(path, rgb(0xa5b5cd));
+                            }
+                        },
+                    )
+                    .size(px(12.))
+                    .flex_none(),
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_parameter_choice(target, descriptor.clone(), value, window, cx);
                 })),
         ),
         _ => row
             .child(label)
             .child(value_bar(target, descriptor, value, readout, cx)),
+    }
+}
+
+const PARAMETER_CHOICE_HEIGHT: crate::gpui::Pixels = px(38.);
+
+pub(super) struct ParameterChoice {
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    selected: Option<usize>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+}
+
+impl PianoRoll {
+    fn open_parameter_choice(
+        &mut self,
+        target: ParamTarget,
+        descriptor: ParamDescriptor,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = descriptor.choice_index(value);
+        let scroll = UniformListScrollHandle::new();
+        if let Some(index) = selected {
+            scroll.scroll_to_item_strict(index, ScrollStrategy::Center);
+        }
+        let previous_focus = window.focused(cx);
+        let focus = cx.focus_handle();
+        focus_choice(window, Some(&focus), cx);
+        self.parameter_choice = Some(ParameterChoice {
+            target,
+            descriptor,
+            selected,
+            scroll,
+            focus,
+            previous_focus,
+        });
+        cx.notify();
+    }
+
+    fn close_parameter_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = self.parameter_choice.take() else {
+            return;
+        };
+        focus_choice(window, choice.previous_focus.as_ref(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_parameter_choice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let choice = self.parameter_choice.as_ref()?;
+        let target = choice.target;
+        let selected_index = choice.selected;
+        let descriptor = choice.descriptor.clone();
+        let count = descriptor.choices.len();
+        let list = uniform_list(
+            "param-choices-scroll",
+            count,
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| {
+                        let label = descriptor.choices[index].to_string();
+                        let value = descriptor.discrete_value(index);
+                        let selected = selected_index == Some(index);
+                        div()
+                            .id(("param-choice", index))
+                            .w_full()
+                            .h(PARAMETER_CHOICE_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .rounded(px(5.))
+                            .when(selected, |row| row.bg(rgb(0x26635f)))
+                            .child(div().w(px(16.)).child(if selected { "✓" } else { "" }))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(bounded_picker_label(label)),
+                            )
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.close_parameter_choice(window, cx);
+                                if !selected {
+                                    view.edit(|editor| editor.set_parameter(target, value), cx);
+                                }
+                            }))
+                    })
+                    .collect()
+            }),
+        )
+        .w_full()
+        .h(PARAMETER_CHOICE_HEIGHT * count as f32)
+        .min_h_0();
+        #[cfg(target_os = "android")]
+        let list = list.track_scroll(&choice.scroll);
+        #[cfg(not(target_os = "android"))]
+        let list = list.track_scroll(choice.scroll.clone());
+
+        let menu = div()
+            .w_full()
+            .max_w(px(420.))
+            .max_h(relative(0.8))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded_lg()
+            .bg(rgb(0x222733))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(36.))
+                            .child(bounded_picker_label(choice.descriptor.name.to_string())),
+                    )
+                    .child(button("close-param-choices", "Cancel").on_click(
+                        cx.listener(|view, _, window, cx| view.close_parameter_choice(window, cx)),
+                    )),
+            )
+            .child(list);
+        Some(
+            div()
+                .id("param-choice-menu")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&choice.focus)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(14.))
+                .bg(Rgba {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.55,
+                })
+                .on_key_down(
+                    cx.listener(|view, event: &crate::gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            view.close_parameter_choice(window, cx);
+                        }
+                    }),
+                )
+                .child(menu),
+        )
+    }
+}
+
+fn focus_choice(window: &mut Window, handle: Option<&FocusHandle>, _cx: &mut Context<PianoRoll>) {
+    #[cfg(target_os = "android")]
+    match handle {
+        Some(handle) => window.focus(handle, _cx),
+        None => window.blur(_cx),
+    }
+    #[cfg(not(target_os = "android"))]
+    match handle {
+        Some(handle) => window.focus(handle),
+        None => window.blur(),
     }
 }
 

@@ -141,8 +141,7 @@ impl AurisApp {
                 self.t(key).to_string()
             }
             ParamUnit::Choice => descriptor
-                .choices
-                .get(value.round().max(0.0) as usize)
+                .choice_label(value)
                 .map(|label| audio::choice(label, self.language).to_string())
                 .unwrap_or_else(|| descriptor.format(value)),
             _ => descriptor.format(value),

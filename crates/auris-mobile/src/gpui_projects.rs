@@ -570,6 +570,7 @@ impl PianoRoll {
         self.master_mixer = false;
         self.effect_in_editor = None;
         self.parameter_preview = None;
+        self.parameter_choice = None;
         self.part = Default::default();
     }
 

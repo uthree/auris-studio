@@ -6,7 +6,7 @@
 
 use gpui::{
     App, Axis, ClickEvent, ElementId, Hsla, IntoElement, Modifiers, MouseDownEvent, Pixels,
-    SharedString, Window, canvas, div, point, prelude::*, px, relative,
+    SharedString, Window, div, prelude::*, px, relative,
 };
 
 use crate::theme::{Metrics, Theme};
@@ -519,68 +519,9 @@ pub enum PickerBehavior {
     Toggle(bool),
 }
 
-/// A single-line picker value, ellipsized at its final layout width without measuring the row.
-pub fn bounded_picker_label(value: impl Into<SharedString>) -> gpui::Div {
-    let value = value.into();
-    // Picker values are one line even when an imported title contains line breaks. The
-    // enclosing button's tooltip still carries the original text.
-    let value = if value.contains(['\r', '\n']) {
-        SharedString::from(value.replace(['\r', '\n'], " "))
-    } else {
-        value
-    };
-    div()
-        .w_full()
-        .min_w_0()
-        .h_full()
-        .relative()
-        .overflow_hidden()
-        .child(
-            canvas(
-                move |bounds, window, _| {
-                    shape_picker_label(value.clone(), bounds.size.width, window)
-                },
-                |bounds, (line, line_height), window, cx| {
-                    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
-                        return;
-                    }
-                    let origin = point(
-                        bounds.left(),
-                        bounds.top() + (bounds.size.height - line_height) / 2.0,
-                    );
-                    let _ = line.paint(origin, line_height, window, cx);
-                },
-            )
-            .absolute()
-            .inset_0(),
-        )
-}
-
-fn shape_picker_label(
-    value: SharedString,
-    width: Pixels,
-    window: &Window,
-) -> (gpui::ShapedLine, Pixels) {
-    let value = super::paint::single_line_text(value);
-    let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let line_height = style
-        .line_height
-        .to_pixels(font_size.into(), window.rem_size());
-    // GPUI's measured text reuses runs after truncating them. Measuring a Japanese value
-    // first narrowly and then widely can leave a run ending inside a UTF-8 character. Each
-    // canvas layout starts from the complete value and fresh runs instead.
-    let mut runs = vec![style.to_run(value.len())];
-    let shown = window
-        .text_system()
-        .line_wrapper(style.font(), font_size)
-        .truncate_line(value, width.max(px(0.0)), "…", &mut runs);
-    let run = style.to_run(shown.len());
-    let line = window
-        .text_system()
-        .shape_line(shown, font_size, &[run], None);
-    (line, line_height)
-}
+pub(crate) use super::picker_label::bounded_picker_label;
+#[cfg(test)]
+use super::picker_label::shape_picker_label;
 
 /// A labelled row whose value either selects from a menu or acts as a button.
 ///

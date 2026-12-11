@@ -189,8 +189,10 @@ remove the assignment. Removing a lane leaves its recorded hits in the
 clip. The drum roll and lane list provide page controls for larger kits.
 Undo and Redo on these screens cover the edits. **Sound** switches
 the selected track's built-in instrument. **Parameters** uses Auris's
-parameter descriptors to show switches, choices, and value bars. Tap the
-bar to set a continuous value. The same parameter curves, stepped values,
+parameter descriptors to show switches, choices, and value bars. Tap a
+choice field to open a scrollable menu at the current selection. Cancel or
+use Android Back to dismiss the menu without editing. Tap the bar to set a
+continuous value. The same parameter curves, stepped values,
 and formatting are used on desktop. **Save** writes the track, instrument,
 and parameter changes together with the notes.
 

@@ -78,6 +78,8 @@ mod param_widget;
 mod part;
 #[path = "../../auris-gpui/src/ui/part_recipe.rs"]
 mod part_recipe;
+#[path = "../../auris-gpui/src/ui/picker_label.rs"]
+mod picker_label;
 #[path = "gpui_pointer_input.rs"]
 mod pointer_input;
 #[cfg(target_os = "android")]
@@ -160,6 +162,7 @@ pub(super) struct PianoRoll {
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
     parameter_preview: Option<(ParamTarget, f32)>,
+    parameter_choice: Option<controls::ParameterChoice>,
     part: part::PartState,
 }
 
@@ -253,6 +256,7 @@ impl PianoRoll {
             master_mixer: false,
             effect_in_editor: None,
             parameter_preview: None,
+            parameter_choice: None,
             part: part::PartState::default(),
         }
     }
@@ -329,6 +333,7 @@ impl Render for PianoRoll {
         let (top, bottom, left, right) = (self.insets)();
         let panel = div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(rgb(0x171b24))
@@ -471,7 +476,9 @@ impl Render for PianoRoll {
                         != auris_i18n::Key::SingerCancelling.get(auris_i18n::Language::English)
             });
             let panel = panel.children(message);
-            return panel.child(self.controls(cx));
+            return panel
+                .child(self.controls(cx))
+                .children(self.render_parameter_choice(cx));
         }
         panel
             .child(self.render_grid(window.viewport_size().width - px(left + right + 20.), cx))

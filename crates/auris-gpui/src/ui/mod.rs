@@ -59,6 +59,7 @@ pub(crate) mod physical_bodies;
 pub(crate) mod physical_model;
 pub(crate) mod physical_stage;
 pub mod piano_roll;
+mod picker_label;
 pub(crate) mod pitch_performance;
 pub mod plugin_editor;
 pub mod plugin_window;

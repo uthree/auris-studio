@@ -427,16 +427,14 @@ impl AurisApp {
         descriptor: &ParamDescriptor,
     ) -> ContextMenu {
         let current = self.session.param_value(target, descriptor);
+        let selected = descriptor.choice_index(current);
         let mut menu = ContextMenu::new(anchor, self.param_label(&descriptor.name));
         for index in 0..descriptor.choices.len() {
             let value = descriptor.discrete_value(index);
             menu = menu.toggle(
                 self.format_param(descriptor, value),
                 MenuCommand::SetParamChoice { target, value },
-                // Compared as positions rather than as floats: a value read back out of a saved
-                // document is whatever survived the round trip, not necessarily the integer that
-                // went in.
-                current.round() as i64 == value.round() as i64,
+                selected == Some(index),
             );
         }
         menu
