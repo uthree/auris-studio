@@ -316,3 +316,9 @@ an Android 14 x86-64 emulator with no active network. With ONNX Runtime 1.31.0,
 the CPU generated 87,040 mono samples at 44.1 kHz. The three notes were each
 within half a cent of the written pitch. The process took 86.65 seconds to
 load the model and synthesize the phrase, with a peak RSS of about 539 MiB.
+
+The ARM64 probe APK on the same emulator, using ARM instruction translation,
+saved and reopened a singer take with 61,440 mono samples at 44.1 kHz. The
+saved WAV matched the SHA-256 written in the project. Model load took 94.245
+seconds, the render and take landing took 1,143.111 seconds, and peak RSS was
+about 744 MiB.
