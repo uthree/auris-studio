@@ -1,7 +1,7 @@
 //! A composer's tool calls, written beside its candidate so a run can be read afterwards.
 //!
-//! The conversation keeps only per-tool counts; this is the account of what was actually asked
-//! and answered. `composer-log.jsonl` in the candidate's folder holds one JSON object per line:
+//! The conversation keeps aggregate counts and timing; this file records individual calls
+//! and answers. `composer-log.jsonl` in the candidate's folder holds one JSON object per line:
 //! the assignment, each call with its arguments, each result with its text, refused permissions,
 //! the model's prose between calls, the tokens each turn cost (input with its cached part,
 //! output and, where the backend says, reasoning) and how the attempt ended. Long values are cut and the file
@@ -110,6 +110,12 @@ impl Log {
     pub(super) fn note(&mut self, kind: &str, value: Value) {
         self.flush_prose();
         self.write(json!({"kind":kind,"value":value}));
+    }
+
+    /// A new request can reuse the preceding request's call IDs.
+    pub(super) fn begin_request(&mut self) {
+        self.calls.clear();
+        self.results.clear();
     }
 
     fn flush_prose(&mut self) {

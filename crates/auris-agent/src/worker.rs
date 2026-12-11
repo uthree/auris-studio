@@ -175,6 +175,8 @@ struct Channels {
     production: std::sync::Mutex<production::State>,
     stopped: Arc<AtomicBool>,
     events: mpsc::Sender<serde_json::Value>,
+    /// Monotonic clock origin shared only with the workshop that observes this worker.
+    workshop_epoch: Option<std::time::Instant>,
     commands: Mutex<async_mpsc::UnboundedReceiver<String>>,
     exchange: Mutex<()>,
     tools: Mutex<()>,
@@ -585,7 +587,16 @@ impl Bridge {
             .recall(from, to)
     }
 
-    pub(super) fn emit(&self, event: serde_json::Value) {
+    pub(super) fn emit(&self, mut event: serde_json::Value) {
+        if let Some(epoch) = self.0.workshop_epoch
+            && matches!(
+                event["event"].as_str(),
+                Some("call" | "result" | "answer" | "error" | "ended")
+            )
+        {
+            event["workshop_elapsed_us"] =
+                (epoch.elapsed().as_micros().min(u64::MAX as u128) as u64).into();
+        }
         if (matches!(event["event"].as_str(), Some("answer" | "error" | "ended"))
             || (event["event"] == "compacted" && event["manual"] == true))
             && let Ok(mut lease) = self.0.execution_lease.lock()
@@ -670,7 +681,15 @@ impl Worker {
         {
             return Err("The conversation snapshot belongs to another project".into());
         }
-        Self::spawn_at(prefs, history_path, fresh, history, None)
+        Self::spawn_at(prefs, history_path, fresh, history, None, None)
+    }
+
+    /// Start an isolated composer, timestamping its timing events before delivery.
+    pub(super) fn spawn_workshop(
+        prefs: auris_session::AgentPreferences,
+        epoch: std::time::Instant,
+    ) -> Result<Self, String> {
+        Self::spawn_at(prefs, None, true, None, None, Some(epoch))
     }
 
     /// Resume exactly the validated memory selected by the host, including an unsaved
@@ -686,6 +705,7 @@ impl Worker {
             false,
             Some(history),
             execution_root,
+            None,
         )
     }
 
@@ -695,6 +715,7 @@ impl Worker {
         fresh: bool,
         history: Option<HistorySnapshot>,
         execution_root: Option<PathBuf>,
+        workshop_epoch: Option<std::time::Instant>,
     ) -> Result<Self, String> {
         let backend = backends::Backend::from_preferences(&prefs)?;
         let (commands, incoming) = async_mpsc::unbounded_channel();
@@ -709,6 +730,7 @@ impl Worker {
             production: Default::default(),
             stopped: stopped.clone(),
             events: events_out,
+            workshop_epoch,
             commands: Mutex::new(incoming),
             exchange: Mutex::new(()),
             tools: Mutex::new(()),
@@ -830,6 +852,7 @@ pub(crate) fn test_bridge() -> (
             production: Default::default(),
             stopped: Arc::new(AtomicBool::new(false)),
             events,
+            workshop_epoch: None,
             commands: Mutex::new(incoming),
             exchange: Mutex::new(()),
             tools: Mutex::new(()),
@@ -1571,6 +1594,7 @@ mod tests {
             production: Default::default(),
             stopped: Arc::new(AtomicBool::new(false)),
             events,
+            workshop_epoch: None,
             commands: Mutex::new(incoming),
             exchange: Mutex::new(()),
             tools: Mutex::new(()),
