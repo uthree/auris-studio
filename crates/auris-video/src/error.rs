@@ -9,6 +9,9 @@ pub enum VideoError {
     /// `ffmpeg` was found but could not be used, or stopped with an error.
     #[error("ffmpeg failed: {0}")]
     Ffmpeg(String),
+    /// An Android system encoder or the MP4 muxer failed.
+    #[error("Android video export failed: {0}")]
+    Android(String),
     /// The background picture could not be read.
     #[error("could not read the background image {path}: {detail}")]
     Image {

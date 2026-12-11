@@ -261,6 +261,21 @@ SwiftShader, Vulkan aborted during shader initialization and OpenGL ES
 reported no compute workgroups. Physical-device GPU compatibility and audio
 latency still need testing.
 
+### Note-roll video
+
+**Projects → Export Video** previews the note roll at the current playhead and
+saves an MP4 through the Android document picker. The desktop and Android
+use the same score, frame renderer, preview, size and frame-rate choices,
+colouring modes, overlay switches, and padding steps. Android uses the
+system's AVC and AAC encoders and MP4 muxer. The mix is encoded as 48 kHz
+stereo audio. Encoder limits depend on the device and the selected size
+and frame rate. Cancelling a render leaves previously saved files intact.
+
+The Android 14 emulator running the ARM64 build exported 1280 × 720
+landscape and 1080 × 1920 portrait MP4s at 24 fps with chords, tempo and a
+Japanese subtitle. The decoded soundtracks were silent before and after the
+mix. A 44.1 kHz project rendered to a 48 kHz soundtrack in both sizes.
+
 ### Packaged CLAP plugins
 
 The GPUI APK can include Android-native CLAP libraries for the selected ABI.

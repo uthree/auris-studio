@@ -6,7 +6,7 @@
 //!
 //! The encoder is an `ffmpeg` already installed on the machine, never one Auris carries. A
 //! frontend asks [`Ffmpeg::detect`] before it offers the command, and points a person at
-//! [`ffmpeg_install_command`] when nothing is found.
+//! [`ffmpeg_install_command`] when nothing is found. On Android, the job uses the system codecs.
 
 use std::path::Path;
 
@@ -21,6 +21,8 @@ use auris_core::theory::chord::Chord;
 
 use crate::prelude::*;
 use crate::{RenderJob, Session, SessionError};
+
+const ANDROID_AUDIO_RATE: u32 = 48_000;
 
 /// The command that installs ffmpeg with this platform's usual package manager.
 pub fn ffmpeg_install_command() -> &'static str {
@@ -123,7 +125,9 @@ impl Session {
     pub fn video_job(&mut self, style: NoteRollStyle) -> VideoJob {
         VideoJob {
             score: self.note_score(),
-            audio: self.render_job(),
+            audio: self.render_job_at(
+                cfg!(target_os = "android").then_some(f64::from(ANDROID_AUDIO_RATE)),
+            ),
             style,
         }
     }
@@ -147,38 +151,79 @@ impl VideoJob {
         path: &Path,
         progress: &mut RenderProgress<'_>,
     ) -> Result<VideoSummary, SessionError> {
+        self.render_with(
+            path,
+            progress,
+            None,
+            ffmpeg.codec(),
+            |renderer, mix, seconds, path, progress| {
+                auris_video::render_video(renderer, ffmpeg, Some(mix), seconds, path, progress)
+            },
+        )
+    }
+
+    /// Exports MP4 through the Android system's AVC and AAC encoders at a 48 kHz audio rate.
+    #[cfg(target_os = "android")]
+    pub fn render_android(
+        &mut self,
+        path: &Path,
+        progress: &mut RenderProgress<'_>,
+    ) -> Result<VideoSummary, SessionError> {
+        self.render_with(
+            path,
+            progress,
+            Some(ANDROID_AUDIO_RATE),
+            VideoCodec::AndroidAvc,
+            |renderer, mix, seconds, path, progress| {
+                auris_video::render_android_video(renderer, Some(mix), seconds, path, progress)
+            },
+        )
+    }
+
+    fn render_with(
+        &mut self,
+        path: &Path,
+        progress: &mut RenderProgress<'_>,
+        sample_rate: Option<u32>,
+        codec: VideoCodec,
+        encode: impl FnOnce(
+            &FrameRenderer,
+            &Path,
+            f64,
+            &Path,
+            &mut dyn FnMut(f32) -> bool,
+        ) -> Result<u64, VideoError>,
+    ) -> Result<VideoSummary, SessionError> {
         let renderer = FrameRenderer::new(&self.score, &self.style)?;
         let folder = tempfile::tempdir().map_err(|error| SessionError::Video(error.into()))?;
         let mix = folder.path().join("mix.wav");
         let settings = WavExportSettings {
             bit_depth: WavBitDepth::Float32,
-            sample_rate: self.audio.project().sample_rate.round().max(1.0) as u32,
+            sample_rate: sample_rate
+                .unwrap_or_else(|| self.audio.project().sample_rate.round().max(1.0) as u32),
             dither: false,
         };
         // The audio is the shorter half of the work: an offline render runs many times faster
         // than real time, and the encoder runs at a few times it.
+        let options = OfflineOptions {
+            sample_rate: sample_rate.map(f64::from),
+            ..OfflineOptions::whole_project()
+        };
         let audio = progress.within(0.0, 0.2, |progress| {
             self.audio
-                .render_to_wav(&mix, &settings, &OfflineOptions::whole_project(), progress)
+                .render_to_wav(&mix, &settings, &options, progress)
         })?;
         let frames = progress.within(0.2, 0.8, |progress| {
-            auris_video::render_video(
-                &renderer,
-                ffmpeg,
-                Some(&mix),
-                audio.seconds,
-                path,
-                &mut |fraction| {
-                    progress.report(fraction);
-                    !progress.is_cancelled()
-                },
-            )
+            encode(&renderer, &mix, audio.seconds, path, &mut |fraction| {
+                progress.report(fraction);
+                !progress.is_cancelled()
+            })
         })?;
         let style = renderer.style();
         Ok(VideoSummary {
             seconds: f64::from(style.lead_in) + audio.seconds + f64::from(style.tail),
             frames,
-            codec: ffmpeg.codec(),
+            codec,
         })
     }
 }

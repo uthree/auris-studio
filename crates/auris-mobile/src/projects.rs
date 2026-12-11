@@ -69,6 +69,11 @@ impl ProjectLibrary {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn video_settings_path(&self) -> PathBuf {
+        self.root.join("VideoSettings.json")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn recovery_directory(&self) -> PathBuf {
         self.root.join("Recovery")
     }

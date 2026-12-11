@@ -153,6 +153,13 @@ impl PianoRoll {
                                         .on_click(cx.listener(|view, _, _, cx| {
                                             view.show_audio_export(true, cx)
                                         })),
+                                    button(
+                                        "export-note-roll",
+                                        Key::CmdExportVideo.get(Language::English),
+                                    )
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.show_video_export(cx)),
+                                    ),
                                 ]
                             })
                             .into_iter()
@@ -554,6 +561,7 @@ impl PianoRoll {
         self.recovery.dialog = RecoveryDialog::Hidden;
         self.disconnect_project_agent();
         self.audio_export.cancel();
+        self.video_export.close_dialog();
         self.editor = editor;
         self.playhead = None;
         self.count_in_beats = 0;

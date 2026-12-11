@@ -195,6 +195,7 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         self.document_transfer = None;
+        self.video_export.finish_transfer();
         self.message = match status {
             Ok(notice) => notice.map(Into::into),
             Err(error) => Some(error.to_string().into()),

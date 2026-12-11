@@ -1988,6 +1988,14 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn prepare_video(
+        &mut self,
+        style: auris_session::NoteRollStyle,
+    ) -> auris_session::VideoJob {
+        self.session.video_job(style)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn prepare_mix_export(
         &mut self,
         preferences: auris_session::ExportPreferences,

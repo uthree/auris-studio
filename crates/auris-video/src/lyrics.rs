@@ -68,7 +68,7 @@ pub fn lyric_line_ems(text: &str) -> f64 {
 }
 
 /// Japanese faces tried in order: macOS, Windows, then what a Linux machine has.
-const FAMILIES: [&str; 10] = [
+const FAMILIES: [&str; 11] = [
     "Hiragino Sans",
     "Hiragino Kaku Gothic ProN",
     "Yu Gothic",
@@ -79,14 +79,14 @@ const FAMILIES: [&str; 10] = [
     "IPAexGothic",
     "IPAGothic",
     "Noto Sans CJK SC",
+    "Roboto",
 ];
 
 /// The installed faces subtitles may draw from, best first, read once per process.
 fn lyric_fonts() -> &'static [FontData] {
     static FONTS: OnceLock<Vec<FontData>> = OnceLock::new();
     FONTS.get_or_init(|| {
-        let mut database = fontdb::Database::new();
-        database.load_system_fonts();
+        let database = crate::system_fonts();
         let mut fonts = Vec::new();
         let mut seen = Vec::new();
         for family in FAMILIES {

@@ -27,6 +27,14 @@ mod audio_export;
 mod audio_export_ui;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_video_export.rs"]
+mod video_export;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/video_export_ui.rs"]
+mod video_export_ui;
+
+#[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/silent_export_ui.rs"]
 mod silent_export_ui;
 
@@ -133,6 +141,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     audio_export: audio_export::AudioExportState,
     #[cfg(target_os = "android")]
+    video_export: video_export::VideoExportState,
+    #[cfg(target_os = "android")]
     recovery: recovery::Recovery,
     #[cfg(target_os = "android")]
     autosave: recovery::Autosave,
@@ -222,6 +232,8 @@ impl PianoRoll {
             document_transfer: None,
             #[cfg(target_os = "android")]
             audio_export: audio_export::AudioExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            video_export: video_export::VideoExportState::new(projects.as_ref()),
             #[cfg(target_os = "android")]
             recovery,
             #[cfg(target_os = "android")]
@@ -343,8 +355,14 @@ impl Render for PianoRoll {
             .pl(px(left + 10.))
             .pr(px(right + 10.));
         #[cfg(target_os = "android")]
+        self.video_export.release_previews(window);
+        #[cfg(target_os = "android")]
         if let Some(label) = self.document_transfer {
-            return panel.child(label);
+            return if let Some(progress) = self.render_video_progress(cx) {
+                panel.items_center().justify_center().child(progress)
+            } else {
+                panel.child(label)
+            };
         }
         #[cfg(target_os = "android")]
         if let Some(dialog) = self.render_recovery(cx) {
@@ -352,6 +370,10 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if let Some(dialog) = self.render_audio_export(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_video_dialog(cx) {
             return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]

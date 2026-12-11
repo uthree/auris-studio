@@ -19,21 +19,23 @@ use auris_session::{
     VideoSize,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, ObjectFit, RenderImage, Window, div, img,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, ElementId, RenderImage, Window, div, prelude::*, px,
 };
-use image::{Frame, RgbaImage};
+
+#[path = "video_export_ui.rs"]
+mod presentation;
+use presentation::{
+    COLOR_MODES, VideoToggle, half_second_step, preview_frame, preview_panel, preview_size,
+    size_label,
+};
 
 use crate::app::{AurisApp, ExportState};
 use crate::auxiliary_window::Surface;
-use crate::theme::{Metrics, Theme};
+use crate::theme::Theme;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::prompt::PromptBody;
 use crate::ui::silent_export::PendingExport;
 use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled};
-
-/// Width of the preview image; a portrait video is previewed at this height instead.
-const PREVIEW_EDGE: u32 = 640;
 
 /// Presets a palette or single-colour swatch's picker offers: bright enough to read on a dark
 /// background, and different enough from their neighbours to tell parts apart.
@@ -192,24 +194,6 @@ pub(crate) struct VideoExportState {
     preview: Option<((NoteRollStyle, u64, i64), Arc<RenderImage>)>,
     /// Images replaced since the last paint, released through the window that drew them.
     retired: Vec<Arc<RenderImage>>,
-}
-
-/// The preview's own size for a video of `size`: the same shape, at most [`PREVIEW_EDGE`] on its
-/// longer side.
-pub(crate) fn preview_size(size: VideoSize) -> VideoSize {
-    let size = size.encodable();
-    let (width, height) = (f64::from(size.width), f64::from(size.height));
-    let scale = f64::from(PREVIEW_EDGE) / width.max(height);
-    VideoSize::new(
-        (width * scale).round() as u32,
-        (height * scale).round() as u32,
-    )
-    .encodable()
-}
-
-/// How a frame size is named: width by height, in pixels.
-fn size_label(size: VideoSize) -> String {
-    format!("{}×{}", size.width, size.height)
 }
 
 fn hsla(color: Color) -> gpui::Hsla {
@@ -393,16 +377,7 @@ impl AurisApp {
             self.video_export.renderer = Some(((style.clone(), revision), renderer));
         }
         let renderer = &self.video_export.renderer.as_ref()?.1;
-        let mut canvas = renderer.canvas();
-        renderer.draw(frame as f64 / f64::from(fps), &mut canvas);
-        let (width, height) = (canvas.width(), canvas.height());
-        let mut bytes = canvas.take();
-        // RenderImage keeps RgbaImage storage but uploads it as BGRA.
-        for pixel in bytes.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let pixels = RgbaImage::from_raw(width, height, bytes)?;
-        let image = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+        let image = preview_frame(renderer, frame as f64 / f64::from(fps))?;
         if let Some((_, old)) = self.video_export.preview.replace((key, image.clone())) {
             self.video_export.retired.push(old);
         }
@@ -572,20 +547,7 @@ impl AurisApp {
         // width, as Atelier lays out any two panes that share a region.
         let stacked = window.viewport_size().width < theme.atelier.density.split_width;
 
-        let mut picture = div()
-            .id("video-preview")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w_full()
-            .h(px(if stacked { 220. } else { 300. }))
-            .rounded(Metrics::RADIUS_MD)
-            .overflow_hidden()
-            .bg(gpui::black());
-        if let Some(preview) = preview {
-            picture = picture.child(img(preview).size_full().object_fit(ObjectFit::Contain));
-        }
+        let picture = preview_panel(preview, if stacked { 220. } else { 300. });
         let mut left = div()
             .flex()
             .flex_col()
@@ -843,19 +805,17 @@ impl AurisApp {
     }
 
     /// An on/off setting, applied at once: a switch with its label beside it.
-    fn toggle(
+    fn style_switch(
         &self,
         id: &'static str,
-        label: Key,
-        on: bool,
-        _theme: &Theme,
+        control: VideoToggle,
+        style: &NoteRollStyle,
         cx: &mut Context<Self>,
-        flip: fn(&mut NoteRollStyle),
     ) -> atelier::Switch {
-        atelier::Switch::new(id, on)
-            .label(self.t(label))
+        atelier::Switch::new(id, (control.on)(style))
+            .label(self.t(control.label))
             .on_change(cx.listener(move |this, _: &bool, _, cx| {
-                this.edit_video_style(flip);
+                this.edit_video_style(control.toggle);
                 cx.notify();
             }))
     }
@@ -979,41 +939,20 @@ impl AurisApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let modes = vec![
-            (
-                NoteColoring::Palette,
-                self.t(Key::VideoColorPalette).to_string(),
-            ),
-            (
-                NoteColoring::Track,
-                self.t(Key::VideoColorTrack).to_string(),
-            ),
-            (
-                NoteColoring::Pitch,
-                self.t(Key::VideoColorPitch).to_string(),
-            ),
-            (
-                NoteColoring::Single,
-                self.t(Key::VideoColorSingle).to_string(),
-            ),
-        ];
-        let selected = modes
+        let selected = COLOR_MODES
             .iter()
             .position(|(mode, _)| *mode == style.coloring)
             .unwrap_or(usize::MAX);
-        let order: Vec<NoteColoring> = modes.iter().map(|(mode, _)| *mode).collect();
         let mut section = self.section(Key::VideoColors, theme).child(
             div().flex().child(
                 atelier::SegmentedControl::new(
                     "video-coloring",
-                    modes
-                        .into_iter()
-                        .map(|(_, caption)| atelier::Segment::label(caption)),
+                    COLOR_MODES.map(|(_, label)| atelier::Segment::label(self.t(label))),
                     selected,
                 )
                 .size(atelier::ControlSize::Small)
                 .on_select(cx.listener(move |this, index: &usize, _, cx| {
-                    if let Some(coloring) = order.get(*index).copied() {
+                    if let Some(&(coloring, _)) = COLOR_MODES.get(*index) {
                         this.edit_video_style(|style| style.coloring = coloring);
                     }
                     cx.notify();
@@ -1068,14 +1007,7 @@ impl AurisApp {
             }
             NoteColoring::Track => {}
         }
-        section.child(self.toggle(
-            "video-drums",
-            Key::VideoDrums,
-            style.include_drums,
-            theme,
-            cx,
-            |style| style.include_drums = !style.include_drums,
-        ))
+        section.child(self.style_switch("video-drums", presentation::DRUMS, style, cx))
     }
 
     fn video_chords_section(
@@ -1086,14 +1018,7 @@ impl AurisApp {
     ) -> gpui::Div {
         let mut section = self
             .section(Key::VideoChordSection, theme)
-            .child(self.toggle(
-                "video-chords",
-                Key::VideoChords,
-                style.chords,
-                theme,
-                cx,
-                |style| style.chords = !style.chords,
-            ));
+            .child(self.style_switch("video-chords", presentation::CHORDS, style, cx));
         if style.chords {
             section = section
                 .child(
@@ -1117,14 +1042,7 @@ impl AurisApp {
     ) -> gpui::Div {
         let mut section = self
             .section(Key::VideoLyricSection, theme)
-            .child(self.toggle(
-                "video-lyrics",
-                Key::VideoLyrics,
-                style.lyrics,
-                theme,
-                cx,
-                |style| style.lyrics = !style.lyrics,
-            ));
+            .child(self.style_switch("video-lyrics", presentation::LYRICS, style, cx));
         if style.lyrics {
             section = section
                 .child(
@@ -1177,22 +1095,8 @@ impl AurisApp {
     ) -> gpui::Div {
         let mut section = self
             .section(Key::VideoMeterSection, theme)
-            .child(self.toggle(
-                "video-tempo",
-                Key::VideoTempo,
-                style.tempo,
-                theme,
-                cx,
-                |style| style.tempo = !style.tempo,
-            ))
-            .child(self.toggle(
-                "video-beat-counter",
-                Key::VideoBeatCounter,
-                style.beat_counter,
-                theme,
-                cx,
-                |style| style.beat_counter = !style.beat_counter,
-            ));
+            .child(self.style_switch("video-tempo", presentation::TEMPO, style, cx))
+            .child(self.style_switch("video-beat-counter", presentation::BEAT_COUNTER, style, cx));
         if style.tempo || style.beat_counter {
             section = section
                 .child(
@@ -1324,22 +1228,13 @@ impl AurisApp {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(self.toggle(
+                    .child(self.style_switch(
                         "video-playhead-line",
-                        Key::VideoPlayheadLine,
-                        style.playhead_line,
-                        theme,
+                        presentation::PLAYHEAD,
+                        style,
                         cx,
-                        |style| style.playhead_line = !style.playhead_line,
                     ))
-                    .child(self.toggle(
-                        "video-flash",
-                        Key::VideoFlash,
-                        style.flash,
-                        theme,
-                        cx,
-                        |style| style.flash = !style.flash,
-                    )),
+                    .child(self.style_switch("video-flash", presentation::FLASH, style, cx)),
             )
             .child(self.stepper(
                 "video-sink",
@@ -1426,15 +1321,6 @@ impl AurisApp {
                 },
             ))
     }
-}
-
-/// `value` moved half a second in `direction`, onto the half-second grid and within the
-/// padding a style allows.
-fn half_second_step(value: f32, direction: f32) -> f32 {
-    ((value + 0.5 * direction) * 2.0)
-        .round()
-        .clamp(0.0, 2.0 * NoteRollStyle::MAX_PADDING)
-        / 2.0
 }
 
 #[cfg(test)]

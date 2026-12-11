@@ -151,10 +151,10 @@ impl PianoRoll {
             tempfile::tempdir()?
         };
         let destination = staging.path().join(&name);
-        self.document_transfer = Some(if mime_type == ZIP {
-            "Packaging project…"
-        } else {
-            "Rendering audio…"
+        self.document_transfer = Some(match mime_type {
+            ZIP => "Packaging project…",
+            "video/mp4" => "Exporting video…",
+            _ => "Rendering audio…",
         });
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -171,10 +171,10 @@ impl PianoRoll {
                 } else {
                     let reply = gpui_document_picker::export_file(&destination, &name, mime_type)?;
                     let saved = picked_file(&executor, reply).await?;
-                    let success = if mime_type == ZIP {
-                        "Project archive exported"
-                    } else {
-                        "Audio exported"
+                    let success = match mime_type {
+                        ZIP => "Project archive exported",
+                        "video/mp4" => "Video exported",
+                        _ => "Audio exported",
                     };
                     Ok(saved.map(|_| warning.unwrap_or_else(|| success.into())))
                 }

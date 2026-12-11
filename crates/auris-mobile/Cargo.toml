@@ -11,7 +11,7 @@ rust-version.workspace = true
 crate-type = ["cdylib"]
 
 [features]
-gpui-experiment = ["dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-mobile", "dep:serde", "dep:url"]
+gpui-experiment = ["dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-mobile", "dep:image", "dep:serde", "dep:url"]
 gpui-desktop-probe = ["dep:gpui"]
 
 [[example]]
@@ -29,6 +29,7 @@ auris-i18n = { workspace = true, optional = true }
 auris-session.workspace = true
 auris-toolbox = { workspace = true, optional = true }
 gpui-mobile = { path = "../../vendor/gpui-mobile", default-features = false, features = ["path_provider"], optional = true }
+image = { version = "0.25", default-features = false, optional = true }
 jni = { version = "0.22", default-features = false }
 log.workspace = true
 ndk-context = "0.1"

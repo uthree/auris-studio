@@ -916,6 +916,7 @@ dependencies = [
  "gpui",
  "gpui-mobile",
  "hound",
+ "image",
  "jni 0.22.4",
  "log",
  "ndk-context",
@@ -1049,6 +1050,7 @@ version = "0.25.0"
 dependencies = [
  "auris-core",
  "fontdb 0.23.0",
+ "hound",
  "image",
  "rayon",
  "serde",
