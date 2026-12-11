@@ -3580,7 +3580,7 @@ impl AurisApp {
     ) -> Result<(), E> {
         let changed = self.persist_agent_preferences_with(preferences.clone(), save)?;
         self.agent_chat.load_preferences(&preferences);
-        self.sync_workshop_tool_call_limit();
+        self.sync_workshop_agent_limits();
         if changed {
             self.restart_agent_after_preferences_change();
         }

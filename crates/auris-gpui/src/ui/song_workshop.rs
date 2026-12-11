@@ -804,10 +804,12 @@ impl AurisApp {
             .into_any_element()
     }
 
-    /// Apply the shared allowance without replacing the workshop's local model choice.
-    pub(crate) fn sync_workshop_tool_call_limit(&mut self) {
+    /// Apply shared limits to future workshop requests while keeping its model choice.
+    pub(crate) fn sync_workshop_agent_limits(&mut self) {
         if let Some(workshop) = &mut self.song_workshop {
             workshop.preferences.max_tool_calls = self.settings.agent.max_tool_calls;
+            workshop.preferences.context_tokens = self.settings.agent.context_tokens;
+            workshop.preferences.output_tokens = self.settings.agent.output_tokens;
         }
     }
 
@@ -1975,16 +1977,19 @@ impl AurisApp {
             }
             card = card.child(tools);
         }
-        for error in [
-            candidate.error.as_ref(),
-            s.errors[index].as_ref(),
-            snapshot.preview_errors.get(&id),
+        // Keep the last production error available to recovery without showing it as a failure
+        // of the attempt currently in progress.
+        for (source, error) in [
+            ("production", candidate.error.as_ref().filter(|_| !running)),
+            ("action", s.errors[index].as_ref()),
+            ("preview", snapshot.preview_errors.get(&id)),
         ]
         .into_iter()
-        .flatten()
+        .filter_map(|(source, error)| error.map(|error| (source, error)))
         {
             card = card.child(
                 div()
+                    .debug_selector(move || format!("song-candidate-{source}-error-{index}"))
                     .flex()
                     .items_start()
                     .gap(spacing.xs)
@@ -2311,7 +2316,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn saved_tool_call_limit_updates_an_open_workshop_without_changing_its_model(
+    fn saved_agent_limits_update_an_open_workshop_without_changing_its_model(
         cx: &mut gpui::TestAppContext,
     ) {
         let (app, cx) = crate::harness::open(cx);
@@ -2323,14 +2328,20 @@ mod tests {
         app.update(cx, |this, _| {
             let workshop = this.song_workshop.as_mut().unwrap();
             workshop.preferences.model = "workshop-choice".into();
+            workshop.preferences.context_tokens = Some(32768);
+            workshop.preferences.output_tokens = Some(8192);
         });
         app.update(cx, |this, _| {
             let mut prefs = this.settings.agent.clone();
             prefs.max_tool_calls = Some(5000);
+            prefs.context_tokens = Some(131072);
+            prefs.output_tokens = Some(32768);
             this.agent_apply_preferences_with(prefs, |_| Ok::<(), String>(()))
                 .unwrap();
             let prefs = &this.song_workshop.as_ref().unwrap().preferences;
             assert_eq!(prefs.tool_call_limit(), 5000);
+            assert_eq!(prefs.context_tokens, Some(131072));
+            assert_eq!(prefs.output_tokens, Some(32768));
             assert_eq!(prefs.model, "workshop-choice");
         });
     }
@@ -3523,7 +3534,7 @@ mod tests {
                         id,
                         parent: None,
                         ready: false,
-                        error: None,
+                        error: (id < 2).then(|| "Previous attempt failed".into()),
                         recoveries: 0,
                         tools: Default::default(),
                         feedback: None,
@@ -3563,6 +3574,14 @@ mod tests {
             assert!(cx.debug_bounds("song-candidate-tools-0").is_some());
             assert!(cx.debug_bounds("song-tools-body-0").is_none());
             assert!(cx.debug_bounds("song-candidate-activity-1").is_none());
+            assert!(
+                cx.debug_bounds("song-candidate-production-error-0")
+                    .is_none()
+            );
+            assert!(
+                cx.debug_bounds("song-candidate-production-error-1")
+                    .is_some()
+            );
             assert!(cx.debug_bounds("song-planning-activity").is_some());
         }
         crate::harness::click("song-tools-toggle-0", cx);
