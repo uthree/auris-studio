@@ -4397,3 +4397,44 @@ fn damper_and_pedal_noise_are_sample_exact_across_blocks() {
     assert!(peak(&reference) > 0.01);
     assert_eq!(reference, render(100));
 }
+
+#[test]
+fn a_grands_bass_and_treble_keep_their_steinway_balance() {
+    use crate::test_support::band_amplitude;
+    let mut piano = whole(Model::Piano);
+
+    // A1 fortissimo: higher longitudinal modes stay well below the low-mid body instead of
+    // exploding into 4–8 kHz metallic buzz.
+    let bass = piano.render(24_000, &[on(33, 0.95)]);
+    let body = band_amplitude(&bass[480..9_600], 48_000.0, 500.0);
+    let upper = band_amplitude(&bass[480..9_600], 48_000.0, 5_600.0);
+    let buzz_db = 20.0 * (upper / body.max(1.0e-12)).log10();
+    assert!(
+        buzz_db < -28.0,
+        "A1 fortissimo 5.6 kHz buzz relative to 500 Hz body: {buzz_db:.1} dB"
+    );
+
+    // C5 fortissimo: upper partials above 4.5 kHz fade noticeably over the first 0.7 s rather
+    // than ringing on as a metallic sheen.
+    piano.instrument.reset();
+    let mid = piano.render(48_000, &[on(72, 0.95)]);
+    let early_hf = band_amplitude(&mid[480..5_280], 48_000.0, 8_000.0);
+    let late_hf = band_amplitude(&mid[24_000..43_200], 48_000.0, 8_000.0);
+    let hf_drop_db = 20.0 * (early_hf / late_hf.max(1.0e-12)).log10();
+    assert!(
+        hf_drop_db > 18.0,
+        "C5 fortissimo 8 kHz decay over 0.5–0.9 s: {hf_drop_db:.1} dB"
+    );
+
+    // C7 fortissimo: the wooden case still adds a low-frequency thump on the blow so treble
+    // attacks do not thin out into pure sine-like pings.
+    piano.instrument.reset();
+    let high = piano.render(9_600, &[on(96, 0.95)]);
+    let thump = band_amplitude(&high[0..3_840], 48_000.0, 80.0);
+    let knock = band_amplitude(&high[0..3_840], 48_000.0, 200.0);
+    let thump_db = 20.0 * (thump / knock.max(1.0e-12)).log10();
+    assert!(
+        thump_db > -18.0,
+        "C7 fortissimo 80 Hz case thump relative to 200 Hz knock: {thump_db:.1} dB"
+    );
+}

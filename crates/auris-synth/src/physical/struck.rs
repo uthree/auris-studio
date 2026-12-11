@@ -106,8 +106,10 @@ const CASE_MODES: usize = 32;
 const CASE_SPAN: (f32, f32) = (45.0, 2_900.0);
 /// How fast the knock dies, in decibels per second: a third of a second to nothing.
 const CASE_DECAY: f32 = 170.0;
-/// Below this the case moves little air, and its modes count for less the lower they are.
+/// Below this the case moves less air, down to a wooden rim floor so treble blows retain
+/// their low-frequency thump without disturbing the 125–250 Hz band.
 const CASE_FLOOR: f32 = 320.0;
+const CASE_LOW_FLOOR: f32 = 0.14;
 /// A key struck more softly than this does not throw its hammer as far as the strings: it
 /// lifts the damper and nothing else, which is how a pianist takes a note silently to let
 /// its strings answer others.
@@ -168,10 +170,15 @@ const BRIDGE_SLOPE: f32 = -0.1426;
 /// kilohertz squared.
 const FRICTION: f32 = 0.9172;
 /// Where that friction stops growing as the square of frequency, in kilohertz, and levels
-/// off towards what it is at the knee. The square was fitted to partials below four
-/// kilohertz; carried on up, it had the eight-to-twelve-kilohertz band of every note from A3
-/// to A5 dying at 55 to 90 dB a second, where the recorded Steinway's dies at 10 to 30.
+/// off towards what it is at the knee. Above [`HF_FRICTION_FROM`] kHz an extra high-frequency
+/// damping term takes over so 5–14 kHz partials fade like the recorded Steinway without
+/// speeding up the 2–4 kHz tail.
 const FRICTION_KNEE: f32 = 5.0;
+/// Frequency above which extra high-frequency internal damping starts, in kilohertz.
+const HF_FRICTION_FROM: f32 = 4.5;
+/// Slope of the extra high-frequency internal damping above [`HF_FRICTION_FROM`], in the same
+/// units as `grown(khz)`.
+const HF_FRICTION_SLOPE: f32 = 1.8;
 /// How the hammers are voiced, for each C from C1 to C8: decades by which their felt is
 /// softer or stiffer than the published measurements, at half a millimetre of compression.
 /// A technician needles a grand's hammers until it sounds as it should, and these are needled
@@ -179,10 +186,9 @@ const FRICTION_KNEE: f32 = 5.0;
 /// octaves, and nearly as measured at either end. The two lowest were needled again against
 /// the blows of its G1, C2 and G2, which had 6 to 20 dB more than these hammers gave between
 /// one and eight kilohertz; they give within 11 dB of it now, at no cost to how each partial
-/// stands. The middle was needled at its Cs alone at first, and the Steinway's C4 and C5
-/// happen to be its two dullest keys there: against fifty-five of its notes from C3 to E6 the
-/// partials above two kilohertz stood 13 dB short, and they stand within 4 dB now.
-const FELT: [f32; 8] = [-0.4, -0.5, -0.5, -0.9, -1.1, -1.1, -0.7, -0.3];
+/// stands. The upper middle and treble (C4 to C8) are needled slightly softer to tame the
+/// excess 4–14 kHz metallic brightness relative to the recorded Steinway B.
+const FELT: [f32; 8] = [-0.4, -0.5, -0.5, -0.95, -1.15, -1.25, -0.85, -0.4];
 /// How much more steeply than measured the voiced felt stiffens as it is driven in, added to
 /// the exponent of its force law. It is what makes a soft blow so much rounder than a hard one.
 const FELT_SHAPE: f32 = 0.4;
@@ -247,12 +253,11 @@ const PLANE_FIRST: f64 = 4.5;
 /// low note fade in step and the note rings like a coil spring.
 const JAGGED: f32 = 0.5;
 
-/// How far the stiffness of the strings of one unison stands apart, as a share of it. No two
-/// lengths of wire are drawn to quite the same gauge, and stiffness goes as the fourth power of
-/// it: a tuner brings a unison's low partials together, and the strings' upper partials, which
-/// stiffness moves the most, drift apart and beat, each partial at its own rate. Which string
-/// of a key is the stiffer is the key's own and does not change from blow to blow.
-const SPREAD: f32 = 0.08;
+/// How far the stiffness of the strings of one unison stands apart, as a share of it.
+/// Kept modest so upper partials do not lock into a monotonic, phaser-like beating sweep;
+/// per-partial bridge reactance jitter above 1.5 kHz supplies the independent beating
+/// across upper partials instead.
+const SPREAD: f32 = 0.025;
 
 /// The first longitudinal mode of the strings of each key that has one worth hearing, and how
 /// loud it is, in decibels, against what the products of the transverse partials alone would
@@ -1142,7 +1147,7 @@ impl Case {
                 continue;
             }
             let (cosine, sine) = pole(hz, nepers, rate);
-            let weight = (hz / CASE_FLOOR).min(1.0).powf(1.8);
+            let weight = (hz / CASE_FLOOR).min(1.0).powf(1.8).max(CASE_LOW_FLOOR);
             let angle = TAU * seeded(SEED, index as u32 * 2 + 1);
             self.modes.set(
                 index,
@@ -1553,7 +1558,11 @@ impl Struck {
             let (khz, low) = (hz * 1.0e-3, fundamental * 1.0e-3);
             let friction = FRICTION * dial(dials::FRICTION, 1.0);
             let knee = dial(dials::FRICTION_KNEE, FRICTION_KNEE);
-            let grown = |khz: f32| khz * khz / (1.0 + (khz / knee).powi(4)).sqrt();
+            let grown = |khz: f32| {
+                let base = khz * khz / (1.0 + (khz / knee).powi(4)).sqrt();
+                let over = (khz - HF_FRICTION_FROM).max(0.0);
+                base + HF_FRICTION_SLOPE * over * over / (1.0 + over / 6.0)
+            };
             #[cfg(feature = "physical-calibration")]
             let friction = {
                 let cut = dial(dials::PIANO_FRICTION_CUT, 0.0).clamp(0.0, 1.0);
@@ -1680,8 +1689,36 @@ impl Struck {
             let own = own + table.loss_db * NEPERS_PER_DB;
             let give = give * 10.0_f32.powf(table.gain_db / 20.0);
             let bridge = bridge * 10.0_f32.powf(table.bridge_db / 20.0);
+            // Per-partial micro-perturbation of unison detuning above the soundboard's dense
+            // modal region (~1.5 kHz): breaks the synchronous hyperbolic beating arcs
+            // (`f * t = const`) caused when every partial shares an identical proportional cents
+            // offset across all three strings. Leaves partials 1..=4 and frequencies below 1.5 kHz
+            // untouched so octave stretch tuning and low/mid unison pulse stay intact, and is
+            // mean-zero across the unison.
+            let hz_ramp = f64::from(((hz - 1_500.0) / 800.0).clamp(0.0, 1.0));
+            let partial_jitter: [f64; STRINGS] =
+                if self.is_piano() && !stringing.planes && n >= 4 && hz_ramp > 0.0 {
+                    let drawn: [f64; STRINGS] = std::array::from_fn(|string| {
+                        f64::from(seeded(
+                            u32::from(pitch).wrapping_mul(131) ^ (n as u32).wrapping_mul(0x9E37),
+                            0xB3A7 + string as u32,
+                        )) - 0.5
+                    });
+                    let mean = drawn[..strings].iter().sum::<f64>() / strings as f64;
+                    let order_ramp = ((n - 3) as f64 / 3.0).min(1.0);
+                    let span = hz_ramp
+                        * order_ramp
+                        * (0.75 + 0.12 * (n as f64).min(12.0))
+                        * (f64::from(self.settings.detune).min(2.0) + SCATTER);
+                    std::array::from_fn(|string| 2.0 * span * (drawn[string] - mean))
+                } else {
+                    [0.0; STRINGS]
+                };
             let detune: [f64; STRINGS] = std::array::from_fn(|string| {
-                let apart = ((stringing.cents[string] + scatter[string]) / 1200.0).exp2() - 1.0;
+                let apart = ((stringing.cents[string] + scatter[string] + partial_jitter[string])
+                    / 1200.0)
+                    .exp2()
+                    - 1.0;
                 // A stiffer string's partial stands further sharp, by the share of its
                 // stretch that stiffness brings.
                 let bent = f64::from(stiffness) * f64::from(order * order);

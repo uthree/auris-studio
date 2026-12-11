@@ -908,7 +908,7 @@ pub(crate) const SOUNDBOARD: BodySpec = BodySpec {
     ],
     direct_db: -4.0,
     direct_span: (200.0, 2_200.0),
-    floor_hz: 55.0,
+    floor_hz: 42.0,
     reference: (150.0, 2_500.0),
 };
 
