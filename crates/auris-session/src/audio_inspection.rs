@@ -147,28 +147,6 @@ fn pitch_frame(
     Ok((low, high))
 }
 
-pub(crate) fn bar_range(
-    project: &Project,
-    start_bar: u32,
-    bars: u32,
-) -> Result<(Ticks, Ticks), String> {
-    if start_bar == 0 || !(1..=8).contains(&bars) {
-        return Err("Use start_bar >= 1 and bars 1..8".into());
-    }
-    let end_bar = start_bar.checked_add(bars).ok_or("Bar range overflow")?;
-    let start = project.signatures.bar_start(start_bar);
-    let end = project.signatures.bar_start(end_bar);
-    let duration =
-        project.tempo_map.ticks_to_seconds(end).0 - project.tempo_map.ticks_to_seconds(start).0;
-    if !duration.is_finite() || duration <= 0.0 || duration > 30.0 {
-        return Err("Audio range must fit in 30 seconds; request fewer bars".into());
-    }
-    if start >= project.end_tick() {
-        return Err("The requested range starts after the arrangement".into());
-    }
-    Ok((start, end))
-}
-
 fn harmony_events(project: &Project, start: Ticks, end: Ticks) -> (Vec<serde_json::Value>, usize) {
     // Include the in-force harmony at the left edge, then every key/chord change. A key
     // change can alter the sounding chord without adding a new numeral to the chord map.
