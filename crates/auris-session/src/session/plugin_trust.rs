@@ -26,6 +26,7 @@ impl Session {
     /// names that was refused before is tried again on the rebuild this triggers.
     pub fn set_plugin_paths(&mut self, paths: &[PathBuf]) {
         if self.plugin_trust.set_extra(paths) {
+            self.refresh_portable_clap();
             self.invalidate_graph();
         }
     }
@@ -69,6 +70,10 @@ impl PluginTrust {
         let mut trust = Self::default();
         trust.set_extra(extra);
         trust
+    }
+
+    pub(super) fn extra(&self) -> &[PathBuf] {
+        &self.extra
     }
 
     /// Replaces the user's own plugin folders. Answers whether anything changed.

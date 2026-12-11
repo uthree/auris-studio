@@ -279,8 +279,15 @@ instruments and **Effects → Add Effect** lists the packaged effects. Both use
 Auris's parameter controls. A project that names a desktop CLAP library uses
 the matching packaged CLAP id and keeps its original library reference when
 saved. Native code comes from the installed APK. Each plugin can use the
-app's private data directory through `XDG_DATA_HOME`. A project that first
-selected an Android plugin may need the library located again on a desktop.
+app's private data directory through `XDG_DATA_HOME`.
+
+When a desktop opens a project edited with an Android-packaged plugin, it
+looks for the same CLAP id and plugin kind in its standard CLAP locations
+and in the folders configured in Auris. The matching library filename is
+tried first, and a uniquely matching renamed library also works. The project
+keeps the original reference and plugin state. Missing or ambiguous matches
+leave the track silent or the insert bypassed until a matching installation
+is available.
 
 An ARM64 build running through the Android 14 emulator's translation loaded
 AmiSynth Synth and AmiSynth Tuning from a project written on Windows. The
@@ -288,6 +295,11 @@ initial 48 kHz WAV matched the Windows render byte for byte. Edits to both
 plugins made through the Android parameter panels survived ZIP export and
 reopening with the Windows CLAP library. Both platforms rendered the edited
 project to identical WAVs.
+
+The reverse check used an AmiSynth Physical instrument and AmiSynth Tuning
+insert selected on Android. On Windows, the original and a renamed copy of
+the CLAP library each rendered the same 48 kHz WAV as Android. Saving the
+Windows project kept the Android references and both plugins' saved state.
 
 ## Session ownership
 

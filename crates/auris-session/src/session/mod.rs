@@ -103,6 +103,7 @@ mod physical_sounds;
 pub(crate) mod plugin_discovery;
 pub mod plugin_state;
 mod plugin_trust;
+mod portable_clap;
 mod punch;
 mod readiness;
 mod recognition;

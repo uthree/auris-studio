@@ -166,6 +166,7 @@ pub struct OpenProjectJob {
     revision: u64,
     path: PathBuf,
     render_rate: f64,
+    plugin_paths: Vec<PathBuf>,
 }
 
 /// A complete project and its decoded files waiting for a short session-thread handoff.
@@ -175,6 +176,8 @@ pub struct OpenProjectResult {
     path: PathBuf,
     project: Project,
     assets: PreparedAssets,
+    plugin_paths: Vec<PathBuf>,
+    portable_clap: super::portable_clap::PortableClapBindings,
 }
 
 /// An archive copy plan captured without moving any bytes on the session thread.
@@ -305,12 +308,19 @@ impl OpenProjectJob {
         else {
             return Ok(None);
         };
+        let trust = super::plugin_trust::PluginTrust::new(&self.plugin_paths);
+        let portable_clap = super::portable_clap::resolve(&project, &trust, cancelled);
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         Ok(Some(OpenProjectResult {
             owner: self.owner,
             revision: self.revision,
             path: self.path,
             project,
             assets,
+            plugin_paths: self.plugin_paths,
+            portable_clap,
         }))
     }
 }
@@ -1053,6 +1063,7 @@ impl Session {
         self.publish_monitors();
         self.close_input_if_idle();
         self.adopt_project(project);
+        self.refresh_portable_clap();
 
         let missing = self.reload_assets();
         // After the search, not before it. A project saved on another machine names the shipped
@@ -1082,6 +1093,7 @@ impl Session {
             revision: self.revision,
             path: document_path(path),
             render_rate: self.engine.sample_rate(),
+            plugin_paths: self.plugin_trust.extra().to_vec(),
         }
     }
 
@@ -1112,6 +1124,11 @@ impl Session {
         self.publish_monitors();
         self.close_input_if_idle();
         self.adopt_project(result.project);
+        if self.plugin_trust.extra() == result.plugin_paths {
+            self.hosted.set_portable_bindings(result.portable_clap);
+        } else {
+            self.refresh_portable_clap();
+        }
         let missing = self.install_prepared_assets(result.assets);
         self.install_library_fonts();
         let missing = self.missing_assets(missing);
@@ -1431,6 +1448,7 @@ impl Session {
         self.hosted.clear();
         self.vst3.clear();
         self.adopt_project(project);
+        self.refresh_portable_clap();
         let missing = self.reload_assets();
         self.install_library_fonts();
         let missing = self.missing_assets(missing);

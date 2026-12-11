@@ -44,7 +44,7 @@ use auris_clap::{
 };
 use auris_core::asset::AssetPath;
 use auris_core::param::{ParamDescriptor, ParamId};
-use auris_core::plugin::{Effect, Parameterized, PluginState, PrepareContext};
+use auris_core::plugin::{Effect, Parameterized, PluginKind, PluginState, PrepareContext};
 use auris_core::project::{EffectSlotId, Project, TrackId};
 use auris_engine::{PlacedEffects, PlacedInstruments};
 
@@ -53,6 +53,7 @@ use crate::history::Edit;
 
 use super::Session;
 use super::plugin_trust::PluginTrust;
+use super::portable_clap::{PortableClap, PortableClapBindings};
 
 /// Every hosted plugin this session has, and the files they came from.
 #[derive(Default)]
@@ -62,6 +63,8 @@ pub(super) struct HostedPlugins {
     libraries: BTreeMap<PathBuf, ClapLibrary>,
     /// Plugins supplied by the application package, indexed by their portable CLAP id.
     bundled: BTreeMap<String, (ClapPluginInfo, PathBuf)>,
+    /// Local counterparts for Android-packaged libraries referenced by the current project.
+    portable: PortableClapBindings,
     slots: BTreeMap<EffectSlotId, HostedSlot>,
     /// A track holds at most one instrument, so these are keyed by the track rather than by a
     /// slot of their own. Everything else about them is the same problem with the same answer.
@@ -130,6 +133,22 @@ struct HostedSlot {
 impl HostedPlugins {
     fn bundled_file(&self, id: &str) -> Option<PathBuf> {
         self.bundled.get(id).map(|(_, file)| file.clone())
+    }
+
+    pub(super) fn set_portable_bindings(&mut self, bindings: PortableClapBindings) {
+        self.portable = bindings;
+    }
+
+    fn resolve_file(&self, stored: &AssetPath, id: &str, kind: PluginKind) -> Option<PathBuf> {
+        if let Some(file) = self.bundled_file(id) {
+            return Some(file);
+        }
+        if let AssetPath::External(file) = stored
+            && let Some(key) = PortableClap::from_path(file, id, kind)
+        {
+            return self.portable.get(&key).cloned();
+        }
+        stored.resolve_for_automatic_access(None)
     }
 
     pub(super) fn load_bundled(&mut self, files: &[PathBuf]) {
@@ -437,7 +456,9 @@ impl HostedPlugins {
         trust: &mut PluginTrust,
     ) -> PlacedEffects {
         self.sweep_retired();
-        let wanted = hosted_slots(project, |id| self.bundled_file(id));
+        let wanted = hosted_slots(project, |stored, id, kind| {
+            self.resolve_file(stored, id, kind)
+        });
         let leaving: Vec<EffectSlotId> = self
             .slots
             .keys()
@@ -494,7 +515,9 @@ impl HostedPlugins {
         prepare: &PrepareContext,
         trust: &mut PluginTrust,
     ) -> PlacedInstruments {
-        let wanted = hosted_instruments(project, |id| self.bundled_file(id));
+        let wanted = hosted_instruments(project, |stored, id, kind| {
+            self.resolve_file(stored, id, kind)
+        });
         let leaving: Vec<TrackId> = self
             .instruments
             .keys()
@@ -958,7 +981,7 @@ fn fit<'a, K: Ord + Copy>(
 /// hosted ids out of the registry's namespace, and what the plugin itself answers to is the rest.
 fn hosted_slots(
     project: &Project,
-    bundled: impl Fn(&str) -> Option<PathBuf>,
+    resolve: impl Fn(&AssetPath, &str, PluginKind) -> Option<PathBuf>,
 ) -> BTreeMap<EffectSlotId, HostedRequest<'_>> {
     let strips = std::iter::once(&project.master).chain(project.tracks.iter().map(|t| &t.mixer));
 
@@ -968,7 +991,7 @@ fn hosted_slots(
         .filter_map(|slot| {
             let stored = slot.file.as_ref()?;
             let clap_id = clap_id_of(&slot.effect_id);
-            let file = bundled(clap_id).or_else(|| stored.resolve_for_automatic_access(None))?;
+            let file = resolve(stored, clap_id, PluginKind::Effect)?;
             Some((
                 slot.id,
                 HostedRequest {
@@ -986,7 +1009,7 @@ fn hosted_slots(
 /// The same rule as [`hosted_slots`]: naming a file is what makes it hosted.
 fn hosted_instruments(
     project: &Project,
-    bundled: impl Fn(&str) -> Option<PathBuf>,
+    resolve: impl Fn(&AssetPath, &str, PluginKind) -> Option<PathBuf>,
 ) -> BTreeMap<TrackId, HostedRequest<'_>> {
     project
         .tracks
@@ -998,7 +1021,7 @@ fn hosted_instruments(
             }
             let stored = inner.file.as_ref()?;
             let clap_id = clap_id_of(&inner.instrument_id);
-            let file = bundled(clap_id).or_else(|| stored.resolve_for_automatic_access(None))?;
+            let file = resolve(stored, clap_id, PluginKind::Instrument)?;
             Some((
                 track.id,
                 HostedRequest {
@@ -1047,6 +1070,15 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
 }
 
 impl Session {
+    pub(super) fn refresh_portable_clap(&mut self) {
+        self.hosted
+            .set_portable_bindings(super::portable_clap::resolve(
+                &self.project,
+                &self.plugin_trust,
+                &std::sync::atomic::AtomicBool::new(false),
+            ));
+    }
+
     /// Lists the CLAP instruments and effects provided by the application package.
     pub fn bundled_clap_plugins(&self) -> impl Iterator<Item = &ClapPluginInfo> {
         self.hosted.bundled.values().map(|(info, _)| info)
@@ -1403,10 +1435,11 @@ impl Session {
         // Snapshot every CLAP instance before mutating the document. One plugin may refuse after
         // an earlier one succeeded; staging prevents that failure from half-committing a newer
         // subset of opaque states into the in-memory project.
-        let slots: Vec<EffectSlotId> =
-            hosted_slots(&self.project, |id| self.hosted.bundled_file(id))
-                .into_keys()
-                .collect();
+        let slots: Vec<EffectSlotId> = hosted_slots(&self.project, |stored, id, kind| {
+            self.hosted.resolve_file(stored, id, kind)
+        })
+        .into_keys()
+        .collect();
         let mut effect_states = Vec::with_capacity(slots.len());
         for id in slots {
             let Some(bytes) = self.hosted.save_state(id)? else {
@@ -1415,10 +1448,11 @@ impl Session {
             effect_states.push((id, bytes));
         }
 
-        let tracks: Vec<TrackId> =
-            hosted_instruments(&self.project, |id| self.hosted.bundled_file(id))
-                .into_keys()
-                .collect();
+        let tracks: Vec<TrackId> = hosted_instruments(&self.project, |stored, id, kind| {
+            self.hosted.resolve_file(stored, id, kind)
+        })
+        .into_keys()
+        .collect();
         let mut instrument_states = Vec::with_capacity(tracks.len());
         for id in tracks {
             let Some(bytes) = self.hosted.save_instrument_state(id)? else {
@@ -1838,7 +1872,9 @@ mod tests {
             )
             .unwrap();
 
-        let found = hosted_slots(&project, |_| None);
+        let found = hosted_slots(&project, |stored, _, _| {
+            stored.resolve_for_automatic_access(None)
+        });
         assert!(!found.contains_key(&built_in));
         assert_eq!(found.len(), 1);
         assert_eq!(found[&hosted].clap_id, "studio.auris.test.gain");
@@ -1855,7 +1891,11 @@ mod tests {
             )
             .unwrap();
 
-        assert!(!hosted_slots(&project, |_| None).contains_key(&hosted));
+        assert!(
+            !hosted_slots(&project, |stored, _, _| stored
+                .resolve_for_automatic_access(None))
+            .contains_key(&hosted)
+        );
     }
 
     #[test]
