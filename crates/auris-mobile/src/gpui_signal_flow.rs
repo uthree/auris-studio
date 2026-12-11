@@ -6,22 +6,21 @@ use std::time::Instant;
 use auris_i18n::{Key, Language};
 use auris_session::mixer_graph::{MixerEdgeKind, MixerGraph, MixerNode, MixerPort};
 use auris_session::prelude::{MixerGraphView, MixerNodePosition};
-use gpui_flow::{EdgeFlow, FlowGraph, FlowNode, FlowState, Viewport};
+use gpui_flow::{EdgeFlow, EdgeId, FlowGraph, FlowNode, FlowState, Viewport};
 
-use crate::gpui::{AnyElement, Context, Div, Entity, Stateful, Window, div, prelude::*, px, rgb};
+use crate::gpui::{Context, Div, Entity, Stateful, Window, div, prelude::*, px, rgb};
 
-use super::{
-    Panel, PianoRoll, button, controls::history_controls_with, meter_widget::MeterReading,
-    mixer::scaled_level_meter,
-};
+use super::{Panel, PianoRoll, button, controls::history_controls_with};
 
 #[path = "../../auris-gpui/src/ui/mixer_graph_ui.rs"]
 mod shared;
+#[path = "gpui_signal_strip.rs"]
+mod strip;
 
 use shared::{
     Gesture, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, SIGNAL_FLOW_LENGTH, SIGNAL_FLOW_SPACING, edge_id,
     flow_edge, gesture, gesture_port, node_handles, node_id, positions, signal_flow_phase,
-    strip_of, wire_activity, wire_lanes,
+    wire_activity, wire_details, wire_lanes,
 };
 
 const LANGUAGE: Language = Language::English;
@@ -41,7 +40,8 @@ pub(super) struct SignalFlow {
     revision: Option<u64>,
     animation_started: Instant,
     animate: bool,
-    selection: bool,
+    selection: Option<EdgeId>,
+    return_panel: Option<Panel>,
 }
 
 #[derive(Clone, Copy)]
@@ -125,7 +125,8 @@ impl PianoRoll {
                 revision: None,
                 animation_started: Instant::now(),
                 animate: true,
-                selection: false,
+                selection: None,
+                return_panel: None,
             });
             if saved.zoom == 1.0 && saved.pan_x == 0.0 && saved.pan_y == 0.0 {
                 cx.on_next_frame(window, move |_, window, cx| {
@@ -261,6 +262,28 @@ impl PianoRoll {
             }
             state.viewport.zoom
         });
+        let editor = self.editor.as_ref().expect("validated above");
+        let selected = flow
+            .state
+            .read(cx)
+            .edges
+            .iter()
+            .find(|edge| edge.selected)
+            .and_then(|wire| {
+                flow.document
+                    .edges
+                    .iter()
+                    .find(|edge| edge_id(edge) == wire.id)
+            });
+        let details = selected.and_then(|edge| {
+            wire_details(
+                editor.project(),
+                edge,
+                editor.session().mixer_edge_peak(edge),
+                LANGUAGE,
+                |effect| editor.insert_name(effect),
+            )
+        });
         let graph = flow.graph.clone();
         graph.update(cx, |_, cx| cx.notify());
         div()
@@ -333,7 +356,7 @@ impl PianoRoll {
                     )
                     .child(
                         graph_button("flow-delete", Key::MenuDelete.get(LANGUAGE))
-                            .opacity(if flow.selection { 1.0 } else { 0.55 })
+                            .opacity(if flow.selection.is_some() { 1.0 } else { 0.55 })
                             .on_click(
                                 cx.listener(|view, _, _, cx| view.delete_signal_flow_edges(cx)),
                             ),
@@ -352,99 +375,75 @@ impl PianoRoll {
                     .overflow_hidden()
                     .child(graph),
             )
+            .children(details.map(|details| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .p(px(5.))
+                    .text_size(px(12.))
+                    .child(details.kind)
+                    .children(
+                        [
+                            (Key::MixerConnectionFrom, details.source),
+                            (Key::MixerConnectionTo, details.target),
+                            (Key::MixerSignalLevel, details.level),
+                        ]
+                        .map(|(label, value)| {
+                            div()
+                                .flex()
+                                .gap(px(4.))
+                                .child(div().text_color(rgb(0xa5b5cd)).child(label.get(LANGUAGE)))
+                                .child(value)
+                        }),
+                    )
+            }))
     }
 
-    fn signal_flow_strip(&mut self, node: &FlowNode, cx: &mut Context<Self>) -> AnyElement {
-        let Some(identity) = self
-            .signal_flow
-            .as_ref()
-            .and_then(|flow| {
-                flow.document
-                    .nodes
-                    .iter()
-                    .find(|identity| node_id(**identity) == node.id)
-            })
-            .copied()
-        else {
-            return div().into_any_element();
-        };
-        let Ok(editor) = &self.editor else {
-            return div().into_any_element();
-        };
-        let Some(strip) = strip_of(editor.session().project(), identity.0) else {
-            return div().into_any_element();
-        };
-        let (peaks, stereo, clipped) = editor.mixer_meter(identity.0);
-        let color = identity
-            .0
-            .and_then(|id| editor.track_rows().find(|row| row.id == id))
-            .map_or(ACCENT, |row| row.color & 0xffffff);
-        let scale = self
-            .signal_flow
-            .as_ref()
-            .expect("strip belongs to flow")
-            .state
-            .read(cx)
-            .viewport
-            .zoom;
-        let inserts = strip.effects.iter().map(|effect| {
-            div()
-                .truncate()
-                .px(px(4. * scale))
-                .rounded(px(3. * scale))
-                .bg(rgb(0x303c50))
-                .child(editor.insert_name(effect))
-        });
-        div()
-            .w(px(NODE_WIDTH * scale))
-            .p(px(7. * scale))
-            .gap(px(4. * scale))
-            .flex()
-            .flex_col()
-            .border_1()
-            .rounded(px(5. * scale))
-            .border_color(rgb(if node.selected { ACCENT } else { color }))
-            .bg(rgb(0x252f40))
-            .text_color(rgb(FOREGROUND))
-            .text_size(px(12. * scale))
-            .child(div().truncate().child(node.label.clone()))
-            .children(inserts)
-            .child(scaled_level_meter(
-                "Level",
-                MeterReading { peaks, stereo },
-                clipped,
-                scale,
-            ))
-            .child(
-                button(
-                    ("flow-strip", identity.0.map_or(0, |id| id.0)),
-                    Key::Mixer.get(LANGUAGE),
-                )
-                .px(px(8. * scale))
-                .h(px(26. * scale))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.open_signal_flow_strip(identity, cx);
-                })),
-            )
-            .into_any_element()
-    }
-
-    fn open_signal_flow_strip(&mut self, identity: MixerNode, cx: &mut Context<Self>) {
-        self.edit(
-            |editor| {
-                if let Some(id) = identity.0 {
-                    let index = editor
-                        .track_rows()
-                        .position(|track| track.id == id)
-                        .ok_or("No such track")?;
-                    editor.select(index as i32)?;
-                }
-                Ok(())
-            },
-            cx,
-        );
+    fn open_signal_flow_strip(
+        &mut self,
+        identity: MixerNode,
+        panel: Panel,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = identity.0 {
+            let Some(index) = self
+                .editor
+                .as_ref()
+                .ok()
+                .and_then(|editor| editor.project().track_index(id))
+            else {
+                return;
+            };
+            self.edit(|editor| editor.select(index as i32), cx);
+        }
+        if let Some(flow) = &mut self.signal_flow {
+            flow.return_panel = Some(panel);
+        }
         self.master_mixer = identity.0.is_none();
-        self.show_panel(Panel::Mixer, cx);
+        self.show_panel(panel, cx);
+    }
+
+    pub(super) fn graph_mixer_back(&self, default: Panel) -> Panel {
+        if self.signal_flow.as_ref().and_then(|flow| flow.return_panel) == Some(self.panel) {
+            Panel::SignalFlow
+        } else {
+            default
+        }
+    }
+
+    pub(super) fn leave_graph_mixer_subpanel(&mut self, to: Panel) {
+        if !matches!(
+            to,
+            Panel::Routing
+                | Panel::Effects
+                | Panel::EffectCatalog
+                | Panel::EffectParameters
+                | Panel::EffectSidechain
+        ) && let Some(flow) = &mut self.signal_flow
+        {
+            flow.return_panel = None;
+        }
     }
 
     fn signal_flow_camera(&mut self, action: CameraAction, persist: bool, cx: &mut Context<Self>) {
@@ -559,8 +558,10 @@ impl PianoRoll {
         let selected = visual
             .edges
             .iter()
-            .any(|wire| wire.selected && wire.deletable);
-        let mut repaint = std::mem::replace(&mut flow.selection, selected) != selected;
+            .find(|wire| wire.selected && wire.deletable)
+            .map(|wire| wire.id.clone());
+        let mut repaint = flow.selection != selected;
+        flow.selection = selected;
         // A preference change or an undo can advance the document while a notification is queued.
         if flow.revision == Some(session.revision()) && visual.drag_state.is_none() {
             let moves: BTreeMap<_, _> = flow
@@ -607,7 +608,7 @@ impl PianoRoll {
             repaint = true;
         }
         if let Some(node) = activated {
-            self.open_signal_flow_strip(node, cx);
+            self.open_signal_flow_strip(node, Panel::Mixer, cx);
         } else if repaint {
             cx.notify();
         }

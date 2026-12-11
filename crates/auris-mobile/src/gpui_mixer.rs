@@ -183,7 +183,12 @@ pub(super) fn scaled_level_meter(
         )))
 }
 
-pub(super) fn effect_chain(editor: &Editor, master: bool, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn effect_chain(
+    editor: &Editor,
+    master: bool,
+    back: Panel,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let owner = owner_for(master, editor);
     let effects = editor
         .strip(owner)
@@ -197,7 +202,7 @@ pub(super) fn effect_chain(editor: &Editor, master: bool, cx: &Context<PianoRoll
                 .flex()
                 .flex_wrap()
                 .gap(px(6.))
-                .child(navigate("effects-back", "Mixer", Panel::Mixer, cx))
+                .child(navigate("effects-back", back.label(), back, cx))
                 .child(navigate("add-effect", "+ Effect", Panel::EffectCatalog, cx))
                 .child(history_controls(cx)),
         )
@@ -266,16 +271,21 @@ pub(super) fn effect_chain(editor: &Editor, master: bool, cx: &Context<PianoRoll
         }))
 }
 
-pub(super) fn effect_catalog(editor: &Editor, master: bool, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn effect_catalog(
+    editor: &Editor,
+    master: bool,
+    back: Panel,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let owner = owner_for(master, editor);
     let mut effects = editor.effects();
     effects.sort_by(|a, b| a.1.cmp(&b.1));
-    let catalog = div().flex().flex_col().gap(px(6.)).child(navigate(
-        "catalog-back",
-        "Effects",
-        Panel::Effects,
-        cx,
-    ));
+    let catalog =
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(navigate("catalog-back", back.label(), back, cx));
     #[cfg(target_os = "android")]
     let catalog = catalog.child(super::media::clap_import_button(cx));
     catalog.children(effects.into_iter().enumerate().map(|(index, (id, name))| {
@@ -284,7 +294,7 @@ pub(super) fn effect_catalog(editor: &Editor, master: bool, cx: &Context<PianoRo
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.edit(|editor| editor.add_insert(owner, &id), cx);
                 if view.message.is_none() {
-                    view.show_panel(Panel::Effects, cx);
+                    view.show_panel(back, cx);
                 }
             }))
     }))
@@ -293,6 +303,7 @@ pub(super) fn effect_catalog(editor: &Editor, master: bool, cx: &Context<PianoRo
 pub(super) fn effect_editor(
     editor: &mut Editor,
     insert: Option<(Option<TrackId>, EffectSlotId)>,
+    back: Panel,
     preview: Option<(ParamTarget, f32)>,
     cx: &Context<PianoRoll>,
 ) -> Div {
@@ -300,7 +311,7 @@ pub(super) fn effect_editor(
         div()
             .flex()
             .gap(px(6.))
-            .child(navigate("insert-back", "Effects", Panel::Effects, cx))
+            .child(navigate("insert-back", back.label(), back, cx))
             .child(history_controls(cx)),
     );
     let Some((track, slot)) = insert else {

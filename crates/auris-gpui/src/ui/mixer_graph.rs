@@ -17,12 +17,12 @@ use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled, chann
 
 #[path = "mixer_graph_ui.rs"]
 mod shared;
+pub(crate) use shared::output_levels_shown;
 use shared::{
     Gesture, KEY_HANDLE, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, SIGNAL_FLOW_LENGTH, SIGNAL_FLOW_SPACING,
     edge_id, flow_edge, gesture, gesture_port, node_handles, node_id, positions, signal_flow_phase,
-    strip_of, wire_activity, wire_lanes,
+    strip_targets, wire_activity, wire_lanes,
 };
-pub(crate) use shared::{output_levels_shown, output_wire_label};
 
 #[path = "mixer_graph_tooltip.rs"]
 mod wire_tooltip;
@@ -963,6 +963,7 @@ impl AurisApp {
             card =
                 card.child(self.mixer_effect_row(owner, slot, &effect_id, enabled, key, zoom, cx));
         }
+        let [(gain_target, gain_label), (pan_target, pan_label)] = strip_targets(node);
         card = card
             .child(node_button(
                 zoom,
@@ -977,8 +978,8 @@ impl AurisApp {
             .child(
                 self.fader_control(
                     SharedString::from(format!("graph-gain-{id}")),
-                    self.t(Key::Volume),
-                    owner.map_or(ParamTarget::MasterGain, ParamTarget::TrackGain),
+                    self.t(gain_label),
+                    gain_target,
                     gain,
                     cx,
                 )
@@ -987,8 +988,8 @@ impl AurisApp {
             .child(
                 self.fader_control(
                     SharedString::from(format!("graph-pan-{id}")),
-                    self.t(Key::Pan),
-                    owner.map_or(ParamTarget::MasterPan, ParamTarget::TrackPan),
+                    self.t(pan_label),
+                    pan_target,
                     pan,
                     cx,
                 )

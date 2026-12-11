@@ -3,9 +3,9 @@ use auris_session::prelude::{ParamDescriptor, ParamTarget};
 use crate::{
     editor::Editor,
     gpui::{
-        AnyElement, Context, Div, FocusHandle, PathBuilder, Rgba, ScrollStrategy, Stateful,
-        UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, relative, rgb,
-        uniform_list,
+        AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
+        ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
+        px, relative, rgb, uniform_list,
     },
 };
 
@@ -105,7 +105,10 @@ impl PianoRoll {
         self.grid.cancel_paste();
         if self.panel != panel {
             #[cfg(target_os = "android")]
-            self.watch_signal_flow(panel == Panel::SignalFlow);
+            {
+                self.watch_signal_flow(panel == Panel::SignalFlow);
+                self.leave_graph_mixer_subpanel(panel);
+            }
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
             self.parameter_preview = None;
@@ -126,6 +129,14 @@ impl PianoRoll {
             .flex()
             .flex_col()
             .gap(px(6.));
+        let default_mixer_back = match self.panel {
+            Panel::EffectCatalog | Panel::EffectParameters => Panel::Effects,
+            _ => Panel::Mixer,
+        };
+        #[cfg(target_os = "android")]
+        let mixer_back = self.graph_mixer_back(default_mixer_back);
+        #[cfg(not(target_os = "android"))]
+        let mixer_back = default_mixer_back;
         let Ok(editor) = &mut self.editor else {
             return content.into_any_element();
         };
@@ -251,14 +262,20 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::Routing => content.child(super::routing::routing_controls(
                 editor,
+                mixer_back,
                 self.parameter_preview,
                 cx,
             )),
-            Panel::Effects => content.child(effect_chain(editor, self.master_mixer, cx)),
-            Panel::EffectCatalog => content.child(effect_catalog(editor, self.master_mixer, cx)),
+            Panel::Effects => {
+                content.child(effect_chain(editor, self.master_mixer, mixer_back, cx))
+            }
+            Panel::EffectCatalog => {
+                content.child(effect_catalog(editor, self.master_mixer, mixer_back, cx))
+            }
             Panel::EffectParameters => content.child(effect_editor(
                 editor,
                 self.effect_in_editor,
+                mixer_back,
                 self.parameter_preview,
                 cx,
             )),
@@ -769,12 +786,24 @@ fn value_bar(
         ParamTarget::TrackPan(_) | ParamTarget::MasterPan => ("pan", 0),
         _ => ("slider", descriptor.id.index()),
     };
+    slider_bar(key, target, descriptor, value, readout, px(32.), cx)
+}
+
+pub(super) fn slider_bar(
+    id: impl Into<ElementId>,
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    value: f32,
+    readout: String,
+    height: Pixels,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
     let widget = div()
-        .id(key)
+        .id(id)
         .relative()
         .flex()
         .w_full()
-        .h(px(32.))
+        .h(height)
         .child(slider_face(
             descriptor.normalize(value),
             slider_fill_for(&descriptor),

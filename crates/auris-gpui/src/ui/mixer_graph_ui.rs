@@ -24,7 +24,7 @@ pub(super) const MAX_ZOOM: f32 = 2.0;
 
 /// The words on an output wire: what it is, its level once it is not unity, and its tap once it
 /// is taken before the fader. A plain unity output says only that it is one.
-pub(crate) fn output_wire_label(output: &str, pre_mark: &str, gain_db: f32, tap: Tap) -> String {
+pub(super) fn output_wire_label(output: &str, pre_mark: &str, gain_db: f32, tap: Tap) -> String {
     let mut label = output.to_string();
     if gain_db != 0.0 {
         label.push_str(&format!(" {gain_db:.1} dB"));
@@ -260,27 +260,37 @@ pub(super) fn flow_edge(edge: &MixerEdge, color: u32, lane: f32, language: Langu
     let mut flow =
         FlowEdge::new(edge_id(edge), node_id(edge.source), node_id(edge.target)).color(color);
     flow.lane_offset = lane;
+    let flow = flow.label(wire_kind_label(edge.kind, language));
     match edge.kind {
-        MixerEdgeKind::Output { gain_db, tap, .. } => {
-            if tap == Tap::PreFader {
-                flow.stroke = EdgeStroke::Dashed;
-            }
-            flow.label(output_wire_label(
-                Key::OutputShort.get(language),
-                Key::OutputPreFaderMark.get(language),
-                gain_db,
-                tap,
-            ))
+        MixerEdgeKind::Output {
+            tap: Tap::PostFader,
+            ..
+        } => flow,
+        MixerEdgeKind::Output {
+            tap: Tap::PreFader, ..
         }
-        MixerEdgeKind::Sidechain { .. } => {
-            flow.stroke = EdgeStroke::Dotted;
-            flow.label(Key::MenuSidechain.get(language))
-                .target_handle(KEY_HANDLE)
+        | MixerEdgeKind::Notes => FlowEdge {
+            stroke: EdgeStroke::Dashed,
+            ..flow
+        },
+        MixerEdgeKind::Sidechain { .. } => FlowEdge {
+            stroke: EdgeStroke::Dotted,
+            ..flow
         }
-        MixerEdgeKind::Notes => {
-            flow.stroke = EdgeStroke::Dashed;
-            flow.label(Key::MixerNotesWire.get(language))
-        }
+        .target_handle(KEY_HANDLE),
+    }
+}
+
+fn wire_kind_label(kind: MixerEdgeKind, language: Language) -> String {
+    match kind {
+        MixerEdgeKind::Output { gain_db, tap, .. } => output_wire_label(
+            Key::OutputShort.get(language),
+            Key::OutputPreFaderMark.get(language),
+            gain_db,
+            tap,
+        ),
+        MixerEdgeKind::Sidechain { .. } => Key::MenuSidechain.get(language).to_owned(),
+        MixerEdgeKind::Notes => Key::MixerNotesWire.get(language).to_owned(),
     }
 }
 
@@ -310,4 +320,70 @@ pub(super) fn node_handles(session: &mut Session, node: MixerNode) -> Vec<Handle
         handles.push(HandleDef::target(HandlePosition::Top).id(KEY_HANDLE));
     }
     handles
+}
+
+/// The two stock faders on every strip, with their role labels.
+pub(super) fn strip_targets(node: MixerNode) -> [(ParamTarget, Key); 2] {
+    [
+        (
+            node.0
+                .map_or(ParamTarget::MasterGain, ParamTarget::TrackGain),
+            Key::Volume,
+        ),
+        (
+            node.0.map_or(ParamTarget::MasterPan, ParamTarget::TrackPan),
+            Key::Pan,
+        ),
+    ]
+}
+
+pub(super) fn dbfs(peak: f32) -> String {
+    if !peak.is_finite() || peak <= 0.0 {
+        return "−∞ dBFS".to_owned();
+    }
+    let db = 20.0 * peak.log10();
+    if db.abs() < 0.05 {
+        "0.0 dBFS".to_owned()
+    } else {
+        format!("{db:+.1} dBFS")
+    }
+}
+
+/// The fields presented on a selected or hovered connection.
+pub(super) struct WireDetails {
+    pub(super) kind: String,
+    pub(super) source: String,
+    pub(super) target: String,
+    pub(super) level: String,
+}
+
+pub(super) fn wire_details(
+    project: &Project,
+    edge: &MixerEdge,
+    peak: f32,
+    language: Language,
+    effect_label: impl FnOnce(&EffectSlot) -> String,
+) -> Option<WireDetails> {
+    let node_name = |node: MixerNode| {
+        if let Some(id) = node.0 {
+            let track = project.track(id)?;
+            Some(format!("{} #{}", track.name, track.id.0))
+        } else {
+            Some(Key::Master.get(language).to_owned())
+        }
+    };
+    let mut target = node_name(edge.target)?;
+    if let MixerEdgeKind::Sidechain { slot } = edge.kind {
+        let effect = strip_of(project, edge.target.0)?
+            .effects
+            .iter()
+            .find(|effect| effect.id == slot)?;
+        target.push_str(&format!(" / {} #{}", effect_label(effect), slot.0));
+    }
+    Some(WireDetails {
+        kind: wire_kind_label(edge.kind, language),
+        source: node_name(edge.source)?,
+        target,
+        level: dbfs(peak),
+    })
 }

@@ -1,4 +1,4 @@
-use super::shared::WIRE_LANE_SPACING;
+use super::shared::{WIRE_LANE_SPACING, output_wire_label};
 use super::*;
 use crate::{
     dock::{Dock, Panel},

@@ -51,10 +51,11 @@ pub(super) fn output_button(editor: &Editor, track: TrackId, cx: &Context<PianoR
 
 pub(super) fn routing_controls(
     editor: &Editor,
+    back: Panel,
     preview: Option<(ParamTarget, f32)>,
     cx: &Context<PianoRoll>,
 ) -> Div {
-    let panel = routing_panel(Panel::Mixer, cx);
+    let panel = routing_panel(back, cx);
     let track_id = editor.track();
     let Some(track) = editor.project().track(track_id) else {
         return panel;
