@@ -1671,8 +1671,55 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn recording_session(&self) -> &Session {
+    pub(super) fn session(&self) -> &Session {
         &self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_midi_listening(&mut self, enabled: bool) {
+        self.session.set_midi_target(Some(self.track()));
+        self.session.set_midi_input(enabled);
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn apply_midi_preferences(&mut self, preferences: &auris_session::MidiPreferences) {
+        self.session.apply_midi_preferences(preferences);
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn prepare_midi_audio(&mut self) -> Result<()> {
+        self.start_audio()?;
+        self.poll_transport()?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn take_midi_error(&mut self) -> Option<String> {
+        // The MIDI panel reads the live port list instead of announcing each connection.
+        let _ = self.session.take_opened_midi_inputs();
+        self.session.take_midi_error()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn can_record_midi(&self) -> bool {
+        self.session.midi_input_enabled()
+            && !self.session.midi_inputs().is_empty()
+            && self.session.armed_tracks().is_empty()
+            && self
+                .session
+                .project()
+                .track(self.track())
+                .is_some_and(|track| {
+                    track.kind.holds_notes() && track.kind.as_instrument().is_some()
+                })
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn start_midi_recording(&mut self, cue: Option<Ticks>) -> Result<()> {
+        if !self.can_record_midi() {
+            return Err("Connect a MIDI keyboard and select an instrument or drum track".into());
+        }
+        self.begin_take(cue)
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
@@ -1719,6 +1766,13 @@ impl Editor {
         if targets.iter().any(|arm| arm.input.end() > channels) {
             return Err("An armed track uses channels unavailable on this input".into());
         }
+        self.begin_take(cue)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    fn begin_take(&mut self, cue: Option<Ticks>) -> Result<()> {
+        let selected = Some(self.track());
+        let was_suspended = self.session.audio_suspended();
         if let Some(cue) = cue {
             self.session.seek(cue);
         }
@@ -1728,7 +1782,7 @@ impl Editor {
             None => self.session.start_recording(selected),
         };
         if let Err(error) = started {
-            if cue.is_some() {
+            if was_suspended {
                 self.stop()?;
             }
             return Err(error.into());
@@ -1847,8 +1901,18 @@ impl Editor {
         // Suspending releases the device and replaces its meter bank.
         #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
         self.remember_meter_clips();
+        #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+        self.session.release_midi_notes();
         self.session.set_audio_suspended(true)?;
         Ok(())
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn halt_transport(&mut self) {
+        self.session.stop();
     }
 
     #[cfg(target_os = "android")]

@@ -34,6 +34,12 @@ mod arrangement_paint;
 mod audio;
 #[path = "gpui_harmony.rs"]
 mod harmony;
+#[cfg(target_os = "android")]
+#[path = "gpui_midi.rs"]
+mod midi;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/midi_ui.rs"]
+mod midi_ui;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
 #[path = "../../auris-gpui/src/ui/param_widget.rs"]
@@ -88,6 +94,8 @@ pub(super) struct PianoRoll {
     message: Option<SharedString>,
     audio: audio::AudioState,
     #[cfg(target_os = "android")]
+    midi: midi::MidiState,
+    #[cfg(target_os = "android")]
     recording: recording::RecordingState,
     playhead: Option<Ticks>,
     count_in_beats: u32,
@@ -112,11 +120,17 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_window_activation(window, |view, window, cx| {
+            #[cfg(target_os = "android")]
+            view.midi_foreground(window.is_window_active(), cx);
             if !window.is_window_active() && view.audio.active() {
                 view.stop_audio(cx);
             }
         })
         .detach();
+        #[cfg(target_os = "android")]
+        cx.defer_in(window, |view, window, cx| {
+            view.midi_foreground(window.is_window_active(), cx);
+        });
         #[cfg(target_os = "android")]
         let message = match &editor {
             Ok(editor) => editor.missing_audio_notice().map(Into::into),
@@ -128,6 +142,12 @@ impl PianoRoll {
             Panel::Roll
         };
         Self {
+            #[cfg(target_os = "android")]
+            midi: midi::MidiState::new(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::midi_settings_path),
+            ),
             #[cfg(target_os = "android")]
             agent: crate::gpui_agent::AgentPanel::new(
                 projects

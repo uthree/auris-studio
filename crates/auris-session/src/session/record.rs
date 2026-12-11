@@ -667,10 +667,10 @@ impl Session {
         self.begin_recording(selected, None)
     }
 
-    /// Starts an audio take and playback at a cue, using the count-in for that position.
+    /// Starts a take and playback at a cue, using the count-in for that position.
     ///
     /// Like [`Self::start_recording`], explicit audio arms take precedence over the selection.
-    /// The cue form requires an audio destination.
+    /// A note track takes what is played when no audio track is armed.
     pub fn start_recording_from(
         &mut self,
         selected: Option<TrackId>,
@@ -695,13 +695,11 @@ impl Session {
             // A track that holds notes records what the typing keyboard plays onto it, which
             // needs no device and no folder. See `note_take`.
             if let Some(track) = selected.filter(|track| {
-                cue.is_none()
-                    && self
-                        .project
-                        .track(*track)
-                        .is_some_and(|found| found.kind.holds_notes())
+                self.project
+                    .track(*track)
+                    .is_some_and(|found| found.kind.holds_notes())
             }) {
-                return self.start_note_take(track);
+                return self.start_note_take(track, cue);
             }
             return Err(SessionError::NothingToRecordOnto);
         }
@@ -843,6 +841,7 @@ impl Session {
             // What the microphone was still deciding belongs in the take, so it is heard out
             // before the take is closed.
             self.finish_voice();
+            self.drain_midi();
             return self.stop_note_take();
         }
         let take = self.take.take().ok_or(SessionError::NotRecording)?;

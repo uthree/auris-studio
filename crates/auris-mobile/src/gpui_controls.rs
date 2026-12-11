@@ -32,6 +32,8 @@ pub(super) enum Panel {
     #[cfg(target_os = "android")]
     Recording,
     #[cfg(target_os = "android")]
+    Midi,
+    #[cfg(target_os = "android")]
     Agent,
 }
 
@@ -57,6 +59,8 @@ impl Panel {
             Self::DrumLanes => "Drum Lanes",
             #[cfg(target_os = "android")]
             Self::Recording => "Record",
+            #[cfg(target_os = "android")]
+            Self::Midi => "MIDI",
             #[cfg(target_os = "android")]
             Self::Agent => "Agent",
         }
@@ -112,7 +116,8 @@ impl PianoRoll {
                                 view.show_panel(Panel::Mixer, cx);
                             },
                         )))
-                        .children(drum_panel_button(editor, cx)),
+                        .children(drum_panel_button(editor, cx))
+                        .children(midi_panel_button(cx)),
                 )
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
                     let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
@@ -200,6 +205,8 @@ impl PianoRoll {
                 cx,
             )),
             #[cfg(target_os = "android")]
+            Panel::Midi => content.child(super::midi::midi_controls(&self.midi, cx)),
+            #[cfg(target_os = "android")]
             Panel::Agent => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
             Panel::Harmony => content.child(super::harmony::harmony_controls(editor, cx)),
@@ -208,6 +215,20 @@ impl PianoRoll {
         };
         content.into_any_element()
     }
+}
+
+#[cfg(target_os = "android")]
+fn midi_panel_button(cx: &Context<PianoRoll>) -> Option<AnyElement> {
+    Some(
+        button("open-midi", "MIDI")
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Midi, cx)))
+            .into_any_element(),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+fn midi_panel_button(_: &Context<PianoRoll>) -> Option<AnyElement> {
+    None
 }
 
 fn track_actions(

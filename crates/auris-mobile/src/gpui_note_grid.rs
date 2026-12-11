@@ -321,6 +321,8 @@ impl PianoRoll {
             .children(rows.into_iter().map(|row| {
                 let pitch = row.pitch;
                 let sounding = self.audio.sounding(track, pitch);
+                #[cfg(target_os = "android")]
+                let sounding = sounding || self.midi.sounding(track, pitch);
                 div()
                     .id(("roll-key", pitch as usize))
                     .flex_1()

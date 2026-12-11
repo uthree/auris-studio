@@ -26,7 +26,7 @@ impl PianoRoll {
     pub(super) fn is_recording(&self) -> bool {
         self.editor
             .as_ref()
-            .is_ok_and(|editor| editor.recording_session().is_recording())
+            .is_ok_and(|editor| editor.session().is_recording())
     }
 
     pub(super) fn record_button(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -41,12 +41,18 @@ impl PianoRoll {
             }))
             .on_click(cx.listener(|view, _, _, cx| {
                 if view.is_recording() {
-                    view.stop_audio(cx);
-                } else if let Ok(editor) = &view.editor {
-                    view.recording.devices = editor.recording_session().input_devices();
-                    view.show_panel(Panel::Recording, cx);
+                    view.stop_transport(cx);
+                } else {
+                    view.show_recording(cx);
                 }
             }))
+    }
+
+    pub(super) fn show_recording(&mut self, cx: &mut Context<Self>) {
+        if let Ok(editor) = &self.editor {
+            self.recording.devices = editor.session().input_devices();
+            self.show_panel(Panel::Recording, cx);
+        }
     }
 
     fn request_recording(&mut self, cx: &mut Context<Self>) {
@@ -77,7 +83,7 @@ impl PianoRoll {
                 view.recording.requesting = false;
                 if view.panel == Panel::Recording && !view.project_browser.open {
                     view.message = if granted {
-                        view.start_mic(cx).err().map(|error| error.to_string().into())
+                        view.start_take(Editor::start_recording, cx).err().map(|error| error.to_string().into())
                     } else {
                         Some("Microphone permission is needed to record. Check Android app settings.".into())
                     };
@@ -88,15 +94,16 @@ impl PianoRoll {
         .detach();
     }
 
-    fn start_mic(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        if !self.audio.playing && self.audio.active() {
-            self.suspend_audio()?;
-        }
+    fn start_take(
+        &mut self,
+        start: fn(&mut Editor, Option<auris_session::prelude::Ticks>) -> Result<()>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         self.release_audition();
         let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
         let cue =
             (!self.audio.playing).then(|| self.playhead.unwrap_or_else(|| editor.initial_cue()));
-        editor.start_recording(cue)?;
+        start(editor, cue)?;
         if let Some(cue) = cue {
             self.playhead = Some(cue);
         }
@@ -128,26 +135,32 @@ pub(super) fn recording_controls(
 ) -> Div {
     let panel = div().flex().flex_col().gap(px(8.));
     let channels = editor.input_channels();
-    let session = editor.recording_session();
+    let session = editor.session();
     if let Some(status) = session.recording_status() {
         let elapsed = Seconds(status.seconds).format_clock();
         return panel
-            .child(format!("Recording {elapsed} · {}", status.device))
+            .child(if session.recording_notes() {
+                format!("Recording MIDI {elapsed}")
+            } else {
+                format!("Recording {elapsed} · {}", status.device)
+            })
             .children(
                 (status.dropped_frames > 0)
                     .then(|| format!("{} frames dropped", status.dropped_frames)),
             )
-            .child(level_meter(
-                "Input level",
-                MeterReading {
-                    peaks: [state.peak, 0.],
-                    stereo: false,
-                },
-                state.peak >= 1.,
-            ))
+            .children((!session.recording_notes()).then(|| {
+                level_meter(
+                    "Input level",
+                    MeterReading {
+                        peaks: [state.peak, 0.],
+                        stereo: false,
+                    },
+                    state.peak >= 1.,
+                )
+            }))
             .child(
                 button("stop-recording", "Stop Rec")
-                    .on_click(cx.listener(|view, _, _, cx| view.stop_audio(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.stop_transport(cx))),
             );
     }
 
@@ -163,6 +176,17 @@ pub(super) fn recording_controls(
     let targets =
         !session.armed_tracks().is_empty() || session.is_record_target(selected, Some(selected));
     let panel = panel
+        .children(editor.can_record_midi().then(|| {
+            button("start-midi-recording", "Start MIDI recording")
+                .bg(rgb(0xa53345))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.message = view
+                        .start_take(Editor::start_midi_recording, cx)
+                        .err()
+                        .map(|error| error.to_string().into());
+                    cx.notify();
+                }))
+        }))
         .children(targets.then(|| {
             if state.requesting {
                 div().child("Waiting for microphone permission…")
@@ -199,63 +223,68 @@ pub(super) fn recording_controls(
                 );
             })),
         );
-    panel.children(
-        session
-            .project()
-            .tracks
-            .iter()
-            .enumerate()
-            .filter_map(|(index, track)| {
-                track.kind.as_audio()?;
-                let id = track.id;
-                let armed = session.track_arm(id);
-                let implicit = session.is_record_target(id, Some(selected));
-                let label = match armed {
-                    Some(input) => format!("{} · Input {}", track.name, input_label(input)),
-                    None if implicit => format!("{} · Auto input", track.name),
-                    None => track.name.clone(),
-                };
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .flex_shrink_0()
-                        .child(
-                            button(("record-track", index), label)
-                                .bg(choice_color(id == selected))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.edit(|editor| editor.select(index as i32), cx);
-                                })),
-                        )
-                        .children((id == selected).then(|| {
-                            let (mono, stereo) = input_choices(channels);
-                            let inputs =
-                                std::iter::once((None, Key::MenuInputOff.get(language).to_owned()))
-                                    .chain(mono.map(|input| {
-                                        (Some(input), format!("Mono {}", input_label(input)))
-                                    }))
-                                    .chain(stereo.map(|input| {
-                                        (Some(input), format!("Stereo {}", input_label(input)))
-                                    }));
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(4.))
-                                .children(inputs.enumerate().map(|(index, (input, label))| {
-                                    button(("record-input", index), label)
-                                        .bg(choice_color(armed == input))
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.edit(
-                                                |editor| editor.set_record_input(id, input),
-                                                cx,
-                                            );
-                                        }))
+    panel
+        .children(
+            session
+                .project()
+                .tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(index, track)| {
+                    track.kind.as_audio()?;
+                    let id = track.id;
+                    let armed = session.track_arm(id);
+                    let implicit = session.is_record_target(id, Some(selected));
+                    let label = match armed {
+                        Some(input) => format!("{} · Input {}", track.name, input_label(input)),
+                        None if implicit => format!("{} · Auto input", track.name),
+                        None => track.name.clone(),
+                    };
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .flex_shrink_0()
+                            .child(
+                                button(("record-track", index), label)
+                                    .bg(choice_color(id == selected))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.edit(|editor| editor.select(index as i32), cx);
+                                    })),
+                            )
+                            .children((id == selected).then(|| {
+                                let (mono, stereo) = input_choices(channels);
+                                let inputs = std::iter::once((
+                                    None,
+                                    Key::MenuInputOff.get(language).to_owned(),
+                                ))
+                                .chain(mono.map(|input| {
+                                    (Some(input), format!("Mono {}", input_label(input)))
                                 }))
-                        })),
-                )
-            }),
-    )
+                                .chain(stereo.map(|input| {
+                                    (Some(input), format!("Stereo {}", input_label(input)))
+                                }));
+                                div().flex().flex_wrap().gap(px(4.)).children(
+                                    inputs.enumerate().map(|(index, (input, label))| {
+                                        button(("record-input", index), label)
+                                            .bg(choice_color(armed == input))
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.edit(
+                                                    |editor| editor.set_record_input(id, input),
+                                                    cx,
+                                                );
+                                            }))
+                                    }),
+                                )
+                            })),
+                    )
+                }),
+        )
+        .child(
+            button("record-midi-settings", "MIDI Settings")
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Midi, cx))),
+        )
 }
 
 fn choice_color(selected: bool) -> crate::gpui::Rgba {

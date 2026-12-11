@@ -331,7 +331,11 @@ impl Session {
     ///
     /// Called by [`Self::start_recording`] when the track it is aimed at holds notes. Counts in
     /// the way an audio take does.
-    pub(super) fn start_note_take(&mut self, track: TrackId) -> Result<(), SessionError> {
+    pub(super) fn start_note_take(
+        &mut self,
+        track: TrackId,
+        cue: Option<Ticks>,
+    ) -> Result<(), SessionError> {
         let index = self.require_track(track)?;
         if !self.project.tracks[index].kind.holds_notes() {
             return Err(SessionError::NothingToRecordOnto);
@@ -341,17 +345,21 @@ impl Session {
         if self.voice_input {
             self.start_voice(track)?;
         }
-        let count = self.count_in();
+        let count = self.count_in_at(cue.unwrap_or_else(|| self.playhead()));
         self.engine
             .expect_count_in(count.map_or(0, |count| count.remaining_frames));
+        let start = if let Some(cue) = cue {
+            self.seek(cue);
+            self.project
+                .tempo_map
+                .ticks_to_samples(cue, self.engine.sample_rate())
+                .raw()
+        } else {
+            self.engine.playhead_frames()
+        } as f64;
         // After the count is written down and before it is played: see `record`.
         self.begin_voice();
-        let start = self.engine.playhead_frames() as f64;
         self.counting = count;
-        if let Some(count) = count {
-            self.send(EngineCommand::CountIn(count));
-            self.play();
-        }
         let cycle = self.cycle_frames().filter(|&(_, end)| start < end);
         let began = self.engine.is_running().then(|| {
             let counted = count.map_or(0, |count| count.remaining_frames) as f64;
@@ -373,6 +381,12 @@ impl Session {
             bend: Vec::new(),
             controllers: Vec::new(),
         });
+        if let Some(count) = count {
+            self.send(EngineCommand::CountIn(count));
+        }
+        if cue.is_some() || count.is_some() {
+            self.play();
+        }
         Ok(())
     }
 

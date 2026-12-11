@@ -35,6 +35,11 @@ impl AudioState {
     pub(super) fn sounding(&self, track: TrackId, pitch: u8) -> bool {
         self.audition.as_ref().and_then(|preview| preview.note) == Some((track, pitch))
     }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn idle(&self) -> bool {
+        !self.playing && self.audition.is_none()
+    }
 }
 
 impl PianoRoll {
@@ -58,7 +63,7 @@ impl PianoRoll {
 
     pub(super) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
         if self.audio.playing {
-            self.stop_audio(cx);
+            self.stop_transport(cx);
             return;
         }
         self.release_audition();
@@ -86,6 +91,18 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn stop_transport(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        if self.midi.keeps_audio_open() {
+            if let Err(error) = self.finish_transport(true) {
+                self.message = Some(error.to_string().into());
+            }
+            cx.notify();
+            return;
+        }
+        self.stop_audio(cx);
+    }
+
     pub(super) fn release_audition(&mut self) -> bool {
         let note = self
             .audio
@@ -101,7 +118,13 @@ impl PianoRoll {
     }
 
     pub(super) fn suspend_audio(&mut self) -> Result<()> {
-        self.audio.poll.take();
+        self.finish_transport(false)
+    }
+
+    fn finish_transport(&mut self, keep_output: bool) -> Result<()> {
+        if !keep_output {
+            self.audio.poll.take();
+        }
         self.release_audition();
         self.audio.audition = None;
         let was_playing = std::mem::take(&mut self.audio.playing);
@@ -109,7 +132,12 @@ impl PianoRoll {
         if let Ok(editor) = &mut self.editor {
             #[cfg(target_os = "android")]
             let recorded = editor.stop_recording();
-            let stopped = editor.stop();
+            let stopped = if keep_output {
+                editor.halt_transport();
+                Ok(())
+            } else {
+                editor.stop()
+            };
             if was_playing {
                 self.playhead = Some(editor.playhead());
             }
@@ -158,13 +186,13 @@ impl PianoRoll {
         };
         let mut repaint = self.panel == Panel::Mixer;
         #[cfg(target_os = "android")]
-        if editor.recording_session().is_recording() {
-            self.recording.peak = editor.recording_session().input_peak();
+        if editor.session().is_recording() {
+            self.recording.peak = editor.session().input_peak();
             match editor.poll_recording() {
                 Ok(Some(report)) => self.report_recording(report),
                 Ok(None) => {
                     if editor
-                        .recording_session()
+                        .session()
                         .recording_status()
                         .is_some_and(|status| !status.running)
                     {
@@ -197,7 +225,10 @@ impl PianoRoll {
             }
             if now >= release_at + AUDITION_TAIL {
                 self.audio.audition = None;
-                if !self.audio.playing {
+                let stop = !self.audio.playing;
+                #[cfg(target_os = "android")]
+                let stop = stop && !self.midi.keeps_audio_open();
+                if stop {
                     self.detach_poll();
                     self.stop_audio(cx);
                     return false;
