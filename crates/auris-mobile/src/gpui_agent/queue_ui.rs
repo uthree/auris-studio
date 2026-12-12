@@ -1,10 +1,11 @@
 //! Touch controls for the conversation's unsent messages.
 
 use crate::gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 
 use super::attachments::{Target, file_name};
-use super::{Input, LANGUAGE, Operation, PianoRoll, button};
+use super::{Input, Operation, PianoRoll, button};
 
 #[derive(Clone)]
 struct QueueTarget {
@@ -38,7 +39,7 @@ impl PianoRoll {
             Key::AgentQueued
         };
         let heading = key
-            .get(LANGUAGE)
+            .get(ui_language())
             .replace("{count}", &messages.len().to_string());
         let enabled = self.agent.can_compose();
         let pause = if paused {
@@ -63,7 +64,7 @@ impl PianoRoll {
                 actions = actions.child(
                     button(
                         ("agent-queued-send-now", index),
-                        Key::AgentSendNow.get(LANGUAGE),
+                        Key::AgentSendNow.get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if send.matches(view) {
@@ -78,7 +79,7 @@ impl PianoRoll {
                     .child(
                         button(
                             ("agent-queued-edit", index),
-                            Key::AgentQueueEditShort.get(LANGUAGE),
+                            Key::AgentQueueEditShort.get(ui_language()),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if edit.matches(view) {
@@ -89,7 +90,7 @@ impl PianoRoll {
                     .child(
                         button(
                             ("agent-queued-remove", index),
-                            Key::MenuDelete.get(LANGUAGE),
+                            Key::MenuDelete.get(ui_language()),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if target.matches(view) {
@@ -117,7 +118,7 @@ impl PianoRoll {
                             index * auris_agent::ATTACHMENT_COUNT_LIMIT + slot,
                         ),
                         Key::AgentReattachReference
-                            .get(LANGUAGE)
+                            .get(ui_language())
                             .replace("{name}", &name),
                     )
                     .block()
@@ -153,7 +154,7 @@ impl PianoRoll {
                 .child(div().text_ellipsis().child(SharedString::from(preview)))
                 .children((attachments > 0).then(|| {
                     Key::AgentQueuedAttachments
-                        .get(LANGUAGE)
+                        .get(ui_language())
                         .replace("{count}", &attachments.to_string())
                 }))
                 .children(references)
@@ -173,16 +174,16 @@ impl PianoRoll {
                         .gap(px(8.))
                         .child(heading)
                         .children(enabled.then(|| {
-                            button("agent-queue-pause", pause.get(LANGUAGE)).on_click(cx.listener(
-                                |view, _, _, cx| {
+                            button("agent-queue-pause", pause.get(ui_language())).on_click(
+                                cx.listener(|view, _, _, cx| {
                                     if view.agent.can_compose() {
                                         view.agent.queue_paused = !view.agent.queue_paused;
                                         view.agent.status = None;
                                         view.watch_agent_if_needed(cx);
                                         cx.notify();
                                     }
-                                },
-                            ))
+                                }),
+                            )
                         })),
                 )
                 .child(

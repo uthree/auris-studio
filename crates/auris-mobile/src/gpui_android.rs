@@ -21,6 +21,29 @@ fn android_main(app: android_activity::AndroidApp) {
     init_logger();
     jni::install_panic_hook();
     jni::init_platform(&app);
+    let tag = jni::with_env(|env| {
+        let locale = env
+            .call_static_method(
+                jni_str!("java/util/Locale"),
+                jni_str!("getDefault"),
+                jni_sig!("()Ljava/util/Locale;"),
+                &[],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| e.to_string())?;
+        env.call_method(
+            &locale,
+            jni_str!("toLanguageTag"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )
+        .and_then(|value| value.l())
+        .and_then(|value| JString::cast_local(env, value))
+        .and_then(|tag| tag.try_to_string(env))
+        .map_err(|e| e.to_string())
+    })
+    .unwrap_or_default();
+    crate::gpui_roll::initialize_language(&tag);
     let platform = jni::shared_platform().expect("initialized Android platform");
 
     Application::with_platform(platform.into_rc()).run(move |cx| {

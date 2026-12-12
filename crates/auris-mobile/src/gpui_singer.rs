@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -9,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use auris_i18n::{Key, Language, messages};
+use auris_i18n::{Key, messages};
 use auris_session::{
     BackendKind, SessionError, SingPlan, SingerLandingJob, SingerTakeState, SingerVoiceLoadResult,
     StagedVoiceBank, VoicevoxConnection, library::installed_voices_in, prelude::TrackId,
@@ -26,7 +27,6 @@ use super::{PianoRoll, button, singer_labels};
 #[path = "gpui_singer/voicevox.rs"]
 mod voicevox;
 
-const LANGUAGE: Language = Language::English;
 const MODEL_LOADING: u32 = u32::MAX;
 
 #[derive(Default)]
@@ -72,21 +72,21 @@ impl SingerPanel {
         let session = editor.session();
         let info = session.singer_voice_info(track).ok().flatten();
         let voice_label = info.as_ref().map_or_else(
-            || Key::CmdChooseVoice.get(LANGUAGE).to_string(),
+            || Key::CmdChooseVoice.get(ui_language()).to_string(),
             |info| info.name.clone(),
         );
-        let content = content.child(Key::SingerVoiceLabel.get(LANGUAGE));
+        let content = content.child(Key::SingerVoiceLabel.get(ui_language()));
         if let Some(work) = &self.work {
             let cancelled = work.cancelled.load(Ordering::Relaxed);
             let progress = work.progress.load(Ordering::Relaxed);
             let status = if cancelled {
-                Key::SingerCancelling.get(LANGUAGE).to_string()
+                Key::SingerCancelling.get(ui_language()).to_string()
             } else if progress == MODEL_LOADING {
-                Key::SingerLoadingModel.get(LANGUAGE).to_string()
+                Key::SingerLoadingModel.get(ui_language()).to_string()
             } else {
                 format!(
                     "{} {:.0}%",
-                    Key::TakeRendering.get(LANGUAGE),
+                    Key::TakeRendering.get(ui_language()),
                     f32::from_bits(progress) * 100.0
                 )
             };
@@ -94,10 +94,10 @@ impl SingerPanel {
                 .child(voice_label)
                 .child(status)
                 .children((!cancelled).then(|| {
-                    button("cancel-singer", Key::Cancel.get(LANGUAGE)).on_click(cx.listener(
+                    button("cancel-singer", Key::Cancel.get(ui_language())).on_click(cx.listener(
                         |view, _, _, cx| {
                             view.singer.cancel();
-                            view.message = Some(Key::SingerCancelling.get(LANGUAGE).into());
+                            view.message = Some(Key::SingerCancelling.get(ui_language()).into());
                             cx.notify();
                         },
                     ))
@@ -121,7 +121,7 @@ impl SingerPanel {
         );
         let Some(info) = info else {
             return content
-                .child(Key::SingerNoVoice.get(LANGUAGE))
+                .child(Key::SingerNoVoice.get(ui_language()))
                 .children(self.voice_buttons(track, cx));
         };
 
@@ -140,12 +140,12 @@ impl SingerPanel {
         self.badge = Some((track, revision, badge));
         let speaker = info
             .speaker
-            .unwrap_or_else(|| Key::SingerDefaultSpeaker.get(LANGUAGE).to_string());
+            .unwrap_or_else(|| Key::SingerDefaultSpeaker.get(ui_language()).to_string());
         let content =
             content
                 .children(self.voice_buttons(track, cx))
-                .child(singer_labels::backend_key(info.backend).get(LANGUAGE))
-                .child(Key::SingerSpeakerLabel.get(LANGUAGE))
+                .child(singer_labels::backend_key(info.backend).get(ui_language()))
+                .child(Key::SingerSpeakerLabel.get(ui_language()))
                 .child(button("singer-speaker", speaker).on_click(
                     cx.listener(move |view, _, _, cx| view.show_singer_speakers(track, cx)),
                 ));
@@ -154,7 +154,7 @@ impl SingerPanel {
                 .children((info.backend == BackendKind::Voicevox).then(|| {
                     button(
                         "voicevox-refresh-singers",
-                        Key::VoicevoxRefreshSingers.get(LANGUAGE),
+                        Key::VoicevoxRefreshSingers.get(ui_language()),
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.load_voicevox_styles(track, cx)),
@@ -188,13 +188,13 @@ impl SingerPanel {
             .children(is_voicevox.then(|| {
                 button(
                     "voicevox-edit-connection",
-                    Key::BrowserSetupVoicevox.get(LANGUAGE),
+                    Key::BrowserSetupVoicevox.get(ui_language()),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| view.open_voicevox_setup(track, cx)))
             }))
-            .child(singer_labels::take_key(badge).get(LANGUAGE))
+            .child(singer_labels::take_key(badge).get(ui_language()))
             .child(
-                button("sing", Key::CmdSing.get(LANGUAGE)).on_click(cx.listener(
+                button("sing", Key::CmdSing.get(ui_language())).on_click(cx.listener(
                     move |view, _, _, cx| {
                         if is_voicevox {
                             view.confirm_voicevox(track, cx);
@@ -224,12 +224,20 @@ impl SingerPanel {
                     ))
                 }))
                 .child(
-                    button("voicevox-setup", Key::BrowserSetupVoicevox.get(LANGUAGE)).on_click(
+                    button(
+                        "voicevox-setup",
+                        Key::BrowserSetupVoicevox.get(ui_language()),
+                    )
+                    .on_click(
                         cx.listener(move |view, _, _, cx| view.open_voicevox_setup(track, cx)),
                     ),
                 )
                 .child(
-                    button("import-voice-folder", Key::SingerImportFolder.get(LANGUAGE)).on_click(
+                    button(
+                        "import-voice-folder",
+                        Key::SingerImportFolder.get(ui_language()),
+                    )
+                    .on_click(
                         cx.listener(move |view, _, _, cx| {
                             view.import_voice_folder(track, false, cx)
                         }),
@@ -238,7 +246,7 @@ impl SingerPanel {
                 .child(
                     button(
                         "import-project-voice-folder",
-                        Key::SingerImportProjectFolder.get(LANGUAGE),
+                        Key::SingerImportProjectFolder.get(ui_language()),
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| {
@@ -265,7 +273,8 @@ enum ImportedVoice {
 impl PianoRoll {
     pub(super) fn add_singer(&mut self, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
-        let name = messages::new_singer_track_name(LANGUAGE, editor.project().tracks.len() + 1);
+        let name =
+            messages::new_singer_track_name(ui_language(), editor.project().tracks.len() + 1);
         self.edit(|editor| editor.add_singer_track(&name), cx);
         if self.message.is_none() {
             self.show_panel(super::Panel::Sound, cx);
@@ -350,12 +359,12 @@ impl PianoRoll {
             Action::Sing(confirmation) => {
                 let info = session
                     .singer_voice_info(track)?
-                    .ok_or(Key::SingerNoVoice.get(LANGUAGE))?;
+                    .ok_or(Key::SingerNoVoice.get(ui_language()))?;
                 if info.backend == BackendKind::Voicevox {
                     let connection = session.singer_voicevox_connection(track)?;
                     if confirmation.as_deref() != Some(&connection) {
                         self.singer.menu = Menu::VoicevoxConfirm(track, Box::new(connection));
-                        return Err(Key::VoicevoxConnectionChanged.get(LANGUAGE).into());
+                        return Err(Key::VoicevoxConnectionChanged.get(ui_language()).into());
                     }
                 }
                 session.preflight_singer_plan(track)?;
@@ -364,7 +373,7 @@ impl PianoRoll {
             Action::Speakers => {
                 session
                     .singer_voice_info(track)?
-                    .ok_or(Key::SingerNoVoice.get(LANGUAGE))?
+                    .ok_or(Key::SingerNoVoice.get(ui_language()))?
                     .path
             }
         };
@@ -425,12 +434,15 @@ impl PianoRoll {
                     });
                     match result {
                         Ok(Some(seconds)) => {
-                            view.message =
-                                Some(messages::take_sung(LANGUAGE, &voice_name, seconds).into());
+                            view.message = Some(
+                                messages::take_sung(ui_language(), &voice_name, seconds).into(),
+                            );
                         }
-                        Ok(None) => view.message = Some(Key::SingCancelled.get(LANGUAGE).into()),
+                        Ok(None) => {
+                            view.message = Some(Key::SingCancelled.get(ui_language()).into())
+                        }
                         Err(error) if error.is_cancellation() => {
-                            view.message = Some(Key::SingCancelled.get(LANGUAGE).into());
+                            view.message = Some(Key::SingCancelled.get(ui_language()).into());
                         }
                         Err(error) => view.report_singer_error(error, cx),
                     }
@@ -492,7 +504,7 @@ impl PianoRoll {
             };
             let session = editor.singer_session();
             let Some(load) = session.continue_singer_voice_load(loaded) else {
-                self.message = Some(Key::SingCancelled.get(LANGUAGE).into());
+                self.message = Some(Key::SingCancelled.get(ui_language()).into());
                 return Ok(None);
             };
             match action {
@@ -506,7 +518,7 @@ impl PianoRoll {
                     if let Some(connection) = confirmation
                         && session.singer_voicevox_connection(track)? != *connection
                     {
-                        return Err(Key::VoicevoxConnectionChanged.get(LANGUAGE).into());
+                        return Err(Key::VoicevoxConnectionChanged.get(ui_language()).into());
                     }
                     let plan = session.sing_plan_from_voice_load(track, None, &load)?;
                     let landing = session.begin_singer_landing(&plan)?;
@@ -547,8 +559,8 @@ impl PianoRoll {
         self.singer.work = None;
         self.singer.badge = None;
         let cancelled = work.cancelled.load(Ordering::Relaxed);
-        if cancelled && self.message.as_deref() == Some(Key::SingerCancelling.get(LANGUAGE)) {
-            self.message = Some(Key::SingCancelled.get(LANGUAGE).into());
+        if cancelled && self.message.as_deref() == Some(Key::SingerCancelling.get(ui_language())) {
+            self.message = Some(Key::SingCancelled.get(ui_language()).into());
         }
         cx.notify();
         !cancelled
@@ -582,7 +594,7 @@ impl PianoRoll {
             .to_owned();
         let staging = tempfile::tempdir()?;
         let receiver = crate::gpui_project_picker::request_voice(staging.path())?;
-        self.document_transfer = Some(Key::SingerImportingFolder.get(LANGUAGE));
+        self.document_transfer = Some(Key::SingerImportingFolder.get(ui_language()));
         self.message = None;
         cx.notify();
         let executor = cx.background_executor().clone();
@@ -674,7 +686,7 @@ impl PianoRoll {
             Key::MenuWriteLyrics
         };
         self.request_editor_text(
-            title.get(LANGUAGE),
+            title.get(ui_language()),
             &initial,
             move |editor, text| {
                 if editor.document() != document || editor.session().revision() != revision {
@@ -726,13 +738,13 @@ pub(super) fn lyric_button(
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .child(button("singer-lyrics", key.get(LANGUAGE)).on_click(
+            .child(button("singer-lyrics", key.get(ui_language())).on_click(
                 cx.listener(move |view, _, _, cx| {
                     view.edit_singer_lyrics(notes.clone(), false, cx)
                 }),
             ))
             .children(phoneme_note.filter(|_| manual_phonemes).map(|note| {
-                button("singer-phonemes", Key::MenuEditPhonemes.get(LANGUAGE)).on_click(
+                button("singer-phonemes", Key::MenuEditPhonemes.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.edit_singer_lyrics(vec![note], true, cx)
                     }),

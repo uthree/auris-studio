@@ -1,7 +1,6 @@
-use super::{
-    Color, Context, Div, Key, LANGUAGE, PianoRoll, VideoColourSlot, button, choices, step_row,
-};
+use super::{Color, Context, Div, Key, PianoRoll, VideoColourSlot, button, choices, step_row};
 use crate::gpui::{ElementId, Stateful, div, prelude::*, px, rgb};
+use crate::gpui_roll::ui_language;
 
 #[derive(Clone, Copy)]
 pub(super) struct ColourPicker {
@@ -213,7 +212,7 @@ impl PianoRoll {
         };
         let initial = format!("#{:06X}", color.0 & 0x00ff_ffff);
         self.request_text(
-            Key::VideoCustomColour.get(LANGUAGE),
+            Key::VideoCustomColour.get(ui_language()),
             &initial,
             move |view, value, cx| {
                 let Some(dialog) = &mut view.video_export.dialog else {
@@ -230,7 +229,7 @@ impl PianoRoll {
                 {
                     view.set_video_colour(slot, Color(rgb), cx);
                 } else {
-                    dialog.error = Some(Key::ThemeAccentInvalid.get(LANGUAGE).to_owned());
+                    dialog.error = Some(Key::ThemeAccentInvalid.get(ui_language()).to_owned());
                     cx.notify();
                 }
             },

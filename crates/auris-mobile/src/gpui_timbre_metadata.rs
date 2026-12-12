@@ -1,11 +1,12 @@
 //! Category corrections and the optional, metadata-only naming request.
 
+use crate::gpui_roll::ui_language;
 use std::{collections::BTreeMap, io::ErrorKind, path::PathBuf, time::Duration};
 
 use auris_agent::timbre_names::{ClusterName, TimbreNamer};
 use auris_session::{Session, SoundIcon, TimbreCluster, TimbreMap, TimbreSound, TimbreSource};
 
-use super::{Key, LANGUAGE, PianoRoll, button, labels, t};
+use super::{Key, PianoRoll, button, labels, t};
 use crate::gpui::{Context, Div, Svg, div, prelude::*, px, rgb, svg};
 
 pub(in crate::gpui_roll) struct TimbreCategories {
@@ -330,7 +331,10 @@ impl PianoRoll {
         });
         let metadata = &mut self.timbre_finder.metadata;
         metadata.error = None;
-        match self.agent.start_timbre_naming(&summaries, LANGUAGE.code()) {
+        match self
+            .agent
+            .start_timbre_naming(&summaries, ui_language().code())
+        {
             Ok(namer) => metadata.namer = Some(namer),
             Err(error) => {
                 metadata.error = Some(error);

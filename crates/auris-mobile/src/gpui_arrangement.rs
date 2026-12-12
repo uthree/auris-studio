@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::rc::Rc;
 
 use auris_session::prelude::{ClipId, SignatureMap, Ticks, TrackId, loop_passes};
@@ -441,8 +442,7 @@ impl PianoRoll {
             let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
             let can_split = start < cursor && cursor < end;
             #[cfg(target_os = "android")]
-            let split_label =
-                auris_i18n::Key::MenuSplitAtPlayhead.get(auris_i18n::Language::English);
+            let split_label = auris_i18n::Key::MenuSplitAtPlayhead.get(ui_language());
             #[cfg(not(target_os = "android"))]
             let split_label = "Split at Playhead";
             let split = button("audio-clip-split", split_label);
@@ -456,21 +456,22 @@ impl PianoRoll {
             let actions = div().flex().flex_wrap().gap(LANE_GAP).child(split);
             #[cfg(target_os = "android")]
             let actions = {
-                use auris_i18n::{Key, Language};
+                use auris_i18n::Key;
                 let gain = clip.audio.as_ref().map_or(0.0, |audio| audio.gain_db);
                 actions
                     .child(
-                        button("audio-clip-gain", Key::MenuClipGain.get(Language::English))
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                        button("audio-clip-gain", Key::MenuClipGain.get(ui_language())).on_click(
+                            cx.listener(move |view, _, _, cx| {
                                 view.request_editor_text(
-                                    Key::SetClipGainTitle.get(Language::English),
+                                    Key::SetClipGainTitle.get(ui_language()),
                                     &format!("{gain:.2}"),
                                     move |editor, text| {
                                         editor.set_audio_clip_gain(id, text.trim().parse()?)
                                     },
                                     cx,
                                 );
-                            })),
+                            }),
+                        ),
                     )
                     .child(
                         button("audio-clip-settings", Panel::AudioClip.label()).on_click(
@@ -595,7 +596,7 @@ impl PianoRoll {
                                 ("arrangement-monitor", index),
                                 track.id,
                                 editor.session().is_monitored(track.id),
-                                auris_i18n::Key::MonitorInitial.get(auris_i18n::Language::English),
+                                auris_i18n::Key::MonitorInitial.get(ui_language()),
                                 cx,
                             )
                             .h(px(30.))
@@ -960,7 +961,7 @@ impl PianoRoll {
         label_width: Pixels,
         cx: &Context<Self>,
     ) -> Div {
-        use auris_i18n::{Key, Language};
+        use auris_i18n::Key;
 
         let ruler = div()
             .id("punch-ruler")
@@ -984,7 +985,7 @@ impl PianoRoll {
                     .flex_shrink_0()
                     .text_size(px(12.))
                     .pt(px(3.))
-                    .child(Key::MenuPunchTitle.get(Language::English)),
+                    .child(Key::MenuPunchTitle.get(ui_language())),
             )
             .child(pointer_input(
                 ruler,
@@ -1333,9 +1334,7 @@ fn clip_element(
                         .px(px(4.))
                         .text_size(px(9.))
                         .truncate()
-                        .child(
-                            auris_i18n::Key::SpectrogramLoading.get(auris_i18n::Language::English),
-                        )
+                        .child(auris_i18n::Key::SpectrogramLoading.get(ui_language()))
                 });
                 #[cfg(not(target_os = "android"))]
                 let label = None::<Div>;

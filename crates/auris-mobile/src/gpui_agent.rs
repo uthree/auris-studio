@@ -1,7 +1,8 @@
+use crate::gpui_roll::ui_language;
 use std::{collections::HashMap, path::PathBuf, sync::mpsc, time::Duration};
 
 use auris_agent::Worker;
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{
     AgentPreferences, SfxDesign,
     conversations::ConversationContent,
@@ -55,8 +56,6 @@ const TOOLS: &[&str] = &[
     "design_sfx",
     "offer_choices",
 ];
-
-const LANGUAGE: Language = Language::English;
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -197,7 +196,7 @@ impl Approval {
                         format!(
                             "Replace {name}'s patch with {} (seed {seed}).",
                             category_label(category)
-                                .map_or(category.as_str(), |key| key.get(LANGUAGE))
+                                .map_or(category.as_str(), |key| key.get(ui_language()))
                         ),
                     ),
                     SfxDesign::Mutate { seed, amount } => (
@@ -346,7 +345,7 @@ impl AgentPanel {
 
     pub(super) fn can_leave_project(&self) -> Result<(), String> {
         if self.busy {
-            return Err(Key::AgentSlashBusy.get(LANGUAGE).into());
+            return Err(Key::AgentSlashBusy.get(ui_language()).into());
         }
         if self.input.is_some()
             || self.attachment_picker.is_some()
@@ -389,15 +388,21 @@ impl AgentPanel {
                 return Ok(());
             }
             auris_agent::relay_url(&self.settings.profile().server, true)?;
-            let receiver = request_secret(Key::AgentRelayTokenInput.get(LANGUAGE))?;
+            let receiver = request_secret(Key::AgentRelayTokenInput.get(ui_language()))?;
             self.input = Some((input, receiver));
             self.status = None;
             return Ok(());
         }
         let profile = self.settings.profile();
         let (title, current) = match input {
-            Input::Server => (Key::AgentUrlLabel.get(LANGUAGE), profile.server.as_str()),
-            Input::Model => (Key::AgentModelLabel.get(LANGUAGE), profile.model.as_str()),
+            Input::Server => (
+                Key::AgentUrlLabel.get(ui_language()),
+                profile.server.as_str(),
+            ),
+            Input::Model => (
+                Key::AgentModelLabel.get(ui_language()),
+                profile.model.as_str(),
+            ),
             Input::RelayToken => unreachable!(),
             Input::Prompt => {
                 let active = self
@@ -410,7 +415,7 @@ impl AgentPanel {
                 }
                 (
                     if self.busy || !self.history.queued().is_empty() {
-                        Key::AgentQueue.get(LANGUAGE)
+                        Key::AgentQueue.get(ui_language())
                     } else {
                         "Message to the agent"
                     },
@@ -421,7 +426,7 @@ impl AgentPanel {
                 )
             }
             Input::Rename => (
-                Key::AgentRenameConversation.get(LANGUAGE),
+                Key::AgentRenameConversation.get(ui_language()),
                 self.history
                     .active
                     .as_ref()
@@ -431,11 +436,11 @@ impl AgentPanel {
                     .as_str(),
             ),
             Input::Search => (
-                Key::AgentSearchConversations.get(LANGUAGE),
+                Key::AgentSearchConversations.get(ui_language()),
                 self.history.search.as_str(),
             ),
             Input::EditQueued(index) => (
-                Key::AgentQueueEdit.get(LANGUAGE),
+                Key::AgentQueueEdit.get(ui_language()),
                 self.history
                     .queued()
                     .get(index)
@@ -472,7 +477,7 @@ impl AgentPanel {
                 } else {
                     Key::AgentRelayTokenSaved
                 }
-                .get(LANGUAGE)
+                .get(ui_language())
                 .into(),
             );
             return Ok(());
@@ -724,7 +729,7 @@ impl AgentPanel {
         self.stop_requested = false;
         self.history.push(
             ConversationContent::Status {
-                text: Key::AgentStopped.get(LANGUAGE).into(),
+                text: Key::AgentStopped.get(ui_language()).into(),
             },
             String::new(),
         );
@@ -1174,7 +1179,7 @@ impl PianoRoll {
                             "agent-provider",
                             format!(
                                 "{} · {}",
-                                Key::AgentProviderLabel.get(LANGUAGE),
+                                Key::AgentProviderLabel.get(ui_language()),
                                 settings.provider.label(),
                             ),
                         )
@@ -1187,12 +1192,16 @@ impl PianoRoll {
                     )
                     .children(
                         [
-                            ("agent-server", Input::Server, "Server".to_owned()),
+                            (
+                                "agent-server",
+                                Input::Server,
+                                Key::AgentUrlLabel.get(ui_language()).to_owned(),
+                            ),
                             (
                                 "agent-model",
                                 Input::Model,
                                 if profile.model.is_empty() {
-                                    "Choose model".into()
+                                    Key::AgentChooseModel.get(ui_language()).into()
                                 } else {
                                     profile.model.clone()
                                 },
@@ -1205,9 +1214,12 @@ impl PianoRoll {
                         }),
                     )
                     .children((settings.provider == Provider::Relay).then(|| {
-                        button("agent-relay-token", Key::AgentRelayToken.get(LANGUAGE)).on_click(
-                            cx.listener(|view, _, _, cx| view.agent_input(Input::RelayToken, cx)),
-                        )
+                        button("agent-relay-token", Key::AgentRelayToken.get(ui_language()))
+                            .on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.agent_input(Input::RelayToken, cx)
+                                }),
+                            )
                     })),
             )
             .children(self.agent.choosing_provider.then(|| {
@@ -1247,7 +1259,7 @@ impl PianoRoll {
                             .active
                             .as_ref()
                             .is_some_and(|active| active.transcript.interrupted))
-                    .then(|| Key::AgentConversationInterrupted.get(LANGUAGE)),
+                    .then(|| Key::AgentConversationInterrupted.get(ui_language())),
                 )
                 .children(
                     self.agent
@@ -1277,7 +1289,7 @@ impl PianoRoll {
                         .children(
                             [(Key::AgentAllowOnce, true), (Key::AgentDenyOnce, false)].map(
                                 |(key, allow)| {
-                                    let label = key.get(LANGUAGE);
+                                    let label = key.get(ui_language());
                                     button(label, label)
                                         .bg(rgb(if allow { 0x26635f } else { 0x553942 }))
                                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -1315,9 +1327,11 @@ impl PianoRoll {
         });
         let attach_files = || {
             self.agent.can_compose().then(|| {
-                button("agent-attach-files", Key::AttachFiles.get(LANGUAGE)).on_click(cx.listener(
-                    |view, _, _, cx| view.pick_agent_attachment(AttachmentTarget::Draft, cx),
-                ))
+                button("agent-attach-files", Key::AttachFiles.get(ui_language())).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.pick_agent_attachment(AttachmentTarget::Draft, cx)
+                    }),
+                )
             })
         };
         frame
@@ -1341,36 +1355,36 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(self.agent.can_compose().then(|| {
-                        button("agent-compose-queued", Key::AgentQueue.get(LANGUAGE)).on_click(
+                        button("agent-compose-queued", Key::AgentQueue.get(ui_language())).on_click(
                             cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
                         )
                     }))
                     .children((!self.agent.stop_requested).then(|| {
-                        button("agent-stop", Key::AgentStop.get(LANGUAGE)).on_click(cx.listener(
-                            |view, _, _, cx| {
+                        button("agent-stop", Key::AgentStop.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
                                 if let Ok(editor) = &mut view.editor {
                                     view.agent.stop(editor);
                                 }
                                 view.watch_agent_if_needed(cx);
                                 cx.notify();
-                            },
-                        ))
+                            }),
+                        )
                     }))
                     .children(
                         self.agent
                             .stop_requested
-                            .then(|| Key::AgentInterrupting.get(LANGUAGE)),
+                            .then(|| Key::AgentInterrupting.get(ui_language())),
                     )
                     .children(attach_files())
             } else if history.dirty && !history.pending() {
                 let mut recovery = div().flex().flex_col().gap(px(6.));
                 if history.confirm_reload {
                     recovery = recovery
-                        .child(Key::AgentReloadConversationBody.get(LANGUAGE))
+                        .child(Key::AgentReloadConversationBody.get(ui_language()))
                         .child(
                             button(
                                 "agent-confirm-reload",
-                                Key::AgentReloadConversationConfirm.get(LANGUAGE),
+                                Key::AgentReloadConversationConfirm.get(ui_language()),
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.agent.history.confirm_reload = false;
@@ -1387,7 +1401,7 @@ impl PianoRoll {
                         .child(
                             button(
                                 "agent-retry-save",
-                                Key::AgentConversationRetry.get(LANGUAGE),
+                                Key::AgentConversationRetry.get(ui_language()),
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.agent_operation(Operation::Save, cx)
@@ -1396,7 +1410,7 @@ impl PianoRoll {
                         .child(
                             button(
                                 "agent-reload-history",
-                                Key::AgentReloadConversation.get(LANGUAGE),
+                                Key::AgentReloadConversation.get(ui_language()),
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.agent.history.confirm_reload = true;
@@ -1411,20 +1425,22 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(self.agent.can_compose().then(|| {
-                        button("agent-compose", "Write message").on_click(
+                        button("agent-compose", Key::WorkshopMessage.get(ui_language())).on_click(
                             cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
                         )
                     }))
                     .child(
-                        button("agent-undo", "Undo").on_click(cx.listener(|view, _, _, cx| {
-                            view.edit(
-                                |editor| {
-                                    editor.undo();
-                                    Ok(())
-                                },
-                                cx,
-                            );
-                        })),
+                        button("agent-undo", auris_i18n::Key::CmdUndo.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.edit(
+                                    |editor| {
+                                        editor.undo();
+                                        Ok(())
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
                     )
                     .children(attach_files())
             })

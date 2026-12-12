@@ -1,5 +1,6 @@
 //! Project-local history for the touch agent panel.
 
+use crate::gpui_roll::ui_language;
 use std::{collections::HashSet, path::PathBuf, sync::mpsc};
 
 use auris_agent::HistorySnapshot;
@@ -464,7 +465,7 @@ fn run(
                 update = if matches!(operation, Operation::PrioritizeQueued(_)) {
                     if !can_send_attachments(&store, &id, &item, authorized) {
                         return Err(auris_i18n::Key::AgentQueueReattach
-                            .get(super::LANGUAGE)
+                            .get(ui_language())
                             .into());
                     }
                     active.transcript.queued.insert(0, item);
@@ -485,7 +486,7 @@ fn run(
                     .ok_or("The queue is empty")?;
                 if !can_send_attachments(&store, &id, first, authorized) {
                     return Err(auris_i18n::Key::AgentQueueReattach
-                        .get(super::LANGUAGE)
+                        .get(ui_language())
                         .into());
                 }
                 let memory = auris_agent::load_history_background(store.memory_path(&id)?, false)

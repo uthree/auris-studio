@@ -1,10 +1,11 @@
+use crate::gpui_roll::ui_language;
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{
     BackgroundImage, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, VideoSize,
     prelude::{Color, SilentTrack},
@@ -38,8 +39,6 @@ mod background;
 #[path = "gpui_video_colour.rs"]
 mod colour;
 use colour::ColourPicker;
-
-const LANGUAGE: Language = Language::English;
 
 struct VideoDialog {
     score: NoteScore,
@@ -199,13 +198,13 @@ impl PianoRoll {
             (
                 Key::SilentExportTitle,
                 Key::SilentExportConfirm,
-                div().child(silence_body(LANGUAGE, silent)),
+                div().child(silence_body(ui_language(), silent)),
             )
         } else if empty {
             (
                 Key::VideoExportTitle,
                 Key::VideoExportButton,
-                div().child(Key::VideoNoNotes.get(LANGUAGE)),
+                div().child(Key::VideoNoNotes.get(ui_language())),
             )
         } else {
             (
@@ -225,7 +224,7 @@ impl PianoRoll {
                 .rounded_lg()
                 .p(px(14.))
                 .bg(rgb(0x222733))
-                .child(div().text_lg().flex_none().child(title.get(LANGUAGE)))
+                .child(div().text_lg().flex_none().child(title.get(ui_language())))
                 .children(dialog.error.as_ref().map(|error| {
                     div()
                         .flex_none()
@@ -250,15 +249,17 @@ impl PianoRoll {
                         .flex_none()
                         .justify_end()
                         .gap(px(6.))
-                        .child(button("video-cancel", Key::Cancel.get(LANGUAGE)).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.video_export.close_dialog();
-                                cx.notify();
-                            }),
-                        ))
+                        .child(
+                            button("video-cancel", Key::Cancel.get(ui_language())).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.video_export.close_dialog();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                         .when(!empty, |footer| {
                             footer.child(
-                                button("video-export", confirm.get(LANGUAGE))
+                                button("video-export", confirm.get(ui_language()))
                                     .bg(rgb(0x26635f))
                                     .on_click(
                                         cx.listener(|view, _, _, cx| view.confirm_video_export(cx)),
@@ -295,7 +296,7 @@ impl PianoRoll {
             .map(|(i, (color, key))| {
                 choice(
                     ("video-color", i),
-                    key.get(LANGUAGE),
+                    key.get(ui_language()),
                     style.coloring == color,
                     move |style| style.coloring = color,
                     cx,
@@ -308,7 +309,7 @@ impl PianoRoll {
             .child(
                 section(Key::VideoSize)
                     .child(choices().children(sizes))
-                    .child(Key::VideoFps.get(LANGUAGE))
+                    .child(Key::VideoFps.get(ui_language()))
                     .child(choices().children(rates)),
             )
             .child(
@@ -333,7 +334,7 @@ impl PianoRoll {
                         [common::SINK, common::PARTICLES, common::PARALLAX]
                             .map(|control| style_step(control, style, cx)),
                     )
-                    .child(Key::VideoNotes.get(LANGUAGE))
+                    .child(Key::VideoNotes.get(ui_language()))
                     .children(
                         [common::THICKNESS, common::ROUNDNESS, common::PLAYED]
                             .map(|control| style_step(control, style, cx)),
@@ -404,12 +405,15 @@ impl PianoRoll {
         let style = &self.video_export.style;
         let controls = choices()
             .child(
-                button("video-choose-image", Key::VideoChooseImage.get(LANGUAGE))
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_video_background(cx))),
+                button(
+                    "video-choose-image",
+                    Key::VideoChooseImage.get(ui_language()),
+                )
+                .on_click(cx.listener(|view, _, _, cx| view.choose_video_background(cx))),
             )
             .when(style.background_image.is_some(), |row| {
                 row.child(
-                    button("video-clear-image", Key::VideoClearImage.get(LANGUAGE))
+                    button("video-clear-image", Key::VideoClearImage.get(ui_language()))
                         .on_click(cx.listener(|view, _, _, cx| view.clear_video_background(cx))),
                 )
             });
@@ -420,7 +424,7 @@ impl PianoRoll {
                 choices().child(
                     button(
                         "video-background-custom",
-                        Key::VideoCustomColour.get(LANGUAGE),
+                        Key::VideoCustomColour.get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| view.toggle_colour(slot, cx))),
                 ),
@@ -465,7 +469,7 @@ impl PianoRoll {
                     choices()
                         .items_center()
                         .children(self.video_swatch(slot, cx))
-                        .child(label.get(LANGUAGE)),
+                        .child(label.get(ui_language())),
                 )
                 .children(self.render_colour_picker(slot, &CAPTIONS, cx)),
         )
@@ -485,18 +489,18 @@ fn write_style(library: &ProjectLibrary, style: &NoteRollStyle) -> std::io::Resu
 }
 
 fn section(title: Key) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(div().text_color(rgb(0xc2d1e5)).child(title.get(LANGUAGE)))
+    div().flex().flex_col().gap(px(6.)).child(
+        div()
+            .text_color(rgb(0xc2d1e5))
+            .child(title.get(ui_language())),
+    )
 }
 
 fn style_step(control: VideoStep, style: &NoteRollStyle, cx: &Context<PianoRoll>) -> Div {
     step_row(
         control.id,
         control.label,
-        control.value(style, LANGUAGE),
+        control.value(style, ui_language()),
         move |view, direction, cx| {
             control.step(&mut view.video_export.style, direction);
             view.video_export.redraw();
@@ -514,7 +518,7 @@ fn video_switch(
 ) -> Stateful<Div> {
     choice(
         id,
-        control.label.get(LANGUAGE),
+        control.label.get(ui_language()),
         (control.on)(style),
         control.toggle,
         cx,
@@ -537,7 +541,7 @@ fn step_row(
         .flex()
         .items_center()
         .gap(px(6.))
-        .child(div().flex_1().min_w_0().child(label.get(LANGUAGE)))
+        .child(div().flex_1().min_w_0().child(label.get(ui_language())))
         .child(side(0, "−", -1.0))
         .child(div().w(px(46.)).text_center().child(value))
         .child(side(1, "+", 1.0))

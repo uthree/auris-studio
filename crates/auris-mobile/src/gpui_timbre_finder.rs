@@ -1,6 +1,7 @@
 //! The sound finder's shared analysis in a one-pane touch layout.
 
-use auris_i18n::{Key, Language};
+use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use auris_session::{SoundEnvelope, TimbreMap, TimbreMapControl, TimbreSound};
 
 use crate::gpui::{
@@ -29,11 +30,10 @@ use envelope::{EnvelopeFilter, Stage};
 pub(super) use metadata::TimbreCategories;
 use plot::TimbreView;
 
-const LANGUAGE: Language = Language::English;
 const PAGE_SIZE: usize = 16;
 
 fn t(key: Key) -> &'static str {
-    key.get(LANGUAGE)
+    key.get(ui_language())
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

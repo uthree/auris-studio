@@ -1,4 +1,5 @@
-use auris_i18n::{Language, messages};
+use crate::gpui_roll::ui_language;
+use auris_i18n::messages;
 use auris_session::prelude::{ParamDescriptor, ParamTarget};
 
 use crate::{
@@ -65,45 +66,43 @@ impl Panel {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Roll => "Roll",
-            Self::Arrangement => "Arrangement",
+            Self::Roll => auris_i18n::Key::MobileRoll.get(ui_language()),
+            Self::Arrangement => auris_i18n::Key::MenuArrangement.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::AudioClip => auris_i18n::Key::InspectorClip.get(auris_i18n::Language::English),
-            Self::Automation => "Automation",
-            Self::Timing => "Timing",
-            Self::Harmony => "Harmony",
-            Self::Part => "Part",
-            Self::Tracks => "Tracks",
-            Self::History => auris_i18n::Key::HistoryPanel.get(Language::English),
+            Self::AudioClip => auris_i18n::Key::InspectorClip.get(ui_language()),
+            Self::Automation => auris_i18n::Key::HistoryAutomation.get(ui_language()),
+            Self::Timing => auris_i18n::Key::MobileTiming.get(ui_language()),
+            Self::Harmony => auris_i18n::Key::MenuHarmony.get(ui_language()),
+            Self::Part => auris_i18n::Key::PartHeading.get(ui_language()),
+            Self::Tracks => auris_i18n::Key::HistoryTracks.get(ui_language()),
+            Self::History => auris_i18n::Key::HistoryPanel.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(auris_i18n::Language::English),
-            Self::Sound => "Sound",
+            Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(ui_language()),
+            Self::Sound => auris_i18n::Key::InspectorSound.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::TimbreMap => auris_i18n::Key::TimbreMap.get(Language::English),
+            Self::TimbreMap => auris_i18n::Key::TimbreMap.get(ui_language()),
             Self::SoundFonts => "SoundFonts",
-            Self::Parameters => "Parameters",
-            Self::Mixer => "Mixer",
+            Self::Parameters => auris_i18n::Key::MobileParameters.get(ui_language()),
+            Self::Mixer => auris_i18n::Key::Mixer.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::SignalFlow => auris_i18n::Key::MixerGraph.get(auris_i18n::Language::English),
+            Self::SignalFlow => auris_i18n::Key::MixerGraph.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::Routing => auris_i18n::Key::MenuRouteTo.get(auris_i18n::Language::English),
-            Self::Effects => "Effects",
-            Self::EffectCatalog => "Add Effect",
-            Self::EffectParameters => "Effect Parameters",
+            Self::Routing => auris_i18n::Key::MenuRouteTo.get(ui_language()),
+            Self::Effects => auris_i18n::Key::Effects.get(ui_language()),
+            Self::EffectCatalog => auris_i18n::Key::MenuAddEffect.get(ui_language()),
+            Self::EffectParameters => auris_i18n::Key::MobileEffectParameters.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::EffectSidechain => {
-                auris_i18n::Key::MenuSidechain.get(auris_i18n::Language::English)
-            }
+            Self::EffectSidechain => auris_i18n::Key::MenuSidechain.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::DrumLanes => "Drum Lanes",
+            Self::DrumLanes => auris_i18n::Key::MobileDrumLanes.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::Recording => "Record",
+            Self::Recording => auris_i18n::Key::CmdRecord.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::Midi => "MIDI",
             #[cfg(target_os = "android")]
-            Self::Agent => "Agent",
+            Self::Agent => auris_i18n::Key::AgentPanel.get(ui_language()),
             #[cfg(target_os = "android")]
-            Self::Analysis => "Analysis",
+            Self::Analysis => auris_i18n::Key::GroupAnalysis.get(ui_language()),
         }
     }
 }
@@ -253,8 +252,16 @@ impl PianoRoll {
                         .gap(px(6.))
                         .children(
                             [
-                                ("add-track", "+ Track", false),
-                                ("add-drums", "+ Drums", true),
+                                (
+                                    "add-track",
+                                    auris_i18n::Key::MobileTrack.get(ui_language()),
+                                    false,
+                                ),
+                                (
+                                    "add-drums",
+                                    auris_i18n::Key::MobileDrums.get(ui_language()),
+                                    true,
+                                ),
                             ]
                             .map(|(id, label, drum)| {
                                 button(id, label).on_click(cx.listener(move |view, _, _, cx| {
@@ -266,12 +273,13 @@ impl PianoRoll {
                             }),
                         )
                         .children(add_bus)
-                        .child(button("open-mixer", "Mixer").on_click(cx.listener(
-                            |view, _, _, cx| {
-                                view.master_mixer = false;
-                                view.show_panel(Panel::Mixer, cx);
-                            },
-                        )))
+                        .child(
+                            button("open-mixer", auris_i18n::Key::Mixer.get(ui_language()))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.master_mixer = false;
+                                    view.show_panel(Panel::Mixer, cx);
+                                })),
+                        )
                         .children(drum_panel_button(editor, cx))
                         .children(singer_track_button(cx))
                         .children(midi_panel_button(cx)),
@@ -315,7 +323,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::Sound if editor.is_singer() => self.singer.controls(content, editor, cx),
             Panel::Sound if !editor.accepts_generated_part(editor.track()) => {
-                content.child("Select an instrument track to change its sound")
+                content.child(auris_i18n::Key::MobileSelectInstrument.get(ui_language()))
             }
             Panel::Sound => {
                 let current = editor.current_instrument();
@@ -327,8 +335,11 @@ impl PianoRoll {
                     });
                 let content = content
                     .child(
-                        button("show-soundfonts", "SoundFonts")
-                            .on_click(cx.listener(|view, _, _, cx| view.show_soundfonts(cx))),
+                        button(
+                            "show-soundfonts",
+                            auris_i18n::Key::BrowserSoundFonts.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| view.show_soundfonts(cx))),
                     )
                     .children(editor.selected_preset().map(|_| {
                         editor
@@ -338,10 +349,17 @@ impl PianoRoll {
                 content.children(editor.instruments().into_iter().enumerate().map(
                     |(index, (id, name))| {
                         let selected = current == Some(id.as_str());
-                        let row = button(("instrument", index), name)
-                            .w_full()
-                            .flex_shrink_0()
-                            .bg(rgb(if selected { 0x26635f } else { 0x354760 }));
+                        let row = button(
+                            ("instrument", index),
+                            auris_i18n::audio::plugin_name(&name, ui_language()).to_owned(),
+                        )
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(rgb(if selected {
+                            0x26635f
+                        } else {
+                            0x354760
+                        }));
                         #[cfg(target_os = "android")]
                         let row = row.justify_between().children(instrument_icons.remove(&id));
                         row.on_click(cx.listener(move |view, _, _, cx| {
@@ -363,14 +381,14 @@ impl PianoRoll {
                 let track = editor.track();
                 let content = if editor.current_instrument() == Some(SFX_ID) {
                     content
-                        .child(designer_row(Language::English, |(index, action)| {
-                            button(("sfx-action", index), action.label().get(Language::English))
+                        .child(designer_row(ui_language(), |(index, action)| {
+                            button(("sfx-action", index), action.label().get(ui_language()))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     let (seed, design) = action.design();
                                     view.edit(|editor| editor.design_sfx(track, &design), cx);
                                     if view.message.is_none() {
                                         view.message = Some(
-                                            messages::sfx_designed(Language::English, seed).into(),
+                                            messages::sfx_designed(ui_language(), seed).into(),
                                         );
                                     }
                                 }))
@@ -395,7 +413,7 @@ impl PianoRoll {
                     cx,
                 ));
                 if parameters.is_empty() {
-                    content.child("This instrument has no parameters")
+                    content.child(auris_i18n::Key::MobileNoParameters.get(ui_language()))
                 } else {
                     content.children(parameters.into_iter().map(|(descriptor, value)| {
                         let target = ParamTarget::Instrument {
@@ -476,7 +494,7 @@ fn singer_track_button(cx: &Context<PianoRoll>) -> Option<AnyElement> {
     Some(
         button(
             "add-singer",
-            auris_i18n::Key::MenuNewSingerTrack.get(auris_i18n::Language::English),
+            auris_i18n::Key::MenuNewSingerTrack.get(ui_language()),
         )
         .on_click(cx.listener(|view, _, _, cx| view.add_singer(cx)))
         .into_any_element(),
@@ -515,14 +533,16 @@ fn track_actions(
         let name = track.name.to_owned();
         actions
             .child(
-                button("rename-track", "Rename").on_click(cx.listener(move |view, _, _, cx| {
-                    view.request_editor_text(
-                        "Track name",
-                        &name,
-                        move |editor, value| editor.rename_track(id, value),
-                        cx,
-                    );
-                })),
+                button("rename-track", auris_i18n::Key::Rename.get(ui_language())).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.request_editor_text(
+                            "Track name",
+                            &name,
+                            move |editor, value| editor.rename_track(id, value),
+                            cx,
+                        );
+                    }),
+                ),
             )
             .child(
                 button("track-colour", Panel::TrackColor.label())
@@ -531,8 +551,14 @@ fn track_actions(
     };
     actions.children(
         [
-            (index.checked_sub(1), "Move up"),
-            ((index + 1 < count).then_some(index + 1), "Move down"),
+            (
+                index.checked_sub(1),
+                auris_i18n::Key::MenuMoveUp.get(ui_language()),
+            ),
+            (
+                (index + 1 < count).then_some(index + 1),
+                auris_i18n::Key::MenuMoveDown.get(ui_language()),
+            ),
         ]
         .into_iter()
         .filter_map(|(destination, label)| {
@@ -547,7 +573,7 @@ fn track_actions(
 
 #[cfg(target_os = "android")]
 fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) -> Div {
-    use auris_i18n::{Language, track_palette_label};
+    use auris_i18n::track_palette_label;
     use auris_session::prelude::Color;
 
     let id = track.id;
@@ -563,7 +589,7 @@ fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) ->
                     let selected = track.color == colour.0;
                     button(
                         ("track-colour", index),
-                        track_palette_label(Language::English, index),
+                        track_palette_label(ui_language(), index),
                     )
                     .flex_shrink_0()
                     .justify_between()
@@ -587,8 +613,11 @@ pub(super) fn history_controls_with(
 ) -> Div {
     div().flex().gap(px(6.)).children(
         [
-            ("Undo", Editor::undo as fn(&mut Editor)),
-            ("Redo", Editor::redo),
+            (
+                auris_i18n::Key::CmdUndo.get(ui_language()),
+                Editor::undo as fn(&mut Editor),
+            ),
+            (auris_i18n::Key::CmdRedo.get(ui_language()), Editor::redo),
         ]
         .map(|(label, action)| {
             make_button(label).on_click(cx.listener(move |view, _, _, cx| {
@@ -607,9 +636,12 @@ pub(super) fn history_controls_with(
 #[cfg(target_os = "android")]
 fn drum_panel_button(editor: &Editor, cx: &Context<PianoRoll>) -> Option<AnyElement> {
     editor.is_drum().then(|| {
-        button("open-drum-lanes", "Lanes")
-            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)))
-            .into_any_element()
+        button(
+            "open-drum-lanes",
+            auris_i18n::Key::MobileLanes.get(ui_language()),
+        )
+        .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)))
+        .into_any_element()
     })
 }
 
@@ -626,7 +658,7 @@ fn drum_controls(
 ) -> Div {
     if !editor.is_drum() {
         return div()
-            .child("Select a drum track to edit lanes")
+            .child(auris_i18n::Key::MobileSelectDrums.get(ui_language()))
             .child(history_controls(cx));
     }
     let track = editor.track();
@@ -643,14 +675,16 @@ fn drum_controls(
                 .flex_wrap()
                 .gap(px(6.))
                 .children(next_note.map(|note| {
-                    button("add-lane", "+ Lane").on_click(cx.listener(move |view, _, _, cx| {
-                        view.request_editor_text(
-                            "MIDI note (0-127)",
-                            &note.to_string(),
-                            move |editor, value| editor.add_drum_lane(track, value),
-                            cx,
-                        );
-                    }))
+                    button("add-lane", auris_i18n::Key::MobileLane.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                "MIDI note (0-127)",
+                                &note.to_string(),
+                                move |editor, value| editor.add_drum_lane(track, value),
+                                cx,
+                            );
+                        }),
+                    )
                 }))
                 .child(history_controls(cx)),
         )
@@ -666,23 +700,27 @@ fn drum_controls(
                     .flex_shrink_0()
                     .child(div().flex_1().child(format!("{} ({pitch})", row.label)))
                     .child(
-                        button(("rename-lane", usize::from(pitch)), "Rename").on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.request_editor_text(
-                                    "Drum lane name",
-                                    &name,
-                                    move |editor, value| editor.rename_drum_lane(track, id, value),
-                                    cx,
-                                );
-                            }),
-                        ),
+                        button(
+                            ("rename-lane", usize::from(pitch)),
+                            auris_i18n::Key::Rename.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                "Drum lane name",
+                                &name,
+                                move |editor, value| editor.rename_drum_lane(track, id, value),
+                                cx,
+                            );
+                        })),
                     )
                     .child(
-                        button(("remove-lane", usize::from(pitch)), "Remove").on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.edit(|editor| editor.remove_drum_lane(track, id), cx);
-                            }),
-                        ),
+                        button(
+                            ("remove-lane", usize::from(pitch)),
+                            auris_i18n::Key::MenuRemove.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.remove_drum_lane(track, id), cx);
+                        })),
                     ),
             )
         }))
@@ -699,7 +737,7 @@ pub(super) fn parameter_row(
     let value = preview
         .filter(|(active, _)| *active == target)
         .map_or(stored, |(_, value)| value);
-    let label = descriptor.name.to_string();
+    let label = auris_i18n::audio::parameter(&descriptor.name, ui_language()).to_owned();
     let readout = descriptor.format(value);
     let row = div().flex().flex_col().gap(px(4.)).flex_shrink_0();
     if descriptor.read_only {
@@ -823,7 +861,9 @@ impl PianoRoll {
             cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|index| {
-                        let label = descriptor.choices[index].to_string();
+                        let label =
+                            auris_i18n::audio::choice(&descriptor.choices[index], ui_language())
+                                .to_owned();
                         let value = descriptor.discrete_value(index);
                         let selected = selected_index == Some(index);
                         div()
@@ -883,11 +923,23 @@ impl PianoRoll {
                             .flex_1()
                             .min_w_0()
                             .h(px(36.))
-                            .child(bounded_picker_label(choice.descriptor.name.to_string())),
+                            .child(bounded_picker_label(
+                                auris_i18n::audio::parameter(
+                                    &choice.descriptor.name,
+                                    ui_language(),
+                                )
+                                .to_owned(),
+                            )),
                     )
-                    .child(button("close-param-choices", "Cancel").on_click(
-                        cx.listener(|view, _, window, cx| view.close_parameter_choice(window, cx)),
-                    )),
+                    .child(
+                        button(
+                            "close-param-choices",
+                            auris_i18n::Key::Cancel.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.close_parameter_choice(window, cx)
+                        })),
+                    ),
             )
             .child(list);
         Some(

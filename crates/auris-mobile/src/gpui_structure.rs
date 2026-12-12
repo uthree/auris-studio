@@ -1,6 +1,7 @@
 //! Touch controls for the arrangement's section labels.
 
-use auris_i18n::{Key, Language};
+use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use auris_session::prelude::{SectionMap, Ticks};
 
 use crate::gpui::{
@@ -14,7 +15,6 @@ use super::super::{
 };
 use super::{PianoRoll, Pointer, Range, pointer_input};
 
-const LANGUAGE: Language = Language::English;
 const HANDLE: Pixels = px(6.);
 
 #[derive(Clone, Copy)]
@@ -56,13 +56,16 @@ impl PianoRoll {
                 .structure
                 .visible(&editor.project().sections)
         });
-        button("show-structure", Key::CmdShowStructureLane.get(LANGUAGE))
-            .when(visible, |button| button.bg(rgb(0x26635f)))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.arrangement.structure.visibility = Some(!visible);
-                view.arrangement.structure.cancel_interaction();
-                cx.notify();
-            }))
+        button(
+            "show-structure",
+            Key::CmdShowStructureLane.get(ui_language()),
+        )
+        .when(visible, |button| button.bg(rgb(0x26635f)))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.arrangement.structure.visibility = Some(!visible);
+            view.arrangement.structure.cancel_interaction();
+            cx.notify();
+        }))
     }
 
     pub(super) fn structure_lane(
@@ -128,7 +131,7 @@ impl PianoRoll {
                         .flex_shrink_0()
                         .pt(px(5.))
                         .text_size(px(12.))
-                        .child(Key::CmdShowStructureLane.get(LANGUAGE)),
+                        .child(Key::CmdShowStructureLane.get(ui_language())),
                 )
                 .child(lane),
         )
@@ -199,7 +202,7 @@ impl PianoRoll {
         let sections = &editor.project().sections;
         let named = sections.section_at(at);
         let title = named.map_or_else(
-            || Key::SetSectionTitle.get(LANGUAGE).to_owned(),
+            || Key::SetSectionTitle.get(ui_language()).to_owned(),
             |(label, instance)| section_label(sections, label, instance),
         );
         let position = format_position(at, editor.signatures());
@@ -212,12 +215,12 @@ impl PianoRoll {
                 .gap(px(8.))
                 .child(format!("{title} · {position}"))
                 .child(
-                    button("name-section", Key::MenuSetSectionHere.get(LANGUAGE)).on_click(
+                    button("name-section", Key::MenuSetSectionHere.get(ui_language())).on_click(
                         cx.listener(move |view, _, _, cx| {
                             view.arrangement.structure.menu = None;
                             let document = document.clone();
                             view.request_editor_text(
-                                Key::SetSectionTitle.get(LANGUAGE),
+                                Key::SetSectionTitle.get(ui_language()),
                                 &initial,
                                 move |editor, name| {
                                     if editor.document() == document.as_path() {
@@ -232,15 +235,17 @@ impl PianoRoll {
                     ),
                 )
                 .children(named.is_some().then(|| {
-                    button("remove-section", Key::MenuRemoveSectionHere.get(LANGUAGE)).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.arrangement.structure.menu = None;
-                            view.edit(|editor| editor.remove_section(at), cx);
-                        }),
+                    button(
+                        "remove-section",
+                        Key::MenuRemoveSectionHere.get(ui_language()),
                     )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.arrangement.structure.menu = None;
+                        view.edit(|editor| editor.remove_section(at), cx);
+                    }))
                 }))
                 .children(named.is_some().then(|| {
-                    button("end-sections", Key::MenuEndSectionsHere.get(LANGUAGE)).on_click(
+                    button("end-sections", Key::MenuEndSectionsHere.get(ui_language())).on_click(
                         cx.listener(move |view, _, _, cx| {
                             view.arrangement.structure.menu = None;
                             view.edit(|editor| editor.set_section(at, None), cx);
@@ -248,7 +253,7 @@ impl PianoRoll {
                     )
                 }))
                 .child(
-                    button("close-structure-menu", Key::Cancel.get(LANGUAGE)).on_click(
+                    button("close-structure-menu", Key::Cancel.get(ui_language())).on_click(
                         cx.listener(|view, _, _, cx| {
                             view.arrangement.structure.menu = None;
                             cx.notify();

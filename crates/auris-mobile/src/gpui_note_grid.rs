@@ -5,7 +5,8 @@ use super::roll_glissando::{DYNAMICS, HOLDS, step_choices};
 use super::roll_glissando::{
     GlissandoHit, hit_at, is_silent_stub, moved_point, with_point_inserted, without_point,
 };
-use auris_i18n::{Key, Language};
+use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use auris_session::prelude::{Glissando, GlissandoId, PitchClasses};
 use std::collections::BTreeSet;
 use std::{ops::RangeInclusive, rc::Rc, time::Duration};
@@ -535,10 +536,16 @@ impl PianoRoll {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child("Select or create a MIDI clip in Arrangement")
-                .child(button("arrangement", "Arrangement").on_click(
-                    cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
-                ));
+                .child(auris_i18n::Key::MobileSelectClip.get(ui_language()))
+                .child(
+                    button(
+                        "arrangement",
+                        auris_i18n::Key::MenuArrangement.get(ui_language()),
+                    )
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
+                    ),
+                );
         };
         let bar_count = (bars.end() - bars.start() + 1) as usize;
         let bar = self.grid.bar.min(bar_count - 1);
@@ -1146,7 +1153,7 @@ impl PianoRoll {
                 div()
                     .min_w(px(65.))
                     .text_center()
-                    .child(format!("Octave {octave}")),
+                    .child(format!("{} {octave}", Key::MidiOctave.get(ui_language()))),
             )
             .child(shift("octave-up", "+", octave + 1))
     }
@@ -1158,7 +1165,7 @@ impl PianoRoll {
         line: &Glissando,
         cx: &Context<Self>,
     ) -> Div {
-        let label = |key: Key| key.get(Language::English);
+        let label = |key: Key| key.get(ui_language());
         let row = || div().flex().flex_wrap().gap(px(6.));
         let option = |key: Key, enabled: bool, next: Glissando| {
             let old = line.clone();
@@ -1239,13 +1246,17 @@ impl PianoRoll {
             .gap(px(8.))
             .child(
                 row()
-                    .child(button("close-run-menu", "Back").on_click(cx.listener(
-                        |view, _, _, cx| {
+                    .child(
+                        button(
+                            "close-run-menu",
+                            auris_i18n::Key::WorkshopBack.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
                             view.grid.run_menu = None;
                             view.grid.run_tool = Some(RunTool::Draw);
                             cx.notify();
-                        },
-                    )))
+                        })),
+                    )
                     .child(label(Key::MenuGlissando)),
             )
             .child(
@@ -1299,9 +1310,18 @@ impl PianoRoll {
             Some(RollMenu::Quantize) => Some(
                 div().flex().flex_wrap().gap(px(6.)).children(
                     [
-                        ("Starts", Quantize::Starts),
-                        ("Lengths", Quantize::Lengths),
-                        ("Both", Quantize::Both),
+                        (
+                            auris_i18n::Key::MobileStarts.get(ui_language()),
+                            Quantize::Starts,
+                        ),
+                        (
+                            auris_i18n::Key::MobileLengths.get(ui_language()),
+                            Quantize::Lengths,
+                        ),
+                        (
+                            auris_i18n::Key::MobileBoth.get(ui_language()),
+                            Quantize::Both,
+                        ),
                     ]
                     .into_iter()
                     .map(|(label, mode)| {
@@ -1348,24 +1368,29 @@ impl PianoRoll {
                     .when(self.editor.as_ref().is_ok_and(Editor::is_singer), |bar| {
                         let visible = !self.grid.sung.hidden;
                         bar.child(
-                            button(
-                                "roll-sung-pitch",
-                                Key::SingerPitchCurve.get(Language::English),
-                            )
-                            .bg(rgb(if visible { 0x26635f } else { 0x354760 }))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.grid.sung.hidden = !view.grid.sung.hidden;
-                                view.grid.sung.drag = None;
-                                cx.notify();
-                            })),
+                            button("roll-sung-pitch", Key::SingerPitchCurve.get(ui_language()))
+                                .bg(rgb(if visible { 0x26635f } else { 0x354760 }))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.grid.sung.hidden = !view.grid.sung.hidden;
+                                    view.grid.sung.drag = None;
+                                    cx.notify();
+                                })),
                         )
                     })
                     .when(
                         self.editor.as_ref().is_ok_and(|editor| editor.is_drum()),
                         |mut bar| {
                             for (id, label, tool) in [
-                                ("paint-hits", "Paint", DrumTool::Paint),
-                                ("erase-hits", "Erase", DrumTool::Erase),
+                                (
+                                    "paint-hits",
+                                    auris_i18n::Key::MobilePaint.get(ui_language()),
+                                    DrumTool::Paint,
+                                ),
+                                (
+                                    "erase-hits",
+                                    auris_i18n::Key::MobileErase.get(ui_language()),
+                                    DrumTool::Erase,
+                                ),
                             ] {
                                 let active = self.grid.drum_tool == Some(tool);
                                 bar = bar.child(
@@ -1390,9 +1415,21 @@ impl PianoRoll {
                         |bar| {
                             let mut bar = bar;
                             for (id, label, tool) in [
-                                ("glissando", "Glissando", RunTool::Draw),
-                                ("run-settings", "Gliss. settings", RunTool::Settings),
-                                ("erase-run", "Erase gliss.", RunTool::Erase),
+                                (
+                                    "glissando",
+                                    Key::MenuGlissando.get(ui_language()),
+                                    RunTool::Draw,
+                                ),
+                                (
+                                    "run-settings",
+                                    auris_i18n::Key::MobileRunSettings.get(ui_language()),
+                                    RunTool::Settings,
+                                ),
+                                (
+                                    "erase-run",
+                                    auris_i18n::Key::MobileEraseRun.get(ui_language()),
+                                    RunTool::Erase,
+                                ),
                             ] {
                                 if tool != RunTool::Draw && self.grid.run_tool.is_none() {
                                     continue;
@@ -1414,12 +1451,15 @@ impl PianoRoll {
                         },
                     )
                     .child(
-                        button("grid-division", format!("Grid {grid_label}"))
-                            .px(px(9.))
-                            .on_click(toggle(RollMenu::Grid)),
+                        button(
+                            "grid-division",
+                            format!("{} {grid_label}", Key::Grid.get(ui_language())),
+                        )
+                        .px(px(9.))
+                        .on_click(toggle(RollMenu::Grid)),
                     )
                     .child(
-                        button("quantize", "Quantize")
+                        button("quantize", Key::CmdQuantize.get(ui_language()))
                             .px(px(9.))
                             .when(selected.is_empty(), |view| view.opacity(0.45))
                             .when(
@@ -1442,36 +1482,40 @@ impl PianoRoll {
         let can_paste_notes = matches!(clipboard, Clipboard::Notes(notes) if !notes.is_empty());
         let copy = {
             let selected = selected.clone();
-            button("copy-notes", "Copy")
+            button("copy-notes", Key::MenuCopy.get(ui_language()))
                 .when(!can_copy, |button| button.opacity(0.45))
                 .when(can_copy, |button| {
                     button.on_click(cx.listener(move |view, _, _, cx| {
                         view.edit(|editor| editor.copy_roll_notes(&selected), cx);
                         if view.message.is_none() {
-                            view.message = Some("Notes copied".into());
+                            view.message =
+                                Some(auris_i18n::Key::MobileNotesCopied.get(ui_language()).into());
                         }
                     }))
                 })
         };
-        let duplicate = button("duplicate-notes", "Duplicate")
-            .when(!can_copy, |button| button.opacity(0.45))
-            .when(can_copy, |button| {
-                button.on_click(cx.listener(move |view, _, _, cx| {
-                    let mut copies = Vec::new();
-                    view.edit(
-                        |editor| {
-                            copies = editor.duplicate_roll_notes(&selected)?;
-                            Ok(())
-                        },
-                        cx,
-                    );
-                    if view.message.is_none() {
-                        view.grid.selected = copies;
-                        view.grid.menu = None;
-                    }
-                }))
-            });
-        let paste = button("paste-notes", "Paste")
+        let duplicate = button(
+            "duplicate-notes",
+            auris_i18n::Key::MenuDuplicate.get(ui_language()),
+        )
+        .when(!can_copy, |button| button.opacity(0.45))
+        .when(can_copy, |button| {
+            button.on_click(cx.listener(move |view, _, _, cx| {
+                let mut copies = Vec::new();
+                view.edit(
+                    |editor| {
+                        copies = editor.duplicate_roll_notes(&selected)?;
+                        Ok(())
+                    },
+                    cx,
+                );
+                if view.message.is_none() {
+                    view.grid.selected = copies;
+                    view.grid.menu = None;
+                }
+            }))
+        });
+        let paste = button("paste-notes", Key::MenuPaste.get(ui_language()))
             .when(!can_paste_notes, |button| button.opacity(0.45))
             .when(can_paste_notes, |button| {
                 button.on_click(cx.listener(|view, _, _, cx| {
@@ -1482,16 +1526,32 @@ impl PianoRoll {
                     view.grid.run_drag = None;
                     view.grid.paste_into = view.editor.as_ref().ok().and_then(Editor::roll_clip);
                     view.grid.menu = None;
-                    view.message = Some("Tap the grid where the notes should start".into());
+                    view.message = Some(auris_i18n::Key::MobilePasteHint.get(ui_language()).into());
                     cx.notify();
                 }))
             });
         let bar_buttons = [
-            ("copy-bar", "Copy", BarEdit::Copy),
-            ("paste-bar", "Paste", BarEdit::Paste),
-            ("duplicate-bar", "Duplicate", BarEdit::Duplicate),
-            ("insert-bar", "Insert", BarEdit::Insert),
-            ("delete-bar", "Delete", BarEdit::Delete),
+            ("copy-bar", Key::MenuCopy.get(ui_language()), BarEdit::Copy),
+            (
+                "paste-bar",
+                Key::MenuPaste.get(ui_language()),
+                BarEdit::Paste,
+            ),
+            (
+                "duplicate-bar",
+                Key::MenuDuplicate.get(ui_language()),
+                BarEdit::Duplicate,
+            ),
+            (
+                "insert-bar",
+                auris_i18n::Key::MobileInsert.get(ui_language()),
+                BarEdit::Insert,
+            ),
+            (
+                "delete-bar",
+                Key::MenuDelete.get(ui_language()),
+                BarEdit::Delete,
+            ),
         ]
         .map(|(id, label, operation)| {
             let enabled =
@@ -1505,7 +1565,9 @@ impl PianoRoll {
                             return;
                         }
                         if matches!(operation, BarEdit::Copy) {
-                            view.message = Some(format!("Bar {bar} copied").into());
+                            view.message = Some(
+                                auris_i18n::messages::mobile_bar_copied(ui_language(), bar).into(),
+                            );
                             return;
                         }
                         view.grid.menu = None;
@@ -1529,12 +1591,16 @@ impl PianoRoll {
             .gap(px(4.))
             .child(
                 row()
-                    .child("Notes")
+                    .child(Key::GroupNotes.get(ui_language()))
                     .child(copy)
                     .child(paste)
                     .child(duplicate),
             )
-            .child(row().child(format!("Bar {bar}")).children(bar_buttons))
+            .child(
+                row()
+                    .child(format!("{} {bar}", Key::SnapBar.get(ui_language())))
+                    .children(bar_buttons),
+            )
     }
 
     fn apply_roll_edit(
@@ -1595,28 +1661,35 @@ impl PianoRoll {
         let bar_number = *bars.start() + bar as u32;
         let bar_count = (bars.end() - bars.start() + 1) as usize;
         let position = if *bars.start() == 1 {
-            format!("Bar {bar_number} / {bar_count}")
+            format!(
+                "{} {bar_number} / {bar_count}",
+                Key::SnapBar.get(ui_language())
+            )
         } else {
-            format!("Bar {bar_number}")
+            format!("{} {bar_number}", Key::SnapBar.get(ui_language()))
         };
-        let undo = button("roll-undo", "Undo").on_click(cx.listener(|view, _, _, cx| {
-            view.edit(
-                |editor| {
-                    editor.undo();
-                    Ok(())
-                },
-                cx,
-            );
-        }));
-        let redo = button("roll-redo", "Redo").on_click(cx.listener(|view, _, _, cx| {
-            view.edit(
-                |editor| {
-                    editor.redo();
-                    Ok(())
-                },
-                cx,
-            );
-        }));
+        let undo = button("roll-undo", auris_i18n::Key::CmdUndo.get(ui_language())).on_click(
+            cx.listener(|view, _, _, cx| {
+                view.edit(
+                    |editor| {
+                        editor.undo();
+                        Ok(())
+                    },
+                    cx,
+                );
+            }),
+        );
+        let redo = button("roll-redo", auris_i18n::Key::CmdRedo.get(ui_language())).on_click(
+            cx.listener(|view, _, _, cx| {
+                view.edit(
+                    |editor| {
+                        editor.redo();
+                        Ok(())
+                    },
+                    cx,
+                );
+            }),
+        );
         #[cfg(target_os = "android")]
         let lyric = super::singer::lyric_button(self.editor.as_ref().ok(), &selected, cx);
         #[cfg(not(target_os = "android"))]
@@ -1636,21 +1709,34 @@ impl PianoRoll {
                     .items_center()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children(bar.checked_sub(1).map(|previous| step("Prev", previous)))
+                    .children(
+                        bar.checked_sub(1)
+                            .map(|previous| step(Key::MobilePrevious.get(ui_language()), previous)),
+                    )
                     .child(position)
-                    .children((bar + 1 < bar_count).then(|| step("Next", bar + 1)))
-                    .child(button("add-bar", "+ Bar").on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.edit(|editor| editor.extend_clip(), cx);
-                            if view.message.is_none() {
-                                view.grid.bar = bar_count;
-                                view.grid.timeline = None;
-                            }
-                        },
-                    )))
-                    .child(button("arrangement", "Arrangement").on_click(
-                        cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
-                    ))
+                    .children(
+                        (bar + 1 < bar_count)
+                            .then(|| step(Key::MobileNext.get(ui_language()), bar + 1)),
+                    )
+                    .child(
+                        button("add-bar", format!("+ {}", Key::SnapBar.get(ui_language())))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit(|editor| editor.extend_clip(), cx);
+                                if view.message.is_none() {
+                                    view.grid.bar = bar_count;
+                                    view.grid.timeline = None;
+                                }
+                            })),
+                    )
+                    .child(
+                        button(
+                            "arrangement",
+                            auris_i18n::Key::MenuArrangement.get(ui_language()),
+                        )
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
+                        ),
+                    )
                     .children(super::part::edit_part_button(
                         self.editor.as_ref().ok(),
                         Panel::Roll,
@@ -1660,9 +1746,9 @@ impl PianoRoll {
                         button(
                             "roll-edit",
                             if self.grid.paste_into.is_some() {
-                                "Cancel paste"
+                                auris_i18n::Key::MobileCancelPaste.get(ui_language())
                             } else {
-                                "Edit"
+                                Key::GroupEdit.get(ui_language())
                             },
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -1685,7 +1771,7 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .child(
-                        button("velocity", "Velocity")
+                        button("velocity", Key::ToolVelocity.get(ui_language()))
                             .bg(rgb(if velocity_mode { 0x26635f } else { 0x354760 }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.grid.drum_tool = None;
@@ -1704,30 +1790,37 @@ impl PianoRoll {
                         self.editor.as_ref().is_ok_and(Editor::is_singer) && selected.len() == 1,
                         |row| {
                             row.child(
-                                button("ornaments", "Ornaments")
-                                    .bg(rgb(if self.grid.menu == Some(RollMenu::Ornaments) {
-                                        0x26635f
-                                    } else {
-                                        0x354760
-                                    }))
-                                    .on_click(cx.listener(|view, _, _, cx| {
+                                button(
+                                    "ornaments",
+                                    auris_i18n::Key::MobileOrnaments.get(ui_language()),
+                                )
+                                .bg(rgb(if self.grid.menu == Some(RollMenu::Ornaments) {
+                                    0x26635f
+                                } else {
+                                    0x354760
+                                }))
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
                                         view.grid.menu = (view.grid.menu
                                             != Some(RollMenu::Ornaments))
                                         .then_some(RollMenu::Ornaments);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                         },
                     )
                     .children((!selected.is_empty()).then(|| {
-                        button("delete-note", "Delete").on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.edit(|editor| editor.remove_roll_notes(&selected), cx);
-                                if view.message.is_none() {
-                                    view.grid.selected.clear();
-                                }
-                            },
-                        ))
+                        button(
+                            "delete-note",
+                            auris_i18n::Key::MenuDelete.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.remove_roll_notes(&selected), cx);
+                            if view.message.is_none() {
+                                view.grid.selected.clear();
+                            }
+                        }))
                     })),
             )
     }
@@ -1811,7 +1904,7 @@ impl PianoRoll {
                     .flex_shrink_0()
                     .text_size(px(12.))
                     .pt(px(6.))
-                    .child("Loop"),
+                    .child(Key::InspectorLoop.get(ui_language())),
             )
             .child(ruler)
     }

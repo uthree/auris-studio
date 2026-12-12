@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::{
     sync::{
         Arc,
@@ -6,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{AnalysisControl, ChordAnalysisReport, ChordState, prelude::ClipId};
 
 use crate::{
@@ -21,8 +22,6 @@ use super::{
         music_analysis_view_state, scored_candidate, segment_heading,
     },
 };
-
-const LANGUAGE: Language = Language::English;
 
 /// One conversion from a selected audio clip.
 #[derive(Default)]
@@ -39,7 +38,7 @@ impl HumAnalysis {
 }
 
 pub(super) fn analysis_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("music-analysis", Key::AnalysisTitle.get(LANGUAGE))
+    button("music-analysis", Key::AnalysisTitle.get(ui_language()))
         .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Analysis, cx)))
 }
 
@@ -114,7 +113,7 @@ impl PianoRoll {
             match editor.apply_chord_draft(&report, choice) {
                 Ok(()) => {
                     self.chord_analysis.clear();
-                    self.message = Some(Key::AnalysisApplyChords.get(LANGUAGE).into());
+                    self.message = Some(Key::AnalysisApplyChords.get(ui_language()).into());
                 }
                 Err(error) => self.chord_analysis.fail(error.to_string()),
             }
@@ -136,12 +135,14 @@ impl PianoRoll {
             .project()
             .audio_clip(clip)
             .map_or("", |clip| &clip.name);
-        let name = Key::HumNotesTrackName.get(LANGUAGE).replace("{name}", name);
+        let name = Key::HumNotesTrackName
+            .get(ui_language())
+            .replace("{name}", name);
         self.hum_analysis.cancel();
         let worker = Arc::new(AtomicBool::new(false));
         let control = AnalysisControl::cancelled_by(Arc::clone(&worker));
         self.hum_analysis.worker = Some(Arc::clone(&worker));
-        self.message = Some(Key::HumToNotesRunning.get(LANGUAGE).into());
+        self.message = Some(Key::HumToNotesRunning.get(ui_language()).into());
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = cx
@@ -175,7 +176,7 @@ impl PianoRoll {
                         }
                         view.message = Some(
                             Key::HumToNotesDone
-                                .get(LANGUAGE)
+                                .get(ui_language())
                                 .replace("{count}", &count.to_string())
                                 .into(),
                         );
@@ -206,7 +207,7 @@ impl PianoRoll {
             &analysis.outcome,
         );
         let status = analysis_status(
-            LANGUAGE,
+            ui_language(),
             state,
             analysis
                 .control
@@ -219,19 +220,19 @@ impl PianoRoll {
             .flex_wrap()
             .gap(px(6.))
             .child(
-                button("music-all", Key::MenuAnalyzeAllChords.get(LANGUAGE))
+                button("music-all", Key::MenuAnalyzeAllChords.get(ui_language()))
                     .on_click(cx.listener(|view, _, _, cx| view.analyze_written_chords(false, cx))),
             )
             .when(note_track, |controls| {
                 controls.child(
-                    button("music-selected", Key::MenuAnalyzeChords.get(LANGUAGE)).on_click(
+                    button("music-selected", Key::MenuAnalyzeChords.get(ui_language())).on_click(
                         cx.listener(|view, _, _, cx| view.analyze_written_chords(true, cx)),
                     ),
                 )
             })
             .when(running, |controls| {
                 controls.child(
-                    button("music-cancel", Key::AnalysisCancel.get(LANGUAGE)).on_click(
+                    button("music-cancel", Key::AnalysisCancel.get(ui_language())).on_click(
                         cx.listener(|view, _, _, cx| {
                             view.chord_analysis.cancel_requested();
                             cx.notify();
@@ -254,10 +255,10 @@ impl PianoRoll {
         body = body.child(controls);
         if self.hum_analysis.worker.is_some() {
             body = body.child(
-                button("hum-cancel", Key::AnalysisCancel.get(LANGUAGE)).on_click(cx.listener(
+                button("hum-cancel", Key::AnalysisCancel.get(ui_language())).on_click(cx.listener(
                     |view, _, _, cx| {
                         view.hum_analysis.cancel();
-                        view.message = Some(Key::AnalysisCancelled.get(LANGUAGE).into());
+                        view.message = Some(Key::AnalysisCancelled.get(ui_language()).into());
                         cx.notify();
                     },
                 )),
@@ -270,7 +271,7 @@ impl PianoRoll {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        button("hum-to-notes", Key::MenuHumToNotes.get(LANGUAGE)).on_click(
+                        button("hum-to-notes", Key::MenuHumToNotes.get(ui_language())).on_click(
                             cx.listener(move |view, _, _, cx| view.transcribe_hum(id, cx)),
                         ),
                     )
@@ -298,9 +299,9 @@ impl PianoRoll {
                     .flex_none()
                     .items_center()
                     .justify_between()
-                    .child(Key::AnalysisTitle.get(LANGUAGE))
+                    .child(Key::AnalysisTitle.get(ui_language()))
                     .child(
-                        button("music-analysis-close", Key::Close.get(LANGUAGE))
+                        button("music-analysis-close", Key::Close.get(ui_language()))
                             .on_click(cx.listener(move |view, _, _, cx| view.show_panel(back, cx))),
                     ),
             )
@@ -314,11 +315,11 @@ fn render_chord_draft(report: &ChordAnalysisReport, cx: &Context<PianoRoll>) -> 
         .flex_col()
         .gap(px(8.))
         .child(
-            button("music-apply", Key::AnalysisApplyChords.get(LANGUAGE))
+            button("music-apply", Key::AnalysisApplyChords.get(ui_language()))
                 .on_click(cx.listener(|view, _, _, cx| view.apply_chord_draft(None, cx))),
         )
-        .child(Key::AnalysisScores.get(LANGUAGE))
-        .child(Key::AnalysisBeatUnits.get(LANGUAGE))
+        .child(Key::AnalysisScores.get(ui_language()))
+        .child(Key::AnalysisBeatUnits.get(ui_language()))
         .children(
             report
                 .segments
@@ -327,7 +328,7 @@ fn render_chord_draft(report: &ChordAnalysisReport, cx: &Context<PianoRoll>) -> 
                 .enumerate()
                 .map(|(segment, span)| {
                     let heading =
-                        segment_heading(LANGUAGE, span.start, span.end, span.reading.state);
+                        segment_heading(ui_language(), span.start, span.end, span.reading.state);
                     let choices =
                         span.reading
                             .candidates
@@ -336,7 +337,7 @@ fn render_chord_draft(report: &ChordAnalysisReport, cx: &Context<PianoRoll>) -> 
                             .map(|(index, candidate)| {
                                 let label = scored_candidate(
                                     &candidate.symbol,
-                                    Key::AnalysisScoreLabel.get(LANGUAGE),
+                                    Key::AnalysisScoreLabel.get(ui_language()),
                                     candidate.score,
                                 );
                                 button(("music-candidate", segment * 4 + index), label).on_click(
@@ -353,13 +354,13 @@ fn render_chord_draft(report: &ChordAnalysisReport, cx: &Context<PianoRoll>) -> 
                         .child(heading)
                         .children(
                             (span.reading.state == ChordState::NoChord)
-                                .then(|| Key::AnalysisNoChord.get(LANGUAGE)),
+                                .then(|| Key::AnalysisNoChord.get(ui_language())),
                         )
                         .child(div().flex().flex_wrap().gap(px(6.)).children(choices))
                 }),
         )
         .children(
             (report.segments.len() > PREVIEW_LIMIT)
-                .then(|| Key::AnalysisPreviewLimit.get(LANGUAGE)),
+                .then(|| Key::AnalysisPreviewLimit.get(ui_language())),
         )
 }

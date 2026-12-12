@@ -1,5 +1,6 @@
 //! Conversation list and transcript presentation for the touch panel.
 
+use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::{
     choices::ChoiceCard,
@@ -10,7 +11,7 @@ use crate::gpui::{Context, Div, div, prelude::*, px, rgb};
 
 use super::attachment_preview::Source;
 use super::attachments::file_name;
-use super::{Input, LANGUAGE, Operation, PianoRoll, Preview, Submission, button};
+use super::{Input, Operation, PianoRoll, Preview, Submission, button};
 
 impl PianoRoll {
     pub(super) fn render_conversation_header(&self, cx: &Context<Self>) -> Div {
@@ -39,7 +40,7 @@ impl PianoRoll {
                             } else {
                                 Key::AgentConversations
                             }
-                            .get(LANGUAGE),
+                            .get(ui_language()),
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.close_agent_file_preview();
@@ -51,13 +52,16 @@ impl PianoRoll {
                         }))
                     }))
                     .children((previewing && !switching).then(|| {
-                        button("agent-preview-list", Key::AgentConversations.get(LANGUAGE))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.close_agent_file_preview();
-                                view.agent.history.preview = None;
-                                view.agent.history.browser = true;
-                                cx.notify();
-                            }))
+                        button(
+                            "agent-preview-list",
+                            Key::AgentConversations.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.close_agent_file_preview();
+                            view.agent.history.preview = None;
+                            view.agent.history.browser = true;
+                            cx.notify();
+                        }))
                     }))
                     .children(
                         (!previewing
@@ -66,7 +70,7 @@ impl PianoRoll {
                         .then(|| {
                             button(
                                 "agent-new-conversation",
-                                Key::AgentNewConversation.get(LANGUAGE),
+                                Key::AgentNewConversation.get(ui_language()),
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.agent.history.browser = false;
@@ -78,19 +82,22 @@ impl PianoRoll {
                     .children((history.active.is_none() && !history.pending()).then(|| {
                         button(
                             "agent-retry-history",
-                            Key::AgentConversationRetry.get(LANGUAGE),
+                            Key::AgentConversationRetry.get(ui_language()),
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.open_agent_history(cx)))
                     }))
                     .children(
                         history
                             .pending()
-                            .then(|| Key::AgentConversationsLoading.get(LANGUAGE)),
+                            .then(|| Key::AgentConversationsLoading.get(ui_language())),
                     ),
             )
             .children(title.map(|title| {
                 let title = if browsing {
-                    format!("{} · {title}", Key::AgentCurrentConversation.get(LANGUAGE))
+                    format!(
+                        "{} · {title}",
+                        Key::AgentCurrentConversation.get(ui_language())
+                    )
                 } else {
                     title
                 };
@@ -102,7 +109,7 @@ impl PianoRoll {
                 } else {
                     Key::AgentWorking
                 }
-                .get(LANGUAGE)
+                .get(ui_language())
             }))
     }
 
@@ -120,7 +127,7 @@ impl PianoRoll {
         let actions = history.active.as_ref().map(|active| {
             let archive = !active.info.archived;
             let delete_title = Key::AgentDeleteConversationTitle
-                .get(LANGUAGE)
+                .get(ui_language())
                 .replace("{name}", &conversation_title(&active.info));
             let actions = div()
                 .flex()
@@ -129,7 +136,7 @@ impl PianoRoll {
                 .child(
                     button(
                         "agent-rename-conversation",
-                        Key::AgentRenameConversation.get(LANGUAGE),
+                        Key::AgentRenameConversation.get(ui_language()),
                     )
                     .on_click(cx.listener(|view, _, _, cx| view.agent_input(Input::Rename, cx))),
                 )
@@ -141,7 +148,7 @@ impl PianoRoll {
                         } else {
                             Key::AgentRestoreConversation
                         }
-                        .get(LANGUAGE),
+                        .get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.history.archived = archive;
@@ -151,7 +158,7 @@ impl PianoRoll {
                 .child(
                     button(
                         "agent-delete-conversation",
-                        Key::AgentDeleteConversation.get(LANGUAGE),
+                        Key::AgentDeleteConversation.get(ui_language()),
                     )
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.agent.history.confirm_delete = true;
@@ -164,13 +171,13 @@ impl PianoRoll {
                     .flex_col()
                     .gap(px(6.))
                     .child(delete_title)
-                    .child(Key::AgentDeleteConversationBody.get(LANGUAGE))
+                    .child(Key::AgentDeleteConversationBody.get(ui_language()))
                     .child(
                         div()
                             .flex()
                             .gap(px(6.))
                             .child(
-                                button("agent-confirm-delete", Key::MenuDelete.get(LANGUAGE))
+                                button("agent-confirm-delete", Key::MenuDelete.get(ui_language()))
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.agent.history.confirm_delete = false;
                                         view.agent.history.archived = false;
@@ -178,12 +185,11 @@ impl PianoRoll {
                                     })),
                             )
                             .child(
-                                button("agent-cancel-delete", Key::Cancel.get(LANGUAGE)).on_click(
-                                    cx.listener(|view, _, _, cx| {
+                                button("agent-cancel-delete", Key::Cancel.get(ui_language()))
+                                    .on_click(cx.listener(|view, _, _, cx| {
                                         view.agent.history.confirm_delete = false;
                                         cx.notify();
-                                    }),
-                                ),
+                                    })),
                             ),
                     )
             } else {
@@ -209,7 +215,7 @@ impl PianoRoll {
                         };
                         button(
                             ("agent-history-tab", usize::from(archived)),
-                            key.get(LANGUAGE),
+                            key.get(ui_language()),
                         )
                         .bg(rgb(if archived == history.archived {
                             0x26635f
@@ -226,7 +232,7 @@ impl PianoRoll {
                         button(
                             "agent-search-history",
                             if history.search.is_empty() {
-                                Key::AgentSearchConversations.get(LANGUAGE).to_owned()
+                                Key::AgentSearchConversations.get(ui_language()).to_owned()
                             } else {
                                 history.search.clone()
                             },
@@ -251,7 +257,7 @@ impl PianoRoll {
                         } else {
                             Key::AgentNoMatchingConversations
                         }
-                        .get(LANGUAGE)
+                        .get(ui_language())
                     }))
                     .children(rows.into_iter().map(|row| {
                         let id = row.id.clone();
@@ -296,7 +302,7 @@ impl PianoRoll {
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
         let conversation = match preview {
             Preview::Loading(_) => {
-                return frame.child(Key::AgentConversationsLoading.get(LANGUAGE));
+                return frame.child(Key::AgentConversationsLoading.get(ui_language()));
             }
             Preview::Failed(error) => return frame.child(error.clone()),
             Preview::Ready(conversation) => conversation,
@@ -324,7 +330,7 @@ impl PianoRoll {
                 .then(|| {
                     button(
                         "agent-conversation-resume",
-                        Key::AgentStopAndResumeConversation.get(LANGUAGE),
+                        Key::AgentStopAndResumeConversation.get(ui_language()),
                     )
                     .block()
                     .whitespace_normal()
@@ -363,12 +369,12 @@ impl PianoRoll {
             ConversationContent::Status { text } => (None, text.clone(), None),
             ConversationContent::Reasoning { text } => (
                 None,
-                Key::AgentPhaseThinking.get(LANGUAGE).into(),
+                Key::AgentPhaseThinking.get(ui_language()).into(),
                 Some(text.clone()),
             ),
             ConversationContent::Context { text } => (
                 None,
-                Key::AgentRestoredContext.get(LANGUAGE).into(),
+                Key::AgentRestoredContext.get(ui_language()).into(),
                 Some(text.clone()),
             ),
             ConversationContent::Tool {
@@ -399,7 +405,7 @@ impl PianoRoll {
             .gap(px(4.))
             .p(px(8.))
             .bg(rgb(0x292e39))
-            .children(key.map(|key| key.get(LANGUAGE)));
+            .children(key.map(|key| key.get(ui_language())));
         match detail {
             Some(detail) => entry
                 .child(
@@ -421,7 +427,7 @@ impl PianoRoll {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(Key::AgentAttachedFiles.get(LANGUAGE))
+                    .child(Key::AgentAttachedFiles.get(ui_language()))
                     .children(files.iter().enumerate().map(|(index, path)| {
                         let name = file_name(path);
                         let Some(store) = self.agent.history.store().cloned() else {
@@ -483,7 +489,7 @@ impl PianoRoll {
             .children(card.multiple.then(|| {
                 div()
                     .text_size(px(12.))
-                    .child(Key::ChoicesMultiple.get(LANGUAGE))
+                    .child(Key::ChoicesMultiple.get(ui_language()))
             }));
         for (index, option) in card.options.iter().enumerate() {
             let chosen = picked.contains(&index);
@@ -552,7 +558,7 @@ impl PianoRoll {
             let enabled = ready && card.accepts(picked);
             let send = button(
                 crate::gpui::SharedString::from(format!("agent-choice-{id}-send")),
-                Key::ChoicesSend.get(LANGUAGE),
+                Key::ChoicesSend.get(ui_language()),
             )
             .bg(rgb(if enabled { 0x26635f } else { 0x354052 }));
             view = view.child(div().flex().justify_end().child(if enabled {
@@ -576,7 +582,7 @@ impl PianoRoll {
 }
 fn conversation_title(info: &ConversationInfo) -> String {
     if info.title.is_empty() {
-        Key::AgentUntitledConversation.get(LANGUAGE).into()
+        Key::AgentUntitledConversation.get(ui_language()).into()
     } else {
         info.title.clone()
     }

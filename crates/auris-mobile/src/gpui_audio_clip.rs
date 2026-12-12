@@ -1,4 +1,5 @@
-use auris_i18n::{Key, Language, messages};
+use crate::gpui_roll::ui_language;
+use auris_i18n::{Key, messages};
 use auris_session::prelude::{ClipId, FadeCurve};
 
 use crate::{
@@ -13,8 +14,6 @@ use super::{
     button,
     controls::history_controls,
 };
-
-const LANGUAGE: Language = Language::English;
 
 impl PianoRoll {
     pub(super) fn render_audio_clip_options(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -51,23 +50,27 @@ impl PianoRoll {
         panel
             .child(div().truncate().child(name.to_owned()))
             .child(
-                button("open-audio-process", Key::ClipProcessTitle.get(LANGUAGE)).on_click(
-                    cx.listener(move |view, _, _, cx| {
-                        view.clip_processor = Some(ClipProcessor::new(id));
-                        view.message = None;
-                        cx.notify();
-                    }),
-                ),
+                button(
+                    "open-audio-process",
+                    Key::ClipProcessTitle.get(ui_language()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.clip_processor = Some(ClipProcessor::new(id));
+                    view.message = None;
+                    cx.notify();
+                })),
             )
             .children(options.can_crossfade.then(|| {
-                button("audio-clip-crossfade", Key::MenuCrossfade.get(LANGUAGE)).on_click(
-                    cx.listener(move |view, _, _, cx| {
-                        view.edit(
-                            |editor| editor.set_audio_clip_option(id, AudioClipOption::Crossfade),
-                            cx,
-                        );
-                    }),
+                button(
+                    "audio-clip-crossfade",
+                    Key::MenuCrossfade.get(ui_language()),
                 )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(
+                        |editor| editor.set_audio_clip_option(id, AudioClipOption::Crossfade),
+                        cx,
+                    );
+                }))
             }))
             .children(
                 options
@@ -81,16 +84,16 @@ impl PianoRoll {
             )
             .children(
                 (options.fade_in.is_some() || options.fade_out.is_some()).then(|| {
-                    button("audio-clip-clear-fades", Key::MenuClearFades.get(LANGUAGE)).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.edit(
-                                |editor| {
-                                    editor.set_audio_clip_option(id, AudioClipOption::ClearFades)
-                                },
-                                cx,
-                            );
-                        }),
+                    button(
+                        "audio-clip-clear-fades",
+                        Key::MenuClearFades.get(ui_language()),
                     )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(
+                            |editor| editor.set_audio_clip_option(id, AudioClipOption::ClearFades),
+                            cx,
+                        );
+                    }))
                 }),
             )
             .child(
@@ -113,15 +116,15 @@ impl PianoRoll {
             .child(
                 button(
                     "audio-clip-source-tempo",
-                    options.source_tempo_label(LANGUAGE),
+                    options.source_tempo_label(ui_language()),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.request_editor_text(
-                        Key::SetClipSourceTempoTitle.get(LANGUAGE),
+                        Key::SetClipSourceTempoTitle.get(ui_language()),
                         &options.suggested_bpm.to_string(),
                         move |editor, text| {
                             let bpm = parse_source_tempo(text)
-                                .map_err(|()| messages::not_a_tempo(LANGUAGE, text))?;
+                                .map_err(|()| messages::not_a_tempo(ui_language(), text))?;
                             editor.set_audio_clip_option(id, AudioClipOption::SourceTempo(bpm))
                         },
                         cx,
@@ -134,7 +137,7 @@ impl PianoRoll {
 impl PianoRoll {
     pub(super) fn render_clip_processor(&self, cx: &Context<Self>) -> Option<Div> {
         let form = self.clip_processor.as_ref()?;
-        let body = processor_view(form, LANGUAGE, |action, label, selected| {
+        let body = processor_view(form, ui_language(), |action, label, selected| {
             button(action.id(), label)
                 .when(selected, |button| button.bg(rgb(0x26635f)))
                 .on_click(cx.listener(move |view, _, _, cx| view.handle_clip_process(action, cx)))
@@ -151,7 +154,7 @@ impl PianoRoll {
                 .p(px(14.))
                 .rounded(px(8.))
                 .bg(rgb(0x212734))
-                .child(Key::ClipProcessTitle.get(LANGUAGE))
+                .child(Key::ClipProcessTitle.get(ui_language()))
                 .child(body),
         )
     }
@@ -167,11 +170,11 @@ impl PianoRoll {
             ProcessAction::Edit(field) => {
                 if let Some(form) = self.clip_processor.as_ref() {
                     self.request_text(
-                        field.label().get(LANGUAGE),
+                        field.label().get(ui_language()),
                         &form.value(field).unwrap_or_default(),
                         move |view, text, _| {
                             if let Some(form) = view.clip_processor.as_mut()
-                                && let Err(error) = form.set(field, text, LANGUAGE)
+                                && let Err(error) = form.set(field, text, ui_language())
                             {
                                 form.set_error(error);
                             }
@@ -199,7 +202,7 @@ impl PianoRoll {
                                 && form.finish(editor.mixer_session(), &request, result)
                             {
                                 view.clip_processor = None;
-                                view.message = Some(Key::ClipProcessDone.get(LANGUAGE).into());
+                                view.message = Some(Key::ClipProcessDone.get(ui_language()).into());
                             }
                             cx.notify();
                         });
@@ -228,7 +231,7 @@ fn fade_choices(
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(title.get(LANGUAGE))
+        .child(title.get(ui_language()))
         .child(
             div()
                 .flex()
@@ -260,5 +263,9 @@ fn fade_choices(
 }
 
 fn checked_label(key: Key, selected: bool) -> String {
-    format!("{} {}", if selected { "✓" } else { " " }, key.get(LANGUAGE))
+    format!(
+        "{} {}",
+        if selected { "✓" } else { " " },
+        key.get(ui_language())
+    )
 }

@@ -1,11 +1,12 @@
 //! Touch interaction for the shared sung-pitch overlay.
 use super::super::roll_singing::{self, OrnamentHandle, PitchContour};
 use super::{Grid, PianoRoll, button};
+use crate::gpui_roll::ui_language;
 use crate::{
     editor::{Editor, Result, RollNote},
     gpui::{Bounds, Context, Div, Pixels, Point, Window, fill, point, prelude::*, px, rgb, size},
 };
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::prelude::{ClipId, Note, TempoMap, Ticks, TrackId};
 use std::{cell::RefCell, rc::Rc};
 
@@ -216,7 +217,7 @@ pub(super) fn ornament_buttons(
         ),
         ("reset-ornaments", Key::MenuResetOrnaments),
     ] {
-        row = row.child(button(id, key.get(Language::English)).on_click(cx.listener(
+        row = row.child(button(id, key.get(ui_language())).on_click(cx.listener(
             move |view, _, _, cx| {
                 view.edit(
                     |editor| {

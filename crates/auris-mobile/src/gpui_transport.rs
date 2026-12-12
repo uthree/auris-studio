@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use auris_session::prelude::{Session, SignatureMap, Ticks};
 
 use crate::gpui::{Context, Div, Pixels, Stateful, div, prelude::*, px, rgb};
@@ -228,13 +229,13 @@ impl PianoRoll {
 
     #[cfg(target_os = "android")]
     pub(super) fn punch_toggle(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
-        use auris_i18n::{Key, Language};
+        use auris_i18n::Key;
 
         let enabled = self
             .editor
             .as_ref()
             .is_ok_and(|editor| editor.session().punch_enabled());
-        button(id, Key::MenuPunchTitle.get(Language::English))
+        button(id, Key::MenuPunchTitle.get(ui_language()))
             .bg(rgb(if enabled {
                 super::arrangement::RECORD_COLOR
             } else {
@@ -250,14 +251,14 @@ impl PianoRoll {
 
     #[cfg(target_os = "android")]
     pub(super) fn punch_controls(&self, cx: &Context<Self>) -> Div {
-        use auris_i18n::{Key, Language};
+        use auris_i18n::Key;
 
         let Ok(editor) = &self.editor else {
             return div();
         };
         let session = editor.session();
         let here = self.playhead.unwrap_or_else(|| editor.initial_cue());
-        let language = Language::English;
+        let language = ui_language();
         let actions = div()
             .flex()
             .flex_wrap()

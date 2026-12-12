@@ -1,5 +1,6 @@
 //! Android agent connection profiles and endpoint-bound relay authentication.
 
+use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use gpui_mobile::android::jni as mobile_jni;
 use jni::{
@@ -7,8 +8,6 @@ use jni::{
     objects::{JString, JValue},
 };
 use serde::{Deserialize, Serialize};
-
-use super::LANGUAGE;
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,7 +21,7 @@ impl Provider {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Ollama => "Ollama",
-            Self::Relay => Key::AgentRelayProvider.get(LANGUAGE),
+            Self::Relay => Key::AgentRelayProvider.get(ui_language()),
         }
     }
 
@@ -81,7 +80,7 @@ impl Connection {
     pub(super) fn check_ready(&self) -> Result<(), String> {
         let profile = self.profile();
         if profile.model.is_empty() || profile.server.is_empty() {
-            return Err(Key::AgentConnectionIncomplete.get(LANGUAGE).into());
+            return Err(Key::AgentConnectionIncomplete.get(ui_language()).into());
         }
         if self.provider == Provider::Relay {
             auris_agent::relay_url(&profile.server, false)?;
@@ -135,7 +134,7 @@ impl Connection {
             })();
             result.map_err(|_| {
                 env.exception_clear();
-                Key::AgentRelayTokenReadFailed.get(LANGUAGE).into()
+                Key::AgentRelayTokenReadFailed.get(ui_language()).into()
             })
         })
     }
@@ -144,7 +143,7 @@ impl Connection {
         let endpoint = &self.profile().server;
         auris_agent::relay_url(endpoint, !value.is_empty())?;
         if value.len() > 4096 || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(Key::AgentRelayTokenInvalid.get(LANGUAGE).into());
+            return Err(Key::AgentRelayTokenInvalid.get(ui_language()).into());
         }
         mobile_jni::with_env(|env| {
             let activity = mobile_jni::activity(env)?;
@@ -161,7 +160,7 @@ impl Connection {
             })();
             result.map_err(|_| {
                 env.exception_clear();
-                Key::AgentRelayTokenSaveFailed.get(LANGUAGE).into()
+                Key::AgentRelayTokenSaveFailed.get(ui_language()).into()
             })
         })
     }

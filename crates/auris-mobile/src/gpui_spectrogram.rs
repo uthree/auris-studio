@@ -1,5 +1,6 @@
 //! Arrangement spectrograms use shared analysis and textures with a single Android worker.
 
+use crate::gpui_roll::ui_language;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -8,7 +9,7 @@ use std::{
     },
 };
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::prelude::{Session, SourceId, SpectrogramJob, Ticks, TrackId};
 
 use crate::gpui::{
@@ -25,7 +26,6 @@ use super::{
     },
 };
 
-const LANGUAGE: Language = Language::English;
 const CACHE_LIMIT: usize = 32;
 
 struct SourceEntry {
@@ -48,9 +48,9 @@ pub(super) enum RenderedSpectrum {
 impl RenderedSpectrum {
     pub(super) fn status(&self) -> Option<&'static str> {
         match self {
-            Self::Loading => Some(Key::SpectrogramLoading.get(LANGUAGE)),
-            Self::Failed => Some(Key::SpectrogramFailed.get(LANGUAGE)),
-            Self::Empty => Some(Key::SpectrogramEmpty.get(LANGUAGE)),
+            Self::Loading => Some(Key::SpectrogramLoading.get(ui_language())),
+            Self::Failed => Some(Key::SpectrogramFailed.get(ui_language())),
+            Self::Empty => Some(Key::SpectrogramEmpty.get(ui_language())),
             Self::Ready(_) => None,
         }
     }
@@ -342,7 +342,7 @@ impl PianoRoll {
             [(false, waveform), (true, Key::MenuSpectrogram)].map(|(enabled, label)| {
                 button(
                     ("audio-display-choice", usize::from(enabled)),
-                    label.get(LANGUAGE),
+                    label.get(ui_language()),
                 )
                 .flex_shrink_0()
                 .when(self.spectrograms.enabled(track) == enabled, |row| {
@@ -378,17 +378,17 @@ impl PianoRoll {
             .flex_wrap()
             .gap(px(6.))
             .child(
-                button("audio-display", Key::MenuAudioDisplay.get(LANGUAGE)).on_click(cx.listener(
-                    |view, _, _, cx| {
+                button("audio-display", Key::MenuAudioDisplay.get(ui_language())).on_click(
+                    cx.listener(|view, _, _, cx| {
                         view.spectrograms.menu = !view.spectrograms.menu;
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
                 button(
                     "project-spectrum",
-                    Key::MenuProjectSpectrogram.get(LANGUAGE),
+                    Key::MenuProjectSpectrogram.get(ui_language()),
                 )
                 .when(self.spectrograms.project, |row| row.bg(rgb(0x26635f)))
                 .on_click(cx.listener(|view, _, _, cx| {
@@ -431,7 +431,7 @@ impl PianoRoll {
                         .pr(px(4.))
                         .flex_shrink_0()
                         .text_size(px(12.))
-                        .child(Key::MenuProjectSpectrogram.get(LANGUAGE))
+                        .child(Key::MenuProjectSpectrogram.get(ui_language()))
                         .children(scale.map(|label| div().text_size(px(10.)).child(label))),
                 )
                 .child(

@@ -1,5 +1,6 @@
 //! Local previews of files selected in the agent composer and stored in a transcript.
 
+use crate::gpui_roll::ui_language;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -24,7 +25,7 @@ use crate::{
 };
 
 use super::{
-    LANGUAGE, PianoRoll,
+    PianoRoll,
     attachments::{StagedAttachment, file_name},
     button,
 };
@@ -58,7 +59,7 @@ impl Source {
                 .is_empty()
         {
             return Err(Key::AgentAttachmentUnavailable
-                .get(LANGUAGE)
+                .get(ui_language())
                 .replace("{path}", &file_name(path)));
         }
         if let Self::Archive {
@@ -69,7 +70,7 @@ impl Source {
             && !store.owns_attachment(conversation, path)
         {
             return Err(Key::AgentAttachmentUnavailable
-                .get(LANGUAGE)
+                .get(ui_language())
                 .replace("{path}", &file_name(path)));
         }
         Ok(match load_attachment_preview(self.path(), rate)? {
@@ -260,12 +261,12 @@ impl PianoRoll {
         let pane = self.agent.file_preview.as_ref()?;
         let body: AnyElement = match pane.content.as_ref() {
             None => div()
-                .child(Key::AttachmentPreviewLoading.get(LANGUAGE))
+                .child(Key::AttachmentPreviewLoading.get(ui_language()))
                 .into_any_element(),
             Some(Err(error)) => div().child(error.clone()).into_any_element(),
             Some(Ok(Content::Text(text))) => div().child(text.clone()).into_any_element(),
             Some(Ok(Content::Midi(notes))) if notes.is_empty() => div()
-                .child(Key::AttachmentNoNotes.get(LANGUAGE))
+                .child(Key::AttachmentNoNotes.get(ui_language()))
                 .into_any_element(),
             Some(Ok(Content::Midi(notes))) => midi_roll(Arc::clone(notes)).into_any_element(),
             Some(Ok(Content::Image(image))) => {
@@ -315,7 +316,7 @@ impl PianoRoll {
                         .child(
                             button(
                                 "agent-close-file-preview",
-                                Key::AttachmentClosePreview.get(LANGUAGE),
+                                Key::AttachmentClosePreview.get(ui_language()),
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.close_agent_file_preview();
@@ -370,7 +371,7 @@ impl PianoRoll {
                             } else {
                                 Key::PreviewPlay
                             }
-                            .get(LANGUAGE),
+                            .get(ui_language()),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(pane) = view
@@ -402,7 +403,7 @@ impl PianoRoll {
                             } else {
                                 Key::PreviewMute
                             }
-                            .get(LANGUAGE),
+                            .get(ui_language()),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(pane) = view
@@ -430,7 +431,7 @@ impl PianoRoll {
                 },
                 format!(
                     "{} · {position:.1} / {duration:.1} s",
-                    Key::PreviewSeek.get(LANGUAGE)
+                    Key::PreviewSeek.get(ui_language())
                 ),
                 cx,
                 move |view, fraction| {
@@ -454,7 +455,7 @@ impl PianoRoll {
                 volume,
                 format!(
                     "{} · {:.0}%",
-                    Key::PreviewVolume.get(LANGUAGE),
+                    Key::PreviewVolume.get(ui_language()),
                     100. * volume
                 ),
                 cx,

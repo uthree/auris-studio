@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::{
     sync::{
         Arc,
@@ -6,14 +7,12 @@ use std::{
     time::Duration,
 };
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{SessionError, prelude::RenderProgress};
 
 use crate::gpui::{Context, Div, div, prelude::*, px};
 
 use super::{PianoRoll, button};
-
-const LANGUAGE: Language = Language::English;
 
 pub(super) struct ExportProgress {
     title: Key,
@@ -45,7 +44,7 @@ impl ExportProgress {
         self.finished.store(true, Ordering::Relaxed);
         result.map_err(|error| {
             if error.is_cancellation() {
-                Key::ExportCancelled.get(LANGUAGE).to_owned()
+                Key::ExportCancelled.get(ui_language()).to_owned()
             } else {
                 error.to_string()
             }
@@ -83,17 +82,19 @@ impl PianoRoll {
                 .flex_col()
                 .gap(px(10.))
                 .items_center()
-                .child(format!("{} {percent}%", progress.title.get(LANGUAGE)))
+                .child(format!("{} {percent}%", progress.title.get(ui_language())))
                 .when(cancelling, |panel| {
-                    panel.child(Key::ExportCancelling.get(LANGUAGE))
+                    panel.child(Key::ExportCancelling.get(ui_language()))
                 })
                 .when(!cancelling, |panel| {
-                    panel.child(button("export-stop", Key::Cancel.get(LANGUAGE)).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            cancel.cancelled.store(true, Ordering::Relaxed);
-                            cx.notify();
-                        }),
-                    ))
+                    panel.child(
+                        button("export-stop", Key::Cancel.get(ui_language())).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cancel.cancelled.store(true, Ordering::Relaxed);
+                                cx.notify();
+                            }),
+                        ),
+                    )
                 }),
         )
     }

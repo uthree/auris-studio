@@ -1,3 +1,26 @@
+use auris_i18n::Language;
+
+#[cfg(target_os = "android")]
+static DEVICE_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub(super) fn initialize_language(tag: &str) {
+    let _ = DEVICE_LANGUAGE.set(Language::from_locale(tag).unwrap_or_default());
+}
+
+pub(crate) fn ui_language() -> Language {
+    #[cfg(target_os = "android")]
+    {
+        DEVICE_LANGUAGE.get().copied().unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        static PREVIEW: std::sync::LazyLock<Language> =
+            std::sync::LazyLock::new(Language::from_system);
+        *PREVIEW
+    }
+}
+
 #[cfg(target_os = "android")]
 use std::time::Duration;
 
@@ -620,23 +643,30 @@ impl Render for PianoRoll {
                 .gap(px(6.))
                 .pb(px(4.))
                 .child(
-                    button("curve-projects", "Projects")
-                        .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
+                    button(
+                        "curve-projects",
+                        auris_i18n::Key::MobileProjects.get(ui_language()),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                 )
                 .child(
                     div()
                         .flex_1()
-                        .child(auris_i18n::Key::PianoRoll.get(auris_i18n::Language::English)),
+                        .child(auris_i18n::Key::PianoRoll.get(ui_language())),
                 )
                 .child(
                     button(
                         "curve-transport",
-                        if self.audio.playing { "Stop" } else { "Play" },
+                        if self.audio.playing {
+                            auris_i18n::Key::WorkshopStop.get(ui_language())
+                        } else {
+                            auris_i18n::Key::MobilePlay.get(ui_language())
+                        },
                     )
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
                 )
                 .child(
-                    button("curve-save", "Save")
+                    button("curve-save", auris_i18n::Key::CmdSave.get(ui_language()))
                         .on_click(cx.listener(|view, _, _, cx| view.save_current_project(cx))),
                 );
             return panel
@@ -646,15 +676,18 @@ impl Render for PianoRoll {
         }
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
         #[cfg(target_os = "android")]
-        let title = button("agent-panel", "Agent")
-            .bg(rgb(if self.panel == Panel::Agent {
-                0x26635f
-            } else {
-                0x354760
-            }))
-            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Agent, cx)));
+        let title = button(
+            "agent-panel",
+            auris_i18n::Key::AgentPanel.get(ui_language()),
+        )
+        .bg(rgb(if self.panel == Panel::Agent {
+            0x26635f
+        } else {
+            0x354760
+        }))
+        .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Agent, cx)));
         #[cfg(not(target_os = "android"))]
-        let title = "Piano Roll";
+        let title = auris_i18n::Key::PianoRoll.get(ui_language());
         let toolbar = div()
             .flex()
             .items_center()
@@ -669,21 +702,28 @@ impl Render for PianoRoll {
                     .child(
                         button(
                             "transport",
-                            if self.audio.playing { "Stop" } else { "Play" },
+                            if self.audio.playing {
+                                auris_i18n::Key::WorkshopStop.get(ui_language())
+                            } else {
+                                auris_i18n::Key::MobilePlay.get(ui_language())
+                            },
                         )
                         .on_click(toggle_playback),
                     )
                     .child(
-                        button("save", "Save").on_click(cx.listener(|view, _, _, cx| {
-                            #[cfg(target_os = "android")]
-                            view.save_current_project(cx);
-                            #[cfg(not(target_os = "android"))]
-                            view.edit(Editor::save, cx);
-                        })),
+                        button("save", auris_i18n::Key::CmdSave.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                #[cfg(target_os = "android")]
+                                view.save_current_project(cx);
+                                #[cfg(not(target_os = "android"))]
+                                view.edit(Editor::save, cx);
+                            }),
+                        ),
                     ),
             );
         let tabs = div()
             .flex()
+            .flex_wrap()
             .gap(px(4.))
             .pb(px(6.))
             .children(Panel::ALL.map(|tab| {
@@ -710,7 +750,11 @@ impl Render for PianoRoll {
                 .gap(px(8.))
                 .pb(px(4.))
                 .child(
-                    button("projects", "Projects").on_click(cx.listener(|view, _, _, cx| {
+                    button(
+                        "projects",
+                        auris_i18n::Key::MobileProjects.get(ui_language()),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
                         view.show_projects(cx);
                     })),
                 )
@@ -757,8 +801,7 @@ impl Render for PianoRoll {
             let message = message.filter(|message| {
                 self.panel != Panel::Sound
                     || !_editor.is_singer()
-                    || message.as_ref()
-                        != auris_i18n::Key::SingerCancelling.get(auris_i18n::Language::English)
+                    || message.as_ref() != auris_i18n::Key::SingerCancelling.get(ui_language())
             });
             let panel = panel.children(message);
             return panel
@@ -811,17 +854,23 @@ fn drum_page_controls(track: TrackId, page: usize, pages: usize, cx: &Context<Pi
         .gap(px(6.))
         .flex_shrink_0()
         .children(page.checked_sub(1).map(|previous| {
-            button("previous-lanes", "Previous").on_click(cx.listener(move |view, _, _, cx| {
+            button(
+                "previous-lanes",
+                auris_i18n::Key::MobilePrevious.get(ui_language()),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
                 view.lane_page = Some((track, previous));
                 cx.notify();
             }))
         }))
         .child(format!("Lanes {} / {pages}", page + 1))
         .children((page + 1 < pages).then(|| {
-            button("next-lanes", "Next").on_click(cx.listener(move |view, _, _, cx| {
-                view.lane_page = Some((track, page + 1));
-                cx.notify();
-            }))
+            button("next-lanes", auris_i18n::Key::MobileNext.get(ui_language())).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.lane_page = Some((track, page + 1));
+                    cx.notify();
+                }),
+            )
         }))
 }
 

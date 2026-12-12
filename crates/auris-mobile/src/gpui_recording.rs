@@ -1,6 +1,7 @@
+use crate::gpui_roll::ui_language;
 use std::{sync::mpsc::TryRecvError, time::Duration};
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::prelude::{AudioDeviceInfo, RecordingReport, Seconds, TrackId};
 
 use crate::{
@@ -40,21 +41,28 @@ impl PianoRoll {
 
     pub(super) fn record_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let recording = self.is_recording();
-        button("record", if recording { "Stop Rec" } else { "Record" })
-            .bg(rgb(if recording {
-                RECORD_COLOR
-            } else if self.panel == Panel::Recording {
-                0x26635f
+        button(
+            "record",
+            if recording {
+                auris_i18n::Key::MobileStopRec.get(ui_language())
             } else {
-                0x354760
-            }))
-            .on_click(cx.listener(|view, _, _, cx| {
-                if view.is_recording() {
-                    view.stop_transport(cx);
-                } else {
-                    view.show_recording(cx);
-                }
-            }))
+                auris_i18n::Key::CmdRecord.get(ui_language())
+            },
+        )
+        .bg(rgb(if recording {
+            RECORD_COLOR
+        } else if self.panel == Panel::Recording {
+            0x26635f
+        } else {
+            0x354760
+        }))
+        .on_click(cx.listener(|view, _, _, cx| {
+            if view.is_recording() {
+                view.stop_transport(cx);
+            } else {
+                view.show_recording(cx);
+            }
+        }))
     }
 
     pub(super) fn show_recording(&mut self, cx: &mut Context<Self>) {
@@ -144,7 +152,7 @@ impl PianoRoll {
             .ok()
             .and_then(|editor| editor.session().monitor_status());
         self.recording.monitor_gaps = status.as_ref().map_or(0, |status| status.rebuffers);
-        self.message = Some(monitoring_summary(status.as_ref(), Language::English).into());
+        self.message = Some(monitoring_summary(status.as_ref(), ui_language()).into());
         cx.notify();
         Ok(())
     }
@@ -182,7 +190,7 @@ impl PianoRoll {
             self.arrangement
                 .reveal_bar(editor.signatures().bar_of(clip.start));
         }
-        self.message = Some(recording_summary(&report, Language::English).into());
+        self.message = Some(recording_summary(&report, ui_language()).into());
     }
 }
 
@@ -229,12 +237,15 @@ pub(super) fn recording_controls(
                 )
             }))
             .child(
-                button("stop-recording", "Stop Rec")
-                    .on_click(cx.listener(|view, _, _, cx| view.stop_transport(cx))),
+                button(
+                    "stop-recording",
+                    auris_i18n::Key::MobileStopRec.get(ui_language()),
+                )
+                .on_click(cx.listener(|view, _, _, cx| view.stop_transport(cx))),
             );
     }
 
-    let language = Language::English;
+    let language = ui_language();
     let selected = editor.track();
     let current = session.audio_preferences().input_device.as_deref();
     let device_buttons = std::iter::once((None, "System default".to_owned())).chain(

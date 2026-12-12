@@ -1,5 +1,6 @@
 //! Touch editing for the same MIDI event table shown beside the desktop piano roll.
 
+use crate::gpui_roll::ui_language;
 use std::rc::Rc;
 
 use super::{PianoRoll, button, controls::history_controls};
@@ -7,7 +8,7 @@ use crate::gpui::{
     Context, Div, Pixels, ScrollStrategy, Stateful, UniformListScrollHandle, div, prelude::*, px,
     rgb, uniform_list,
 };
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{ClipEvent, ClipEventKind, EventRef, prelude::ClipId};
 
 #[path = "../../auris-gpui/src/ui/event_list_ui.rs"]
@@ -16,7 +17,6 @@ use shared::{
     EventColumn, cell_text, clip_time, follows_to, now_playing, parse_cell, row_cells, rows_in_view,
 };
 
-const LANGUAGE: Language = Language::English;
 const ROW_HEIGHT: Pixels = px(32.);
 
 #[derive(Default)]
@@ -30,7 +30,7 @@ pub(super) struct EventList {
 
 impl PianoRoll {
     pub(super) fn event_list_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        button("roll-event-list", Key::CmdShowEventList.get(LANGUAGE))
+        button("roll-event-list", Key::CmdShowEventList.get(ui_language()))
             .bg(rgb(if self.event_list.open {
                 0x26635f
             } else {
@@ -93,7 +93,7 @@ impl PianoRoll {
                     .gap(px(4.))
                     .items_center()
                     .child(close)
-                    .child(Key::EventList.get(LANGUAGE))
+                    .child(Key::EventList.get(ui_language()))
                     .child(history_controls(cx))
                     .children(standalone.then(|| {
                         div()
@@ -103,17 +103,27 @@ impl PianoRoll {
                             .child(
                                 button(
                                     "midi-list-play",
-                                    if self.audio.playing { "Stop" } else { "Play" },
+                                    if self.audio.playing {
+                                        auris_i18n::Key::WorkshopStop.get(ui_language())
+                                    } else {
+                                        auris_i18n::Key::MobilePlay.get(ui_language())
+                                    },
                                 )
                                 .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
                             )
-                            .child(button("midi-list-save", "Save").on_click(
-                                cx.listener(|view, _, _, cx| view.save_current_project(cx)),
-                            ))
+                            .child(
+                                button(
+                                    "midi-list-save",
+                                    auris_i18n::Key::CmdSave.get(ui_language()),
+                                )
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.save_current_project(cx)),
+                                ),
+                            )
                     })),
             );
         let Some(id) = self.event_list.clip else {
-            return panel.child(Key::EventListEmpty.get(LANGUAGE));
+            return panel.child(Key::EventListEmpty.get(ui_language()));
         };
         let Ok(editor) = &self.editor else {
             return panel;
@@ -122,7 +132,7 @@ impl PianoRoll {
             return panel;
         };
         if events.is_empty() {
-            return panel.child(Key::EventListEmpty.get(LANGUAGE));
+            return panel.child(Key::EventListEmpty.get(ui_language()));
         }
         let start = editor.clip_start();
         let signatures = Rc::new(editor.signatures().clone());
@@ -176,7 +186,7 @@ impl PianoRoll {
             .items_center()
             .bg(rgb(0x354760))
             .children(
-                EventColumn::ALL.map(|col| cell(col, scale).child(col.label().get(LANGUAGE))),
+                EventColumn::ALL.map(|col| cell(col, scale).child(col.label().get(ui_language()))),
             );
         let list = uniform_list(
             "midi-events",
@@ -188,7 +198,7 @@ impl PianoRoll {
                         let previous = index
                             .checked_sub(1)
                             .map_or(start, |row| start + events[row].at);
-                        let cells = row_cells(&event, start, previous, &signatures, LANGUAGE);
+                        let cells = row_cells(&event, start, previous, &signatures, ui_language());
                         let color = match event.kind {
                             ClipEventKind::Note { .. } => 0xe0e8f5,
                             ClipEventKind::Controller { .. } => 0x82c9b8,
@@ -281,9 +291,9 @@ impl PianoRoll {
             editor.clip_start(),
             editor.signatures(),
         );
-        let hint = column.hint(event.event).get(LANGUAGE);
+        let hint = column.hint(event.event).get(ui_language());
         self.request_text(
-            &format!("{} · {hint}", column.label().get(LANGUAGE)),
+            &format!("{} · {hint}", column.label().get(ui_language())),
             &initial,
             move |view, text, cx| {
                 let mut saved_event = None;

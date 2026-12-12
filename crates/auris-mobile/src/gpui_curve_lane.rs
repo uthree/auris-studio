@@ -1,6 +1,7 @@
 //! Touch adapter for the desktop piano roll's pitch and controller lanes.
 
-use auris_i18n::{Key, Language};
+use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use auris_session::prelude::{CONTROLLER_MAX, ClipCurve, ClipId, CurvePoint, Ticks};
 
 use crate::gpui::{
@@ -20,7 +21,6 @@ use shared::{
     curve_scale, curve_tag,
 };
 
-const LANGUAGE: Language = Language::English;
 const LANE_HEIGHT: Pixels = px(72.);
 const GRAB_RADIUS: Pixels = px(10.);
 
@@ -96,7 +96,7 @@ struct CurveDrag {
 
 impl PianoRoll {
     pub(super) fn curve_menu_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        button("roll-curve-lanes", Key::CurveLanes.get(LANGUAGE))
+        button("roll-curve-lanes", Key::CurveLanes.get(ui_language()))
             .bg(rgb(if self.curve_lane.shown.is_some() {
                 0x26635f
             } else {
@@ -137,20 +137,23 @@ impl PianoRoll {
                 range
                     .map(|row| {
                         let which = choices[row];
-                        button(("midi-curve-choice", row), curve_label(which, LANGUAGE))
-                            .w_full()
-                            .h(px(38.))
-                            .bg(rgb(if selected == Some(which) {
-                                0x26635f
-                            } else {
-                                0x354760
-                            }))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.curve_lane.shown = Some(which);
-                                view.curve_lane.menu = false;
-                                view.curve_lane.selected = None;
-                                cx.notify();
-                            }))
+                        button(
+                            ("midi-curve-choice", row),
+                            curve_label(which, ui_language()),
+                        )
+                        .w_full()
+                        .h(px(38.))
+                        .bg(rgb(if selected == Some(which) {
+                            0x26635f
+                        } else {
+                            0x354760
+                        }))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.curve_lane.shown = Some(which);
+                            view.curve_lane.menu = false;
+                            view.curve_lane.selected = None;
+                            cx.notify();
+                        }))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -177,7 +180,7 @@ impl PianoRoll {
                             }),
                         ),
                     )
-                    .child(Key::CurveLanes.get(LANGUAGE)),
+                    .child(Key::CurveLanes.get(ui_language())),
             )
             .child(list)
     }
@@ -303,10 +306,10 @@ impl PianoRoll {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(curve_label(which, LANGUAGE)),
+                    .child(curve_label(which, ui_language())),
             )
             .children(selected.map(|at| {
-                button("delete-curve-point", Key::MenuDelete.get(LANGUAGE))
+                button("delete-curve-point", Key::MenuDelete.get(ui_language()))
                     .h(px(28.))
                     .on_click(cx.listener(move |host, _, _, cx| {
                         host.edit(
@@ -317,7 +320,7 @@ impl PianoRoll {
                     }))
             }))
             .children(has_points.then(|| {
-                button("clear-curve", Key::StraightenCurve.get(LANGUAGE))
+                button("clear-curve", Key::StraightenCurve.get(ui_language()))
                     .h(px(28.))
                     .on_click(cx.listener(move |host, _, _, cx| {
                         host.edit(|editor| editor.erase_roll_curve(view.clip, which, None), cx);
@@ -325,7 +328,7 @@ impl PianoRoll {
                     }))
             }))
             .child(
-                button("close-curve-lane", Key::Close.get(LANGUAGE))
+                button("close-curve-lane", Key::Close.get(ui_language()))
                     .h(px(28.))
                     .on_click(cx.listener(|host, _, _, cx| {
                         host.curve_lane = Default::default();
@@ -355,7 +358,7 @@ impl PianoRoll {
                                 .justify_between()
                                 .text_size(px(10.))
                                 .child(high)
-                                .child(div().truncate().child(curve_tag(which, LANGUAGE)))
+                                .child(div().truncate().child(curve_tag(which, ui_language())))
                                 .child(low),
                         )
                         .child(surface),

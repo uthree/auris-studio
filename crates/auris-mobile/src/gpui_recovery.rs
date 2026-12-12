@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::{
     path::Path,
     sync::{
@@ -7,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use auris_i18n::{Key, Language, messages};
+use auris_i18n::{Key, messages};
 use auris_session::{IoError, RecoverySnapshot, Session, SessionError};
 
 use crate::{
@@ -17,8 +18,6 @@ use crate::{
 };
 
 use super::{PianoRoll, button, recovery_ui};
-
-const LANGUAGE: Language = Language::English;
 
 #[derive(Default)]
 pub(super) struct Autosave {
@@ -39,8 +38,8 @@ impl Autosave {
             SessionError::Io(IoError::Filesystem { source, .. }) => source.kind().to_string(),
             _ => error.to_string(),
         };
-        let action = Key::Autosave.get(LANGUAGE).to_lowercase();
-        let message: SharedString = messages::failed(LANGUAGE, action, reason).into();
+        let action = Key::Autosave.get(ui_language()).to_lowercase();
+        let message: SharedString = messages::failed(ui_language(), action, reason).into();
         if self.error.as_ref() != Some(&message) {
             eprintln!("Could not autosave: {error}");
             self.error = Some(message);
@@ -183,11 +182,11 @@ impl PianoRoll {
                     match result {
                         Ok((editor, cleanup)) => {
                             view.recovery.remove(&snapshot);
-                            let name = recovery_ui::name(&snapshot, LANGUAGE);
+                            let name = recovery_ui::name(&snapshot, ui_language());
                             let notice = editor.missing_audio_notice();
                             view.replace_project(Ok(editor));
                             view.close_projects(cx);
-                            let message = messages::recovered(LANGUAGE, name);
+                            let message = messages::recovered(ui_language(), name);
                             view.message = Some(match notice {
                                 Some(notice) => format!("{message}. {notice}"),
                                 None => message,
@@ -267,20 +266,20 @@ impl PianoRoll {
             RecoveryDialog::Hidden => return None,
             RecoveryDialog::Snapshot => {
                 let snapshot = self.recovery.snapshots.first()?;
-                let name = recovery_ui::name(snapshot, LANGUAGE);
+                let name = recovery_ui::name(snapshot, ui_language());
                 let source = snapshot
                     .source_document()
                     .and_then(Path::file_name)
                     .map(Path::new);
                 (
-                    messages::recover_title(LANGUAGE, name),
-                    recovery_ui::body(source, LANGUAGE),
+                    messages::recover_title(ui_language(), name),
+                    recovery_ui::body(source, ui_language()),
                     Key::Recover,
                 )
             }
             RecoveryDialog::DiscardCurrent => (
-                Key::DiscardUnsavedProject.get(LANGUAGE).to_owned(),
-                Key::UnsavedBody.get(LANGUAGE).to_owned(),
+                Key::DiscardUnsavedProject.get(ui_language()).to_owned(),
+                Key::UnsavedBody.get(ui_language()).to_owned(),
                 Key::Discard,
             ),
         };
@@ -315,7 +314,7 @@ impl PianoRoll {
                         .justify_end()
                         .gap(px(6.))
                         .child(
-                            button("recovery-cancel", Key::Cancel.get(LANGUAGE)).on_click(
+                            button("recovery-cancel", Key::Cancel.get(ui_language())).on_click(
                                 cx.listener(|view, _, _, cx| {
                                     view.recovery.dialog = RecoveryDialog::Hidden;
                                     view.message = None;
@@ -327,15 +326,18 @@ impl PianoRoll {
                             matches!(self.recovery.dialog, RecoveryDialog::Snapshot),
                             |footer| {
                                 footer.child(
-                                    button("recovery-discard", Key::DiscardRecovery.get(LANGUAGE))
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| view.discard_recovery(cx)),
-                                        ),
+                                    button(
+                                        "recovery-discard",
+                                        Key::DiscardRecovery.get(ui_language()),
+                                    )
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.discard_recovery(cx)),
+                                    ),
                                 )
                             },
                         )
                         .child(
-                            button("recovery-confirm", confirm.get(LANGUAGE))
+                            button("recovery-confirm", confirm.get(ui_language()))
                                 .bg(rgb(0x26635f))
                                 .on_click(cx.listener(
                                     |view, _, _, cx| match view.recovery.dialog {

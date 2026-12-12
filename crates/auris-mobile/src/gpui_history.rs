@@ -4,15 +4,15 @@ use super::{
     controls::history_controls,
     history_ui::{branch_label, edit_key, version_content},
 };
+use crate::gpui_roll::ui_language;
 use crate::{
     editor::{HistoryTarget, Result},
     gpui::{Context, Div, Stateful, div, prelude::*, px, rgb},
 };
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 
-const LANG: Language = Language::English;
 fn t(key: Key) -> &'static str {
-    key.get(LANG)
+    key.get(ui_language())
 }
 
 pub(super) fn open_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
@@ -178,7 +178,7 @@ impl PianoRoll {
                 branch.steps,
                 t(edit_key(branch.last_edit)),
                 branch.agent,
-                LANG,
+                ui_language(),
             );
             list = list.child(row().child(div().flex_1().min_w_0().child(label)).child(
                 button(("restore-branch", id as usize), t(Key::HistoryRestore)).on_click(
@@ -209,7 +209,7 @@ impl PianoRoll {
                     .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
                     .child(version_content(
                         version,
-                        LANG,
+                        ui_language(),
                         rgb(0xcad5e5).into(),
                         rgb(0xadbed2).into(),
                     ))
@@ -258,7 +258,7 @@ impl PianoRoll {
                 list = list.child(
                     detail.children(
                         comparison
-                            .lines(LANG)
+                            .lines(ui_language())
                             .into_iter()
                             .map(|line| div().child(line)),
                     ),
@@ -290,7 +290,7 @@ mod tests {
         assert!(panel.name_version(editor.session(), "verse").is_err());
         panel.refresh_comparison(editor.session());
         assert_eq!(
-            panel.comparison.as_ref().unwrap().lines(LANG),
+            panel.comparison.as_ref().unwrap().lines(ui_language()),
             [t(Key::HistoryIdentical)]
         );
         editor.toggle(1, 64).unwrap();

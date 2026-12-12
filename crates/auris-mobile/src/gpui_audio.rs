@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::time::{Duration, Instant};
 
 use auris_session::prelude::TrackId;
@@ -343,11 +344,7 @@ impl PianoRoll {
                     repaint = true;
                 } else if status.rebuffers > self.recording.monitor_gaps {
                     self.message = Some(
-                        auris_i18n::messages::monitor_gaps(
-                            auris_i18n::Language::English,
-                            status.rebuffers,
-                        )
-                        .into(),
+                        auris_i18n::messages::monitor_gaps(ui_language(), status.rebuffers).into(),
                     );
                     repaint = true;
                 }

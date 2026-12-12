@@ -1,4 +1,5 @@
-use auris_i18n::{Key, Language};
+use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use auris_session::{
     DeliveryShaping, ExportNormalize, ExportPreferences, RenderJob, intro_loop_possible,
     prelude::{AudioExportFormat, AudioExportSettings, OfflineOptions, SilentTrack},
@@ -19,8 +20,6 @@ use super::{
     export_progress::ExportProgress,
     silent_export_ui::silence_body,
 };
-
-const LANGUAGE: Language = Language::English;
 
 #[derive(Clone, Copy)]
 struct AudioExport {
@@ -71,7 +70,7 @@ impl PianoRoll {
             } else {
                 reason
             };
-            self.message = Some(reason.get(LANGUAGE).into());
+            self.message = Some(reason.get(ui_language()).into());
             cx.notify();
             return;
         }
@@ -136,7 +135,7 @@ impl PianoRoll {
         let options = request
             .target
             .options(&job, request.settings)
-            .ok_or_else(|| Key::NoCycleToExportTouch.get(LANGUAGE))?;
+            .ok_or_else(|| Key::NoCycleToExportTouch.get(ui_language()))?;
         let settings = request
             .settings
             .audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
@@ -215,7 +214,7 @@ impl PianoRoll {
         let progress = ExportProgress::new(request.target.command());
         let worker = progress.clone();
         let executor = cx.background_executor().clone();
-        self.document_transfer = Some(picker.get(LANGUAGE));
+        self.document_transfer = Some(picker.get(ui_language()));
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
                 let render_folder = folder.clone();
@@ -245,7 +244,7 @@ impl PianoRoll {
                     .await?;
                 let reply = gpui_project_picker::export_audio_folder(&folder)?;
                 let saved = gpui_project_picker::picked_folder(&executor, reply).await?;
-                Ok(saved.then(|| written.get(LANGUAGE).to_owned()))
+                Ok(saved.then(|| written.get(ui_language()).to_owned()))
             }
             .await;
             let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
@@ -261,11 +260,14 @@ impl PianoRoll {
             ExportPrompt::Options(request) => {
                 let project = self.editor.as_ref().ok()?.project();
                 let (title, confirm) = if request.share {
-                    (Key::ShareAudio.get(LANGUAGE), Key::Share.get(LANGUAGE))
+                    (
+                        Key::ShareAudio.get(ui_language()),
+                        Key::Share.get(ui_language()),
+                    )
                 } else {
                     (
-                        request.target.command().get(LANGUAGE),
-                        Key::Export.get(LANGUAGE),
+                        request.target.command().get(ui_language()),
+                        Key::Export.get(ui_language()),
                     )
                 };
                 (
@@ -275,9 +277,9 @@ impl PianoRoll {
                 )
             }
             ExportPrompt::SilentTracks(_, silent) => (
-                Key::SilentExportTitle.get(LANGUAGE),
-                Key::SilentExportConfirm.get(LANGUAGE),
-                div().child(silence_body(LANGUAGE, silent)),
+                Key::SilentExportTitle.get(ui_language()),
+                Key::SilentExportConfirm.get(ui_language()),
+                div().child(silence_body(ui_language(), silent)),
             ),
         };
         Some(
@@ -307,7 +309,7 @@ impl PianoRoll {
                         .justify_end()
                         .gap(px(6.))
                         .child(
-                            button("audio-export-cancel", Key::Cancel.get(LANGUAGE)).on_click(
+                            button("audio-export-cancel", Key::Cancel.get(ui_language())).on_click(
                                 cx.listener(|view, _, _, cx| {
                                     view.audio_export.cancel();
                                     cx.notify();
@@ -336,7 +338,7 @@ impl PianoRoll {
         let formats = audio_export_ui::FORMATS.map(|format| {
             export_choice(
                 ("export-format", format as usize),
-                audio_export_ui::format_key(format).get(LANGUAGE),
+                audio_export_ui::format_key(format).get(ui_language()),
                 settings.format == format,
                 move |settings| settings.format = format,
                 cx,
@@ -348,7 +350,7 @@ impl PianoRoll {
             .map(|depth| {
                 export_choice(
                     ("export-depth", u64::from(depth.bits())),
-                    audio_export_ui::depth_key(depth).get(LANGUAGE),
+                    audio_export_ui::depth_key(depth).get(ui_language()),
                     settings.bit_depth == depth,
                     move |settings| settings.bit_depth = depth,
                     cx,
@@ -359,7 +361,7 @@ impl PianoRoll {
             .map(|rate| {
                 export_choice(
                     ("export-rate", u64::from(rate.unwrap_or(0))),
-                    audio_export_ui::rate_label(LANGUAGE, rate, project_rate),
+                    audio_export_ui::rate_label(ui_language(), rate, project_rate),
                     settings.sample_rate == rate,
                     move |settings| settings.sample_rate = rate,
                     cx,
@@ -406,20 +408,20 @@ impl PianoRoll {
                     } else {
                         Key::ValueOff
                     }
-                    .get(LANGUAGE),
+                    .get(ui_language()),
                     settings.dither,
                     |settings| settings.dither = !settings.dither,
                     cx,
                 )
             } else {
-                button("export-dither-disabled", Key::ValueOff.get(LANGUAGE)).opacity(0.5)
+                button("export-dither-disabled", Key::ValueOff.get(ui_language())).opacity(0.5)
             };
             options.child(
                 export_group(Key::ExportDither, [dither]).child(
                     div()
                         .text_sm()
                         .text_color(rgb(0xa7b3c6))
-                        .child(Key::ExportDitherNote.get(LANGUAGE)),
+                        .child(Key::ExportDitherNote.get(ui_language())),
                 ),
             )
         };
@@ -430,7 +432,7 @@ impl PianoRoll {
         let loop_allowed =
             offers_loop && settings.format.carries_loop_points() && intro_loop_possible(project);
         let loops = loop_allowed && request.intro_loop;
-        let intro_loop = button("export-intro-loop", Key::ExportIntroLoop.get(LANGUAGE))
+        let intro_loop = button("export-intro-loop", Key::ExportIntroLoop.get(ui_language()))
             .when(loops, |button| button.bg(rgb(0x26635f)));
         let intro_loop = if loop_allowed {
             intro_loop.on_click(cx.listener(|view, _, _, cx| {
@@ -443,11 +445,15 @@ impl PianoRoll {
             intro_loop.opacity(0.5)
         };
         let trim = if loops {
-            button("export-trim-disabled", Key::ExportTrimSilence.get(LANGUAGE)).opacity(0.5)
+            button(
+                "export-trim-disabled",
+                Key::ExportTrimSilence.get(ui_language()),
+            )
+            .opacity(0.5)
         } else {
             export_choice(
                 "export-trim",
-                Key::ExportTrimSilence.get(LANGUAGE),
+                Key::ExportTrimSilence.get(ui_language()),
                 settings.trim_silence,
                 |settings| settings.trim_silence = !settings.trim_silence,
                 cx,
@@ -455,7 +461,7 @@ impl PianoRoll {
         };
         let mono = export_choice(
             "export-mono",
-            Key::ExportMono.get(LANGUAGE),
+            Key::ExportMono.get(ui_language()),
             settings.mono,
             |settings| settings.mono = !settings.mono,
             cx,
@@ -468,7 +474,7 @@ impl PianoRoll {
                     let key = audio_export_ui::normalize_key(preset);
                     export_choice(
                         ("export-normalize", index),
-                        key.get(LANGUAGE),
+                        key.get(ui_language()),
                         settings.normalize == preset,
                         move |settings| settings.normalize = preset,
                         cx,
@@ -493,14 +499,14 @@ impl PianoRoll {
                 div()
                     .text_sm()
                     .text_color(rgb(0xa7b3c6))
-                    .child(note.get(LANGUAGE))
+                    .child(note.get(ui_language()))
             }))
             .child(export_group(Key::ExportNormalize, normalizations))
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(0xa7b3c6))
-                    .child(Key::ExportShapingNote.get(LANGUAGE)),
+                    .child(Key::ExportShapingNote.get(ui_language())),
             )
     }
 }
@@ -514,7 +520,7 @@ fn export_group(label: Key, buttons: impl IntoIterator<Item = Stateful<Div>>) ->
             div()
                 .text_sm()
                 .text_color(rgb(0xa7b3c6))
-                .child(label.get(LANGUAGE)),
+                .child(label.get(ui_language())),
         )
         .child(div().flex().flex_wrap().gap(px(6.)).children(buttons))
 }

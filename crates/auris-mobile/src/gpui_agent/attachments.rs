@@ -1,5 +1,6 @@
 //! User-selected reference files for the Android agent composer.
 
+use crate::gpui_roll::ui_language;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -16,7 +17,7 @@ use crate::{
 };
 
 use super::attachment_preview::Source;
-use super::{AgentPanel, LANGUAGE, Location, Operation, PianoRoll, Provider, button};
+use super::{AgentPanel, Location, Operation, PianoRoll, Provider, button};
 
 #[derive(Clone)]
 pub(super) struct StagedAttachment {
@@ -85,13 +86,13 @@ impl AgentPanel {
             .active
             .as_ref()
             .filter(|active| !active.info.archived)
-            .ok_or_else(|| Key::AgentMusicUnavailable.get(LANGUAGE).to_owned())?
+            .ok_or_else(|| Key::AgentMusicUnavailable.get(ui_language()).to_owned())?
             .info
             .id
             .clone();
         let draft = self.attachments.entry(id).or_default();
         if draft.len() >= ATTACHMENT_COUNT_LIMIT {
-            return Err(Key::AgentAttachmentLimit.get(LANGUAGE).into());
+            return Err(Key::AgentAttachmentLimit.get(ui_language()).into());
         }
         draft.push(file);
         self.history.browser = false;
@@ -114,7 +115,7 @@ impl AgentPanel {
         if matches!(target, Target::Draft)
             && self.draft_attachments().len() >= ATTACHMENT_COUNT_LIMIT
         {
-            return Err(Key::AgentAttachmentLimit.get(LANGUAGE).into());
+            return Err(Key::AgentAttachmentLimit.get(ui_language()).into());
         }
         let conversation = self
             .history
@@ -189,7 +190,7 @@ impl PianoRoll {
             } else {
                 Key::AgentMusicUnavailable
             };
-            return Err(key.get(LANGUAGE).into());
+            return Err(key.get(ui_language()).into());
         }
         let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
         let path = auris_session::music_reference::save_snapshot(value, directory.path(), label)?;
@@ -237,7 +238,7 @@ impl PianoRoll {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(Key::AgentAttachmentSendHint.get(LANGUAGE))
+                .child(Key::AgentAttachmentSendHint.get(ui_language()))
                 .children(
                     files
                         .iter()
@@ -250,7 +251,7 @@ impl PianoRoll {
                             } else {
                                 Key::AgentAttachmentAudioUnsupported
                             };
-                            hint.get(LANGUAGE)
+                            hint.get(ui_language())
                         }),
                 )
                 .child(
@@ -287,7 +288,7 @@ impl PianoRoll {
                                 .children(ready.then(|| {
                                     button(
                                         ("agent-remove-attachment", index),
-                                        Key::MenuRemove.get(LANGUAGE),
+                                        Key::MenuRemove.get(ui_language()),
                                     )
                                     .on_click(cx.listener(
                                         move |view, _, _, cx| {

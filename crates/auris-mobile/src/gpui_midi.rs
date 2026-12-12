@@ -1,6 +1,7 @@
+use crate::gpui_roll::ui_language;
 use std::{fs, path::PathBuf, time::Duration};
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{MIDI_OCTAVE_LIMIT, MidiPreferences, VelocityCurve, prelude::TrackId};
 
 use crate::{
@@ -15,7 +16,6 @@ use super::{
 
 // The backend sounds each note as it arrives. This timer refreshes the port list and the UI.
 const POLL: Duration = Duration::from_millis(100);
-const LANGUAGE: Language = Language::English;
 
 pub(super) struct MidiState {
     path: Option<PathBuf>,
@@ -150,7 +150,7 @@ impl PianoRoll {
         if let Some(error) = error.as_ref() {
             self.message = Some(
                 Key::MidiInputFailed
-                    .get(LANGUAGE)
+                    .get(ui_language())
                     .replace("{error}", error)
                     .into(),
             );
@@ -214,11 +214,11 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(Key::MidiInputsGroup.get(LANGUAGE))
+        .child(Key::MidiInputsGroup.get(ui_language()))
         .child(
             choice(
                 "midi-enabled",
-                Key::MidiEnabled.get(LANGUAGE),
+                Key::MidiEnabled.get(ui_language()),
                 settings.enabled,
             )
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -228,7 +228,7 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
         .children(
             keyboards
                 .is_empty()
-                .then_some(Key::MidiNoInputs.get(LANGUAGE)),
+                .then_some(Key::MidiNoInputs.get(ui_language())),
         )
         .children(
             ((needs_resume || midi.audio_failed) && !midi.connected.is_empty()).then(|| {
@@ -242,7 +242,7 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
         )
         .children(keyboards.into_iter().enumerate().map(|(index, name)| {
             let ignored = settings.ignored_inputs.contains(&name);
-            let state = input_status(ignored, midi.connected.contains(&name)).get(LANGUAGE);
+            let state = input_status(ignored, midi.connected.contains(&name)).get(ui_language());
             let label = format!("{name} · {state}");
             button(("midi-device", index), label)
                 .w_full()
@@ -259,7 +259,7 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
                     );
                 }))
         }))
-        .child(format!("{} {octave:+}", Key::MidiOctave.get(LANGUAGE)))
+        .child(format!("{} {octave:+}", Key::MidiOctave.get(ui_language())))
         .child(
             row().children([(-1, "−"), (1, "+")].into_iter().map(|(delta, label)| {
                 button(label, label).on_click(cx.listener(move |view, _, _, cx| {
@@ -273,25 +273,26 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
                 }))
             })),
         )
-        .child(Key::MidiVelocity.get(LANGUAGE))
+        .child(Key::MidiVelocity.get(ui_language()))
         .child(row().children(VelocityCurve::ALL.into_iter().map(|curve| {
-            let label = velocity_label(curve).get(LANGUAGE);
+            let label = velocity_label(curve).get(ui_language());
             choice(label, label, settings.velocity == curve).on_click(
                 cx.listener(move |view, _, _, cx| {
                     view.change_midi(|midi| midi.velocity = curve, cx)
                 }),
             )
         })))
-        .child(Key::NoteRecordModeLabel.get(LANGUAGE))
+        .child(Key::NoteRecordModeLabel.get(ui_language()))
         .child(row().children(RECORD_MODES.into_iter().map(|(mode, key)| {
-            let label = key.get(LANGUAGE);
+            let label = key.get(ui_language());
             choice(label, label, settings.record_mode == mode).on_click(cx.listener(
                 move |view, _, _, cx| view.change_midi(|midi| midi.record_mode = mode, cx),
             ))
         })))
-        .child(Key::RecordQuantizeLabel.get(LANGUAGE))
+        .child(Key::RecordQuantizeLabel.get(ui_language()))
         .child(row().children(MidiPreferences::DIVISIONS.map(|division| {
-            let label = division_label(division).unwrap_or(Key::RecordQuantizeOff.get(LANGUAGE));
+            let label =
+                division_label(division).unwrap_or(Key::RecordQuantizeOff.get(ui_language()));
             choice(label, label, settings.quantize_division == division).on_click(cx.listener(
                 move |view, _, _, cx| {
                     view.change_midi(|midi| midi.quantize_division = division, cx);
@@ -299,9 +300,11 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
             ))
         })))
         .child(
-            button("midi-record", "Record").on_click(cx.listener(|view, _, _, cx| {
-                view.show_recording(cx);
-            })),
+            button("midi-record", auris_i18n::Key::CmdRecord.get(ui_language())).on_click(
+                cx.listener(|view, _, _, cx| {
+                    view.show_recording(cx);
+                }),
+            ),
         )
 }
 

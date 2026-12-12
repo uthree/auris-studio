@@ -1,12 +1,13 @@
 //! Drum measurement for the Android analysis panel.
 
+use crate::gpui_roll::ui_language;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::prelude::TrackId;
 use auris_session::{DrumMapBook, Session};
 
@@ -24,8 +25,6 @@ mod state;
 
 use display::{analysis_controls, measured_roles};
 use state::{CHECK_INTERVAL, DrumAnalysisState, Outcome};
-
-const LANGUAGE: Language = Language::English;
 
 pub(super) struct DrumAnalysis {
     state: DrumAnalysisState,
@@ -149,7 +148,7 @@ impl PianoRoll {
                         editor.mixer_session(),
                         &cancel,
                         report,
-                        LANGUAGE,
+                        ui_language(),
                     );
                 } else {
                     view.drum_analysis.state.take_finished(&cancel);
@@ -196,7 +195,7 @@ impl PianoRoll {
             } else {
                 Key::MenuUseDrumMapForGeneration
             }
-            .get(LANGUAGE)
+            .get(ui_language())
             .into(),
             Err(error) => error.to_string().into(),
         });
@@ -251,68 +250,67 @@ impl PianoRoll {
         let state = &self.drum_analysis.state;
         let outcome = state.outcome(track);
         let (status, label, cancel) = analysis_controls(outcome);
-        let mut rows = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .gap(px(6.))
-            .child(entry.name.clone())
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xa5b5cd))
-                    .child(status.get(LANGUAGE)),
-            )
-            .children(match outcome {
-                Some(Outcome::Failed(detail)) => {
-                    Some(div().text_size(px(12.)).child(detail.clone()))
-                }
-                _ => None,
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(
-                        button("drum-measure", label.get(LANGUAGE)).on_click(cx.listener(
-                            move |view, _, _, cx| {
+        let mut rows =
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .child(entry.name.clone())
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(0xa5b5cd))
+                        .child(status.get(ui_language())),
+                )
+                .children(match outcome {
+                    Some(Outcome::Failed(detail)) => {
+                        Some(div().text_size(px(12.)).child(detail.clone()))
+                    }
+                    _ => None,
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(button("drum-measure", label.get(ui_language())).on_click(
+                            cx.listener(move |view, _, _, cx| {
                                 if cancel {
                                     view.cancel_drum_analysis(track, cx);
                                 } else {
                                     view.begin_drum_analysis(track, cx);
                                 }
-                            },
-                        )),
-                    )
-                    .child(history_controls(cx)),
-            );
+                            }),
+                        ))
+                        .child(history_controls(cx)),
+                );
         if let Some(report) = state.report(track) {
             rows = rows
                 .child(
                     button(
                         "drum-apply-future",
-                        Key::MenuUseDrumMapForGeneration.get(LANGUAGE),
+                        Key::MenuUseDrumMapForGeneration.get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.apply_measured_drums(track, false, cx)
                     })),
                 )
                 .children((!report.proposed_map.voices.is_empty()).then(|| {
-                    button("drum-apply", Key::MenuApplyDrumMap.get(LANGUAGE)).on_click(
+                    button("drum-apply", Key::MenuApplyDrumMap.get(ui_language())).on_click(
                         cx.listener(move |view, _, _, cx| {
                             view.apply_measured_drums(track, true, cx)
                         }),
                     )
                 }))
-                .children(measured_roles(report, LANGUAGE).map(|(role, detail)| {
+                .children(measured_roles(report, ui_language()).map(|(role, detail)| {
                     div()
                         .flex()
                         .flex_col()
                         .flex_shrink_0()
                         .text_size(px(12.))
                         .text_color(rgb(0xa5b5cd))
-                        .child(role.get(LANGUAGE))
+                        .child(role.get(ui_language()))
                         .child(detail)
                 }));
         }

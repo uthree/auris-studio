@@ -1,5 +1,6 @@
 //! Strip controls embedded in the shared signal-flow canvas.
 
+use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::mixer_graph::MixerNode;
 use auris_session::prelude::{CommentHost, EffectSlot, ParamTarget, Session, Tap};
@@ -14,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    ACCENT, FOREGROUND, LANGUAGE, Panel, PianoRoll,
+    ACCENT, FOREGROUND, Panel, PianoRoll,
     menu::GraphMenu,
     mixer_note_ui::mixer_note,
     shared::{NODE_WIDTH, node_id, output_levels_shown, strip_of, strip_targets},
@@ -106,7 +107,7 @@ impl PianoRoll {
             )
             .child(tap_control(
                 "graph-add-effect",
-                card_button("add-effect", Key::MenuAddEffect.get(LANGUAGE), scale).on_click(
+                card_button("add-effect", Key::MenuAddEffect.get(ui_language()), scale).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.open_signal_flow_strip(identity, Panel::EffectCatalog, cx);
                     }),
@@ -119,7 +120,7 @@ impl PianoRoll {
                     .map(|((target, label), value)| {
                         mixer_slider(
                             editor,
-                            label.get(LANGUAGE),
+                            label.get(ui_language()),
                             target,
                             value,
                             scale,
@@ -136,7 +137,7 @@ impl PianoRoll {
                     .gap(gap)
                     .child(tap_control(
                         "graph-mute-control",
-                        card_button("mute", Key::MuteInitial.get(LANGUAGE), scale)
+                        card_button("mute", Key::MuteInitial.get(ui_language()), scale)
                             .bg(rgb(if mute { 0x824b4b } else { 0x354760 }))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit(
@@ -149,7 +150,7 @@ impl PianoRoll {
                     ))
                     .child(tap_control(
                         "graph-solo-control",
-                        card_button("solo", Key::SoloInitial.get(LANGUAGE), scale)
+                        card_button("solo", Key::SoloInitial.get(ui_language()), scale)
                             .bg(rgb(if solo { 0x80652e } else { 0x354760 }))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit(
@@ -171,7 +172,7 @@ impl PianoRoll {
         if let Some(track) = track {
             card = card.child(tap_control(
                 "graph-routing-control",
-                card_button("routing", Key::OutputShort.get(LANGUAGE), scale).on_click(
+                card_button("routing", Key::OutputShort.get(ui_language()), scale).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.open_signal_flow_strip(identity, Panel::Routing, cx);
                     }),
@@ -179,10 +180,10 @@ impl PianoRoll {
             ));
             if output_levels_shown(&track.outputs) {
                 for output in &track.outputs {
-                    let mut label = destination_name(project, output.to, LANGUAGE);
+                    let mut label = destination_name(project, output.to, ui_language());
                     if output.tap == Tap::PreFader {
                         label.push_str(" · ");
-                        label.push_str(Key::OutputPreFaderMark.get(LANGUAGE));
+                        label.push_str(Key::OutputPreFaderMark.get(ui_language()));
                     }
                     card = card.child(mixer_slider(
                         editor,
@@ -303,7 +304,7 @@ fn insert_row(
                 .map(|source| {
                     div().truncate().text_color(rgb(0xa5b5cd)).child(format!(
                         "{} ← {}",
-                        Key::MenuSidechain.get(LANGUAGE),
+                        Key::MenuSidechain.get(ui_language()),
                         source.name,
                     ))
                 }),

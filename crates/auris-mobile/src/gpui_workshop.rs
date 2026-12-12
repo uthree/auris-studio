@@ -8,8 +8,9 @@ use super::{
     },
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
+use crate::gpui_roll::ui_language;
 use auris_agent::workshop::{Command, Snapshot, Workshop};
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::workshop::Document;
 use std::{
     path::PathBuf,
@@ -40,7 +41,7 @@ struct References {
 }
 
 fn t(key: Key) -> &'static str {
-    key.get(Language::English)
+    key.get(ui_language())
 }
 
 #[derive(Default)]
@@ -222,7 +223,11 @@ impl PianoRoll {
             .ok()
             != Some(request.target.clone())
         {
-            self.workshop.error = Some("Destination changed. Please try again.".into());
+            self.workshop.error = Some(
+                auris_i18n::Key::MobileDestinationChanged
+                    .get(ui_language())
+                    .into(),
+            );
             return;
         }
         self.workshop
@@ -250,7 +255,11 @@ impl PianoRoll {
         let row = || div().flex().flex_wrap().gap(px(6.)).flex_shrink_0();
         let mut header = row()
             .child(
-                button("exit-workshop", "Back").on_click(cx.listener(|view, _, _, cx| {
+                button(
+                    "exit-workshop",
+                    auris_i18n::Key::WorkshopBack.get(ui_language()),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
                     view.close_workshop();
                     cx.notify();
                 })),
@@ -275,14 +284,38 @@ impl PianoRoll {
                 .rev()
                 .find(|m| !m.attachments.is_empty())
                 .map_or(0, |m| m.attachments.len());
-            let body=div().id("workshop-confirm").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().gap(px(10.))
-                .child("Share this conversation with this destination?")
-                .child(format!("{} / {}",target.provider,target.model))
+            let body = div()
+                .id("workshop-confirm")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(10.))
+                .child(auris_i18n::Key::MobileShareHistory.get(ui_language()))
+                .child(format!("{} / {}", target.provider, target.model))
                 .child(target.url.clone())
-                .child(format!("The request may include conversation history, song data and previous attachments ({count})."))
-                .child(row()
-                    .child(button("cancel-transfer",t(Key::Cancel)).on_click(cx.listener(|v,_,_,cx|{v.resolve_transfer(false);cx.notify();})))
-                    .child(button("allow-transfer",t(Key::WorkshopSend)).on_click(cx.listener(|v,_,_,cx|{v.resolve_transfer(true);cx.notify();}))));
+                .child(auris_i18n::messages::mobile_share_details(
+                    ui_language(),
+                    count,
+                ))
+                .child(
+                    row()
+                        .child(
+                            button("cancel-transfer", t(Key::Cancel)).on_click(cx.listener(
+                                |v, _, _, cx| {
+                                    v.resolve_transfer(false);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(button("allow-transfer", t(Key::WorkshopSend)).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.resolve_transfer(true);
+                                cx.notify();
+                            }),
+                        )),
+                );
             return frame.child(header).child(body);
         }
         if let Some(error) = &s.error {

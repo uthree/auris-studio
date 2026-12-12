@@ -1,10 +1,11 @@
 //! Android's touch panel for the shared mixer signal-flow graph.
 
+use crate::gpui_roll::ui_language;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::mixer_graph::{MixerEdgeKind, MixerGraph, MixerNode, MixerPort};
 use auris_session::prelude::{MixerGraphView, MixerNodePosition};
 use gpui_flow::{EdgeFlow, EdgeId, FlowGraph, FlowNode, FlowState, TouchMenu, Viewport};
@@ -32,7 +33,6 @@ use shared::{
     wire_activity, wire_details, wire_lanes,
 };
 
-const LANGUAGE: Language = Language::English;
 const FOREGROUND: u32 = 0xe2eaf4;
 const ACCENT: u32 = 0x69c4bd;
 
@@ -92,7 +92,7 @@ impl PianoRoll {
             return div();
         };
         let title = editor.document().file_stem().map_or_else(
-            || Key::MixerGraph.get(LANGUAGE).into(),
+            || Key::MixerGraph.get(ui_language()).into(),
             |name| name.to_string_lossy().into_owned(),
         );
         let saved = editor
@@ -203,7 +203,7 @@ impl PianoRoll {
                 .iter()
                 .map(|node| {
                     node.0.and_then(|id| project.track(id)).map_or_else(
-                        || Key::Master.get(LANGUAGE).to_owned(),
+                        || Key::Master.get(ui_language()).to_owned(),
                         |track| track.name.clone(),
                     )
                 })
@@ -264,7 +264,7 @@ impl PianoRoll {
                             MixerEdgeKind::Sidechain { .. } => 0xdf95be,
                             MixerEdgeKind::Notes => 0xa299df,
                         };
-                        let mut wire = flow_edge(edge, color, lanes[&id], LANGUAGE);
+                        let mut wire = flow_edge(edge, color, lanes[&id], ui_language());
                         wire.selected = state.edges.iter().any(|old| old.id == id && old.selected);
                         wire
                     })
@@ -308,7 +308,7 @@ impl PianoRoll {
                 editor.project(),
                 edge,
                 editor.session().mixer_edge_peak(edge),
-                LANGUAGE,
+                ui_language(),
                 |effect| editor.insert_name(effect),
             )
         });
@@ -330,20 +330,25 @@ impl PianoRoll {
                     .gap(px(6.))
                     .pb(px(5.))
                     .child(
-                        graph_button("flow-console", Key::MixerConsole.get(LANGUAGE)).on_click(
-                            cx.listener(|view, _, _, cx| view.show_panel(Panel::Mixer, cx)),
-                        ),
+                        graph_button("flow-console", Key::MixerConsole.get(ui_language()))
+                            .on_click(
+                                cx.listener(|view, _, _, cx| view.show_panel(Panel::Mixer, cx)),
+                            ),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(
                         graph_button(
                             "flow-play",
-                            if self.audio.playing { "Stop" } else { "Play" },
+                            if self.audio.playing {
+                                auris_i18n::Key::WorkshopStop.get(ui_language())
+                            } else {
+                                auris_i18n::Key::MobilePlay.get(ui_language())
+                            },
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
                     )
                     .child(
-                        graph_button("flow-save", "Save")
+                        graph_button("flow-save", auris_i18n::Key::CmdSave.get(ui_language()))
                             .on_click(cx.listener(|view, _, _, cx| view.save_current_project(cx))),
                     ),
             )
@@ -355,21 +360,20 @@ impl PianoRoll {
                     .gap(px(4.))
                     .pb(px(5.))
                     .child(
-                        graph_button("flow-new-track", Key::MenuNewTrack.get(LANGUAGE)).on_click(
-                            cx.listener(|view, _, _, cx| {
+                        graph_button("flow-new-track", Key::MenuNewTrack.get(ui_language()))
+                            .on_click(cx.listener(|view, _, _, cx| {
                                 view.open_signal_menu(GraphMenu::Canvas(None), cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        graph_button("flow-arrange", Key::MixerLayout.get(LANGUAGE))
+                        graph_button("flow-arrange", Key::MixerLayout.get(ui_language()))
                             .on_click(cx.listener(|view, _, _, cx| view.arrange_signal_flow(cx))),
                     )
                     .children(
                         [
                             (
                                 "flow-fit",
-                                Key::MixerFitView.get(LANGUAGE),
+                                Key::MixerFitView.get(ui_language()),
                                 CameraAction::Fit,
                             ),
                             ("flow-zoom-out", "−", CameraAction::ZoomOut),
@@ -383,7 +387,7 @@ impl PianoRoll {
                     )
                     .child(format!("{:.0}%", zoom * 100.0))
                     .child(
-                        graph_button("flow-animate", Key::MixerAnimateSignals.get(LANGUAGE))
+                        graph_button("flow-animate", Key::MixerAnimateSignals.get(ui_language()))
                             .bg(rgb(if flow.animate { 0x26635f } else { 0x354760 }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if let Some(flow) = view.signal_flow.as_mut() {
@@ -393,7 +397,7 @@ impl PianoRoll {
                             })),
                     )
                     .child(
-                        graph_button("flow-delete", Key::MenuDelete.get(LANGUAGE))
+                        graph_button("flow-delete", Key::MenuDelete.get(ui_language()))
                             .opacity(if flow.selection.is_some() { 1.0 } else { 0.55 })
                             .on_click(
                                 cx.listener(|view, _, _, cx| view.delete_signal_flow_edges(cx)),
@@ -436,7 +440,11 @@ impl PianoRoll {
                             div()
                                 .flex()
                                 .gap(px(4.))
-                                .child(div().text_color(rgb(0xa5b5cd)).child(label.get(LANGUAGE)))
+                                .child(
+                                    div()
+                                        .text_color(rgb(0xa5b5cd))
+                                        .child(label.get(ui_language())),
+                                )
                                 .child(value)
                         }),
                     )
@@ -652,7 +660,7 @@ impl PianoRoll {
             self.message = match result {
                 Some(Ok(true)) => None,
                 Some(Err(error)) => Some(error.to_string().into()),
-                _ => Some(Key::MixerConnectionRejected.get(LANGUAGE).into()),
+                _ => Some(Key::MixerConnectionRejected.get(ui_language()).into()),
             };
             repaint = true;
         }

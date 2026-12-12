@@ -1,3 +1,4 @@
+use crate::gpui_roll::ui_language;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -18,7 +19,11 @@ use crate::{
 use super::{Panel, PianoRoll, button};
 
 pub(super) fn clap_import_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("import-clap", "Import CLAP…").on_click(cx.listener(|view, _, _, cx| {
+    button(
+        "import-clap",
+        auris_i18n::Key::MobileImportClap.get(ui_language()),
+    )
+    .on_click(cx.listener(|view, _, _, cx| {
         view.report_project_operation(cx, PianoRoll::start_clap_import);
     }))
 }
@@ -43,9 +48,11 @@ impl ImportMedia {
 
     fn status(self) -> &'static str {
         match self {
-            Self::Audio => "Importing audio…",
-            Self::Pads { .. } | Self::Sample { .. } => "Loading sample…",
-            Self::Midi => "Importing MIDI…",
+            Self::Audio => auris_i18n::Key::MobileImportingAudio.get(ui_language()),
+            Self::Pads { .. } | Self::Sample { .. } => {
+                auris_i18n::Key::MobileLoadingSample.get(ui_language())
+            }
+            Self::Midi => auris_i18n::Key::MobileImportingMidi.get(ui_language()),
         }
     }
 }
@@ -69,7 +76,7 @@ impl PianoRoll {
     fn start_clap_import(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let staging = self.project_library()?.stage_clap_import()?;
         let reply = gpui_document_picker::pick_import(staging.path(), &["clap", "so"], None)?;
-        self.document_transfer = Some("Importing CLAP…");
+        self.document_transfer = Some(auris_i18n::Key::MobileImportingClap.get(ui_language()));
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {

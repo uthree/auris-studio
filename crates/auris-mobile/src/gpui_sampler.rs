@@ -3,15 +3,16 @@ use super::{
     PianoRoll, button,
     sample_map_ui::{VELOCITY_LAYERS, nudged_root, plays_label, root_label, velocity_label},
 };
+use crate::gpui_roll::ui_language;
 use crate::{
     editor::Editor,
     gpui::{Context, Div, div, prelude::*, px, rgb},
 };
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::prelude::{SAMPLER_ID, TrackId, VelocityRange};
 
 fn text(key: Key) -> &'static str {
-    key.get(Language::English)
+    key.get(ui_language())
 }
 
 #[cfg(target_os = "android")]
@@ -23,7 +24,7 @@ pub(super) fn load_button(replace: bool, cx: &Context<PianoRoll>) -> crate::gpui
             "load-sample"
         },
         if replace {
-            "Replace map…"
+            auris_i18n::Key::MobileReplaceMap.get(ui_language())
         } else {
             text(Key::SamplerAddSamples)
         },
@@ -151,20 +152,22 @@ pub(super) fn map(
                         })),
                     )
                     .child(
-                        button(("remove-recording", index), "Remove").on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.sample_layers = None;
-                                view.edit(
-                                    |editor| {
-                                        editor
-                                            .sample_session(track, revision)?
-                                            .remove_sample_zone(track, index)?;
-                                        Ok(())
-                                    },
-                                    cx,
-                                );
-                            },
-                        )),
+                        button(
+                            ("remove-recording", index),
+                            auris_i18n::Key::MenuRemove.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.sample_layers = None;
+                            view.edit(
+                                |editor| {
+                                    editor
+                                        .sample_session(track, revision)?
+                                        .remove_sample_zone(track, index)?;
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                        })),
                     ),
             );
         if layers == Some((track, index)) {
@@ -249,7 +252,7 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
         .gap(px(8.))
         .child(header);
     if !session.is_on_drum_sampler(track) {
-        panel=panel.child("Loading a pad switches this track to the drum sampler. Unassigned lanes will be silent.");
+        panel = panel.child(auris_i18n::Key::MobilePadSwitchNotice.get(ui_language()));
     }
     for note in keys {
         let index = usize::from(note);
@@ -294,15 +297,21 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
                     button(
                         ("pw-pad-load", index),
                         if pad.is_some() {
-                            "Replace..."
+                            auris_i18n::Key::MobileReplace.get(ui_language())
                         } else {
-                            "Load..."
+                            auris_i18n::Key::MobileLoad.get(ui_language())
                         },
                     )
                     .on_click(load(false)),
                 )
                 .when(pad.is_some(), |r| {
-                    r.child(button(("pw-pad-layer", index), "Layer...").on_click(load(true)))
+                    r.child(
+                        button(
+                            ("pw-pad-layer", index),
+                            auris_i18n::Key::MobileLayer.get(ui_language()),
+                        )
+                        .on_click(load(true)),
+                    )
                 })
         };
         if let Some(p) = pad {
@@ -382,8 +391,12 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
                 })));
             }
         }
-        let actions = actions.child(button(("pw-pad-remove", index), "Remove pad").on_click(
-            cx.listener(move |v, _, _, cx| {
+        let actions = actions.child(
+            button(
+                ("pw-pad-remove", index),
+                auris_i18n::Key::MobileRemovePad.get(ui_language()),
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
                 v.edit(
                     |e| {
                         e.pad_session(track, revision)?
@@ -392,8 +405,8 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
                     },
                     cx,
                 )
-            }),
-        ));
+            })),
+        );
         panel = panel.child(card.child(actions));
     }
     panel

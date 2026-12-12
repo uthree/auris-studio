@@ -1,4 +1,5 @@
-use auris_i18n::{Key, Language, messages};
+use crate::gpui_roll::ui_language;
+use auris_i18n::{Key, messages};
 use auris_session::prelude::{EffectSlotId, Output, ParamTarget, Session, Tap, TrackId};
 
 use crate::{
@@ -12,21 +13,21 @@ use super::{
     mixer_routing_ui::{destination_name, output_choices, output_summary, sidechain_choices},
 };
 
-const LANGUAGE: Language = Language::English;
-
 pub(super) fn add_bus_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("add-bus", Key::MenuNewBusTrack.get(LANGUAGE)).on_click(cx.listener(|view, _, _, cx| {
-        view.edit(
-            |editor| {
-                let name = messages::new_bus_name(LANGUAGE, editor.track_rows().len() + 1);
-                editor.add_bus_track(name);
-                Ok(())
-            },
-            cx,
-        );
-        view.master_mixer = false;
-        view.parameter_preview = None;
-    }))
+    button("add-bus", Key::MenuNewBusTrack.get(ui_language())).on_click(cx.listener(
+        |view, _, _, cx| {
+            view.edit(
+                |editor| {
+                    let name = messages::new_bus_name(ui_language(), editor.track_rows().len() + 1);
+                    editor.add_bus_track(name);
+                    Ok(())
+                },
+                cx,
+            );
+            view.master_mixer = false;
+            view.parameter_preview = None;
+        },
+    ))
 }
 
 pub(super) fn output_button(editor: &Editor, track: TrackId, cx: &Context<PianoRoll>) -> Div {
@@ -36,11 +37,11 @@ pub(super) fn output_button(editor: &Editor, track: TrackId, cx: &Context<PianoR
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(Key::OutputShort.get(LANGUAGE))
+        .child(Key::OutputShort.get(ui_language()))
         .child(
             button(
                 "mixer-output-picker",
-                output_summary(project, outputs, LANGUAGE),
+                output_summary(project, outputs, ui_language()),
             )
             .min_w_0()
             .flex_1()
@@ -64,7 +65,7 @@ pub(super) fn routing_controls(
         .child(track.name.clone())
         .child(Panel::Routing.label())
         .children(
-            output_choices(editor.session(), track_id, LANGUAGE)
+            output_choices(editor.session(), track_id, ui_language())
                 .enumerate()
                 .map(|(index, choice)| {
                     let row = checked_button(
@@ -112,7 +113,7 @@ fn output_controls(
     let Output { to, gain_db, tap } = output;
     let target = ParamTarget::Output { track, to, tap };
     let mut descriptor = Session::mixer_descriptor(target).expect("mixer output descriptor");
-    descriptor.name = Key::OutputLevel.get(LANGUAGE).into();
+    descriptor.name = Key::OutputLevel.get(ui_language()).into();
     let before_fader = tap == Tap::PreFader;
     div()
         .id(("routing-output", index))
@@ -132,7 +133,7 @@ fn output_controls(
                 .child(
                     checked_button(
                         ("output-tap", index),
-                        Key::MenuOutputPreFader.get(LANGUAGE),
+                        Key::MenuOutputPreFader.get(ui_language()),
                         before_fader,
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -147,7 +148,7 @@ fn output_controls(
                 .child(
                     button(
                         ("remove-output", index),
-                        Key::MenuRemoveOutput.get(LANGUAGE),
+                        Key::MenuRemoveOutput.get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.edit(
@@ -159,7 +160,7 @@ fn output_controls(
                 .child(
                     button(
                         ("output-automation", index),
-                        Key::MenuAutomate.get(LANGUAGE),
+                        Key::MenuAutomate.get(ui_language()),
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.show_automation_lane(target, cx)),
@@ -169,9 +170,9 @@ fn output_controls(
 }
 
 fn output_label(editor: &Editor, output: Output) -> String {
-    let name = destination_name(editor.project(), output.to, LANGUAGE);
+    let name = destination_name(editor.project(), output.to, ui_language());
     if output.tap == Tap::PreFader {
-        format!("{name} · {}", Key::OutputPreFaderMark.get(LANGUAGE))
+        format!("{name} · {}", Key::OutputPreFaderMark.get(ui_language()))
     } else {
         name
     }
@@ -196,7 +197,7 @@ pub(super) fn output_automation_choices(
                     target,
                     format!(
                         "{} · {}",
-                        Key::OutputLevel.get(LANGUAGE),
+                        Key::OutputLevel.get(ui_language()),
                         output_label(editor, output)
                     ),
                 )
@@ -218,11 +219,11 @@ pub(super) fn sidechain_button(
         .effect_sidechain(track, slot)
         .and_then(|source| editor.project().track(source))
         .map(|source| source.name.as_str())
-        .unwrap_or_else(|| Key::MenuSidechainNone.get(LANGUAGE));
+        .unwrap_or_else(|| Key::MenuSidechainNone.get(ui_language()));
     Some(
         button(
             "effect-sidechain-picker",
-            format!("{} · {name}", Key::MenuSidechain.get(LANGUAGE)),
+            format!("{} · {name}", Key::MenuSidechain.get(ui_language())),
         )
         .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::EffectSidechain, cx))),
     )
@@ -240,7 +241,7 @@ pub(super) fn sidechain_controls(
         return panel;
     };
     panel.children(
-        sidechain_choices(editor.session(), track, slot, LANGUAGE)
+        sidechain_choices(editor.session(), track, slot, ui_language())
             .enumerate()
             .map(|(index, choice)| {
                 checked_button(("sidechain-source", index), &choice.label, choice.checked).on_click(

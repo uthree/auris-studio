@@ -1,5 +1,6 @@
 //! VOICEVOX shelf registration, named styles, and confirmation of remote synthesis.
 
+use crate::gpui_roll::ui_language;
 use std::sync::Arc;
 
 use auris_i18n::{Key, messages};
@@ -10,7 +11,7 @@ use auris_session::{
 
 use crate::gpui::{Context, Div, div, prelude::*, px};
 
-use super::{Action, LANGUAGE, Menu, PianoRoll, button};
+use super::{Action, Menu, PianoRoll, button};
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -81,7 +82,7 @@ impl Setup {
                 id,
                 format!(
                     "{} · {}",
-                    field.label().get(LANGUAGE),
+                    field.label().get(ui_language()),
                     field.value(&self.draft)
                 ),
             )
@@ -91,21 +92,21 @@ impl Setup {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(Key::VoiceSetupVoicevox.get(LANGUAGE))
+            .child(Key::VoiceSetupVoicevox.get(ui_language()))
             .child(close(cx));
         if let Some(label) = self.pending {
-            return pane.child(label.get(LANGUAGE));
+            return pane.child(label.get(ui_language()));
         }
         let pane = pane
-            .child(Key::VoicevoxRemoteSetupHelp.get(LANGUAGE))
+            .child(Key::VoicevoxRemoteSetupHelp.get(ui_language()))
             .child(field("voicevox-name", Field::Name))
             .child(field("voicevox-url", Field::Url))
             .child(
-                button("voicevox-check", Key::VoiceSetupCheck.get(LANGUAGE))
+                button("voicevox-check", Key::VoiceSetupCheck.get(ui_language()))
                     .on_click(cx.listener(move |view, _, _, cx| view.check_voicevox(track, cx))),
             );
         let Some(catalog) = &self.catalog else {
-            return pane.child(Key::VoiceSetupChooseSingers.get(LANGUAGE));
+            return pane.child(Key::VoiceSetupChooseSingers.get(ui_language()));
         };
         let style = |id: &'static str, slot: StyleSlot, selected: u32| {
             let label = slot
@@ -113,8 +114,8 @@ impl Setup {
                 .iter()
                 .find(|style| style.id == selected)
                 .map_or_else(|| selected.to_string(), VoicevoxStyle::label);
-            button(id, format!("{} · {label}", slot.label().get(LANGUAGE))).on_click(cx.listener(
-                move |view, _, _, cx| {
+            button(id, format!("{} · {label}", slot.label().get(ui_language()))).on_click(
+                cx.listener(move |view, _, _, cx| {
                     if let Some(form) = view.voicevox_setup(track) {
                         form.menu = if form.menu == Some(slot) {
                             None
@@ -123,11 +124,11 @@ impl Setup {
                         };
                         cx.notify();
                     }
-                },
-            ))
+                }),
+            )
         };
         pane.child(messages::voicevox_engine_connected(
-            LANGUAGE,
+            ui_language(),
             &catalog.version,
         ))
         .child(style(
@@ -162,14 +163,16 @@ impl Setup {
                 }))
         }))
         .child(
-            button("voicevox-advanced", Key::VoiceSetupAdvanced.get(LANGUAGE)).on_click(
-                cx.listener(move |view, _, _, cx| {
-                    if let Some(form) = view.voicevox_setup(track) {
-                        form.advanced = !form.advanced;
-                        cx.notify();
-                    }
-                }),
-            ),
+            button(
+                "voicevox-advanced",
+                Key::VoiceSetupAdvanced.get(ui_language()),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(form) = view.voicevox_setup(track) {
+                    form.advanced = !form.advanced;
+                    cx.notify();
+                }
+            })),
         )
         .children(
             self.advanced
@@ -180,7 +183,7 @@ impl Setup {
                 .then(|| field("voicevox-frame-rate", Field::FrameRate)),
         )
         .child(
-            button("voicevox-save", Key::VoiceSetupSave.get(LANGUAGE))
+            button("voicevox-save", Key::VoiceSetupSave.get(ui_language()))
                 .on_click(cx.listener(move |view, _, _, cx| view.save_voicevox(track, cx))),
         )
     }
@@ -221,11 +224,11 @@ impl Styles {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(Key::VoiceSetupSingers.get(LANGUAGE))
+            .child(Key::VoiceSetupSingers.get(ui_language()))
             .child(self.connection.url.clone())
             .child(close(cx));
         let Some(choices) = &self.choices else {
-            return pane.child(Key::VoiceSetupChecking.get(LANGUAGE));
+            return pane.child(Key::VoiceSetupChecking.get(ui_language()));
         };
         let connection = Arc::clone(&self.connection);
         pane.child(
@@ -261,11 +264,13 @@ impl Styles {
 }
 
 fn close(cx: &Context<PianoRoll>) -> impl IntoElement {
-    button("voicevox-close", Key::Close.get(LANGUAGE)).on_click(cx.listener(|view, _, _, cx| {
-        view.singer.menu = Menu::Hidden;
-        view.message = None;
-        cx.notify();
-    }))
+    button("voicevox-close", Key::Close.get(ui_language())).on_click(cx.listener(
+        |view, _, _, cx| {
+            view.singer.menu = Menu::Hidden;
+            view.message = None;
+            cx.notify();
+        },
+    ))
 }
 
 pub(super) fn confirm(
@@ -278,13 +283,13 @@ pub(super) fn confirm(
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(Key::VoicevoxSendScore.get(LANGUAGE))
+        .child(Key::VoicevoxSendScore.get(ui_language()))
         .child(connection.url.clone())
         .child(connection.speaker.clone())
         .child(
             button(
                 "voicevox-confirm",
-                Key::VoicevoxConfirmSynthesis.get(LANGUAGE),
+                Key::VoicevoxConfirmSynthesis.get(ui_language()),
             )
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.run_singer_action(track, Action::Sing(Some(Box::new(snapshot.clone()))), cx);
@@ -343,7 +348,7 @@ impl PianoRoll {
         let initial = field.value(&form.draft);
         let identity = Arc::clone(&form.identity);
         self.request_text(
-            field.label().get(LANGUAGE),
+            field.label().get(ui_language()),
             &initial,
             move |view, input, cx| {
                 let Some(form) = view
@@ -375,7 +380,8 @@ impl PianoRoll {
                         .map(|rate| form.draft.frame_rate = rate)
                         .is_err(),
                 };
-                view.message = clock_error.then(|| Key::VoicevoxInvalidClock.get(LANGUAGE).into());
+                view.message =
+                    clock_error.then(|| Key::VoicevoxInvalidClock.get(ui_language()).into());
                 cx.notify();
             },
             cx,
@@ -424,7 +430,7 @@ impl PianoRoll {
                     Err(error) => {
                         form.catalog = None;
                         view.message = Some(
-                            messages::voicevox_connection_failed(LANGUAGE, error.to_string())
+                            messages::voicevox_connection_failed(ui_language(), error.to_string())
                                 .into(),
                         );
                     }

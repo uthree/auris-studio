@@ -1,5 +1,6 @@
 //! Render a track through the shared converter and land it as one document edit.
 
+use crate::gpui_roll::ui_language;
 use std::{
     sync::{
         Arc,
@@ -13,7 +14,7 @@ use auris_session::{BackendKind, prelude::TrackId};
 
 use crate::gpui::{Context, Div, div, prelude::*, px};
 
-use super::{LANGUAGE, Panel, PianoRoll, button};
+use super::{Panel, PianoRoll, button};
 
 #[derive(Default)]
 pub(super) struct Conversion {
@@ -38,11 +39,11 @@ impl PianoRoll {
                 .gap(px(8.))
                 .child(format!(
                     "{} · {:.0}%",
-                    Key::MenuConvertTrackToAudio.get(LANGUAGE),
+                    Key::MenuConvertTrackToAudio.get(ui_language()),
                     progress * 100.
                 ))
                 .children((!conversion.cancel.load(Ordering::Relaxed)).then(|| {
-                    button("signal-cancel-conversion", Key::Cancel.get(LANGUAGE)).on_click(
+                    button("signal-cancel-conversion", Key::Cancel.get(ui_language())).on_click(
                         cx.listener(|view, _, _, cx| {
                             if let Some(conversion) = view
                                 .signal_flow
@@ -63,7 +64,7 @@ impl PianoRoll {
             return;
         };
         if flow.conversion.is_some() {
-            self.message = Some(Key::ExportAlreadyRunning.get(LANGUAGE).into());
+            self.message = Some(Key::ExportAlreadyRunning.get(ui_language()).into());
             cx.notify();
             return;
         }
@@ -122,7 +123,7 @@ impl PianoRoll {
                         .as_ref()
                         .is_err_and(|error| error.is_cancellation())
                 {
-                    view.message = Some(Key::ExportCancelled.get(LANGUAGE).into());
+                    view.message = Some(Key::ExportCancelled.get(ui_language()).into());
                     cx.notify();
                     return;
                 }
@@ -134,7 +135,7 @@ impl PianoRoll {
                     cx,
                 );
                 if view.message.is_none() {
-                    view.message = Some(Key::TrackConvertedToAudio.get(LANGUAGE).into());
+                    view.message = Some(Key::TrackConvertedToAudio.get(ui_language()).into());
                     cx.notify();
                 }
             });

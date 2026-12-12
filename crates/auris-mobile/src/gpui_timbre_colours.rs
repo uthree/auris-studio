@@ -1,8 +1,9 @@
 //! The touch track-colour panel uses the same sound groups as the desktop map.
 
+use crate::gpui_roll::ui_language;
 use std::{path::PathBuf, time::Duration};
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::{
     Session, TimbreMap, TimbreMapControl,
     prelude::{Color, TrackId},
@@ -16,8 +17,6 @@ use super::{
     controls::history_controls,
     timbre_track_colour::{default_cluster_color, may_colour, track_colors},
 };
-
-const LANGUAGE: Language = Language::English;
 
 #[derive(Default)]
 pub(super) struct TimbreColours {
@@ -179,7 +178,7 @@ impl PianoRoll {
                             view.apply_timbre_colours(&colors, cx);
                         }
                         if empty {
-                            view.message = Some(Key::TimbreMapEmpty.get(LANGUAGE).into());
+                            view.message = Some(Key::TimbreMapEmpty.get(ui_language()).into());
                         }
                     }
                     Err(error) => view.message = Some(error.to_string().into()),
@@ -202,11 +201,11 @@ impl PianoRoll {
     pub(super) fn timbre_scan_progress(&self, cx: &Context<Self>) -> Option<Div> {
         let control = self.timbre_colours.control.as_ref()?;
         let progress = if control.total() == 0 {
-            Key::TimbreMapListing.get(LANGUAGE).to_owned()
+            Key::TimbreMapListing.get(ui_language()).to_owned()
         } else {
             format!(
                 "{} {}/{}",
-                Key::AnalysisRunning.get(LANGUAGE),
+                Key::AnalysisRunning.get(ui_language()),
                 control.completed(),
                 control.total()
             )
@@ -220,12 +219,12 @@ impl PianoRoll {
                 .when(control.worker_sounds() > 0, |rows| {
                     rows.child(
                         Key::TimbreMapPluginsSlow
-                            .get(LANGUAGE)
+                            .get(ui_language())
                             .replace("{count}", &control.worker_sounds().to_string()),
                     )
                 })
                 .child(
-                    button("cancel-timbre-colours", Key::Cancel.get(LANGUAGE)).on_click(
+                    button("cancel-timbre-colours", Key::Cancel.get(ui_language())).on_click(
                         cx.listener(|view, _, _, cx| {
                             view.timbre_colours.cancel();
                             cx.notify();
@@ -259,7 +258,7 @@ impl PianoRoll {
                 rows.child(
                     button(
                         "colour-track-by-timbre",
-                        Key::MenuTrackColorByTimbre.get(LANGUAGE),
+                        Key::MenuTrackColorByTimbre.get(ui_language()),
                     )
                     .justify_between()
                     .when(checked, |row| row.bg(rgb(0x26635f)))
@@ -273,14 +272,18 @@ impl PianoRoll {
                 rows.child(
                     button(
                         "colour-tracks-by-timbre",
-                        Key::TimbreMapColorTracks.get(LANGUAGE),
+                        Key::TimbreMapColorTracks.get(ui_language()),
                     )
                     .on_click(cx.listener(|view, _, _, cx| view.colour_by_timbre(None, cx))),
                 )
             })
             .when(map.is_some(), |rows| {
                 rows.child(
-                    button("rescan-timbre-colours", Key::TimbreMapRescan.get(LANGUAGE)).on_click(
+                    button(
+                        "rescan-timbre-colours",
+                        Key::TimbreMapRescan.get(ui_language()),
+                    )
+                    .on_click(
                         cx.listener(|view, _, _, cx| view.scan_timbre(ScanAction::Rescan, cx)),
                     ),
                 )
@@ -289,7 +292,7 @@ impl PianoRoll {
                 div()
                     .text_sm()
                     .text_color(rgb(0xaab4c3))
-                    .child(Key::TimbreMapColorTracksHint.get(LANGUAGE)),
+                    .child(Key::TimbreMapColorTracksHint.get(ui_language())),
             )
             .child(history_controls(cx)),
         )

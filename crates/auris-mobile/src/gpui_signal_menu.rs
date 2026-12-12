@@ -1,12 +1,13 @@
 //! Track, canvas, and comment commands for the touch mixer graph.
 
+use crate::gpui_roll::ui_language;
 use auris_i18n::{Key, messages};
 use auris_session::{mixer_graph::MixerNode, prelude::*};
 use gpui_flow::FlowPoint;
 
 use crate::gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 
-use super::{LANGUAGE, Panel, PianoRoll, button, mixer_note_ui::note_text, shared::NewMixerTrack};
+use super::{Panel, PianoRoll, button, mixer_note_ui::note_text, shared::NewMixerTrack};
 
 #[derive(Clone, Copy)]
 pub(super) enum GraphMenu {
@@ -88,7 +89,7 @@ fn panel(title: impl Into<SharedString>, body: Div, cx: &Context<PianoRoll>) -> 
                 .gap(px(8.))
                 .child(div().flex_1().min_w_0().truncate().child(title.into()))
                 .child(
-                    button("signal-close-menu", Key::Close.get(LANGUAGE))
+                    button("signal-close-menu", Key::Close.get(ui_language()))
                         .on_click(cx.listener(|view, _, _, cx| view.dismiss_signal_menu(cx))),
                 ),
         )
@@ -123,19 +124,19 @@ impl PianoRoll {
 
     pub(super) fn render_signal_menu(&self, menu: GraphMenu, cx: &Context<Self>) -> Stateful<Div> {
         let Ok(editor) = &self.editor else {
-            return panel(Key::MixerGraph.get(LANGUAGE), div(), cx);
+            return panel(Key::MixerGraph.get(ui_language()), div(), cx);
         };
         let session = editor.session();
         match menu {
             GraphMenu::AudioDisplay(track) => panel(
-                Key::MenuAudioDisplay.get(LANGUAGE),
+                Key::MenuAudioDisplay.get(ui_language()),
                 div().children(self.audio_display_choices(track, cx).into_iter().flatten()),
                 cx,
             ),
             GraphMenu::Canvas(at) => panel(
-                Key::MixerGraph.get(LANGUAGE),
+                Key::MixerGraph.get(ui_language()),
                 div().children(new_tracks(at, cx)).child(
-                    button("signal-menu-arrange", Key::MixerLayout.get(LANGUAGE))
+                    button("signal-menu-arrange", Key::MixerLayout.get(ui_language()))
                         .flex_shrink_0()
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.dismiss_signal_menu(cx);
@@ -146,7 +147,8 @@ impl PianoRoll {
             ),
             GraphMenu::Node(node) => {
                 let track = node.0.and_then(|id| session.project().track(id));
-                let title = track.map_or(Key::Master.get(LANGUAGE), |track| track.name.as_str());
+                let title =
+                    track.map_or(Key::Master.get(ui_language()), |track| track.name.as_str());
                 let mut menu = div();
                 if let Some(track) = track {
                     menu = menu.children(self.signal_track_rows(session, track, cx));
@@ -154,7 +156,7 @@ impl PianoRoll {
                     menu = menu.child(
                         button(
                             "signal-menu-master-effect",
-                            Key::MenuAddEffect.get(LANGUAGE),
+                            Key::MenuAddEffect.get(ui_language()),
                         )
                         .flex_shrink_0()
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -169,7 +171,7 @@ impl PianoRoll {
                 }
                 let menu = menu
                     .child(
-                        button("signal-add-comment", Key::MenuAddComment.get(LANGUAGE))
+                        button("signal-add-comment", Key::MenuAddComment.get(ui_language()))
                             .flex_shrink_0()
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit_signal_comment(node, None, cx)
@@ -203,7 +205,7 @@ impl PianoRoll {
             }
             GraphMenu::Comment(node, id) => {
                 let Some(comment) = session.comment(CommentHost::Mixer(node), id) else {
-                    return panel(Key::MenuComment.get(LANGUAGE), div(), cx);
+                    return panel(Key::MenuComment.get(ui_language()), div(), cx);
                 };
                 let menu = div()
                     .child(
@@ -214,16 +216,19 @@ impl PianoRoll {
                             .child(comment.text.clone()),
                     )
                     .child(
-                        button("signal-edit-comment", Key::MenuEditComment.get(LANGUAGE))
-                            .flex_shrink_0()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit_signal_comment(node, Some(id), cx)
-                            })),
+                        button(
+                            "signal-edit-comment",
+                            Key::MenuEditComment.get(ui_language()),
+                        )
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_signal_comment(node, Some(id), cx)
+                        })),
                     )
                     .child(
                         button(
                             "signal-remove-comment",
-                            Key::MenuRemoveComment.get(LANGUAGE),
+                            Key::MenuRemoveComment.get(ui_language()),
                         )
                         .flex_shrink_0()
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -239,7 +244,7 @@ impl PianoRoll {
                             );
                         })),
                     );
-                panel(Key::MenuComment.get(LANGUAGE), menu, cx)
+                panel(Key::MenuComment.get(ui_language()), menu, cx)
             }
         }
     }
@@ -309,18 +314,21 @@ impl PianoRoll {
                 let selected = action.checked()
                     || swatch == Some(track.color)
                     || matches!(action, TrackAction::Automate(target) if active == Some(target));
-                button(("signal-track-action", index), action.label().get(LANGUAGE))
-                    .flex_shrink_0()
-                    .when(selected, |row| row.bg(rgb(0x26635f)))
-                    .when_some(swatch, |row, colour| {
-                        row.justify_between()
-                            .child(crate::gpui_roll::colour_swatch::colour_swatch(
-                                rgb(colour.0).into(),
-                            ))
-                    })
-                    .on_click(
-                        cx.listener(move |view, _, _, cx| view.signal_track_action(id, action, cx)),
-                    )
+                button(
+                    ("signal-track-action", index),
+                    action.label().get(ui_language()),
+                )
+                .flex_shrink_0()
+                .when(selected, |row| row.bg(rgb(0x26635f)))
+                .when_some(swatch, |row, colour| {
+                    row.justify_between()
+                        .child(crate::gpui_roll::colour_swatch::colour_swatch(
+                            rgb(colour.0).into(),
+                        ))
+                })
+                .on_click(
+                    cx.listener(move |view, _, _, cx| view.signal_track_action(id, action, cx)),
+                )
             })
             .collect()
     }
@@ -340,7 +348,7 @@ impl PianoRoll {
         match action {
             TrackAction::Rename => {
                 self.request_editor_text(
-                    Key::MenuRenameTrack.get(LANGUAGE),
+                    Key::MenuRenameTrack.get(ui_language()),
                     &name,
                     move |editor, value| editor.rename_track(track, value),
                     cx,
@@ -394,7 +402,7 @@ impl PianoRoll {
                             TrackAction::AddLayer => {
                                 let layer = session.add_default_layer_track(
                                     track,
-                                    messages::layer_track_name(LANGUAGE, &name),
+                                    messages::layer_track_name(ui_language(), &name),
                                 )?;
                                 let index = session
                                     .project()
@@ -450,7 +458,7 @@ impl PianoRoll {
             return;
         };
         self.request_text_with_mode(
-            Key::CommentTitle.get(LANGUAGE),
+            Key::CommentTitle.get(ui_language()),
             &initial,
             true,
             move |view, text, cx| {
@@ -490,18 +498,18 @@ impl PianoRoll {
                 let session = editor.mixer_session();
                 let count = session.project().tracks.len() + 1;
                 let id = match kind {
-                    NewMixerTrack::Instrument => session
-                        .add_default_instrument_track(messages::new_track_name(LANGUAGE, count))?,
-                    NewMixerTrack::Drum => session
-                        .add_default_drum_track(messages::new_drum_track_name(LANGUAGE, count))?,
-                    NewMixerTrack::Singer => {
-                        session.add_singer_track(messages::new_singer_track_name(LANGUAGE, count))
-                    }
-                    NewMixerTrack::Audio => {
-                        session.add_audio_track(messages::new_audio_track_name(LANGUAGE, count))
-                    }
+                    NewMixerTrack::Instrument => session.add_default_instrument_track(
+                        messages::new_track_name(ui_language(), count),
+                    )?,
+                    NewMixerTrack::Drum => session.add_default_drum_track(
+                        messages::new_drum_track_name(ui_language(), count),
+                    )?,
+                    NewMixerTrack::Singer => session
+                        .add_singer_track(messages::new_singer_track_name(ui_language(), count)),
+                    NewMixerTrack::Audio => session
+                        .add_audio_track(messages::new_audio_track_name(ui_language(), count)),
                     NewMixerTrack::Bus => {
-                        session.add_bus_track(messages::new_bus_name(LANGUAGE, count))
+                        session.add_bus_track(messages::new_bus_name(ui_language(), count))
                     }
                 };
                 if let Some(at) = at {
@@ -531,7 +539,7 @@ fn new_tracks(
         .into_iter()
         .enumerate()
         .map(move |(index, kind)| {
-            button(("signal-new-track", index), kind.label().get(LANGUAGE))
+            button(("signal-new-track", index), kind.label().get(ui_language()))
                 .flex_shrink_0()
                 .on_click(cx.listener(move |view, _, _, cx| view.add_signal_track(kind, at, cx)))
         })
