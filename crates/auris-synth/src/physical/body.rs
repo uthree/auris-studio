@@ -894,20 +894,20 @@ pub(crate) const SOUNDBOARD: BodySpec = BodySpec {
     // touches where upper partials fade out and the fundamental and second partial carry the
     // tone. Above a few kilohertz its ribs divide it into patches too small to move much air.
     tilt: &[
-        (32.0, -9.0),
-        (55.0, -4.5),
-        (95.0, -1.5),
-        (150.0, 0.5),
-        (260.0, 0.5),
+        (32.0, -19.0),
+        (55.0, -12.0),
+        (95.0, -6.5),
+        (150.0, -1.5),
+        (260.0, 0.0),
         (450.0, 0.0),
-        (1_000.0, 1.8),
-        (1_800.0, 1.0),
-        (4_000.0, -4.5),
-        (8_000.0, -10.5),
+        (1_000.0, 1.2),
+        (1_800.0, 0.8),
+        (4_000.0, -4.0),
+        (8_000.0, -9.5),
     ],
-    direct_db: -4.0,
-    direct_span: (28.0, 3_000.0),
-    floor_hz: 22.0,
+    direct_db: -4.8,
+    direct_span: (110.0, 5_000.0),
+    floor_hz: 38.0,
     reference: (150.0, 2_500.0),
 };
 
