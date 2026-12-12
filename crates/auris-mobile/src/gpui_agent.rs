@@ -59,6 +59,13 @@ const TOOLS: &[&str] = &[
     "set_loop",
     "mixer_graph",
     "automation",
+    "inspect_singer",
+    "analyze_lyrics",
+    "lyric_accent",
+    "lyric_rhythm",
+    "write_lyrics",
+    "edit_lyrics",
+    "edit_vocal_notes",
     "edit_timeline",
     "edit_clip",
     "edit_clip_curve",
@@ -241,6 +248,77 @@ impl Approval {
                 (
                     "changing performance settings",
                     format!("Clip #{clip}{target}: {fields}"),
+                )
+            }
+            Command::InspectSinger { track, .. } => (
+                "inspecting a singer",
+                format!(
+                    "{} · {}",
+                    Key::TrackKindSinger.get(ui_language()),
+                    track_name(*track)
+                ),
+            ),
+            Command::AnalyzeLyrics { text, .. } => (
+                "analyzing lyrics",
+                format!(
+                    "{} · {}",
+                    Key::HistoryLyrics.get(ui_language()),
+                    approval_value(text)
+                ),
+            ),
+            Command::LyricAccent { track, .. }
+                if editor.session().japanese_dictionary().is_some() =>
+            {
+                (
+                    "checking lyric accents",
+                    format!("lyric_accent · {}", track_name(*track)),
+                )
+            }
+            Command::LyricRhythm { track } => (
+                "checking lyric rhythm",
+                format!("lyric_rhythm · {}", track_name(*track)),
+            ),
+            Command::WriteLyrics {
+                clip,
+                text,
+                reading,
+                from,
+            } => {
+                let mut summary = format!(
+                    "{} · #{clip} · {}",
+                    Key::MenuWriteLyrics.get(ui_language()),
+                    approval_value(text)
+                );
+                if let Some(reading) = reading {
+                    summary.push_str(&format!(" → {}", approval_value(reading)));
+                }
+                if let Some(index) = from {
+                    summary.push_str(&format!(" · from={index}"));
+                }
+                ("writing lyrics and captions", summary)
+            }
+            Command::EditLyrics { .. } => (
+                "editing captions",
+                format!(
+                    "{} · {}",
+                    Key::HistoryLyrics.get(ui_language()),
+                    crate::agent_arguments::arrangement(&command["operation"])?
+                ),
+            ),
+            Command::EditVocalNotes { clip, edits, .. } => {
+                let first =
+                    crate::agent_arguments::arrangement(command["edits"].as_array()?.first()?)?;
+                let rest = if edits.len() > 1 {
+                    format!(" (+{})", edits.len() - 1)
+                } else {
+                    String::new()
+                };
+                (
+                    "editing vocal notes",
+                    format!(
+                        "{} · #{clip} · {first}{rest}",
+                        Key::TrackKindSinger.get(ui_language())
+                    ),
                 )
             }
             Command::Automation { .. } => (
@@ -730,7 +808,10 @@ impl AgentPanel {
             .into_iter()
             .map(|tool| tool.name)
             .chain([auris_toolbox::internet_search::NAME.into()])
-            .filter(|name| !TOOLS.contains(&name.as_str()))
+            .filter(|name| {
+                !TOOLS.contains(&name.as_str())
+                    || (name == "lyric_accent" && editor.session().japanese_dictionary().is_none())
+            })
             .collect();
         let mut say = prepared.prompt.clone();
         if let Some(question) = &prepared.choice_question {
@@ -759,6 +840,8 @@ impl AgentPanel {
                     "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
+                    "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",
+                    "write_lyrics also places captions. Use edit_lyrics for caption-only edits and edit_vocal_notes with the latest read_notes revision for pronunciation and ornaments. ",
                     "For automation read the target first, use absolute song ticks and native units with its current expected_revision. ",
                     "Merge unless asked to replace the whole lane. Use hold for discrete controls. ",
                     "Read edit_timeline before tempo or meter changes. Use edit_clip with stable clip IDs and absolute ticks. ",

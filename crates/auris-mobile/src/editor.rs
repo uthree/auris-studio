@@ -1639,10 +1639,7 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(any(
-        all(target_os = "android", feature = "gpui-experiment"),
-        all(test, feature = "gpui-desktop-probe")
-    ))]
+    #[cfg(any(all(target_os = "android", feature = "gpui-experiment"), test))]
     pub(super) fn add_singer_track(&mut self, name: &str) -> Result<()> {
         self.add_note_track(name, Edit::AddSingerTrack, |session, name| {
             Ok(session.add_singer_track(name))
@@ -3966,6 +3963,83 @@ mod tests {
         );
         reopened.undo();
         assert_eq!(reopened.session.track_sample_map(track), map);
+    }
+
+    #[test]
+    fn agent_keeps_display_lyrics_separate_from_sung_readings() {
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_singer_track("Singer").unwrap();
+        for step in 0..4 {
+            editor.toggle(step * 4, 60 + step).unwrap();
+        }
+        let clip = editor.clip().unwrap().id.0;
+        let track = editor.track().0;
+        let before = editor.session.project().clone();
+        let call = |editor: &mut Editor, args: Value| {
+            editor.agent_command(serde_json::from_value(args).unwrap(), None)
+        };
+        editor.begin_agent_request("Write a vocal phrase");
+        call(
+            &mut editor,
+            json!({"action":"inspect_singer","track":track}),
+        )
+        .unwrap();
+        let old = editor.session.agent_document_revision().unwrap();
+        call(
+            &mut editor,
+            json!({"action":"write_lyrics","clip":clip,"text":"月の夜","reading":"つきのよ"}),
+        )
+        .unwrap();
+        let sung = |editor: &Editor| {
+            editor
+                .clip()
+                .unwrap()
+                .notes
+                .iter()
+                .map(|note| note.lyric.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(sung(&editor), "つきのよ");
+        assert_eq!(
+            editor.session.project().lyrics.text_at(Ticks::ZERO),
+            Some("月の夜")
+        );
+        let ornament = |revision: &str| {
+            json!({"action":"edit_vocal_notes","clip":clip,"expected_revision":revision,
+            "edits":[{"kind":"scoop","index":0,"depth_semitones":1.0,"seconds":0.08}]})
+        };
+        assert!(call(&mut editor, ornament(&old)).is_err());
+        let revision = editor.session.agent_document_revision().unwrap();
+        call(&mut editor, ornament(&revision)).unwrap();
+        assert_ne!(editor.session.agent_document_revision().unwrap(), revision);
+        call(&mut editor,json!({"action":"edit_lyrics","operation":{"kind":"write","lines":[{"text":"月の夜。","start_bar":1,"end_bar":2}]}})).unwrap();
+        assert_eq!(sung(&editor), "つきのよ");
+        assert_eq!(
+            editor.session.project().lyrics.text_at(Ticks::ZERO),
+            Some("月の夜。")
+        );
+        call(&mut editor, json!({"action":"lyric_rhythm","track":track})).unwrap();
+        call(
+            &mut editor,
+            json!({"action":"analyze_lyrics","text":"つきのよ"}),
+        )
+        .unwrap();
+        assert!(editor.session.japanese_dictionary().is_none());
+        let written = editor.session.project().clone();
+        assert!(
+            call(&mut editor, json!({"action":"lyric_accent","track":track}))
+                .unwrap_err()
+                .contains("dictionary")
+        );
+        assert_eq!(editor.session.project(), &written);
+        editor.end_agent_request();
+        let after = editor.session.project().clone();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        assert_eq!(editor.session.project(), &after);
     }
 
     #[test]
