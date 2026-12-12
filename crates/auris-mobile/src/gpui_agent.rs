@@ -229,34 +229,23 @@ impl Approval {
             Command::SetPerformance {
                 clip, drum_voice, ..
             } => {
-                let fields = command["settings"]
-                    .as_object()?
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>();
+                let fields = crate::agent_arguments::performance(&command["settings"])?;
                 let target = drum_voice
                     .as_deref()
                     .map_or_else(String::new, |name| format!(" · {name}"));
                 (
                     "changing performance settings",
-                    format!("Clip #{clip}{target}: {}", fields.join(", ")),
+                    format!("Clip #{clip}{target}: {fields}"),
                 )
             }
-            Command::MixerGraph { operation } => {
-                let args = command["operation"].as_object()?;
-                let fields = args
-                    .iter()
-                    .filter(|(key, value)| key.as_str() != "action" && !value.is_null())
-                    .map(|(key, value)| format!("{key}={value}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let summary = if fields.is_empty() {
-                    operation.operation_name().to_owned()
-                } else {
-                    format!("{} · {fields}", operation.operation_name())
-                };
-                ("mixer operation", summary)
-            }
+            Command::MixerGraph { .. } => (
+                "mixer operation",
+                format!(
+                    "{} · {}",
+                    Key::Mixer.get(ui_language()),
+                    crate::agent_arguments::mixer(&command["operation"])?
+                ),
+            ),
             Command::SetLoop { start_bar, bars } => (
                 "setting the playback loop",
                 format!("Enable looping over {}.", bar_range(*start_bar, *bars)),
@@ -1324,6 +1313,7 @@ impl PianoRoll {
                         }),
                 )
             }));
+        let awaiting = self.agent.pending.is_some();
         let transcript =
             div()
                 .id("agent-messages")
@@ -1348,6 +1338,10 @@ impl PianoRoll {
                             .is_some_and(|active| active.transcript.interrupted))
                     .then(|| Key::AgentConversationInterrupted.get(ui_language())),
                 )
+                .when(awaiting, |body| {
+                    body.children(self.render_agent_queue(cx))
+                        .children(self.render_draft_attachments(cx))
+                })
                 .children(
                     self.agent
                         .pending
@@ -1431,7 +1425,9 @@ impl PianoRoll {
             })
         };
         frame
-            .child(setup)
+            // Keep the decision and Stop buttons above the system gesture area.
+            // Connection settings cannot be changed during an active request.
+            .when(!awaiting, |frame| frame.child(setup))
             .children((!profile.server.is_empty()).then(|| {
                 div()
                     .min_w_0()
@@ -1443,8 +1439,11 @@ impl PianoRoll {
             .children(approval)
             .children(self.render_agent_file_preview(cx))
             .children(self.agent.status.clone())
-            .children(self.render_agent_queue(cx))
-            .children(self.render_draft_attachments(cx))
+            .when(!awaiting, |frame| {
+                frame
+                    .children(self.render_agent_queue(cx))
+                    .children(self.render_draft_attachments(cx))
+            })
             .child(if self.agent.busy {
                 div()
                     .flex()
