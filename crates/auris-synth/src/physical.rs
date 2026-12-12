@@ -996,6 +996,22 @@ pub(crate) mod dials {
     pub(crate) const PIANO_TABLE: usize = 140;
     /// How much a piano hammer's force wavers from sample to sample: the grain of its felt.
     pub(crate) const PIANO_FELT_GRAIN: usize = 141;
+    /// Where a bow meets the string as it is drawn: how far off square to the string a bow
+    /// goes, how soon a player steers it back, how much the arm trembles, and how far apart
+    /// the desks of a section draw.
+    pub(crate) const BOW_SKEW: usize = 142;
+    pub(crate) const BOW_STEER: usize = 143;
+    pub(crate) const BOW_TREMOR: usize = 144;
+    pub(crate) const BOW_DESKS: usize = 145;
+    /// How quickly the arm's tremble comes and goes, in seconds.
+    pub(crate) const BOW_TREMOR_SECONDS: usize = 146;
+    /// How much the hand's weight on the bow wavers, as a share of it.
+    pub(crate) const BOW_PRESS_TREMOR: usize = 147;
+    /// How much a bow's speed sways within a stroke, how quickly, and how much of it the
+    /// hand's weight goes with.
+    pub(crate) const BOW_SWAY: usize = 148;
+    pub(crate) const BOW_SWAY_SECONDS: usize = 149;
+    pub(crate) const BOW_FOLLOW: usize = 150;
 }
 
 /// A dial for each C from C1 to C8, read at a pitch between them along straight lines.

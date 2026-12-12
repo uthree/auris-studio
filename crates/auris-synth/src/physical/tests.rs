@@ -1244,21 +1244,29 @@ fn a_bowed_string_moves_as_helmholtz_said_for_as_long_as_it_is_bowed() {
         for velocity in [0.3, 0.85] {
             let mut violin = rig(Model::Violin, rate);
             let audio = violin.render((rate * 8.0) as usize, &[on(62, velocity)]);
-            let early = &audio[rate as usize..(rate * 2.0) as usize];
-            let late = &audio[(rate * 6.0) as usize..(rate * 7.0) as usize];
+            let seconds = |from: f64, to: f64| &audio[(rate * from) as usize..(rate * to) as usize];
+            let late = seconds(6.0, 7.0);
             assert!(audio.iter().all(|sample| sample.is_finite()));
-            assert!(
-                (level_db(late) - level_db(early)).abs() < 1.5,
-                "level drifted {} dB at {rate}",
-                level_db(late) - level_db(early)
-            );
+            // Two seconds at a time, since the bow's speed sways through a stroke and one second's
+            // level moves by about a decibel with it, as a player's does.
+            let drift = level_db(seconds(5.0, 7.0)) - level_db(seconds(1.0, 3.0));
+            assert!(drift.abs() < 1.5, "level drifted {drift} dB at {rate}");
             let cents = peak_cents(late, rate, hz(62), -200..=200);
             assert!(
                 cents.abs() < 8.0,
                 "pitch {cents} cents at {rate}, velocity {velocity}"
             );
-            // A sawtooth at the bridge: every harmonic, falling about as one over its number.
-            let at = |n: f64| goertzel(late, rate, hz(62) * n * (cents / 1200.0).exp2());
+            // A sawtooth at the bridge: every harmonic, falling about as one over its number. Read
+            // a quarter of a second at a time and the powers added, since a bow turning over in
+            // the middle of a window turns the sawtooth over too, and a whole second's reading
+            // then cancels the half before against the half after.
+            let at = |n: f64| {
+                let f = hz(62) * n * (cents / 1200.0).exp2();
+                late.chunks((rate / 4.0) as usize)
+                    .map(|quarter| goertzel(quarter, rate, f).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
             for (n, range) in [(2.0, 0.25..0.9), (3.0, 0.12..0.7), (4.0, 0.06..0.55)] {
                 let ratio = at(n) / at(1.0);
                 assert!(
@@ -1270,40 +1278,78 @@ fn a_bowed_string_moves_as_helmholtz_said_for_as_long_as_it_is_bowed() {
     }
 }
 
+/// The middle of `values`: what a contrast is across several notes, where any one of them
+/// may land its bow on a node or its partials in a gap of the body.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.0
+}
+
 #[test]
 fn where_and_how_hard_a_string_is_bowed_is_heard() {
-    // The open G string, so that the bow is where the control says along the sounding length.
-    let take = |key: &str, value: f32| {
+    let take = |pitch: u8, key: &str, value: f32| {
         let mut violin = rig(Model::Violin, 48_000.0);
         violin.set_param(key, value);
-        violin.render(72_000, &[on(55, 0.7)])[36_000..].to_vec()
+        violin.render(96_000, &[on(pitch, 0.7)])[36_000..].to_vec()
     };
+    // The open G string, so that the bow is where the control says along the sounding length.
     let at = |audio: &[f32], n: f64| goertzel(audio, 48_000.0, hz(55) * n);
-    // A bow a fifth of the way along sits on the fifth harmonic's node and leaves it out;
-    // nearer the bridge it is there, and the same bow stroke moves the bridge further.
-    let (near, far) = (take("position", 0.07), take("position", 0.2));
+    // A bow a fifth of the way along sits on the fifth harmonic's node and leaves most of it
+    // out — not all, since no arm holds a bow still on a node; nearer the bridge it is there,
+    // and the same bow stroke moves the bridge further.
+    let (near, far) = (take(55, "position", 0.07), take(55, "position", 0.2));
     assert!(
-        at(&far, 5.0) < at(&far, 4.0) * 0.35,
+        at(&far, 5.0) < at(&far, 4.0) * 0.6,
         "a fifth of the way along: {} against {}",
         at(&far, 5.0),
         at(&far, 4.0)
     );
     assert!(at(&near, 5.0) > at(&near, 4.0) * 0.5);
-    assert!(level_db(&near) > level_db(&far) + 2.0);
-    // Pressing harder sharpens the corner the bridge has rounded: the top of the spectrum
-    // comes up and the bottom stays where it was.
-    let top = |audio: &[f32]| {
-        let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
-        20.0 * (upper / at(audio, 1.0)).log10()
-    };
-    let (light, heavy) = (take("bow_pressure", 0.1), take("bow_pressure", 0.9));
-    assert!(
-        top(&heavy) > top(&light) + 3.0,
-        "light {} dB, heavy {} dB",
-        top(&light),
-        top(&heavy)
+    // The rest is heard across a handful of notes rather than on one: a single note's contrast
+    // swings by several decibels with where the bow happens to have wandered, and did so by
+    // which note it was before the bow wandered at all.
+    let pitches = [50_u8, 55, 60, 62, 67];
+    let louder = median(
+        pitches
+            .iter()
+            .map(|&pitch| {
+                level_db(&take(pitch, "position", 0.07)) - level_db(&take(pitch, "position", 0.2))
+            })
+            .collect(),
     );
-    assert!((level_db(&heavy) - level_db(&light)).abs() < 2.0);
+    assert!(louder > 2.0, "nearer the bridge by {louder} dB");
+    // Pressing harder sharpens the corner the bridge has rounded: the top of the spectrum
+    // comes up and the bottom stays where it was. A harmonic is read as the power a third of a
+    // semitone either side of it: the thirtieth of a note a few cents from its key is several
+    // hertz from where a single bin would look, and a reading there swings by ten decibels
+    // with where the player's ear happened to settle.
+    let pitches = [50_u8, 55, 60, 62, 67, 69, 74];
+    let (brighter, level): (Vec<f64>, Vec<f64>) = pitches
+        .iter()
+        .map(|&pitch| {
+            let at = |audio: &[f32], n: f64| {
+                (-15..=15)
+                    .map(|cents| {
+                        let f = hz(pitch) * n * (f64::from(cents) * 2.0 / 1200.0).exp2();
+                        goertzel(audio, 48_000.0, f).powi(2)
+                    })
+                    .sum::<f64>()
+            };
+            let top = |audio: &[f32]| {
+                let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
+                10.0 * (upper / at(audio, 1.0)).log10()
+            };
+            let light = take(pitch, "bow_pressure", 0.1);
+            let heavy = take(pitch, "bow_pressure", 0.9);
+            (
+                top(&heavy) - top(&light),
+                level_db(&heavy) - level_db(&light),
+            )
+        })
+        .unzip();
+    let (brighter, level) = (median(brighter), median(level));
+    assert!(brighter > 3.0, "heavier by {brighter} dB at the top");
+    assert!(level.abs() < 2.0, "heavier by {level} dB in all");
 }
 
 #[test]
@@ -2027,41 +2073,47 @@ fn letting_a_fretted_note_go_mutes_it_from_the_top_down() {
 
 #[test]
 fn controller_74_draws_the_bow_toward_the_bridge_or_over_the_fingerboard() {
-    let bowed = |events: &[NoteEvent]| {
+    let bowed = |pitch: u8, events: &[NoteEvent]| {
         let mut violin = rig(Model::Violin, 48_000.0);
         violin.set_param("vibrato", 0.0);
         let mut all = events.to_vec();
-        all.push(on(69, 0.7));
+        all.push(on(pitch, 0.7));
         violin.render(48_000, &all)
     };
-    // The spectral centroid, in harmonics: one band of partials would sit on a different
-    // notch of the bow's comb at every place.
-    let top = |audio: &[f32]| {
-        let steady = &audio[24_000..48_000];
-        let partials: Vec<f64> = (1..=30)
-            .map(|n| partial(steady, hz(69), f64::from(n)))
-            .collect();
-        let weighted: f64 = partials
-            .iter()
-            .enumerate()
-            .map(|(n, a)| (n + 1) as f64 * a)
-            .sum();
-        weighted / partials.iter().sum::<f64>()
-    };
-    let plain = bowed(&[]);
     // At its middle the controller is where the bow already was.
-    assert!(bowed(&[controller(0, 74, 0.5)]) == plain);
-    let (tasto, normal, ponticello) = (
-        top(&bowed(&[controller(0, 74, 0.0)])),
-        top(&plain),
-        top(&bowed(&[controller(0, 74, 1.0)])),
-    );
+    assert!(bowed(69, &[controller(0, 74, 0.5)]) == bowed(69, &[]));
+    // The spectral centroid, in harmonics: one band of partials would sit on a different
+    // notch of the bow's comb at every place. Read over several notes, since one note can
+    // put its brightest partials on a notch either way.
+    let (tasto, ponticello): (Vec<f64>, Vec<f64>) = [64_u8, 66, 67, 69, 71, 72, 74]
+        .into_iter()
+        .map(|pitch| {
+            let top = |audio: &[f32]| {
+                let steady = &audio[24_000..48_000];
+                let partials: Vec<f64> = (1..=30)
+                    .map(|n| partial(steady, hz(pitch), f64::from(n)))
+                    .collect();
+                let weighted: f64 = partials
+                    .iter()
+                    .enumerate()
+                    .map(|(n, a)| (n + 1) as f64 * a)
+                    .sum();
+                weighted / partials.iter().sum::<f64>()
+            };
+            let normal = top(&bowed(pitch, &[]));
+            (
+                top(&bowed(pitch, &[controller(0, 74, 0.0)])) / normal,
+                top(&bowed(pitch, &[controller(0, 74, 1.0)])) / normal,
+            )
+        })
+        .unzip();
+    let (tasto, ponticello) = (median(tasto), median(ponticello));
     // Toward the bridge the note is brighter by what a string that still sounds its note
     // can be. It read half as bright again while a bow drawn there crushed the note, and
     // most of that was the noise of the crushing.
     assert!(
-        tasto < normal * 0.9 && normal * 1.2 < ponticello,
-        "centroid sul tasto {tasto}, ordinario {normal}, sul ponticello {ponticello} harmonics"
+        tasto < 0.9 && 1.2 < ponticello,
+        "centroid sul tasto {tasto}, sul ponticello {ponticello} of ordinario"
     );
 }
 
@@ -2535,7 +2587,9 @@ fn a_tremolo_is_the_bow_going_back_and_forth_a_dozen_times_a_second() {
         };
         let (drawn, trembled) = (take(0.0), take(2.0));
         assert!(trembled.iter().all(|sample| sample.is_finite()));
-        assert!(swing_db(&drawn) < 2.5, "{pitch}: {} dB", swing_db(&drawn));
+        // A drawn bow is not still either: its speed sways through the stroke, and the
+        // level by a decibel or so with it.
+        assert!(swing_db(&drawn) < 3.0, "{pitch}: {} dB", swing_db(&drawn));
         assert!(
             swing_db(&trembled) > 3.5,
             "{pitch}: {} dB",
@@ -3176,7 +3230,25 @@ fn a_bow_is_turned_round_at_its_end_and_the_turn_is_not_a_rest() {
         violin.set_param("instrument", 1.0);
         violin.set_param("bow_changes", changes);
         let audio = violin.render(48_000 * 12, &[on(69, 1.0)]);
-        dips(&audio[24_000..], 1.5)
+        // A turn dips for a few hundredths of a second under the level around it, read two
+        // hundred times a second; a bow wandering along the string moves that level itself,
+        // over seconds.
+        let levels: Vec<f64> = audio[24_000..].chunks(240).map(level_db).collect();
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        for (at, level) in levels.iter().enumerate() {
+            let around =
+                median(levels[at.saturating_sub(100)..(at + 100).min(levels.len())].to_vec());
+            if *level < around - 1.5 {
+                match found.last_mut() {
+                    Some((_, end)) if at - *end <= 20 => *end = at + 1,
+                    _ => found.push((at, at + 1)),
+                }
+            }
+        }
+        found
+            .into_iter()
+            .map(|(start, end)| ((start + end) as f64 / 400.0, (end - start) as f64 / 200.0))
+            .collect::<Vec<_>>()
     };
     assert_eq!(turns(0.0), [], "an endless bow has nothing to turn");
     let turned = turns(1.0);
