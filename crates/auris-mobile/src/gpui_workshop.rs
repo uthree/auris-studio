@@ -4,7 +4,8 @@ use super::workshop_ui::{attachment_label, attachment_row};
 use super::{
     PianoRoll, button,
     workshop_ui::{
-        CandidateAction, impressions_key, rating_row, stage_key, thread_title, visible_threads,
+        CandidateAction, CandidateBadge, candidate_badges, impressions_key, rating_row, stage_key,
+        thread_title, visible_threads,
     },
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
@@ -53,6 +54,7 @@ pub(super) struct State {
     saved: Option<String>,
     saving: bool,
     opening: Option<Task<()>>,
+    expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
     menu: Option<String>,
     deleting: Option<String>,
@@ -110,6 +112,7 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
         }
         if state.worker.is_some() && state.watcher.is_none() {
             let executor = cx.background_executor().clone();
+            let mut clock = std::time::Instant::now();
             state.watcher = Some(cx.spawn(async move |view, cx| {
                 loop {
                     executor.timer(Duration::from_millis(125)).await;
@@ -130,6 +133,15 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
                                 if state.open {
                                     cx.notify();
                                 }
+                            } else if state.open
+                                && clock.elapsed() >= Duration::from_secs(1)
+                                && state
+                                    .snapshot
+                                    .as_ref()
+                                    .is_some_and(|s| !s.running_since.is_empty())
+                            {
+                                clock = std::time::Instant::now();
+                                cx.notify();
                             }
                         })
                         .is_err()
@@ -604,9 +616,37 @@ impl PianoRoll {
                     candidate.direction.title
                 ))
                 .child(candidate.direction.description.clone());
-            if doc.selected == Some(id) {
-                card = card.child(t(Key::WorkshopSelected));
-            }
+            let draft = !s.candidates.contains_key(&id) && s.previews.contains_key(&id);
+            card = card.child(candidate_badges(s, candidate, draft, px(5.), |badge| {
+                let accent = matches!(badge, CandidateBadge::Selected | CandidateBadge::Generating);
+                let label = match badge {
+                    CandidateBadge::Selected => t(Key::WorkshopSelected).into(),
+                    CandidateBadge::Draft => t(Key::WorkshopDraftPreview).into(),
+                    CandidateBadge::Generating => t(Key::WorkshopGenerating).into(),
+                    CandidateBadge::Time(time) => {
+                        t(Key::WorkshopProductionTime).replace("{time}", &time)
+                    }
+                    CandidateBadge::Tokens {
+                        count,
+                        input,
+                        output,
+                    } => format!(
+                        "{} · {}",
+                        t(Key::WorkshopTokens).replace("{tokens}", &count),
+                        t(Key::WorkshopTokensTip)
+                            .replace("{input}", &input)
+                            .replace("{output}", &output)
+                    ),
+                };
+                div()
+                    .max_w_full()
+                    .text_sm()
+                    .rounded(px(4.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .bg(rgb(if accent { 0x26635f } else { 0x354760 }))
+                    .child(label)
+            }));
             let running = s.progress.contains_key(&id);
             if let Some(stage) = s.progress.get(&id) {
                 card = card.child(
@@ -616,6 +656,49 @@ impl PianoRoll {
                 );
             } else if let Some(error) = &candidate.error {
                 card = card.child(error.clone());
+            }
+            if !candidate.tools.is_empty() {
+                use super::workshop_ui::{tool_counts, tool_details, tool_summary};
+                let key = (doc.thread_id.clone(), id);
+                let opened = state.expanded_tools.contains(&key);
+                let (total, label) = tool_summary(candidate, t);
+                let marker = if opened { "▾" } else { "▸" };
+                card = card.child(
+                    div()
+                        .id(("song-tools-toggle", id as usize))
+                        .flex_none()
+                        .bg(rgb(0x354760))
+                        .rounded(px(5.))
+                        .p(px(9.))
+                        .when(total.failed > 0, |d| d.text_color(rgb(0xffafa2)))
+                        .child(format!("{marker} {label}"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            let expanded = &mut v.workshop.expanded_tools;
+                            if !expanded.remove(&key) {
+                                expanded.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
+                if opened {
+                    let template = t(Key::WorkshopToolCounts);
+                    card = card.child(
+                        tool_details(
+                            candidate,
+                            px(5.),
+                            tool_counts(template, &total),
+                            |name, usage| {
+                                div().flex().flex_col().child(name.to_owned()).child(
+                                    div()
+                                        .text_color(rgb(0xb7c7dd))
+                                        .child(tool_counts(template, usage)),
+                                )
+                            },
+                        )
+                        .text_sm()
+                        .flex_none(),
+                    );
+                }
             }
             if candidate.ready && !running {
                 let feedback = candidate.feedback.as_ref();

@@ -106,6 +106,140 @@ pub(super) fn attachment_row(reference: impl IntoElement, remove: impl IntoEleme
         .child(remove)
 }
 
+/// A duration as a clock reads it: `4:05`, or `1:02:05` past the hour.
+fn clock(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
+fn compact(count: u64) -> String {
+    let count_f = count as f64;
+    match count {
+        // Each bound is where the next shorter form would round up into the following one.
+        0..1_000 => count.to_string(),
+        1_000..99_950 => format!("{:.1}k", count_f / 1e3),
+        99_950..999_500 => format!("{:.0}k", count_f / 1e3),
+        _ => format!("{:.2}M", count_f / 1e6),
+    }
+}
+
+/// A count with every digit, grouped in thousands: `1,234,567`.
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+pub(super) fn tool_counts(template: &str, usage: &auris_session::workshop::ToolUsage) -> String {
+    template
+        .replace("{total}", &usage.total.to_string())
+        .replace("{succeeded}", &usage.succeeded.to_string())
+        .replace("{failed}", &usage.failed.to_string())
+        .replace("{running}", &usage.running().to_string())
+        .replace("{interrupted}", &usage.interrupted.to_string())
+}
+
+pub(super) fn tool_summary<'a>(
+    candidate: &Candidate,
+    t: impl Fn(Key) -> &'a str,
+) -> (auris_session::workshop::ToolUsage, String) {
+    let mut total = auris_session::workshop::ToolUsage::default();
+    for usage in candidate.tools.values() {
+        total.total += usage.total;
+        total.succeeded += usage.succeeded;
+        total.failed += usage.failed;
+        total.interrupted += usage.interrupted;
+    }
+    let mut label = t(Key::AgentToolGroup).replace("{count}", &total.total.to_string());
+    for (count, key) in [
+        (total.running(), Key::AgentToolGroupRunning),
+        (total.failed, Key::AgentToolGroupFailed),
+    ] {
+        if count > 0 {
+            label.push_str(" · ");
+            label.push_str(&t(key).replace("{count}", &count.to_string()));
+        }
+    }
+
+    (total, label)
+}
+
+pub(super) fn tool_details<E: IntoElement>(
+    candidate: &Candidate,
+    gap: gpui::Pixels,
+    summary: impl IntoElement,
+    row: impl Fn(&str, &auris_session::workshop::ToolUsage) -> E,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(gap)
+        .child(summary)
+        .children(candidate.tools.iter().map(|(name, usage)| row(name, usage)))
+}
+
+pub(super) enum CandidateBadge {
+    Selected,
+    Draft,
+    Time(String),
+    Tokens {
+        count: String,
+        input: String,
+        output: String,
+    },
+    Generating,
+}
+
+/// Both layouts show elapsed production time, independent of audio duration.
+pub(super) fn candidate_badges<E: IntoElement>(
+    snapshot: &Snapshot,
+    candidate: &Candidate,
+    draft: bool,
+    gap: gpui::Pixels,
+    badge: impl Fn(CandidateBadge) -> E,
+) -> Div {
+    let id = candidate.id;
+    let mut row = div().flex().flex_wrap().gap(gap);
+    if snapshot.document.selected == Some(id) {
+        row = row.child(badge(CandidateBadge::Selected));
+    }
+    if draft {
+        row = row.child(badge(CandidateBadge::Draft));
+    }
+    let production = candidate.production;
+    let seconds = production.seconds
+        + snapshot
+            .running_since
+            .get(&id)
+            .map_or(0.0, |since| since.elapsed().as_secs_f64());
+    if seconds >= 1.0 {
+        row = row.child(badge(CandidateBadge::Time(clock(seconds))));
+    }
+    if production.tokens() > 0 {
+        row = row.child(badge(CandidateBadge::Tokens {
+            count: compact(production.tokens()),
+            input: grouped(production.input_tokens),
+            output: grouped(production.output_tokens),
+        }));
+    }
+    if snapshot.progress.contains_key(&id) {
+        row = row.child(badge(CandidateBadge::Generating));
+    }
+    row
+}
+
 /// Keep the five rating controls together even if the caption must wrap.
 pub(super) fn rating_row<E: IntoElement>(
     feedback: Option<&Feedback>,
@@ -221,6 +355,22 @@ impl CandidateAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn production_figures_read_as_a_clock_and_a_short_count() {
+        assert_eq!(clock(0.4), "0:00");
+        assert_eq!(clock(125.9), "2:05");
+        assert_eq!(clock(3_725.0), "1:02:05");
+        assert_eq!(compact(950), "950");
+        assert_eq!(compact(12_345), "12.3k");
+        assert_eq!(compact(99_960), "100k");
+        assert_eq!(compact(312_400), "312k");
+        assert_eq!(compact(999_600), "1.00M");
+        assert_eq!(compact(1_254_000), "1.25M");
+        assert_eq!(grouped(7), "7");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(grouped(100_000), "100,000");
+    }
+
     #[test]
     fn workshop_action_preserves_candidate_and_recovery_mode() {
         for (running, ready) in [(true, false), (true, true), (false, false), (false, true)] {

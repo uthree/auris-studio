@@ -24,50 +24,7 @@ fn title_of(label: &str) -> String {
     label.trim_end_matches(['…', '.']).to_owned()
 }
 
-fn tool_counts(template: &str, usage: &auris_session::workshop::ToolUsage) -> String {
-    template
-        .replace("{total}", &usage.total.to_string())
-        .replace("{succeeded}", &usage.succeeded.to_string())
-        .replace("{failed}", &usage.failed.to_string())
-        .replace("{running}", &usage.running().to_string())
-        .replace("{interrupted}", &usage.interrupted.to_string())
-}
-
-/// A duration as a clock reads it: `4:05`, or `1:02:05` past the hour.
-fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
-}
-
-/// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
-fn compact(count: u64) -> String {
-    let count_f = count as f64;
-    match count {
-        // Each bound is where the next shorter form would round up into the following one.
-        0..1_000 => count.to_string(),
-        1_000..99_950 => format!("{:.1}k", count_f / 1e3),
-        99_950..999_500 => format!("{:.0}k", count_f / 1e3),
-        _ => format!("{:.2}M", count_f / 1e6),
-    }
-}
-
-/// A count with every digit, grouped in thousands: `1,234,567`.
-fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
+use super::workshop_ui::{tool_counts, tool_details, tool_summary};
 
 #[path = "song_workshop/chat_input.rs"]
 mod input;
@@ -1713,61 +1670,52 @@ impl AurisApp {
         let audition = s.audition(index);
         let running = snapshot.progress.contains_key(&id);
         let selected = snapshot.document.selected == Some(id);
-        let mut badges = div().flex().flex_wrap().gap(spacing.xs);
-        if selected {
-            badges = badges.child(
-                Badge::new(self.t(Key::WorkshopSelected))
+        use super::workshop_ui::{CandidateBadge, candidate_badges};
+        let badges = candidate_badges(
+            snapshot,
+            candidate,
+            audition.is_some() && !ready,
+            spacing.xs,
+            |badge| match badge {
+                CandidateBadge::Selected => Badge::new(self.t(Key::WorkshopSelected))
                     .tone(Tone::Accent)
-                    .icon(IconName::Check),
-            );
-        }
-        if audition.is_some() && !ready {
-            badges = badges.child(Badge::new(self.t(Key::WorkshopDraftPreview)));
-        }
-        // What the song has cost so far: the clock counts up while it is being made.
-        let production = candidate.production;
-        let seconds = production.seconds
-            + snapshot
-                .running_since
-                .get(&id)
-                .map_or(0.0, |since| since.elapsed().as_secs_f64());
-        if seconds >= 1.0 {
-            badges = badges.child(
-                div()
+                    .icon(IconName::Check)
+                    .into_any_element(),
+                CandidateBadge::Draft => {
+                    Badge::new(self.t(Key::WorkshopDraftPreview)).into_any_element()
+                }
+                CandidateBadge::Time(time) => div()
                     .id(("song-production-time", index))
                     .debug_selector(move || format!("song-production-time-{index}"))
                     .tooltip(super::tooltip::text_tip(
                         self.t(Key::WorkshopProductionTimeTip).to_owned(),
                     ))
                     .child(Badge::new(
-                        self.t(Key::WorkshopProductionTime)
-                            .replace("{time}", &clock(seconds)),
-                    )),
-            );
-        }
-        if production.tokens() > 0 {
-            badges = badges.child(
-                div()
+                        self.t(Key::WorkshopProductionTime).replace("{time}", &time),
+                    ))
+                    .into_any_element(),
+                CandidateBadge::Tokens {
+                    count,
+                    input,
+                    output,
+                } => div()
                     .id(("song-tokens", index))
                     .debug_selector(move || format!("song-tokens-{index}"))
                     .tooltip(super::tooltip::text_tip(
                         self.t(Key::WorkshopTokensTip)
-                            .replace("{input}", &grouped(production.input_tokens))
-                            .replace("{output}", &grouped(production.output_tokens)),
+                            .replace("{input}", &input)
+                            .replace("{output}", &output),
                     ))
                     .child(Badge::new(
-                        self.t(Key::WorkshopTokens)
-                            .replace("{tokens}", &compact(production.tokens())),
-                    )),
-            );
-        }
-        if running {
-            badges = badges.child(
-                Badge::new(self.t(Key::WorkshopGenerating))
+                        self.t(Key::WorkshopTokens).replace("{tokens}", &count),
+                    ))
+                    .into_any_element(),
+                CandidateBadge::Generating => Badge::new(self.t(Key::WorkshopGenerating))
                     .tone(Tone::Accent)
-                    .dot(),
-            );
-        }
+                    .dot()
+                    .into_any_element(),
+            },
+        );
         let description = div()
             .flex()
             .items_start()
@@ -1893,25 +1841,7 @@ impl AurisApp {
         }
         if !candidate.tools.is_empty() {
             let opened = s.expanded_tools.contains(&id);
-            let mut total = auris_session::workshop::ToolUsage::default();
-            for usage in candidate.tools.values() {
-                total.total += usage.total;
-                total.succeeded += usage.succeeded;
-                total.failed += usage.failed;
-                total.interrupted += usage.interrupted;
-            }
-            let mut label = self
-                .t(Key::AgentToolGroup)
-                .replace("{count}", &total.total.to_string());
-            for (count, key) in [
-                (total.running(), Key::AgentToolGroupRunning),
-                (total.failed, Key::AgentToolGroupFailed),
-            ] {
-                if count > 0 {
-                    label.push_str(" · ");
-                    label.push_str(&self.t(key).replace("{count}", &count.to_string()));
-                }
-            }
+            let (total, label) = tool_summary(candidate, |key| self.t(key));
             let mut tools = div()
                 .flex()
                 .flex_col()
@@ -1935,17 +1865,12 @@ impl AurisApp {
                     .when(total.failed > 0, |row| row.text_color(theme.danger)),
                 );
             if opened {
-                let mut details = div()
-                    .flex()
-                    .flex_col()
-                    .gap(spacing.xs)
-                    .debug_selector(move || format!("song-tools-body-{index}"))
-                    .child(
-                        Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
-                            .size(TextSize::Small),
-                    );
-                for (name, usage) in &candidate.tools {
-                    details = details.child(
+                let details = tool_details(
+                    candidate,
+                    spacing.xs,
+                    Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
+                        .size(TextSize::Small),
+                    |name, usage| {
                         div()
                             .flex()
                             .items_center()
@@ -1965,14 +1890,15 @@ impl AurisApp {
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(theme.atelier.typography.size_sm)
-                                    .child(div().child(name.clone()))
+                                    .child(div().child(name.to_owned()))
                                     .child(div().text_color(theme.text_muted).child(tool_counts(
                                         self.t(Key::WorkshopToolCounts),
                                         usage,
                                     ))),
-                            ),
-                    );
-                }
+                            )
+                    },
+                )
+                .debug_selector(move || format!("song-tools-body-{index}"));
                 tools = tools.child(details);
             }
             card = card.child(tools);
@@ -2250,22 +2176,6 @@ fn workshop_veil_layer(has_messages: bool, veil: f32, theme: &crate::theme::Them
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn production_figures_read_as_a_clock_and_a_short_count() {
-        assert_eq!(clock(0.4), "0:00");
-        assert_eq!(clock(125.9), "2:05");
-        assert_eq!(clock(3_725.0), "1:02:05");
-        assert_eq!(compact(950), "950");
-        assert_eq!(compact(12_345), "12.3k");
-        assert_eq!(compact(99_960), "100k");
-        assert_eq!(compact(312_400), "312k");
-        assert_eq!(compact(999_600), "1.00M");
-        assert_eq!(compact(1_254_000), "1.25M");
-        assert_eq!(grouped(7), "7");
-        assert_eq!(grouped(1_234_567), "1,234,567");
-        assert_eq!(grouped(100_000), "100,000");
-    }
 
     /// A short instrumental candidate rendered from an authored document: two bars of a lead
     /// over the axis progression.
