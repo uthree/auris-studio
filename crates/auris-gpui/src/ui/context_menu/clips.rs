@@ -189,6 +189,11 @@ impl AurisApp {
                 MenuCommand::ClipSourceTempo(clip),
             )
             .item_if(
+                !is_midi,
+                self.t(Key::ClipProcessTitle),
+                MenuCommand::ProcessClip(clip),
+            )
+            .item_if(
                 is_midi,
                 self.t(if is_drum {
                     Key::MenuEditInDrumEditor

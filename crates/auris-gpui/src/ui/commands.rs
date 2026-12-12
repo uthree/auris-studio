@@ -992,6 +992,7 @@ impl AurisApp {
         // The observed editor closes on the next draw, before reused clip ids can be edited.
         self.rhythm_window = None;
         self.export_dialog = None;
+        self.clip_processor = None;
         // The tracks it names, and the export it would go on with, are the last document's.
         self.prompt.take_if(|prompt| {
             matches!(

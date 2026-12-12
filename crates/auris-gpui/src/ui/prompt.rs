@@ -145,6 +145,8 @@ pub enum PromptTarget {
     SignatureFrom(Ticks),
     /// An audio clip's own gain, in decibels.
     ClipGain(ClipId),
+    /// Set a numeric value in the audio clip processor.
+    ClipProcess(crate::ui::audio_process_ui::ProcessField),
     /// The frequency the document's tuning pins its reference key to, in hertz.
     TuningReference,
     /// A parameter, in whatever units its descriptor is written in.
@@ -211,6 +213,7 @@ pub(crate) fn empty_prompt_is_meaningful(target: PromptTarget) -> bool {
             | PromptTarget::DrumLaneName { .. }
             // An unknown source tempo is a valid state and clearing the field is the way back.
             | PromptTarget::ClipSourceTempo(_)
+            | PromptTarget::ClipProcess(_)
     )
 }
 
@@ -289,6 +292,7 @@ impl PromptTarget {
             // No shared notation: every parameter is written in its own units, and the range
             // and the unit are in the prompt's title instead, where they can name this one.
             | PromptTarget::Param(_)
+            | PromptTarget::ClipProcess(_)
             // Each column has its own rule, stated by its own hint.
             | PromptTarget::Event { .. } => return None,
         })
@@ -1375,6 +1379,16 @@ impl AurisApp {
                     return;
                 }
             },
+            PromptTarget::ClipProcess(field) => {
+                let language = self.language();
+                if let Some(form) = self.clip_processor.as_mut()
+                    && let Err(error) = form.set(field, &text, language)
+                {
+                    self.reject_prompt(error);
+                    return;
+                }
+                Ok(())
+            }
             // An empty box means "nobody knows", which is a thing a clip is allowed to say and
             // the only way back from a tempo typed in by mistake.
             PromptTarget::ClipSourceTempo(clip) => {
@@ -2763,6 +2777,7 @@ mod tests {
             PromptTarget::Signature(AT),
             PromptTarget::SignatureFrom(AT),
             PromptTarget::ClipGain(ClipId(1)),
+            PromptTarget::ClipProcess(crate::ui::audio_process_ui::ProcessField::Pitch),
             PromptTarget::TuningReference,
             PromptTarget::Param(ParamTarget::MasterGain),
             PromptTarget::DrumAssignment {
@@ -2815,6 +2830,7 @@ mod tests {
                 | PromptTarget::Signature(_)
                 | PromptTarget::SignatureFrom(_)
                 | PromptTarget::ClipGain(_)
+                | PromptTarget::ClipProcess(_)
                 | PromptTarget::TuningReference
                 | PromptTarget::Param(_)
                 | PromptTarget::DrumAssignment { .. }

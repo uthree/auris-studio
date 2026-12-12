@@ -426,6 +426,9 @@ impl AurisApp {
         if let Some(element) = export_dialog {
             overlays.push(element);
         }
+        if let Some(element) = self.render_clip_processor(cx) {
+            overlays.push(element);
+        }
 
         let mut inline_prompt = None;
         if let Some(element) = prompt {
@@ -3575,6 +3578,10 @@ impl AurisApp {
             return;
         }
         if self.export_dialog.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.clip_processor.take().is_some() {
             cx.notify();
             return;
         }

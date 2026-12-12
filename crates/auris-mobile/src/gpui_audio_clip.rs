@@ -9,6 +9,7 @@ use crate::{
 use super::{
     Panel, PianoRoll,
     audio_clip_ui::{AudioClipOptions, FADE_SHAPES, parse_source_tempo},
+    audio_process_ui::{ClipProcessor, ProcessAction, processor_view},
     button,
     controls::history_controls,
 };
@@ -49,6 +50,15 @@ impl PianoRoll {
 
         panel
             .child(div().truncate().child(name.to_owned()))
+            .child(
+                button("open-audio-process", Key::ClipProcessTitle.get(LANGUAGE)).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.clip_processor = Some(ClipProcessor::new(id));
+                        view.message = None;
+                        cx.notify();
+                    }),
+                ),
+            )
             .children(options.can_crossfade.then(|| {
                 button("audio-clip-crossfade", Key::MenuCrossfade.get(LANGUAGE)).on_click(
                     cx.listener(move |view, _, _, cx| {
@@ -118,6 +128,87 @@ impl PianoRoll {
                     );
                 })),
             )
+    }
+}
+
+impl PianoRoll {
+    pub(super) fn render_clip_processor(&self, cx: &Context<Self>) -> Option<Div> {
+        let form = self.clip_processor.as_ref()?;
+        let body = processor_view(form, LANGUAGE, |action, label, selected| {
+            button(action.id(), label)
+                .when(selected, |button| button.bg(rgb(0x26635f)))
+                .on_click(cx.listener(move |view, _, _, cx| view.handle_clip_process(action, cx)))
+                .into_any_element()
+        });
+        Some(
+            div()
+                .w_full()
+                .max_w(px(560.))
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(14.))
+                .rounded(px(8.))
+                .bg(rgb(0x212734))
+                .child(Key::ClipProcessTitle.get(LANGUAGE))
+                .child(body),
+        )
+    }
+
+    fn handle_clip_process(&mut self, action: ProcessAction, cx: &mut Context<Self>) {
+        match action {
+            ProcessAction::Cancel => self.clip_processor = None,
+            ProcessAction::Reverse | ProcessAction::KeepLength => {
+                if let Some(form) = self.clip_processor.as_mut() {
+                    form.toggle(action);
+                }
+            }
+            ProcessAction::Edit(field) => {
+                if let Some(form) = self.clip_processor.as_ref() {
+                    self.request_text(
+                        field.label().get(LANGUAGE),
+                        &form.value(field).unwrap_or_default(),
+                        move |view, text, _| {
+                            if let Some(form) = view.clip_processor.as_mut()
+                                && let Err(error) = form.set(field, text, LANGUAGE)
+                            {
+                                form.set_error(error);
+                            }
+                        },
+                        cx,
+                    );
+                }
+            }
+            ProcessAction::Apply => {
+                let Ok(editor) = &self.editor else { return };
+                if let Some((job, request)) = self
+                    .clip_processor
+                    .as_mut()
+                    .and_then(|form| form.start(editor.session()))
+                {
+                    let cancelled = request.clone();
+                    let worker = cx
+                        .background_executor()
+                        .spawn(async move { job.run(&cancelled) });
+                    cx.spawn(async move |view, cx| {
+                        let result = worker.await;
+                        let _ = view.update(cx, |view, cx| {
+                            if let (Some(form), Ok(editor)) =
+                                (&mut view.clip_processor, &mut view.editor)
+                                && form.finish(editor.mixer_session(), &request, result)
+                            {
+                                view.clip_processor = None;
+                                view.message = Some(Key::ClipProcessDone.get(LANGUAGE).into());
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+        cx.notify();
     }
 }
 

@@ -16,6 +16,8 @@ pub(crate) mod attachment_preview;
 mod audio_clip_ui;
 pub(crate) mod audio_export_ui;
 pub(crate) mod audio_player;
+pub(crate) mod audio_process;
+pub(crate) mod audio_process_ui;
 pub mod automation;
 mod automation_geometry;
 pub(crate) mod chat_commands;

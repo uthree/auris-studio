@@ -31,6 +31,10 @@ mod audio_clip;
 mod audio_clip_ui;
 
 #[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/audio_process_ui.rs"]
+mod audio_process_ui;
+
+#[cfg(target_os = "android")]
 #[path = "gpui_export_progress.rs"]
 mod export_progress;
 
@@ -180,6 +184,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     audio_export: audio_export::AudioExportState,
     #[cfg(target_os = "android")]
+    clip_processor: Option<audio_process_ui::ClipProcessor>,
+    #[cfg(target_os = "android")]
     export_progress: Option<std::sync::Arc<export_progress::ExportProgress>>,
     #[cfg(target_os = "android")]
     video_export: video_export::VideoExportState,
@@ -279,6 +285,8 @@ impl PianoRoll {
             audio_export: audio_export::AudioExportState::new(projects.as_ref()),
             #[cfg(target_os = "android")]
             export_progress: None,
+            #[cfg(target_os = "android")]
+            clip_processor: None,
             #[cfg(target_os = "android")]
             video_export: video_export::VideoExportState::new(projects.as_ref()),
             #[cfg(target_os = "android")]
@@ -433,6 +441,10 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if let Some(dialog) = self.render_video_dialog(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_clip_processor(cx) {
             return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]

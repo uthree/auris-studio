@@ -16,6 +16,10 @@ use std::{
     time::Duration,
 };
 
+mod process;
+
+pub use process::{AudioProcessing, MAX_PITCH_SEMITONES, process_audio};
+
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 
@@ -68,7 +72,7 @@ pub enum Operation {
         /// Actual license identifier/text, if known; omit when unknown.
         license: Option<String>,
     },
-    /// Crop the current source window, then optionally reverse each channel into a new WAV. Preserves the clip ID, position, loop extent, tempo behavior and gain; clamps fades to the new window. Original files and other clips are unchanged. One Undo restores the original source. Times are source seconds before tempo stretch, relative to this clip's current window.
+    /// Crop the current source window, then optionally reverse, transpose (varispeed, or a length-keeping pitch shift with keep_length), time-stretch, fade and peak-normalise it, in that order, into a new WAV. Preserves the clip ID, position, loop extent, tempo behavior and gain; clamps fades to the new window. Original files and other clips are unchanged. One Undo restores the original source. Times are source seconds before tempo stretch, relative to this clip's current window.
     Process {
         /// Audio clip ID.
         clip: u64,
@@ -81,6 +85,24 @@ pub enum Operation {
         start_seconds: Option<f64>,
         /// Exclusive crop end in source seconds; omitted keeps the end.
         end_seconds: Option<f64>,
+        /// Transpose by this many semitones (within ±24). Alone it is varispeed: the length follows the speed.
+        #[serde(default)]
+        pitch_semitones: Option<f32>,
+        /// With pitch_semitones, keep the duration (a pitch shift) instead of varispeed.
+        #[serde(default)]
+        keep_length: bool,
+        /// Make it this many times as long without moving the pitch, 0.25 to 4.
+        #[serde(default)]
+        stretch: Option<f64>,
+        /// Linear fade from silence written into the file, in seconds.
+        #[serde(default)]
+        fade_in_seconds: Option<f64>,
+        /// Linear fade to silence written into the file, in seconds.
+        #[serde(default)]
+        fade_out_seconds: Option<f64>,
+        /// Scale so the loudest sample reaches this level in dBFS, at most 0.
+        #[serde(default)]
+        normalize_peak_db: Option<f32>,
     },
 }
 impl Operation {
@@ -140,7 +162,7 @@ enum Work {
         buffer: Arc<AudioBuffer>,
         from: usize,
         frames: usize,
-        reverse: bool,
+        processing: AudioProcessing,
         name: String,
         provenance: BTreeMap<String, String>,
     },
@@ -216,6 +238,28 @@ fn file_hash(path: &Path, cancelled: &AtomicBool) -> Result<String, String> {
 }
 
 impl Session {
+    /// Prepares the same clip processing used by the audio-assets command for an interactive editor.
+    pub fn begin_clip_processing(
+        &self,
+        clip: ClipId,
+        (start_seconds, end_seconds): (Option<f64>, Option<f64>),
+        processing: AudioProcessing,
+    ) -> Result<Job, String> {
+        self.begin_audio_assets(Operation::Process {
+            clip: clip.0,
+            expected_revision: self.agent_document_revision()?,
+            reverse: processing.reverse,
+            start_seconds,
+            end_seconds,
+            pitch_semitones: processing.pitch_semitones,
+            keep_length: processing.keep_length,
+            stretch: processing.stretch,
+            fade_in_seconds: processing.fade_in_seconds,
+            fade_out_seconds: processing.fade_out_seconds,
+            normalize_peak_db: processing.normalize_peak_db,
+        })
+    }
+
     /// Prepare material work against the current owner and revision without blocking the UI.
     pub fn begin_audio_assets(&self, operation: Operation) -> Result<Job, String> {
         let work = match operation {
@@ -335,14 +379,30 @@ impl Session {
                 reverse,
                 start_seconds,
                 end_seconds,
+                pitch_semitones,
+                keep_length,
+                stretch,
+                fade_in_seconds,
+                fade_out_seconds,
+                normalize_peak_db,
             } => {
                 if self.agent_document_revision()? != expected_revision {
                     return Err(
                         "Stale document revision; inspect again before processing audio".into(),
                     );
                 }
-                if !reverse && start_seconds.is_none() && end_seconds.is_none() {
-                    return Err("Supply a crop boundary or reverse=true".into());
+                let processing = AudioProcessing {
+                    reverse,
+                    pitch_semitones,
+                    keep_length,
+                    stretch,
+                    fade_in_seconds,
+                    fade_out_seconds,
+                    normalize_peak_db,
+                };
+                processing.validate()?;
+                if processing.is_identity() && start_seconds.is_none() && end_seconds.is_none() {
+                    return Err("Supply a crop boundary or a processing step such as reverse=true, pitch_semitones, stretch, a fade or normalize_peak_db".into());
                 }
                 let clip = self
                     .project
@@ -359,6 +419,7 @@ impl Session {
                         .ok_or("Audio source is not loaded")?,
                 );
                 let (from, frames) = source_window(clip, &buffer, start_seconds, end_seconds)?;
+                processing.validate_extent(frames, buffer.channel_count())?;
                 if frames as f64 / buffer.sample_rate() > 600.0 {
                     return Err(
                         "Audio processing is limited to 600 source seconds per operation".into(),
@@ -371,7 +432,7 @@ impl Session {
                 provenance.insert("derived_from_source".into(), source.id.0.to_string());
                 provenance.insert(
                     "processing".into(),
-                    json!({"source_start_frame":from,"frames":frames,"reverse":reverse})
+                    json!({"source_start_frame":from,"frames":frames,"reverse":reverse,"pitch_semitones":pitch_semitones,"keep_length":keep_length,"stretch":stretch,"fade_in_seconds":fade_in_seconds,"fade_out_seconds":fade_out_seconds,"normalize_peak_db":normalize_peak_db})
                         .to_string(),
                 );
                 Work::Process {
@@ -379,7 +440,7 @@ impl Session {
                     buffer,
                     from,
                     frames,
-                    reverse,
+                    processing,
                     name: clip.name.clone(),
                     provenance,
                 }
@@ -571,21 +632,20 @@ impl Job {
                 buffer,
                 from,
                 frames,
-                reverse,
+                processing,
                 name,
                 mut provenance,
             } => {
                 let mut channels = Vec::with_capacity(buffer.channel_count());
                 for input in buffer.channels() {
                     check(cancelled)?;
-                    let mut channel = input[from..from + frames].to_vec();
-                    if reverse {
-                        channel.reverse();
-                    }
-                    channels.push(channel);
+                    channels.push(input[from..from + frames].to_vec());
                 }
                 let buffer = AudioBuffer::from_planar(channels, buffer.sample_rate())
                     .map_err(|e| e.to_string())?;
+                check(cancelled)?;
+                let buffer = process::process_audio_cancellable(buffer, &processing, cancelled)?;
+                check(cancelled)?;
                 // The WAV writer publishes by rename. Close the placeholder handle first:
                 // Windows cannot replace an open NamedTempFile, even on this same thread.
                 let path = stage(&self.folder, ".wav")?.into_temp_path();

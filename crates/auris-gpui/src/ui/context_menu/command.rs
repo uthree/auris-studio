@@ -373,6 +373,8 @@ pub enum MenuCommand {
     },
     /// Ask what tempo an audio clip's material was recorded at.
     ClipSourceTempo(ClipId),
+    /// Open the audio clip processor.
+    ProcessClip(ClipId),
     /// Show or hide one of the piano roll's curve strips.
     ShowCurveLane {
         /// Which strip.
@@ -1242,6 +1244,7 @@ impl AurisApp {
                 self.session.end_transaction();
             }
             MenuCommand::ClipSourceTempo(clip) => self.prompt_for_clip_source_tempo(clip),
+            MenuCommand::ProcessClip(clip) => self.open_clip_processor(clip),
             MenuCommand::ShowCurveLane { which, shown } => {
                 self.panels.set_curve_lane(which, shown);
                 self.remember_layout();
