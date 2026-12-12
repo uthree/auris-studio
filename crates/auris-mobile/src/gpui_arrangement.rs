@@ -50,6 +50,7 @@ pub(super) const RECORD_COLOR: u32 = 0xa53345;
 pub(super) struct ArrangementState {
     page: u32,
     overview: bool,
+    more_controls: bool,
     draw_mode: bool,
     write_mode: bool,
     write_press: Option<(TrackId, Point<Pixels>)>,
@@ -400,12 +401,6 @@ impl PianoRoll {
                 })),
             )
             .child(history_controls(cx))
-            .child(super::history::open_button(cx))
-            .child(super::problems::open_button(cx))
-            .child(
-                button("timing", "Timing")
-                    .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),
-            )
             .children((!state.overview && state.page > 0).then(|| {
                 button("arrangement-prev", "Prev").on_click(cx.listener(|view, _, _, cx| {
                     view.arrangement.page -= 1;
@@ -419,6 +414,16 @@ impl PianoRoll {
                         cx.notify();
                     }))
                 }),
+            );
+        let extra = div()
+            .flex()
+            .flex_wrap()
+            .gap(LANE_GAP)
+            .child(super::history::open_button(cx))
+            .child(super::problems::open_button(cx))
+            .child(
+                button("timing", "Timing")
+                    .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),
             )
             .child(
                 super::part::edit_part_button(Some(editor), Panel::Arrangement, cx).unwrap_or_else(
@@ -431,7 +436,7 @@ impl PianoRoll {
             );
 
         #[cfg(target_os = "android")]
-        let controls = controls
+        let extra = extra
             .child(button("import-audio", "Import Audio").on_click(cx.listener(
                 |view, _, _, cx| view.import_media(super::media::ImportMedia::Audio, cx),
             )))
@@ -879,9 +884,24 @@ impl PianoRoll {
                 cx.notify();
             }));
         #[cfg(target_os = "android")]
-        let controls = controls
+        let extra = extra
             .child(super::music_analysis::analysis_button(cx))
             .child(self.arrangement_spectrum_controls(editor.track(), cx));
+        let extra = extra
+            .child(
+                button("harmony-panel", "Harmony").on_click(cx.listener(|view, _, _, cx| {
+                    view.arrangement.show_harmony = true;
+                    view.show_panel(Panel::Harmony, cx);
+                })),
+            )
+            .child(automation_action)
+            .children({
+                #[cfg(target_os = "android")]
+                let toggle = Some(self.structure_toggle(cx));
+                #[cfg(not(target_os = "android"))]
+                let toggle = None::<crate::gpui::Stateful<Div>>;
+                toggle
+            });
         let content = div()
             .id("arrangement-view")
             .flex()
@@ -896,6 +916,21 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(LANE_GAP)
+                    .child(
+                        button(
+                            "arrangement-more",
+                            if state.more_controls { "Less" } else { "More" },
+                        )
+                        .bg(rgb(if state.more_controls {
+                            0x26635f
+                        } else {
+                            0x354760
+                        }))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.arrangement.more_controls = !view.arrangement.more_controls;
+                            cx.notify();
+                        })),
+                    )
                     .child(draw)
                     .child(write)
                     .children(
@@ -922,22 +957,9 @@ impl PianoRoll {
                                     },
                                 ))
                             }),
-                    )
-                    .child(button("harmony-panel", "Harmony").on_click(cx.listener(
-                        |view, _, _, cx| {
-                            view.arrangement.show_harmony = true;
-                            view.show_panel(Panel::Harmony, cx);
-                        },
-                    )))
-                    .child(automation_action)
-                    .children({
-                        #[cfg(target_os = "android")]
-                        let toggle = Some(self.structure_toggle(cx));
-                        #[cfg(not(target_os = "android"))]
-                        let toggle = None::<crate::gpui::Stateful<Div>>;
-                        toggle
-                    }),
+                    ),
             )
+            .children(state.more_controls.then_some(extra))
             .children(audio_actions)
             .children(automation_actions)
             .child(
