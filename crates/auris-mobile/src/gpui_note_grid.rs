@@ -301,6 +301,40 @@ impl GridState {
             .any(|note| note.clip == clip && note.index == index)
     }
 
+    pub(super) fn reveal_notes(
+        &mut self,
+        editor: &Editor,
+        indices: &BTreeSet<usize>,
+        first: usize,
+    ) -> Option<usize> {
+        self.forget_notes();
+        self.menu = None;
+        self.drum_tool = None;
+        self.run_tool = None;
+        self.timeline = None;
+        self.selected = editor
+            .roll_notes()
+            .filter(|note| indices.contains(&note.index))
+            .collect();
+        let note = self.selected.iter().find(|note| note.index == first)?;
+        let bars = editor.roll_bars()?;
+        let bar = editor
+            .signatures()
+            .bar_of(editor.clip_start() + note.start)
+            .clamp(*bars.start(), *bars.end());
+        self.bar = (bar - bars.start()) as usize;
+        self.octave =
+            ((note.pitch / 12) as i8 - 1).clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end());
+        if editor.is_drum() {
+            return editor
+                .octave_rows(self.octave)
+                .iter()
+                .position(|r| r.pitch == note.pitch)
+                .map(|i| i / 12);
+        }
+        None
+    }
+
     pub(super) fn cancel_paste(&mut self) {
         self.paste_into = None;
     }
@@ -2135,6 +2169,41 @@ fn paint_note(
 #[cfg(test)]
 mod run_tests {
     use super::*;
+
+    #[test]
+    fn revealing_notes_uses_clip_local_bars_and_keeps_the_score_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(temp.path(), auris_session::SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let start = editor.signatures().bar_start(6);
+        let end = editor.signatures().bar_start(10);
+        editor.add_clip(track, start, end).unwrap();
+        let at = editor.signatures().bar_start(8) - start;
+        for pitch in [84, 87, 91] {
+            editor.toggle_roll_note(at, Ticks::QUARTER, pitch).unwrap();
+        }
+        let clip = editor.roll_clip().unwrap();
+        let before = editor.session().revision();
+        let mut grid = GridState {
+            timeline: Some((
+                clip,
+                TimelineView {
+                    pixels_per_beat: 30.,
+                    scroll_ticks: start,
+                },
+            )),
+            ..Default::default()
+        };
+        grid.reveal_notes(&editor, &BTreeSet::from([0, 2]), 2);
+        assert_eq!((grid.bar, grid.octave), (2, 6));
+        assert_eq!(
+            grid.selected.iter().map(|n| n.pitch).collect::<Vec<_>>(),
+            [84, 91]
+        );
+        assert!(grid.timeline.is_none());
+        assert_eq!(editor.session().revision(), before);
+    }
 
     #[test]
     fn drum_strokes_fill_skipped_cells_switch_lanes_and_undo_once() {

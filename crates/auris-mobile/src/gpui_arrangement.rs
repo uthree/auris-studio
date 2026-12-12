@@ -71,7 +71,6 @@ impl ArrangementState {
         self.structure.cancel_interaction();
     }
 
-    #[cfg(target_os = "android")]
     pub(super) fn reveal_bar(&mut self, bar: u32) {
         self.overview = false;
         self.page = bar.saturating_sub(1) / PAGE_BARS;

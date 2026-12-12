@@ -320,14 +320,9 @@ impl AurisApp {
             let clips = diagnostic.clips.iter().copied().collect();
             self.select_clips(clips, diagnostic.clips.first().copied());
         }
-        if let Some(note) = diagnostic.notes.first() {
-            self.select_clip(Some(note.clip));
-            self.selected_notes = diagnostic
-                .notes
-                .iter()
-                .filter(|n| n.clip == note.clip)
-                .map(|n| n.index)
-                .collect();
+        if let Some((clip, indices)) = super::problems_ui::note_selection(&diagnostic) {
+            self.select_clip(Some(clip));
+            self.selected_notes = indices;
         }
         let width = self.arrangement_width;
         self.timeline.scroll_to_reveal(diagnostic.start, width);

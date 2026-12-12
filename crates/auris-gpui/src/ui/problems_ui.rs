@@ -8,6 +8,20 @@ use auris_session::{
 };
 use gpui::{Div, div, prelude::*};
 
+/// Both editors focus the first affected clip, selecting only notes belonging to it.
+pub(crate) fn note_selection(
+    diagnostic: &Diagnostic,
+) -> Option<(ClipId, std::collections::BTreeSet<usize>)> {
+    let clip = diagnostic.notes.first()?.clip;
+    let indices = diagnostic
+        .notes
+        .iter()
+        .filter(|n| n.clip == clip)
+        .map(|n| n.index)
+        .collect();
+    Some((clip, indices))
+}
+
 fn number(value: f32) -> String {
     if (value - value.round()).abs() < 0.05 {
         format!("{value:.0}")

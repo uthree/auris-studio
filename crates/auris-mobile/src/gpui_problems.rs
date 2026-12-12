@@ -53,6 +53,53 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn reveal_problem(&mut self, revision: u64, id: &str, cx: &mut Context<Self>) {
+        let Ok(editor) = &mut self.editor else { return };
+        let (_, report) = editor.score_problems();
+        let Some(d) = report
+            .find(id)
+            .filter(|_| report.revision == revision)
+            .cloned()
+        else {
+            self.message = Some(t(Key::ErrorLintStale).into());
+            cx.notify();
+            return;
+        };
+        self.arrangement
+            .reveal_bar(editor.signatures().bar_of(d.start));
+        if let Some((clip, indices)) = super::problems_ui::note_selection(&d) {
+            if editor.select_clip(clip).is_err() {
+                return;
+            }
+            let page = self
+                .grid
+                .reveal_notes(editor, &indices, d.notes[0].index)
+                .map(|page| (editor.track(), page));
+            #[cfg(target_os = "android")]
+            {
+                self.event_list.open = false;
+                self.curve_lane.menu = false;
+                self.curve_lane.shown = None;
+            }
+            self.show_panel(Panel::Roll, cx);
+            self.lane_page = page;
+        } else {
+            self.grid.forget_notes();
+            if let Some(clip) = d.clips.first() {
+                if editor.select_clip(*clip).is_err() {
+                    return;
+                }
+            } else if let Some(track) = d.track {
+                let index = editor.track_rows().position(|row| row.id == track);
+                if let Some(index) = index {
+                    let _ = editor.select(index as i32);
+                }
+            }
+            self.show_panel(Panel::Arrangement, cx);
+        }
+        cx.notify();
+    }
+
     fn fix_problem(&mut self, revision: u64, id: Option<&str>, cx: &mut Context<Self>) {
         let Ok(editor) = &mut self.editor else { return };
         let result = editor.fix_score(revision, id);
@@ -208,6 +255,7 @@ impl PianoRoll {
                 Severity::Warning => 0xffce72,
                 Severity::Info => 0x99ceff,
             };
+            let reveal = d.id();
             let mut entry = div()
                 .flex()
                 .flex_col()
@@ -217,11 +265,23 @@ impl PianoRoll {
                 .gap(px(4.))
                 .bg(rgb(0x272e3a))
                 .child(
-                    row()
-                        .child(div().text_color(rgb(color)).child(ui.severity(d)))
-                        .child(ui.lint_location(d)),
-                )
-                .child(ui.message(d));
+                    div()
+                        .id(("reveal-problem", index))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .child(
+                            row()
+                                .child(div().text_color(rgb(color)).child(ui.severity(d)))
+                                .child(ui.lint_location(d))
+                                .child(div().text_color(rgb(0x99ceff)).child("›")),
+                        )
+                        .child(ui.message(d))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.reveal_problem(revision, &reveal, cx)
+                        })),
+                );
             if let Some(fix) = d.fix.as_ref().filter(|f| !f.renders()) {
                 let id = d.id();
                 entry = entry.child(
