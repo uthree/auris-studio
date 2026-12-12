@@ -37,6 +37,18 @@ pub(super) struct AudioState {
 }
 
 impl AudioState {
+    // Monitoring and short auditions can hold focus without running the transport.
+    pub(super) fn set_playing(&mut self, running: bool) {
+        if self.playing == running {
+            return;
+        }
+        self.playing = running;
+        #[cfg(target_os = "android")]
+        if let Some(focus) = &self.focus {
+            focus.transport_running(running);
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.poll.is_some()
     }
@@ -103,7 +115,7 @@ impl PianoRoll {
         let started = match self.start_output(|editor| editor.audition_reference(audio, options)) {
             Ok(request) => {
                 self.audio.reference = Some(request);
-                self.audio.playing = false;
+                self.audio.set_playing(false);
                 self.audio.audition = None;
                 self.count_in_beats = 0;
                 self.ensure_audio_poll(cx);
@@ -187,7 +199,7 @@ impl PianoRoll {
             Ok(cue)
         }) {
             Ok(cue) => {
-                self.audio.playing = true;
+                self.audio.set_playing(true);
                 self.audio.audition = None;
                 self.playhead = Some(cue);
                 self.ensure_audio_poll(cx);
@@ -243,6 +255,8 @@ impl PianoRoll {
     }
 
     fn finish_transport(&mut self, keep_output: bool) -> Result<()> {
+        let was_playing = self.audio.playing;
+        self.audio.set_playing(false);
         // Keep the focus request alive until the actual stream has closed.
         #[cfg(target_os = "android")]
         let _focus = if keep_output {
@@ -256,7 +270,7 @@ impl PianoRoll {
         self.release_audition();
         self.audio.audition = None;
         self.audio.stop_reference_audio();
-        let was_playing = std::mem::take(&mut self.audio.playing);
+
         self.count_in_beats = 0;
         if let Ok(editor) = &mut self.editor {
             #[cfg(target_os = "android")]

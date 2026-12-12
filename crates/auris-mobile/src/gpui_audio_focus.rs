@@ -43,6 +43,22 @@ impl OutputFocus {
         }
     }
 
+    pub(super) fn transport_running(&self, running: bool) {
+        if let Err(error) = mobile_jni::with_env(|env| {
+            let activity = mobile_jni::activity(env)?;
+            env.call_method(
+                &activity,
+                jni_str!("setTransportRunning"),
+                jni_sig!("(JZ)V"),
+                &[JValue::Long(self.0), JValue::Bool(running)],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        }) {
+            log::warn!("Could not update the playback screen policy: {error}");
+        }
+    }
+
     pub(super) fn lost(&self) -> bool {
         LAST_LOST.load(Ordering::Relaxed) >= self.0
     }

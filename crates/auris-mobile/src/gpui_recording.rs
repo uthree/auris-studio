@@ -174,7 +174,7 @@ impl PianoRoll {
             self.playhead = Some(cue);
         }
         self.recording.peak = 0.;
-        self.audio.playing = true;
+        self.audio.set_playing(true);
         self.ensure_audio_poll(cx);
         Ok(())
     }

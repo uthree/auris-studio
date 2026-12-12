@@ -384,8 +384,12 @@ on Windows kept the Android library references and both plugins' VST3 state.
 
 A single executor thread owns the native session. The Android view sends
 edits to it and paints the resulting note and transport state. The engine
-drives audio through AAudio. When the activity leaves the foreground, it
-releases audio focus and suspends the output stream. [Android audio focus](https://developer.android.com/media/optimize/audio-focus)
+drives audio through AAudio. Playback and recording run in the foreground only.
+The GPUI editor keeps the screen awake while the transport runs, including
+during a recording count-in. Monitoring an input or auditioning a note alone
+leaves the screen timeout unchanged. Leaving the foreground stops transport,
+releases audio focus and suspends output. Returning to the editor leaves
+playback stopped until the user starts it again. [Android audio focus](https://developer.android.com/media/optimize/audio-focus)
 
 The native editor tests exercise note bounds, add/remove, undo/redo, project
 round-tripping, and WAV output across bars after a tempo change. They also

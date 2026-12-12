@@ -66,6 +66,39 @@ public final class SketchActivity extends NativeActivity {
     private AudioFocusRequest outputFocus;
     private long outputFocusId;
     private boolean outputFocusClosed;
+    private boolean transportRunning;
+    private boolean resumed;
+
+    // The window belongs to this activity. Ignore callbacks from previous focus requests.
+    public synchronized void setTransportRunning(long requestId, boolean running) {
+        if (outputFocus == null || requestId != outputFocusId || outputFocusClosed) {
+            return;
+        }
+        transportRunning = running;
+        runOnUiThread(this::updateScreenPolicy);
+    }
+
+    private synchronized void updateScreenPolicy() {
+        if (resumed && transportRunning && outputFocus != null && !isFinishing()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        updateScreenPolicy();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        updateScreenPolicy();
+        super.onPause();
+    }
 
     @Override
     protected void onCreate(Bundle savedState) {
@@ -182,6 +215,10 @@ public final class SketchActivity extends NativeActivity {
                 audio.abandonAudioFocusRequest(outputFocus);
             }
             outputFocus = null;
+            if (transportRunning) {
+                transportRunning = false;
+                runOnUiThread(this::updateScreenPolicy);
+            }
         }
     }
 
