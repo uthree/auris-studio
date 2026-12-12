@@ -279,8 +279,11 @@ pub(crate) fn select_regions(
             None => matching.into_iter().map(named).collect(),
         }
     } else if query.start_bar.is_some() || query.bars.is_some() {
-        let (Some(start_bar), Some(bars)) = (query.start_bar, query.bars) else {
-            return Err("Give start_bar and bars together".into());
+        let (start_bar, bars) = match (query.start_bar, query.bars) {
+            (Some(start_bar), Some(bars)) => (start_bar, bars),
+            (None, Some(bars)) => (1, bars),
+            (Some(_), None) => return Err("Give start_bar and bars together".into()),
+            (None, None) => unreachable!(),
         };
         if start_bar == 0 || !(1..=query.max_bars).contains(&bars) {
             return Err(format!("Use start_bar >= 1 and bars 1..{}", query.max_bars));

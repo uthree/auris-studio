@@ -39,8 +39,49 @@ use super::{Session, lyric_slots};
 ///
 /// The closure is silence before the next consonant, and anything shorter is heard as no
 /// closure at all — まって sung まて.
-const SOKUON_REST: auris_core::time::Ticks =
+pub(super) const SOKUON_REST: auris_core::time::Ticks =
     auris_core::time::Ticks(auris_core::time::TICKS_PER_QUARTER / 8);
+
+/// Default rest duration carved out when converting or shortening a sokuon closure: a sixteenth.
+const DEFAULT_SOKUON_REST: auris_core::time::Ticks =
+    auris_core::time::Ticks(auris_core::time::TICKS_PER_QUARTER / 4);
+
+/// Longest rest kept verbatim when deleting a standalone っ note before extending the prior note:
+/// an eighth note. Longer gaps (such as a quarter-note っ) break the word apart, so the preceding
+/// vowel extends and leaves [`DEFAULT_SOKUON_REST`] as the closure.
+const MAX_SOKUON_REST: auris_core::time::Ticks =
+    auris_core::time::Ticks(auris_core::time::TICKS_PER_QUARTER / 2);
+
+/// Result of [`Session::write_lyrics_with_sokuon_rests`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SokuonLyricWrite {
+    /// Number of surviving notes that received lyrics.
+    pub filled: usize,
+    /// Updated zero-based storage indices of those filled notes, in timeline order.
+    pub filled_indices: Vec<usize>,
+    /// Number of sokuon (`っ`/`ッ`) closures expressed as score rests (deleted notes or carved gaps).
+    pub sokuon_rests: usize,
+}
+
+/// Computes the trimmed length of a note ending in `っ` so a crisp rest precedes `next_start`.
+fn carved_sokuon_length(
+    start: auris_core::time::Ticks,
+    length: auris_core::time::Ticks,
+    next_start: auris_core::time::Ticks,
+) -> Option<auris_core::time::Ticks> {
+    let desired = auris_core::time::Ticks(
+        (length.raw() / 4).clamp(SOKUON_REST.raw(), DEFAULT_SOKUON_REST.raw()),
+    );
+    let candidate = next_start - desired;
+    if candidate >= start + SOKUON_REST {
+        return Some(candidate - start);
+    }
+    let minimal = next_start - SOKUON_REST;
+    if minimal >= start + SOKUON_REST {
+        return Some(minimal - start);
+    }
+    None
+}
 
 /// How long an auditioned note is held, in seconds.
 ///
@@ -476,6 +517,306 @@ impl Session {
             }
         }
         Ok(filled)
+    }
+
+    /// Writes lyrics while ensuring Japanese sokuon (`っ`/`ッ`) are represented as score rests
+    /// rather than standalone voiceless notes.
+    ///
+    /// - With a `|`-grouped reading, any note ending in `っ` that touches the next note is
+    ///   automatically trimmed at its end to open a 32nd–16th rest.
+    /// - Without `|`, any non-initial standalone `っ` (`["ʔ"]`) is converted into a rest: if a
+    ///   note slot fell on `っ`, that note is removed from the score (clamping overly long gaps to
+    ///   a 16th rest by extending the prior note) and the `っ` label joins the preceding note; if
+    ///   the melody already omitted a slot for `っ`, the sokuon folds onto the preceding note with
+    ///   a carved rest when needed.
+    pub fn write_lyrics_with_sokuon_rests(
+        &mut self,
+        clip: ClipId,
+        indices: &[usize],
+        text: &str,
+        reading: Option<&str>,
+    ) -> Result<SokuonLyricWrite, SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let mut order: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| *index < target.notes.len())
+            .collect();
+        order.sort_by_key(|index| (target.notes[*index].start, *index));
+        order.dedup();
+
+        // Grouped reading (`|`): auto-carve a sokuon rest whenever a grouped っ touches the next note.
+        if let Some(grouped) = reading.filter(|r| r.contains(lyric_slots::NOTE_SEPARATOR)) {
+            let groups =
+                lyric_slots::read_note_groups(text, grouped.trim(), self.japanese.as_ref())
+                    .map_err(SessionError::InvalidNotes)?;
+            if groups.len() > order.len() {
+                return Err(SessionError::InvalidNotes(format!(
+                    "Lyrics require {} note slots, but only {} are available; add notes or shorten the lyrics explicitly",
+                    groups.len(),
+                    order.len()
+                )));
+            }
+            if groups.is_empty() {
+                return Ok(SokuonLyricWrite {
+                    filled: 0,
+                    filled_indices: Vec::new(),
+                    sokuon_rests: 0,
+                });
+            }
+            let Some((_, target)) = self.project.midi_clip(clip) else {
+                return Err(SessionError::UnknownClip(clip.0));
+            };
+            let mut trims: Vec<(usize, auris_core::time::Ticks)> = Vec::new();
+            let mut sokuon_rests = 0usize;
+            for (group, &index) in groups.iter().zip(&order) {
+                if !group.rest_after {
+                    continue;
+                }
+                let note = &target.notes[index];
+                let end = note.start + note.length;
+                let next = target
+                    .notes
+                    .iter()
+                    .map(|other| other.start)
+                    .filter(|start| *start > note.start)
+                    .min();
+                if let Some(next) = next
+                    && next < end + SOKUON_REST
+                {
+                    let new_len = carved_sokuon_length(note.start, note.length, next).ok_or_else(
+                        || {
+                            SessionError::InvalidNotes(format!(
+                                "\"{}\" ends in っ, which needs at least {} ticks of rest before the next note at tick {}, but note {index} is too short to trim",
+                                group.text,
+                                SOKUON_REST.raw(),
+                                next.raw()
+                            ))
+                        },
+                    )?;
+                    trims.push((index, new_len));
+                    sokuon_rests += 1;
+                }
+            }
+            self.record(Edit::WriteLyrics);
+            if let Some(target) = self.project.midi_clip_mut(clip) {
+                for (index, length) in trims {
+                    if let Some(note) = target.notes.get_mut(index) {
+                        note.length = length;
+                    }
+                }
+                for (&index, group) in order.iter().zip(groups.iter()) {
+                    if let Some(note) = target.notes.get_mut(index) {
+                        note.lyric = group.text.clone();
+                        note.phonemes = group.phonemes.clone();
+                        note.phoneme_seconds.clear();
+                    }
+                }
+            }
+            let filled = groups.len();
+            return Ok(SokuonLyricWrite {
+                filled,
+                filled_indices: order[..filled].to_vec(),
+                sokuon_rests,
+            });
+        }
+
+        // Ungrouped reading (or plain text): resolve moras and restore typed kana script.
+        let mut portions = self.lyric_portions(text, reading)?;
+        let spelt = reading.unwrap_or(text);
+        let spelt_chars: Vec<char> = spelt.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(folded) = auris_vocal::split_kana_lyric(&spelt_chars.iter().collect::<String>())
+            && folded.len() == portions.len()
+            && folded.iter().map(|(m, _)| m.chars().count()).sum::<usize>() == spelt_chars.len()
+        {
+            let mut at = 0;
+            for ((label, _), (mora, _)) in portions.iter_mut().zip(folded) {
+                let width = mora.chars().count();
+                *label = spelt_chars[at..at + width].iter().collect();
+                at += width;
+            }
+        }
+
+        let is_non_initial_sokuon = |at: usize, phonemes: &[String]| at > 0 && phonemes == ["ʔ"];
+        let has_sokuon = portions
+            .iter()
+            .enumerate()
+            .any(|(at, (_, ph))| is_non_initial_sokuon(at, ph));
+        if !has_sokuon {
+            let filled = self.write_lyrics_with_reading(clip, &order, text, reading)?;
+            return Ok(SokuonLyricWrite {
+                filled,
+                filled_indices: order[..filled].to_vec(),
+                sokuon_rests: 0,
+            });
+        }
+
+        // Folded representation: every non-initial っ joins the preceding note as a rest.
+        let mut folded_groups: Vec<(String, Vec<String>, bool)> = Vec::new();
+        for (at, (label, phonemes)) in portions.iter().enumerate() {
+            if is_non_initial_sokuon(at, phonemes)
+                && let Some(prev) = folded_groups.last_mut()
+            {
+                let mark = if label.contains('ッ') { "ッ" } else { "っ" };
+                prev.0.push_str(mark);
+                prev.2 = true;
+            } else {
+                folded_groups.push((label.clone(), phonemes.clone(), false));
+            }
+        }
+
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+
+        // Case A: the score has enough notes for every mora (a note slot landed on っ) -> remove
+        // each standalone っ note so it becomes a genuine rest on the score.
+        if portions.len() <= order.len() {
+            let mut assignments: Vec<(usize, String, Vec<String>)> = Vec::new();
+            let mut length_updates: Vec<(usize, auris_core::time::Ticks)> = Vec::new();
+            let mut removals: Vec<usize> = Vec::new();
+            let mut sokuon_rests = 0usize;
+
+            for (at, (label, phonemes)) in portions.iter().enumerate() {
+                let index = order[at];
+                if is_non_initial_sokuon(at, phonemes)
+                    && let Some((prev_idx, prev_lyric, _)) = assignments.last_mut()
+                {
+                    let mark = if label.contains('ッ') { "ッ" } else { "っ" };
+                    prev_lyric.push_str(mark);
+                    removals.push(index);
+                    sokuon_rests += 1;
+
+                    let prev_note = &target.notes[*prev_idx];
+                    let prev_end = prev_note.start + prev_note.length;
+                    let sokuon_note = &target.notes[index];
+                    let next_start = target
+                        .notes
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, other)| *i != index && other.start > prev_note.start)
+                        .map(|(_, other)| other.start)
+                        .min();
+                    if let Some(next_start) = next_start {
+                        let gap = next_start - prev_end;
+                        if gap > MAX_SOKUON_REST && sokuon_note.start <= prev_end + SOKUON_REST {
+                            // An overly long note (e.g. a quarter note) landed on っ; extend the
+                            // preceding vowel and keep a crisp 16th rest as the closure.
+                            let extended = (next_start - DEFAULT_SOKUON_REST) - prev_note.start;
+                            if extended >= SOKUON_REST {
+                                length_updates.push((*prev_idx, extended));
+                            }
+                        } else if gap < SOKUON_REST
+                            && let Some(trimmed) =
+                                carved_sokuon_length(prev_note.start, prev_note.length, next_start)
+                        {
+                            length_updates.push((*prev_idx, trimmed));
+                        }
+                    }
+                } else {
+                    assignments.push((index, label.clone(), phonemes.clone()));
+                }
+            }
+
+            self.record(Edit::WriteLyrics);
+            if let Some(target) = self.project.midi_clip_mut(clip) {
+                for (index, lyric, phonemes) in &assignments {
+                    if let Some(note) = target.notes.get_mut(*index) {
+                        note.lyric = lyric.clone();
+                        note.phonemes = phonemes.clone();
+                        note.phoneme_seconds.clear();
+                    }
+                }
+                for (index, length) in length_updates {
+                    if let Some(note) = target.notes.get_mut(index) {
+                        note.length = length;
+                    }
+                }
+                removals.sort_unstable();
+                removals.dedup();
+                for &remove_idx in removals.iter().rev() {
+                    if remove_idx < target.notes.len() {
+                        target.notes.remove(remove_idx);
+                    }
+                }
+            }
+            let filled_indices: Vec<usize> = assignments
+                .iter()
+                .map(|(old_idx, _, _)| {
+                    let removed_before = removals.iter().filter(|&&r| r < *old_idx).count();
+                    *old_idx - removed_before
+                })
+                .collect();
+            return Ok(SokuonLyricWrite {
+                filled: filled_indices.len(),
+                filled_indices,
+                sokuon_rests,
+            });
+        }
+
+        // Case B: the melody already omitted note slots for っ (e.g. "ずっと" on 2 notes) -> fold
+        // っ onto the preceding note and carve a rest if the notes touch.
+        if folded_groups.len() <= order.len() {
+            let mut trims: Vec<(usize, auris_core::time::Ticks)> = Vec::new();
+            let mut sokuon_rests = 0usize;
+            for ((label, _, rest_after), &index) in folded_groups.iter().zip(&order) {
+                if !*rest_after {
+                    continue;
+                }
+                let note = &target.notes[index];
+                let end = note.start + note.length;
+                let next = target
+                    .notes
+                    .iter()
+                    .map(|other| other.start)
+                    .filter(|start| *start > note.start)
+                    .min();
+                if let Some(next) = next
+                    && next < end + SOKUON_REST
+                {
+                    let new_len = carved_sokuon_length(note.start, note.length, next).ok_or_else(
+                        || {
+                            SessionError::InvalidNotes(format!(
+                                "\"{label}\" ends in っ, which needs at least {} ticks of rest before the next note at tick {}, but note {index} is too short to trim",
+                                SOKUON_REST.raw(),
+                                next.raw()
+                            ))
+                        },
+                    )?;
+                    trims.push((index, new_len));
+                    sokuon_rests += 1;
+                }
+            }
+            self.record(Edit::WriteLyrics);
+            if let Some(target) = self.project.midi_clip_mut(clip) {
+                for (index, length) in trims {
+                    if let Some(note) = target.notes.get_mut(index) {
+                        note.length = length;
+                    }
+                }
+                for (&index, (lyric, phonemes, _)) in order.iter().zip(folded_groups.iter()) {
+                    if let Some(note) = target.notes.get_mut(index) {
+                        note.lyric = lyric.clone();
+                        note.phonemes = phonemes.clone();
+                        note.phoneme_seconds.clear();
+                    }
+                }
+            }
+            let filled = folded_groups.len();
+            return Ok(SokuonLyricWrite {
+                filled,
+                filled_indices: order[..filled].to_vec(),
+                sokuon_rests,
+            });
+        }
+
+        Err(SessionError::InvalidNotes(format!(
+            "Lyrics require {} note slots (with っ as rests), but only {} are available; add notes or shorten the lyrics explicitly",
+            folded_groups.len(),
+            order.len()
+        )))
     }
 
     /// What each note of a phrase would be given by [`Self::write_lyrics_with_reading`]: its
@@ -4537,6 +4878,74 @@ mod tests {
                 .write_lyrics_with_reading(clip, &all, "桜", Some("さく|ら"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn write_lyrics_with_sokuon_rests_turns_sokuon_into_score_rests() {
+        // Case A: 3 eighth notes for "ずっと" -> middle note becomes a genuine score rest.
+        let (mut session, _, clip) = sung(3);
+        if let Some(target) = session.project.midi_clip_mut(clip) {
+            for (i, n) in target.notes.iter_mut().enumerate() {
+                n.start = Ticks(i as i64 * 480);
+                n.length = Ticks(480);
+            }
+        }
+        let outcome = session
+            .write_lyrics_with_sokuon_rests(clip, &[0, 1, 2], "ずっと", None)
+            .unwrap();
+        assert_eq!(outcome.filled, 2);
+        assert_eq!(outcome.filled_indices, vec![0, 1]);
+        assert_eq!(outcome.sokuon_rests, 1);
+        let notes = &session.midi_clip(clip).unwrap().notes;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].lyric, "ずっ");
+        assert_eq!(notes[0].phonemes, ["dz", "ɯ"]);
+        assert_eq!(notes[1].lyric, "と");
+        assert_eq!(
+            notes[1].start - (notes[0].start + notes[0].length),
+            Ticks(480)
+        );
+
+        // Case A (clamped): quarter-note っ (960 ticks) extends prior note and leaves a 16th rest.
+        let (mut session, _, clip) = sung(3);
+        let outcome = session
+            .write_lyrics_with_sokuon_rests(clip, &[0, 1, 2], "ずっと", None)
+            .unwrap();
+        assert_eq!(outcome.sokuon_rests, 1);
+        let notes = &session.midi_clip(clip).unwrap().notes;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(
+            notes[1].start - (notes[0].start + notes[0].length),
+            DEFAULT_SOKUON_REST
+        );
+
+        // Case B: melody already omitted the っ note ("ずっと" on 2 touching notes) -> carves rest.
+        let (mut session, _, clip) = sung(2);
+        let outcome = session
+            .write_lyrics_with_sokuon_rests(clip, &[0, 1], "ずっと", None)
+            .unwrap();
+        assert_eq!(outcome.filled, 2);
+        assert_eq!(outcome.sokuon_rests, 1);
+        let notes = &session.midi_clip(clip).unwrap().notes;
+        assert_eq!(notes[0].lyric, "ずっ");
+        assert_eq!(notes[0].phonemes, ["dz", "ɯ"]);
+        assert!(notes[1].start - (notes[0].start + notes[0].length) >= SOKUON_REST);
+
+        // Grouped reading (`|`) on touching notes also auto-carves the sokuon rest.
+        let (mut session, _, clip) = sung(4);
+        let outcome = session
+            .write_lyrics_with_sokuon_rests(
+                clip,
+                &[0, 1, 2, 3],
+                "さあ一緒に",
+                Some("さあ| いっ|しょ|に"),
+            )
+            .unwrap();
+        assert_eq!(outcome.filled, 4);
+        assert_eq!(outcome.sokuon_rests, 1);
+        let notes = &session.midi_clip(clip).unwrap().notes;
+        assert_eq!(notes[1].lyric, "いっ");
+        assert!(notes[2].start - (notes[1].start + notes[1].length) >= SOKUON_REST);
     }
 
     #[test]

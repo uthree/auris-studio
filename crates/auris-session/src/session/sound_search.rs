@@ -1128,7 +1128,12 @@ impl Session {
                 .set_track_preset(track, preset)
                 .map_err(|e| e.to_string()),
             Source::Patch { sound, .. } => {
-                self.apply_sound(track, &sound).map_err(|e| e.to_string())
+                let result = if self.transaction.is_some() {
+                    self.apply_sound_in_transaction(track, &sound)
+                } else {
+                    self.apply_sound(track, &sound)
+                };
+                result.map_err(|e| e.to_string())
             }
             Source::Clap { file, id, preset } => {
                 // SAFETY: the selected ID was discovered from the user's configured plugin library.

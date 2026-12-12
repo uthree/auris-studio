@@ -180,4 +180,49 @@ mod tests {
         assert_eq!(session.project(), &before);
         assert!(!session.can_undo());
     }
+
+    #[test]
+    fn setup_tracks_applies_factory_patch_sound_inside_single_transaction() {
+        let mut session = session();
+        session.forget_history();
+        let before = session.project().clone();
+        let search_cmd: crate::live_agent::Command = serde_json::from_value(serde_json::json!({
+            "action": "search_instruments_batch",
+            "requests": [{"name": "piano", "source": "factory", "limit": 5}]
+        }))
+        .unwrap();
+        let search = session.agent_command(search_cmd).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&search).unwrap();
+        let matches = value["results"][0]["sounds"]
+            .as_array()
+            .expect("expected sounds array");
+        let patch_id = matches
+            .iter()
+            .find(|m| m["source"].as_str() == Some("factory"))
+            .or_else(|| matches.first())
+            .and_then(|m| m["id"].as_str())
+            .expect("expected a searchable sound id")
+            .to_owned();
+        let created = session
+            .agent_command(crate::live_agent::Command::SetupTracks {
+                tracks: vec![crate::live_agent::LiveSetupTrack {
+                    name: "Keys".into(),
+                    kind: crate::live_agent::TrackKind::Instrument,
+                    sound_id: Some(patch_id),
+                    drum_assignments: vec![],
+                    clips: vec![crate::live_agent::LiveSetupClip {
+                        name: "A".into(),
+                        start_bar: 1,
+                        bars: 4,
+                        pickup_beats: None,
+                    }],
+                }],
+            })
+            .unwrap();
+        let created: serde_json::Value = serde_json::from_str(&created).unwrap();
+        assert_eq!(created["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(created["tracks"][0]["clips"].as_array().unwrap().len(), 1);
+        assert!(session.undo().is_some());
+        assert_eq!(session.project(), &before);
+    }
 }

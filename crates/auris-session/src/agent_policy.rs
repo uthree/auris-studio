@@ -297,6 +297,12 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.compose_cue",
     "edit_project.add_clip",
     "edit_project.generate_phrase",
+    "edit_project.setup_tracks",
+    "edit_project.set_harmony",
+    "edit_project.generate_phrases",
+    "edit_project.edit_clips",
+    "edit_project.write_lyrics_batch",
+    "edit_project.search_instruments_batch",
     "edit_project.inspect_performance",
     "edit_project.suggest_issue_report",
     "edit_project.offer_choices",
@@ -346,6 +352,7 @@ impl Operation {
                 || matches!(&parsed, crate::live_agent::Command::Checkpoints { operation, .. } if operation.is_mutating())
                 || matches!(&parsed, crate::live_agent::Command::History { .. } if mutating)
                 || matches!(&parsed, crate::live_agent::Command::EditClip { operation, .. } if operation.requires_confirmation())
+                || matches!(&parsed, crate::live_agent::Command::EditClips { operations } if operations.iter().any(|item| item.operation.requires_confirmation()))
                 || matches!(&parsed, crate::live_agent::Command::EditComments { operation } if operation.requires_confirmation())
                 || matches!(&parsed, crate::live_agent::Command::PerformancePresets { operation } if operation.requires_confirmation())
                 || matches!(&parsed, crate::live_agent::Command::EditNotes { edits, .. } if edits.iter().any(crate::live_agent::note_editing::NoteEdit::requires_confirmation))
@@ -686,6 +693,12 @@ mod tests {
         "edit_project.verify_render",
         "edit_project.workspace",
         "edit_project.write_lyrics",
+        "edit_project.write_lyrics_batch",
+        "edit_project.setup_tracks",
+        "edit_project.set_harmony",
+        "edit_project.generate_phrases",
+        "edit_project.edit_clips",
+        "edit_project.search_instruments_batch",
         "export_audio_attachment",
         "instrument_diagnostics",
         "list_instruments",

@@ -224,15 +224,23 @@ pub enum TimelineOperation {
         /// Absolute nonnegative timeline tick.
         at_tick: i64,
     },
-    /// Choose the song's genre and usage, which the phase guidance and the checks follow.
-    /// Both are replaced: omit one to leave it undecided.
+    /// Set genre/usage, plus optional initial bpm and meter at tick 0.
     SetStyle {
-        /// How the music speaks; omit when none of the genres fits.
+        /// Music genre; omit if none fits.
         #[serde(default)]
         genre: Option<auris_core::style::Genre>,
-        /// What the music has to do: a song, a loop under a game, or a cue under a scene.
+        /// Usage: song, loop_bgm, or cue.
         #[serde(default)]
         usage: Option<auris_core::style::Usage>,
+        /// Initial BPM at tick 0.
+        #[serde(default)]
+        bpm: Option<f64>,
+        /// Initial meter numerator.
+        #[serde(default)]
+        numerator: Option<u32>,
+        /// Initial meter denominator (power of two).
+        #[serde(default)]
+        denominator: Option<u32>,
     },
 }
 
@@ -285,8 +293,47 @@ impl Session {
             TimelineOperation::RemoveMeter { at_tick } => {
                 self.remove_signature_point(valid_tick(at_tick)?)
             }
-            TimelineOperation::SetStyle { genre, usage } => {
-                self.set_style(auris_core::style::Style { genre, usage })
+            TimelineOperation::SetStyle {
+                genre,
+                usage,
+                bpm,
+                numerator,
+                denominator,
+            } => {
+                if let Some(bpm) = bpm
+                    && !(TempoMap::MIN_BPM..=TempoMap::MAX_BPM).contains(&bpm)
+                {
+                    return Err("bpm outside native tempo-map limits".into());
+                }
+                let meter = match (numerator, denominator) {
+                    (Some(num), Some(den)) => {
+                        if !(1..=32).contains(&num)
+                            || !(1..=32).contains(&den)
+                            || !den.is_power_of_two()
+                        {
+                            return Err(
+                                "Meter requires numerator 1..32 and power-of-two denominator 1..32"
+                                    .into(),
+                            );
+                        }
+                        Some(TimeSignature::new(num, den))
+                    }
+                    (None, None) => None,
+                    _ => return Err("Provide numerator and denominator together".into()),
+                };
+                if bpm.is_some() || meter.is_some() {
+                    self.begin_transaction(Edit::ExternalChanges);
+                    self.set_style(auris_core::style::Style { genre, usage });
+                    if let Some(bpm) = bpm {
+                        self.set_tempo_point_gliding(Ticks::ZERO, bpm, None);
+                    }
+                    if let Some(sig) = meter {
+                        self.set_signature_point(Ticks::ZERO, sig);
+                    }
+                    self.end_transaction();
+                } else {
+                    self.set_style(auris_core::style::Style { genre, usage });
+                }
             }
         }
         Ok(serde_json::json!({"style":self.project().style,"tempo_map":self.project().tempo_map,"signatures":self.project().signatures,"min_bpm":TempoMap::MIN_BPM,"max_bpm":TempoMap::MAX_BPM,"revision":self.agent_document_revision()?}).to_string())
@@ -297,187 +344,8 @@ impl Session {
         clip: u64,
         operation: ClipOperation,
     ) -> Result<String, String> {
-        let clip = ClipId(clip);
-        let owner = self.track_of_clip(clip).ok_or("Unknown clip ID")?;
-        let tick = |value| {
-            if (0..=Ticks::QUARTER.raw() * 1_000_000).contains(&value) {
-                Ok(Ticks(value))
-            } else {
-                Err("Tick must be within 0..1000000 quarter notes".to_string())
-            }
-        };
         self.begin_transaction(Edit::ExternalChanges);
-        let applied = (|| -> Result<serde_json::Value, String> {
-            let error = |e: crate::SessionError| e.to_string();
-            let mut result_clip = clip;
-            match operation {
-                ClipOperation::Move { start_tick, track } => {
-                    let at = tick(start_tick)?;
-                    if let Some(track) = track {
-                        if !self.clip_fits_track(clip, TrackId(track)) {
-                            return Err("Clip does not fit destination track".into());
-                        }
-                        if TrackId(track) != owner {
-                            self.move_clips_to_track(&[(clip, TrackId(track))])
-                                .map_err(error)?;
-                        }
-                    }
-                    self.move_clip(clip, at).map_err(error)?;
-                }
-                ClipOperation::Copy {
-                    start_tick,
-                    track,
-                    transpose,
-                } => {
-                    let at = tick(start_tick)?;
-                    let target = TrackId(track);
-                    if !self.clip_fits_track(clip, target) {
-                        return Err("Clip does not fit destination track".into());
-                    }
-                    let transpose = transpose.unwrap_or(0);
-                    if !(-127..=127).contains(&transpose) {
-                        return Err("transpose must be -127..127".into());
-                    }
-                    if transpose != 0
-                        && self.project().midi_clip(clip).is_none_or(|(_, source)| {
-                            source.notes.iter().any(|note| {
-                                !(0..=127).contains(&(i32::from(note.pitch) + transpose))
-                            })
-                        })
-                    {
-                        return Err("Transposition requires MIDI notes within 0..127".into());
-                    }
-                    result_clip = self.duplicate_clip(clip).map_err(error)?;
-                    self.move_clips_to_track(&[(result_clip, target)])
-                        .map_err(error)?;
-                    self.move_clip(result_clip, at).map_err(error)?;
-                    if transpose != 0 {
-                        let count = self
-                            .project()
-                            .midi_clip(result_clip)
-                            .ok_or("Unknown copied clip")?
-                            .1
-                            .notes
-                            .len();
-                        self.transpose_notes(
-                            result_clip,
-                            &(0..count).collect::<Vec<_>>(),
-                            transpose,
-                        )
-                        .map_err(error)?;
-                        if self.clip_recipe(result_clip).is_some() {
-                            self.freeze_clip(result_clip).map_err(error)?;
-                        }
-                    }
-                }
-                ClipOperation::Split { at_tick } => {
-                    result_clip = self.split_clip(clip, tick(at_tick)?).map_err(error)?;
-                }
-                ClipOperation::Resize { end_tick } => {
-                    self.resize_clip_window(clip, tick(end_tick)?)
-                        .map_err(error)?;
-                }
-                ClipOperation::Loop { end_tick } => match end_tick {
-                    Some(end_tick) => {
-                        let start = self.clip_start(clip).ok_or("Unknown clip ID")?;
-                        let end = tick(end_tick)?;
-                        self.set_clip_loop(clip, Ticks((end - start).raw().max(0)))
-                            .map_err(error)?;
-                    }
-                    None => {
-                        if !self.clip_is_looped(clip) {
-                            self.toggle_clip_loop(clip).map_err(error)?;
-                        }
-                    }
-                },
-                ClipOperation::Unloop => {
-                    self.set_clip_loop(clip, Ticks::ZERO).map_err(error)?;
-                }
-                ClipOperation::Remove => {
-                    self.remove_clip(clip).map_err(error)?;
-                }
-                ClipOperation::FreezeRecipe => {
-                    if self.clip_recipe(clip).is_some() {
-                        self.freeze_clip(clip).map_err(error)?;
-                    }
-                }
-                ClipOperation::BakePerformance => {
-                    self.freeze_clip_transforms(clip).map_err(error)?;
-                }
-                ClipOperation::Rename { name } => {
-                    if name.trim().is_empty() || name.len() > 256 {
-                        return Err("name must contain 1..256 bytes".into());
-                    }
-                    self.rename_clip(clip, name).map_err(error)?;
-                }
-                ClipOperation::Mute { muted } => {
-                    self.set_clip_muted(clip, muted).map_err(error)?;
-                }
-                ClipOperation::Audio {
-                    gain_db,
-                    source_bpm,
-                    clear_source_bpm,
-                    follows_tempo,
-                    fade_in_frames,
-                    fade_out_frames,
-                } => {
-                    let audio = self
-                        .project()
-                        .audio_clip(clip)
-                        .ok_or("Expected audio clip")?
-                        .clone();
-                    if gain_db.is_some_and(|v| !(-60.0..=24.0).contains(&v))
-                        || source_bpm
-                            .is_some_and(|v| !(TempoMap::MIN_BPM..=TempoMap::MAX_BPM).contains(&v))
-                    {
-                        return Err("Audio gain or tempo outside native range".into());
-                    }
-                    if clear_source_bpm && source_bpm.is_some() {
-                        return Err("Supply source_bpm or clear_source_bpm, not both".into());
-                    }
-                    let fade_in = fade_in_frames.unwrap_or(audio.fade_in_frames);
-                    let fade_out = fade_out_frames.unwrap_or(audio.fade_out_frames);
-                    if fade_in
-                        .checked_add(fade_out)
-                        .is_none_or(|v| v > audio.length_frames)
-                    {
-                        return Err("Fades must fit the source frame length".into());
-                    }
-                    if let Some(value) = gain_db {
-                        self.set_clip_gain(clip, value).map_err(error)?;
-                    }
-                    if clear_source_bpm || source_bpm.is_some() {
-                        self.set_clip_source_bpm(clip, source_bpm).map_err(error)?;
-                    }
-                    if let Some(value) = follows_tempo {
-                        self.set_clip_follows_tempo(clip, value).map_err(error)?;
-                    }
-                    if fade_in_frames.is_some() || fade_out_frames.is_some() {
-                        self.set_clip_fades(clip, fade_in, fade_out)
-                            .map_err(error)?;
-                    }
-                }
-                ClipOperation::Crossfade { other } => {
-                    self.crossfade_clips(clip, ClipId(other)).map_err(error)?;
-                }
-                ClipOperation::Join { others } => {
-                    let mut pieces = vec![clip];
-                    pieces.extend(others.into_iter().map(ClipId));
-                    result_clip = self.join_clips(&pieces).map_err(error)?;
-                }
-            }
-            let mut result = serde_json::json!({"clip":result_clip.0});
-            if let (Some(start), Some(content), Some(sounding)) = (
-                self.clip_start(result_clip),
-                self.clip_content_length(result_clip),
-                self.clip_sounding_length(result_clip),
-            ) && sounding > content
-            {
-                result["loop_end_tick"] = (start + sounding).raw().into();
-            }
-            Ok(result)
-        })();
-        match applied {
+        match self.agent_edit_clip_inner(clip, operation) {
             Ok(value) => {
                 self.end_transaction();
                 Ok(value.to_string())
@@ -487,6 +355,210 @@ impl Session {
                 Err(error)
             }
         }
+    }
+
+    /// Apply 1..32 clip operations atomically in a single Undo step.
+    pub fn agent_edit_clips_batch(
+        &mut self,
+        operations: Vec<(u64, ClipOperation)>,
+    ) -> Result<String, String> {
+        if !(1..=32).contains(&operations.len()) {
+            return Err("operations must contain 1..32 clip edits".into());
+        }
+        self.begin_transaction(Edit::ExternalChanges);
+        let mut results = Vec::with_capacity(operations.len());
+        for (index, (clip, operation)) in operations.into_iter().enumerate() {
+            match self.agent_edit_clip_inner(clip, operation) {
+                Ok(value) => results.push(value),
+                Err(error) => {
+                    self.revert_transaction();
+                    return Err(format!("operations[{index}] (clip {clip}): {error}"));
+                }
+            }
+        }
+        self.end_transaction();
+        Ok(serde_json::json!({"results": results, "count": results.len()}).to_string())
+    }
+
+    fn agent_edit_clip_inner(
+        &mut self,
+        clip: u64,
+        operation: ClipOperation,
+    ) -> Result<serde_json::Value, String> {
+        let clip = ClipId(clip);
+        let owner = self.track_of_clip(clip).ok_or("Unknown clip ID")?;
+        let tick = |value| {
+            if (0..=Ticks::QUARTER.raw() * 1_000_000).contains(&value) {
+                Ok(Ticks(value))
+            } else {
+                Err("Tick must be within 0..1000000 quarter notes".to_string())
+            }
+        };
+        let error = |e: crate::SessionError| e.to_string();
+        let mut result_clip = clip;
+        match operation {
+            ClipOperation::Move { start_tick, track } => {
+                let at = tick(start_tick)?;
+                if let Some(track) = track {
+                    if !self.clip_fits_track(clip, TrackId(track)) {
+                        return Err("Clip does not fit destination track".into());
+                    }
+                    if TrackId(track) != owner {
+                        self.move_clips_to_track(&[(clip, TrackId(track))])
+                            .map_err(error)?;
+                    }
+                }
+                self.move_clip(clip, at).map_err(error)?;
+            }
+            ClipOperation::Copy {
+                start_tick,
+                track,
+                transpose,
+            } => {
+                let at = tick(start_tick)?;
+                let target = TrackId(track);
+                if !self.clip_fits_track(clip, target) {
+                    return Err("Clip does not fit destination track".into());
+                }
+                let transpose = transpose.unwrap_or(0);
+                if !(-127..=127).contains(&transpose) {
+                    return Err("transpose must be -127..127".into());
+                }
+                if transpose != 0
+                    && self.project().midi_clip(clip).is_none_or(|(_, source)| {
+                        source
+                            .notes
+                            .iter()
+                            .any(|note| !(0..=127).contains(&(i32::from(note.pitch) + transpose)))
+                    })
+                {
+                    return Err("Transposition requires MIDI notes within 0..127".into());
+                }
+                result_clip = self.duplicate_clip(clip).map_err(error)?;
+                self.move_clips_to_track(&[(result_clip, target)])
+                    .map_err(error)?;
+                self.move_clip(result_clip, at).map_err(error)?;
+                if transpose != 0 {
+                    let count = self
+                        .project()
+                        .midi_clip(result_clip)
+                        .ok_or("Unknown copied clip")?
+                        .1
+                        .notes
+                        .len();
+                    self.transpose_notes(result_clip, &(0..count).collect::<Vec<_>>(), transpose)
+                        .map_err(error)?;
+                    if self.clip_recipe(result_clip).is_some() {
+                        self.freeze_clip(result_clip).map_err(error)?;
+                    }
+                }
+            }
+            ClipOperation::Split { at_tick } => {
+                result_clip = self.split_clip(clip, tick(at_tick)?).map_err(error)?;
+            }
+            ClipOperation::Resize { end_tick } => {
+                self.resize_clip_window(clip, tick(end_tick)?)
+                    .map_err(error)?;
+            }
+            ClipOperation::Loop { end_tick } => match end_tick {
+                Some(end_tick) => {
+                    let start = self.clip_start(clip).ok_or("Unknown clip ID")?;
+                    let end = tick(end_tick)?;
+                    self.set_clip_loop(clip, Ticks((end - start).raw().max(0)))
+                        .map_err(error)?;
+                }
+                None => {
+                    if !self.clip_is_looped(clip) {
+                        self.toggle_clip_loop(clip).map_err(error)?;
+                    }
+                }
+            },
+            ClipOperation::Unloop => {
+                self.set_clip_loop(clip, Ticks::ZERO).map_err(error)?;
+            }
+            ClipOperation::Remove => {
+                self.remove_clip(clip).map_err(error)?;
+            }
+            ClipOperation::FreezeRecipe => {
+                if self.clip_recipe(clip).is_some() {
+                    self.freeze_clip(clip).map_err(error)?;
+                }
+            }
+            ClipOperation::BakePerformance => {
+                self.freeze_clip_transforms(clip).map_err(error)?;
+            }
+            ClipOperation::Rename { name } => {
+                if name.trim().is_empty() || name.len() > 256 {
+                    return Err("name must contain 1..256 bytes".into());
+                }
+                self.rename_clip(clip, name).map_err(error)?;
+            }
+            ClipOperation::Mute { muted } => {
+                self.set_clip_muted(clip, muted).map_err(error)?;
+            }
+            ClipOperation::Audio {
+                gain_db,
+                source_bpm,
+                clear_source_bpm,
+                follows_tempo,
+                fade_in_frames,
+                fade_out_frames,
+            } => {
+                let audio = self
+                    .project()
+                    .audio_clip(clip)
+                    .ok_or("Expected audio clip")?
+                    .clone();
+                if gain_db.is_some_and(|v| !(-60.0..=24.0).contains(&v))
+                    || source_bpm
+                        .is_some_and(|v| !(TempoMap::MIN_BPM..=TempoMap::MAX_BPM).contains(&v))
+                {
+                    return Err("Audio gain or tempo outside native range".into());
+                }
+                if clear_source_bpm && source_bpm.is_some() {
+                    return Err("Supply source_bpm or clear_source_bpm, not both".into());
+                }
+                let fade_in = fade_in_frames.unwrap_or(audio.fade_in_frames);
+                let fade_out = fade_out_frames.unwrap_or(audio.fade_out_frames);
+                if fade_in
+                    .checked_add(fade_out)
+                    .is_none_or(|v| v > audio.length_frames)
+                {
+                    return Err("Fades must fit the source frame length".into());
+                }
+                if let Some(value) = gain_db {
+                    self.set_clip_gain(clip, value).map_err(error)?;
+                }
+                if clear_source_bpm || source_bpm.is_some() {
+                    self.set_clip_source_bpm(clip, source_bpm).map_err(error)?;
+                }
+                if let Some(value) = follows_tempo {
+                    self.set_clip_follows_tempo(clip, value).map_err(error)?;
+                }
+                if fade_in_frames.is_some() || fade_out_frames.is_some() {
+                    self.set_clip_fades(clip, fade_in, fade_out)
+                        .map_err(error)?;
+                }
+            }
+            ClipOperation::Crossfade { other } => {
+                self.crossfade_clips(clip, ClipId(other)).map_err(error)?;
+            }
+            ClipOperation::Join { others } => {
+                let mut pieces = vec![clip];
+                pieces.extend(others.into_iter().map(ClipId));
+                result_clip = self.join_clips(&pieces).map_err(error)?;
+            }
+        }
+        let mut result = serde_json::json!({"clip":result_clip.0});
+        if let (Some(start), Some(content), Some(sounding)) = (
+            self.clip_start(result_clip),
+            self.clip_content_length(result_clip),
+            self.clip_sounding_length(result_clip),
+        ) && sounding > content
+        {
+            result["loop_end_tick"] = (start + sounding).raw().into();
+        }
+        Ok(result)
     }
 
     /// Read or edit only one authored controller lane, preserving derived performance.
@@ -1004,5 +1076,30 @@ mod tests {
         let map = &session.project().tempo_map;
         assert!((map.bpm_at(Ticks(3840 * 5)) - 100.0).abs() < 1e-9);
         assert_eq!(map.bpm_at(Ticks(3840 * 7)), 80.0);
+    }
+
+    #[test]
+    fn setup_sets_style_tempo_and_meter_in_one_transaction() {
+        let (mut session, _, _) = fixture();
+        let op: TimelineOperation = serde_json::from_value(serde_json::json!({
+            "kind": "set_style",
+            "genre": "j_pop",
+            "usage": "song",
+            "bpm": 132.0,
+            "numerator": 3,
+            "denominator": 4
+        }))
+        .unwrap();
+        let text = session.agent_edit_timeline(op).unwrap();
+        let response: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["style"]["genre"], "j_pop");
+        assert_eq!(response["style"]["usage"], "song");
+        assert_eq!(session.project().bpm(), 132.0);
+        assert_eq!(
+            session.project().signatures.signature_at(Ticks::ZERO),
+            TimeSignature::new(3, 4)
+        );
+        assert!(session.undo().is_some());
+        assert_eq!(session.project().style.genre, None);
     }
 }

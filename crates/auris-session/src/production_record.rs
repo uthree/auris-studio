@@ -631,13 +631,25 @@ pub fn unmet_structure(record: &Record, session: &crate::Session) -> Vec<Value> 
     let Some(state) = &record.phase else {
         return vec![];
     };
+    unmet_structure_through(record, session, state.reached)
+}
+
+/// The structural checks up to and including `phase` that the song does not meet.
+///
+/// Used at a phase boundary to gate each phase before handing off to the next worker, so score
+/// problems are fixed before arrangement and arrangement problems before mix.
+pub fn unmet_structure_through(
+    record: &Record,
+    session: &crate::Session,
+    phase: Phase,
+) -> Vec<Value> {
     let facts = phase_facts(session);
     let tracks: Vec<u64> = session.project().tracks.iter().map(|t| t.id.0).collect();
     Phase::ALL
         .into_iter()
-        .filter(|phase| *phase <= state.reached)
-        .flat_map(|phase| {
-            phase_checks(phase, record.roles.as_ref(), &tracks, &facts, &[])
+        .filter(|candidate| *candidate <= phase)
+        .flat_map(|candidate| {
+            phase_checks(candidate, record.roles.as_ref(), &tracks, &facts, &[])
                 .into_iter()
                 .filter(|check| {
                     check["met"] == false
@@ -647,7 +659,7 @@ pub fn unmet_structure(record: &Record, session: &crate::Session) -> Vec<Value> 
                         )
                 })
                 .map(move |mut check| {
-                    check["phase"] = json!(phase);
+                    check["phase"] = json!(candidate);
                     check
                 })
         })

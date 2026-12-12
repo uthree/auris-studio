@@ -526,13 +526,14 @@ impl Session {
     /// The inserts on a source track sit before its fader and do not matter. What does is
     /// everything after it: an output tapped before the fader keeps its level, an effect keyed
     /// from another track hears a key that changed, and a bus or master effect that is not one
-    /// of the proportional built-ins (an equaliser, a delay, a reverb, a chorus, a gain)
-    /// answers a louder input with something other than a louder output.
+    /// of the proportional built-ins (an equaliser, a delay, a reverb, a plate reverb, a chorus,
+    /// a gain) answers a louder input with something other than a louder output.
     fn scales_with_a_common_fader_offset(&self, stop: Option<EffectSlotId>) -> bool {
-        const PROPORTIONAL: [&str; 5] = [
+        const PROPORTIONAL: [&str; 6] = [
             "auris.fx.eq",
             "auris.fx.delay",
             "auris.fx.reverb",
+            "auris.fx.plate",
             "auris.fx.chorus",
             "auris.fx.gain",
         ];
@@ -1173,5 +1174,64 @@ mod tests {
             }
             last = Some((midi, peak));
         }
+    }
+
+    #[test]
+    fn normalize_mix_treats_plate_reverb_bus_as_proportional_and_matches_real_render() {
+        use super::super::SessionOptions;
+        use auris_core::Note;
+        use auris_core::time::Ticks;
+
+        let mut session = Session::new(SessionOptions::headless().with_master_limiter(true))
+            .expect("session opens");
+        let track = session.add_default_instrument_track("Lead").expect("track");
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::from_beats(8.0))
+            .expect("clip");
+        for beat in 0..4 {
+            session
+                .add_note(
+                    clip,
+                    Note::new(
+                        60 + beat * 2,
+                        Ticks::from_beats(f64::from(beat)),
+                        Ticks::QUARTER,
+                    ),
+                )
+                .expect("note");
+        }
+        let bus = session.add_bus_track("Plate");
+        session
+            .add_effect(Some(bus), "auris.fx.plate")
+            .expect("plate reverb on bus");
+        session
+            .project
+            .track_mut(track)
+            .expect("lead track")
+            .outputs
+            .push(auris_core::project::Output {
+                to: auris_core::project::Destination::Bus(bus),
+                gain_db: -6.0,
+                tap: Tap::PostFader,
+            });
+        let limiter = session.leaning_limiter().expect("master limiter");
+        assert!(
+            session.scales_with_a_common_fader_offset(Some(limiter.slot)),
+            "plate reverb bus should use the single-render linear path"
+        );
+        let report = session.normalize_mix(-14.0, -1.0).expect("normalize_mix");
+        let real = session.analyze(false).expect("real analyze");
+        let predicted = report.after.lufs.expect("after lufs");
+        let actual = real.lufs.expect("actual lufs");
+        assert!(
+            (predicted - actual).abs() < 0.15,
+            "single-render prediction ({predicted:.2} LUFS) drifted from full render ({actual:.2} LUFS)"
+        );
+        assert!(
+            (report.after.true_peak_db - real.true_peak_db).abs() < 0.15,
+            "single-render peak ({:.2} dBTP) drifted from full render ({:.2} dBTP)",
+            report.after.true_peak_db,
+            real.true_peak_db
+        );
     }
 }
