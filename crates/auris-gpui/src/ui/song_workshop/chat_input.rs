@@ -207,68 +207,58 @@ impl AurisApp {
         .child(div().flex().flex_wrap().min_w_0().gap_1().children(
             attachments.into_iter().enumerate().map(|(index, path)| {
                 let reattach = !attached_here.contains(&path);
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                div()
-                    .flex()
-                    .min_w_0()
-                    .max_w_full()
-                    .child(
-                        crate::ui::widgets::bounded_button_enabled(
-                            ("workshop-reference", index),
+                let label = crate::ui::workshop_ui::attachment_label(
+                    &path,
+                    reattach,
+                    self.t(Key::AgentReattachReference),
+                );
+                crate::ui::workshop_ui::attachment_row(
+                    crate::ui::widgets::bounded_button_enabled(
+                        ("workshop-reference", index),
+                        label,
+                        crate::ui::widgets::ButtonStyle::Ghost,
+                        crate::ui::widgets::ButtonState::available(false, !busy),
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
                             if reattach {
-                                self.t(Key::AgentReattachReference).replace("{name}", &name)
-                            } else {
-                                name
-                            },
-                            crate::ui::widgets::ButtonStyle::Ghost,
-                            crate::ui::widgets::ButtonState::available(false, !busy),
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                if reattach {
-                                    this.music_references_mut()
-                                        .attached_here
-                                        .insert(path.clone());
-                                    this.music_references_mut().attachment_error = None;
-                                }
-                                if auris_agent::attachment_kind(&path)
-                                    == Some(auris_agent::AttachmentKind::Midi)
-                                {
-                                    this.edit_midi_attachment(path.clone(), cx);
-                                } else if !reattach {
-                                    this.open_agent_attachment(path.clone(), cx);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(move || format!("song-draft-attachment-{index}"))
-                        .flex_1()
-                        .flex_shrink(),
+                                this.music_references_mut()
+                                    .attached_here
+                                    .insert(path.clone());
+                                this.music_references_mut().attachment_error = None;
+                            }
+                            if auris_agent::attachment_kind(&path)
+                                == Some(auris_agent::AttachmentKind::Midi)
+                            {
+                                this.edit_midi_attachment(path.clone(), cx);
+                            } else if !reattach {
+                                this.open_agent_attachment(path.clone(), cx);
+                            }
+                            cx.notify();
+                        }),
                     )
-                    .child(
-                        crate::ui::widgets::button_enabled(
-                            ("workshop-reference-remove", index),
-                            self.t(Key::MenuRemove),
-                            crate::ui::widgets::ButtonStyle::Ghost,
-                            crate::ui::widgets::ButtonState::available(false, !busy),
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(s) = &mut this.song_workshop
-                                    && index < s.references.attachments.len()
-                                {
-                                    let removed = s.references.attachments.remove(index);
-                                    this.cancel_midi_for_attachment(&removed);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(move || format!("song-remove-attachment-{index}")),
+                    .debug_selector(move || format!("song-draft-attachment-{index}"))
+                    .flex_1()
+                    .flex_shrink(),
+                    crate::ui::widgets::button_enabled(
+                        ("workshop-reference-remove", index),
+                        self.t(Key::MenuRemove),
+                        crate::ui::widgets::ButtonStyle::Ghost,
+                        crate::ui::widgets::ButtonState::available(false, !busy),
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = &mut this.song_workshop
+                                && index < s.references.attachments.len()
+                            {
+                                let removed = s.references.attachments.remove(index);
+                                this.cancel_midi_for_attachment(&removed);
+                            }
+                            cx.notify();
+                        }),
                     )
+                    .debug_selector(move || format!("song-remove-attachment-{index}")),
+                )
             }),
         ))
         // Thumbnails sit side by side, as in any message composer; an excerpt or a player

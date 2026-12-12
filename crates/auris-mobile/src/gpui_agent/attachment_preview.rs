@@ -31,6 +31,10 @@ use super::{
 
 pub(super) enum Source {
     Draft(StagedAttachment),
+    Workshop {
+        store: auris_session::workshop::Store,
+        path: PathBuf,
+    },
     Archive {
         store: ConversationStore,
         conversation: String,
@@ -42,12 +46,21 @@ impl Source {
     fn path(&self) -> &Path {
         match self {
             Self::Draft(file) => &file.path,
-            Self::Archive { path, .. } => path,
+            Self::Workshop { path, .. } | Self::Archive { path, .. } => path,
         }
     }
 
     fn load(self, rate: f64) -> Result<Content, String> {
         // Untrusted saved metadata may name arbitrary files, including paths on another computer.
+        if let Self::Workshop { store, path } = &self
+            && store
+                .owned_attachments(std::slice::from_ref(path))
+                .is_empty()
+        {
+            return Err(Key::AgentAttachmentUnavailable
+                .get(LANGUAGE)
+                .replace("{path}", &file_name(path)));
+        }
         if let Self::Archive {
             store,
             conversation,
@@ -232,7 +245,18 @@ impl PianoRoll {
         }
     }
 
-    pub(super) fn render_agent_file_preview(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(crate) fn open_workshop_reference(
+        &mut self,
+        thread: &str,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let store = self.agent.workshop_store()?.thread(thread)?;
+        self.open_agent_file_preview(Source::Workshop { store, path }, cx);
+        Ok(())
+    }
+
+    pub(crate) fn render_agent_file_preview(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let pane = self.agent.file_preview.as_ref()?;
         let body: AnyElement = match pane.content.as_ref() {
             None => div()

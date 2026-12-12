@@ -19,6 +19,7 @@ use crate::{
 
 mod attachment_preview;
 mod attachments;
+pub(crate) use attachments::pick_reference;
 mod connection;
 mod conversation_ui;
 mod conversations;

@@ -8,6 +8,9 @@ mod editor;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod projects;
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod workshop_files;
+
 #[cfg(target_os = "android")]
 mod android;
 

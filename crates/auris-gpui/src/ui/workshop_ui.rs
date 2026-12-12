@@ -88,6 +88,24 @@ impl CandidateProject {
     }
 }
 
+pub(super) fn attachment_label(path: &Path, reattach: bool, template: &str) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if reattach {
+        template.replace("{name}", &name)
+    } else {
+        name.into_owned()
+    }
+}
+
+pub(super) fn attachment_row(reference: impl IntoElement, remove: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .max_w_full()
+        .child(reference)
+        .child(remove)
+}
+
 /// Keep the five rating controls together even if the caption must wrap.
 pub(super) fn rating_row<E: IntoElement>(
     feedback: Option<&Feedback>,

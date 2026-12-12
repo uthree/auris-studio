@@ -44,6 +44,28 @@ pub(super) fn file_name(path: &Path) -> String {
         .to_owned()
 }
 
+pub(crate) fn pick_reference()
+-> Result<(Arc<tempfile::TempDir>, mpsc::Receiver<PickResult>), String> {
+    let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
+    let extensions: Vec<_> = [
+        AttachmentKind::Text,
+        AttachmentKind::Midi,
+        AttachmentKind::Image,
+    ]
+    .into_iter()
+    .flat_map(AttachmentKind::extensions)
+    .copied()
+    .collect();
+    let result = gpui_document_picker::pick_import_with_larger_files(
+        directory.path(),
+        &extensions,
+        ATTACHMENT_CEILING,
+        AttachmentKind::Audio.extensions(),
+        AUDIO_REFERENCE_CEILING,
+    )?;
+    Ok((directory, result))
+}
+
 impl AgentPanel {
     pub(crate) fn can_attach_music(&self) -> bool {
         !self.busy
@@ -102,23 +124,7 @@ impl AgentPanel {
             .info
             .id
             .clone();
-        let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
-        let extensions: Vec<_> = [
-            AttachmentKind::Text,
-            AttachmentKind::Midi,
-            AttachmentKind::Image,
-        ]
-        .into_iter()
-        .flat_map(AttachmentKind::extensions)
-        .copied()
-        .collect();
-        let result = gpui_document_picker::pick_import_with_larger_files(
-            directory.path(),
-            &extensions,
-            ATTACHMENT_CEILING,
-            AttachmentKind::Audio.extensions(),
-            AUDIO_REFERENCE_CEILING,
-        )?;
+        let (directory, result) = pick_reference()?;
         self.attachment_picker = Some(AttachmentPicker {
             conversation,
             target,
