@@ -8,6 +8,7 @@ use auris_session::{
 
 use crate::gpui::{Context, Div, div, prelude::*, px, rgb};
 
+use super::attachment_preview::Source;
 use super::attachments::file_name;
 use super::{Input, LANGUAGE, Operation, PianoRoll, Preview, Submission, button};
 
@@ -41,6 +42,7 @@ impl PianoRoll {
                             .get(LANGUAGE),
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
+                            view.close_agent_file_preview();
                             let history = &mut view.agent.history;
                             history.browser = !history.browser && history.preview.is_none();
                             history.preview = None;
@@ -51,6 +53,7 @@ impl PianoRoll {
                     .children((previewing && !switching).then(|| {
                         button("agent-preview-list", Key::AgentConversations.get(LANGUAGE))
                             .on_click(cx.listener(|view, _, _, cx| {
+                                view.close_agent_file_preview();
                                 view.agent.history.preview = None;
                                 view.agent.history.browser = true;
                                 cx.notify();
@@ -308,13 +311,9 @@ impl PianoRoll {
             .min_h_0()
             .gap(px(6.))
             .child(conversation_title(&conversation.info))
-            .children(
-                conversation
-                    .transcript
-                    .messages
-                    .iter()
-                    .map(|message| self.render_agent_message(message, true, cx)),
-            );
+            .children(conversation.transcript.messages.iter().map(|message| {
+                self.render_agent_message(message, &conversation.info.id, true, cx)
+            }));
         frame
             .child(transcript)
             .children(self.agent.status.clone())
@@ -340,6 +339,7 @@ impl PianoRoll {
     pub(super) fn render_agent_message(
         &self,
         message: &ConversationMessage,
+        conversation: &str,
         preview: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -422,11 +422,32 @@ impl PianoRoll {
                     .flex_col()
                     .gap(px(2.))
                     .child(Key::AgentAttachedFiles.get(LANGUAGE))
-                    .children(
-                        files
-                            .iter()
-                            .map(|path| div().text_ellipsis().child(file_name(path))),
-                    )
+                    .children(files.iter().enumerate().map(|(index, path)| {
+                        let name = file_name(path);
+                        let Some(store) = self.agent.history.store().cloned() else {
+                            return div().text_ellipsis().child(name).into_any_element();
+                        };
+                        let conversation = conversation.to_owned();
+                        let path = path.clone();
+                        button(
+                            crate::gpui::SharedString::from(format!(
+                                "agent-open-file-{id}-{index}"
+                            )),
+                            "",
+                        )
+                        .child(div().flex_1().min_w_0().text_ellipsis().child(name))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.open_agent_file_preview(
+                                Source::Archive {
+                                    store: store.clone(),
+                                    conversation: conversation.clone(),
+                                    path: path.clone(),
+                                },
+                                cx,
+                            );
+                        }))
+                        .into_any_element()
+                    }))
             })),
         }
     }

@@ -10,14 +10,14 @@ use super::PianoRoll;
 /// GPUI synthesizes mouse presses for taps, but gives touch drags their own
 /// event stream. Keep the gesture state machine independent of that transport.
 #[derive(Clone, Copy)]
-pub(super) enum Pointer {
+pub(crate) enum Pointer {
     Start,
     Move,
     End,
     Cancel,
 }
 
-pub(super) fn pointer_input(
+pub(crate) fn pointer_input(
     surface: Stateful<Div>,
     cx: &Context<PianoRoll>,
     pointer: impl Fn(&mut PianoRoll, Bounds<Pixels>, Pointer, Point<Pixels>, &mut Context<PianoRoll>)

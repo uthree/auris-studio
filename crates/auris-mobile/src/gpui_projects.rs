@@ -589,6 +589,7 @@ impl PianoRoll {
         // A pending approval belongs to its old document, even though track and clip ids may
         // happen to be the same after a switch or Save As.
         self.agent_poll.take();
+        self.close_agent_file_preview();
         if let Ok(editor) = &mut self.editor {
             self.agent.stop(editor);
         }

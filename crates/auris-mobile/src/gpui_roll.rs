@@ -127,7 +127,7 @@ mod part_recipe;
 #[path = "../../auris-gpui/src/ui/picker_label.rs"]
 mod picker_label;
 #[path = "gpui_pointer_input.rs"]
-mod pointer_input;
+pub(crate) mod pointer_input;
 #[cfg(target_os = "android")]
 #[path = "gpui_recording.rs"]
 mod recording;
@@ -173,6 +173,8 @@ pub(super) struct PianoRoll {
     pub(super) agent: crate::gpui_agent::AgentPanel,
     #[cfg(target_os = "android")]
     pub(super) agent_poll: Option<Task<()>>,
+    #[cfg(target_os = "android")]
+    pub(super) retired_agent_images: Vec<std::sync::Arc<crate::gpui::RenderImage>>,
     #[cfg(target_os = "android")]
     projects: Option<crate::projects::ProjectLibrary>,
     #[cfg(target_os = "android")]
@@ -275,6 +277,8 @@ impl PianoRoll {
             ),
             #[cfg(target_os = "android")]
             agent_poll: None,
+            #[cfg(target_os = "android")]
+            retired_agent_images: Vec::new(),
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
             #[cfg(target_os = "android")]
@@ -422,7 +426,14 @@ impl Render for PianoRoll {
             .pl(left + px(10.))
             .pr(right + px(10.));
         #[cfg(target_os = "android")]
-        self.video_export.release_previews(window);
+        {
+            self.video_export.release_previews(window);
+            for image in self.retired_agent_images.drain(..) {
+                if let Err(error) = window.drop_image(image) {
+                    log::debug!("could not release an attachment preview: {error}");
+                }
+            }
+        }
         #[cfg(target_os = "android")]
         if let Some(label) = self.document_transfer {
             return if let Some(progress) = self.render_export_progress(cx) {

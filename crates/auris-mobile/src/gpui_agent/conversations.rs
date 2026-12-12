@@ -136,6 +136,10 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn store(&self) -> Option<&ConversationStore> {
+        self.store.as_ref()
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
     }

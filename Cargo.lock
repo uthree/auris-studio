@@ -712,6 +712,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "futures",
+ "image",
  "log",
  "reqwest",
  "rig",

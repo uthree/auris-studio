@@ -2487,6 +2487,27 @@ impl Editor {
         Ok(track)
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn audition_reference(
+        &mut self,
+        audio: std::sync::Arc<auris_session::prelude::AudioBuffer>,
+        options: auris_session::OutputPreviewOptions,
+    ) -> Result<auris_session::OutputPreviewStatus> {
+        if self.session.is_recording() {
+            return Err("Finish recording before playing an attachment preview.".into());
+        }
+        let opened_output = !self.session.audio_status().running;
+        self.start_audio()?;
+        let preview = self.session.play_output_preview_with(audio, options);
+        if preview.is_err()
+            && opened_output
+            && let Err(error) = self.session.set_audio_suspended(true)
+        {
+            log::debug!("could not release output after an attachment preview failed: {error}");
+        }
+        Ok(preview?)
+    }
+
     #[cfg(any(
         feature = "gpui-desktop-probe",
         all(target_os = "android", feature = "gpui-experiment")

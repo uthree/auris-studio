@@ -28,6 +28,7 @@ pub(super) struct AudioState {
     poll: Option<Task<()>>,
     pub(super) playing: bool,
     audition: Option<Audition>,
+    reference: Option<auris_session::OutputPreviewStatus>,
     #[cfg(target_os = "android")]
     focus: Option<OutputFocus>,
     #[cfg(target_os = "android")]
@@ -45,7 +46,13 @@ impl AudioState {
 
     #[cfg(target_os = "android")]
     pub(super) fn idle(&self) -> bool {
-        !self.playing && self.audition.is_none()
+        !self.playing && self.audition.is_none() && self.reference.is_none()
+    }
+
+    pub(super) fn stop_reference_audio(&mut self) {
+        if let Some(request) = self.reference.take() {
+            request.stop();
+        }
     }
 
     #[cfg(target_os = "android")]
@@ -55,6 +62,49 @@ impl AudioState {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(crate) fn reference_audio(&self) -> Option<&auris_session::OutputPreviewStatus> {
+        self.audio
+            .reference
+            .as_ref()
+            .filter(|request| request.is_active())
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn stop_reference_audio(&mut self) {
+        self.audio.stop_reference_audio();
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn toggle_reference_audio(
+        &mut self,
+        audio: std::sync::Arc<auris_session::prelude::AudioBuffer>,
+        options: auris_session::OutputPreviewOptions,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(request) = self.reference_audio() {
+            request.set_paused(request.is_playing());
+        } else {
+            self.release_audition();
+            match self.start_output(|editor| editor.audition_reference(audio, options)) {
+                Ok(request) => {
+                    self.audio.reference = Some(request);
+                    self.audio.playing = false;
+                    self.audio.audition = None;
+                    self.count_in_beats = 0;
+                    self.ensure_audio_poll(cx);
+                }
+                Err(error) => {
+                    self.message = Some(error.to_string().into());
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn monitoring_input(&self) -> bool {
         self.editor
@@ -116,6 +166,7 @@ impl PianoRoll {
             return;
         }
         self.release_audition();
+        self.audio.stop_reference_audio();
         let playhead = self.playhead;
         self.message = match self.start_output(|editor| {
             let cue = playhead.unwrap_or_else(|| editor.initial_cue());
@@ -191,6 +242,7 @@ impl PianoRoll {
         }
         self.release_audition();
         self.audio.audition = None;
+        self.audio.stop_reference_audio();
         let was_playing = std::mem::take(&mut self.audio.playing);
         self.count_in_beats = 0;
         if let Ok(editor) = &mut self.editor {
@@ -338,7 +390,14 @@ impl PianoRoll {
                 self.audio.audition = None;
             }
         }
-        let idle = !self.audio.playing && self.audio.audition.is_none();
+        if let Some(request) = &self.audio.reference {
+            repaint = true;
+            if !request.is_active() {
+                self.audio.reference = None;
+            }
+        }
+        let idle =
+            !self.audio.playing && self.audio.audition.is_none() && self.audio.reference.is_none();
         #[cfg(target_os = "android")]
         let idle = idle && !self.keeps_output_open();
         if idle {

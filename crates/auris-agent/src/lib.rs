@@ -17,10 +17,12 @@ pub use provider_status::{
 };
 mod attachments;
 pub use attachments::{AttachmentKind, attachment_kind, validate_attachments};
+pub use reference_preview::{AttachmentPreview, decode_preview_picture, load_attachment_preview};
 pub mod approval_review;
 mod completion;
 pub mod input_suggestion;
 pub mod issue_diagnosis;
+mod reference_preview;
 pub mod song_authoring;
 pub mod song_ideas;
 pub mod timbre_names;

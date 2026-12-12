@@ -108,6 +108,9 @@ impl PianoRoll {
         if self.panel != panel {
             #[cfg(target_os = "android")]
             {
+                if self.panel == Panel::Agent {
+                    self.close_agent_file_preview();
+                }
                 self.watch_signal_flow(panel == Panel::SignalFlow);
                 self.leave_graph_mixer_subpanel(panel);
                 self.curve_lane.cancel_drag();

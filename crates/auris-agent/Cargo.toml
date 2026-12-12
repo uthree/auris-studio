@@ -19,6 +19,7 @@ path = "src/lib.rs"
 auris-session.workspace = true
 auris-toolbox.workspace = true
 futures.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 log.workspace = true
 # Use the facade with only the runtime and HTTP transport features this crate uses. This keeps
 # provider construction in the facade while avoiding unused integration features.

@@ -13,6 +13,7 @@ use crate::{
     gpui_document_picker::{self, PickResult},
 };
 
+use super::attachment_preview::Source;
 use super::{AgentPanel, LANGUAGE, Operation, PianoRoll, button};
 
 #[derive(Clone)]
@@ -34,10 +35,11 @@ pub(super) struct AttachmentPicker {
 }
 
 pub(super) fn file_name(path: &Path) -> String {
-    path.file_name()
+    path.to_string_lossy()
+        .rsplit(['/', '\\'])
+        .next()
         .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
+        .to_owned()
 }
 
 impl AgentPanel {
@@ -165,16 +167,28 @@ impl PianoRoll {
                         .children(files.iter().enumerate().map(|(index, file)| {
                             let conversation = conversation.clone();
                             let path = file.path.clone();
+                            let reference = file.clone();
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
                                 .child(
-                                    div()
+                                    button(("agent-preview-draft-file", index), "")
                                         .flex_1()
                                         .min_w_0()
-                                        .text_ellipsis()
-                                        .child(file_name(&file.path)),
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_ellipsis()
+                                                .child(file_name(&file.path)),
+                                        )
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.open_agent_file_preview(
+                                                Source::Draft(reference.clone()),
+                                                cx,
+                                            );
+                                        })),
                                 )
                                 .children(ready.then(|| {
                                     button(

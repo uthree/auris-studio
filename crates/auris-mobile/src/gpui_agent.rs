@@ -18,6 +18,7 @@ use crate::{
     gpui_text_input::request_text,
 };
 
+mod attachment_preview;
 mod attachments;
 mod conversation_ui;
 mod conversations;
@@ -303,6 +304,7 @@ pub(super) struct AgentPanel {
     path: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
     attachment_picker: Option<AttachmentPicker>,
+    file_preview: Option<attachment_preview::PreviewPane>,
     attachments: HashMap<String, Vec<StagedAttachment>>,
     worker: Option<Worker>,
     pending: Option<Approval>,
@@ -331,6 +333,7 @@ impl AgentPanel {
             path,
             input: None,
             attachment_picker: None,
+            file_preview: None,
             attachments: HashMap::new(),
             worker: None,
             pending: None,
@@ -879,6 +882,7 @@ impl AgentPanel {
 
 impl PianoRoll {
     fn show_agent_conversation(&mut self, id: String, cx: &mut Context<Self>) {
+        self.close_agent_file_preview();
         self.agent.history.browser = false;
         self.agent.history.confirm_delete = false;
         if self
@@ -913,6 +917,7 @@ impl PianoRoll {
             self.agent.resume_conversation = Some(preview.info.id.clone());
             self.agent.status = None;
             self.agent.stop(editor);
+            self.close_agent_file_preview();
             self.watch_agent_if_needed(cx);
             cx.notify();
         }
@@ -941,6 +946,12 @@ impl PianoRoll {
     fn agent_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
         if self.agent.busy || self.agent.input.is_some() || self.agent.history.pending() {
             return;
+        }
+        if matches!(
+            &operation,
+            Operation::New | Operation::Open(_) | Operation::Archive(_) | Operation::Delete
+        ) {
+            self.close_agent_file_preview();
         }
         self.agent.status = self.agent.history.request(operation).err();
         self.agent.expanded_message = None;
@@ -1038,7 +1049,9 @@ impl PianoRoll {
             return frame.child(self.render_conversation_browser(cx));
         }
         if let Some(preview) = &self.agent.history.preview {
-            return frame.child(self.render_conversation_preview(preview, cx));
+            return frame
+                .child(self.render_conversation_preview(preview, cx))
+                .children(self.render_agent_file_preview(cx));
         }
         let history = &self.agent.history;
         let setup = div().flex().flex_wrap().gap(px(6.)).children(
@@ -1059,42 +1072,41 @@ impl PianoRoll {
                     .on_click(cx.listener(move |view, _, _, cx| view.agent_input(input, cx)))
             }),
         );
-        let transcript = div()
-            .id("agent-messages")
-            .track_scroll(&self.agent.scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .children(
-                history
-                    .active
-                    .iter()
-                    .flat_map(|active| &active.transcript.messages)
-                    .map(|message| self.render_agent_message(message, false, cx)),
-            )
-            .children(
-                (!self.agent.busy
-                    && !history.pending()
-                    && history
-                        .active
+        let transcript =
+            div()
+                .id("agent-messages")
+                .track_scroll(&self.agent.scroll)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(history.active.iter().flat_map(|active| {
+                    active.transcript.messages.iter().map(|message| {
+                        self.render_agent_message(message, &active.info.id, false, cx)
+                    })
+                }))
+                .children(
+                    (!self.agent.busy
+                        && !history.pending()
+                        && history
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.transcript.interrupted))
+                    .then(|| Key::AgentConversationInterrupted.get(LANGUAGE)),
+                )
+                .children(
+                    self.agent
+                        .pending
                         .as_ref()
-                        .is_some_and(|active| active.transcript.interrupted))
-                .then(|| Key::AgentConversationInterrupted.get(LANGUAGE)),
-            )
-            .children(
-                self.agent
-                    .pending
-                    .as_ref()
-                    .filter(|approval| approval.details)
-                    .map(|approval| {
-                        div().flex_shrink_0().p(px(8.)).bg(rgb(0x292e39)).child(
-                            serde_json::to_string_pretty(&approval.command).unwrap_or_default(),
-                        )
-                    }),
-            );
+                        .filter(|approval| approval.details)
+                        .map(|approval| {
+                            div().flex_shrink_0().p(px(8.)).bg(rgb(0x292e39)).child(
+                                serde_json::to_string_pretty(&approval.command).unwrap_or_default(),
+                            )
+                        }),
+                );
         let approval = self.agent.pending.as_ref().map(|approval| {
             div()
                 .flex()
@@ -1164,6 +1176,7 @@ impl PianoRoll {
             )
             .child(transcript)
             .children(approval)
+            .children(self.render_agent_file_preview(cx))
             .children(self.agent.status.clone())
             .children(self.render_agent_queue(cx))
             .children(self.render_draft_attachments(cx))
