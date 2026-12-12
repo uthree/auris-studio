@@ -30,6 +30,7 @@ impl SoundFontBrowser {
         &self,
         content: Stateful<Div>,
         editor: &Editor,
+        #[cfg(target_os = "android")] host: &PianoRoll,
         cx: &Context<PianoRoll>,
     ) -> Stateful<Div> {
         let actions = div().flex().flex_wrap().gap(px(6.)).child(
@@ -112,30 +113,41 @@ impl SoundFontBrowser {
                                                     bank,
                                                     patch,
                                                 };
-                                                row(
+                                                let preset_row = row(
                                                     format!(
                                                         "font-{}-bank-{bank}-patch-{patch}",
                                                         id.0
                                                     ),
                                                     format!("{patch}  {}", preset.name),
                                                     selected == Some(choice),
-                                                )
-                                                .on_click(cx.listener(move |view, _, _, cx| {
-                                                    #[cfg(target_os = "android")]
-                                                    view.edit_drum_source(
-                                                        move |editor| {
-                                                            editor.set_soundfont_preset(choice)
-                                                        },
-                                                        cx,
-                                                    );
-                                                    #[cfg(not(target_os = "android"))]
-                                                    view.edit(
-                                                        |editor| {
-                                                            editor.set_soundfont_preset(choice)
-                                                        },
-                                                        cx,
-                                                    );
-                                                }))
+                                                );
+                                                #[cfg(target_os = "android")]
+                                                let preset_row = preset_row
+                                                    .justify_between()
+                                                    .child(host.timbre_library_icon(
+                                                        editor.session(),
+                                                        auris_session::prelude::SAMPLER_ID,
+                                                        Some(choice),
+                                                        &preset.name,
+                                                    ));
+                                                preset_row.on_click(cx.listener(
+                                                    move |view, _, _, cx| {
+                                                        #[cfg(target_os = "android")]
+                                                        view.edit_drum_source(
+                                                            move |editor| {
+                                                                editor.set_soundfont_preset(choice)
+                                                            },
+                                                            cx,
+                                                        );
+                                                        #[cfg(not(target_os = "android"))]
+                                                        view.edit(
+                                                            |editor| {
+                                                                editor.set_soundfont_preset(choice)
+                                                            },
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
                                             }),
                                         )
                                     }))

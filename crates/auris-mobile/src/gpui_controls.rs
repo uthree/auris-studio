@@ -158,6 +158,15 @@ impl PianoRoll {
             .id(("controls", self.panel as usize))
             .overflow_y_scroll();
         #[cfg(target_os = "android")]
+        if self.panel == Panel::SoundFonts
+            && let Ok(editor) = &self.editor
+        {
+            return self
+                .soundfonts
+                .controls(content, editor, self, cx)
+                .into_any_element();
+        }
+        #[cfg(target_os = "android")]
         let content = content.when(self.panel == Panel::Sound, |content| {
             content.child(
                 button("show-timbre-finder", Panel::TimbreMap.label())
@@ -187,6 +196,25 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let record_punch = (self.panel == Panel::Recording && !self.is_recording())
             .then(|| self.punch_controls(cx));
+        #[cfg(target_os = "android")]
+        let mut instrument_icons = self
+            .editor
+            .as_ref()
+            .ok()
+            .filter(|editor| {
+                self.panel == Panel::Sound && editor.accepts_generated_part(editor.track())
+            })
+            .map(|editor| {
+                editor
+                    .instruments()
+                    .into_iter()
+                    .map(|(id, name)| {
+                        let icon = self.timbre_library_icon(editor.session(), &id, None, &name);
+                        (id, icon)
+                    })
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
         let Ok(editor) = &mut self.editor else {
             return content.into_any_element();
         };
@@ -284,19 +312,26 @@ impl PianoRoll {
                 content.children(editor.instruments().into_iter().enumerate().map(
                     |(index, (id, name))| {
                         let selected = current == Some(id.as_str());
-                        button(("instrument", index), name)
+                        let row = button(("instrument", index), name)
                             .w_full()
                             .flex_shrink_0()
-                            .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                #[cfg(target_os = "android")]
-                                view.edit_drum_source(|editor| editor.set_instrument(&id), cx);
-                                #[cfg(not(target_os = "android"))]
-                                view.edit(|editor| editor.set_instrument(&id), cx);
-                            }))
+                            .bg(rgb(if selected { 0x26635f } else { 0x354760 }));
+                        #[cfg(target_os = "android")]
+                        let row = row.justify_between().children(instrument_icons.remove(&id));
+                        row.on_click(cx.listener(move |view, _, _, cx| {
+                            #[cfg(target_os = "android")]
+                            view.edit_drum_source(|editor| editor.set_instrument(&id), cx);
+                            #[cfg(not(target_os = "android"))]
+                            view.edit(|editor| editor.set_instrument(&id), cx);
+                        }))
                     },
                 ))
             }
+            #[cfg(target_os = "android")]
+            Panel::SoundFonts => {
+                unreachable!("the Android sound library renders with its category state")
+            }
+            #[cfg(not(target_os = "android"))]
             Panel::SoundFonts => self.soundfonts.controls(content, editor, cx),
             Panel::Parameters => {
                 let track = editor.track();

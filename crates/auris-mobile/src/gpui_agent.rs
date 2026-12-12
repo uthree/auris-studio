@@ -295,6 +295,7 @@ pub(super) struct AgentPanel {
     attachment_picker: Option<AttachmentPicker>,
     file_preview: Option<attachment_preview::PreviewPane>,
     attachments: HashMap<String, Vec<StagedAttachment>>,
+    pending_music_attachment: Option<StagedAttachment>,
     worker: Option<Worker>,
     pending: Option<Approval>,
     approved: Option<(Value, Option<u64>)>,
@@ -325,6 +326,7 @@ impl AgentPanel {
             attachment_picker: None,
             file_preview: None,
             attachments: HashMap::new(),
+            pending_music_attachment: None,
             worker: None,
             pending: None,
             approved: None,
@@ -550,6 +552,36 @@ impl AgentPanel {
         )
     }
 
+    pub(super) fn can_name_timbre_clusters(&self) -> bool {
+        self.settings.check_ready().is_ok()
+    }
+
+    fn preferences(&self) -> AgentPreferences {
+        let profile = self.settings.profile();
+        AgentPreferences {
+            provider: self.settings.provider.dialect().into(),
+            url: profile.server.clone(),
+            model: profile.model.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn start_timbre_naming(
+        &self,
+        clusters: &[auris_session::TimbreCluster],
+        language: &str,
+    ) -> Result<auris_agent::timbre_names::TimbreNamer, String> {
+        use auris_agent::timbre_names::TimbreNamer;
+        self.settings.check_ready()?;
+        let prefs = self.preferences();
+        match self.settings.provider {
+            Provider::Ollama => TimbreNamer::start(prefs, clusters, language),
+            Provider::Relay => {
+                TimbreNamer::start_relay(prefs, self.settings.credential()?, clusters, language)
+            }
+        }
+    }
+
     fn start(&mut self, prepared: Prepared, editor: &mut Editor) -> Result<(), String> {
         let withheld_tools = auris_toolbox::live_agent::definitions()
             .into_iter()
@@ -569,11 +601,7 @@ impl AgentPanel {
         let request =
             json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments});
         self.scroll.scroll_to_bottom();
-        let profile = self.settings.profile();
         let preferences = AgentPreferences {
-                provider: self.settings.provider.dialect().into(),
-                url: profile.server.clone(),
-                model: profile.model.clone(),
                 withheld_tools,
                 system_prompt: concat!(
                     "Help the user edit the open Auris sketch. Inspect the project before editing. ",
@@ -587,7 +615,7 @@ impl AgentPanel {
                     "Use existing tracks if the user asks to change their sound. ",
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
-                ..Default::default()
+                ..self.preferences()
             };
         let worker = match self.settings.provider {
             Provider::Ollama => Worker::spawn_conversation(preferences, prepared.memory)?,
@@ -827,6 +855,11 @@ impl AgentPanel {
                     self.expanded_message = None;
                     self.queue_paused = !self.history.queued().is_empty();
                     self.scroll.scroll_to_bottom();
+                    if let Some(file) = self.pending_music_attachment.take()
+                        && let Err(error) = self.add_music_attachment(file)
+                    {
+                        self.status = Some(error);
+                    }
                 }
                 Ok(HistoryUpdate::Enqueued { wake, clear_draft }) => {
                     if clear_draft {
@@ -847,6 +880,7 @@ impl AgentPanel {
                 Ok(HistoryUpdate::ShowLatest) => self.scroll.scroll_to_bottom(),
                 Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
                 Err(error) => {
+                    self.pending_music_attachment = None;
                     self.resume_conversation = None;
                     self.queue_paused = true;
                     self.status = Some(error);

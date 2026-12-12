@@ -8,7 +8,7 @@ use crate::gpui::{
 };
 use crate::gpui_roll::pointer_input::{Pointer, pointer_input};
 
-use super::{Key, PianoRoll, button, colour_swatch, default_cluster_color, line, plot, search, t};
+use super::{Key, PianoRoll, button, default_cluster_color, line, plot, search, t};
 
 pub(super) struct Orbit {
     start: Point<Pixels>,
@@ -128,17 +128,14 @@ impl PianoRoll {
                     .text_color(rgb(0xaab4c3))
                     .child(t(Key::TimbreMapGeometry)),
             )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(
-                map.cluster_summaries().iter().map(|group| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_sm()
-                        .child(colour_swatch(rgb(default_cluster_color(group.id).0).into()))
-                        .child(group.representative.name.clone())
-                }),
-            ))
+            .child(self.render_timbre_naming(cx))
+            .child(
+                div().flex().flex_wrap().gap(px(6.)).text_sm().children(
+                    map.cluster_summaries()
+                        .iter()
+                        .map(|group| self.timbre_group_label(map, group)),
+                ),
+            )
     }
 
     fn timbre_orbit(

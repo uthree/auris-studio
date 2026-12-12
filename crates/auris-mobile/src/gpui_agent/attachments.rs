@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::attachment_preview::Source;
-use super::{AgentPanel, LANGUAGE, Operation, PianoRoll, Provider, button};
+use super::{AgentPanel, LANGUAGE, Location, Operation, PianoRoll, Provider, button};
 
 #[derive(Clone)]
 pub(super) struct StagedAttachment {
@@ -45,6 +45,38 @@ pub(super) fn file_name(path: &Path) -> String {
 }
 
 impl AgentPanel {
+    pub(crate) fn can_attach_music(&self) -> bool {
+        !self.busy
+            && self.can_manage_queue()
+            && self.history.preview.is_none()
+            && self
+                .history
+                .active
+                .as_ref()
+                .is_none_or(|active| !active.info.archived)
+            && self.draft_attachments().len() < ATTACHMENT_COUNT_LIMIT
+    }
+
+    pub(super) fn add_music_attachment(&mut self, file: StagedAttachment) -> Result<(), String> {
+        let id = self
+            .history
+            .active
+            .as_ref()
+            .filter(|active| !active.info.archived)
+            .ok_or_else(|| Key::AgentMusicUnavailable.get(LANGUAGE).to_owned())?
+            .info
+            .id
+            .clone();
+        let draft = self.attachments.entry(id).or_default();
+        if draft.len() >= ATTACHMENT_COUNT_LIMIT {
+            return Err(Key::AgentAttachmentLimit.get(LANGUAGE).into());
+        }
+        draft.push(file);
+        self.history.browser = false;
+        self.status = None;
+        Ok(())
+    }
+
     pub(super) fn draft_attachments(&self) -> &[StagedAttachment] {
         self.history
             .active
@@ -139,6 +171,44 @@ impl AgentPanel {
 }
 
 impl PianoRoll {
+    pub(crate) fn attach_agent_music_reference(
+        &mut self,
+        value: &serde_json::Value,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.agent.can_attach_music() {
+            let key = if self.agent.draft_attachments().len() >= ATTACHMENT_COUNT_LIMIT {
+                Key::AgentAttachmentLimit
+            } else {
+                Key::AgentMusicUnavailable
+            };
+            return Err(key.get(LANGUAGE).into());
+        }
+        let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
+        let path = auris_session::music_reference::save_snapshot(value, directory.path(), label)?;
+        let file = StagedAttachment {
+            path,
+            _directory: directory,
+        };
+        if self.agent.history.active.is_some() {
+            self.agent.add_music_attachment(file)?;
+        } else {
+            let editor = self
+                .editor
+                .as_ref()
+                .map_err(|_| "Open a project first".to_owned())?;
+            let location =
+                Location::for_editor(editor, self.agent.path.as_deref().and_then(Path::parent))?;
+            self.agent
+                .history
+                .request(Operation::Initialize(location))?;
+            self.agent.pending_music_attachment = Some(file);
+            self.watch_agent_if_needed(cx);
+        }
+        Ok(())
+    }
+
     pub(super) fn pick_agent_attachment(&mut self, target: Target, cx: &mut Context<Self>) {
         if let Err(error) = self.agent.open_attachment_picker(target) {
             self.agent.status = Some(error);

@@ -71,10 +71,13 @@ pub(super) fn pointer_input_with_kind(
                     {
                         use crate::gpui::{DispatchPhase, TouchDragEvent, TouchPhase};
                         let dispatch = dispatch_touch.clone();
+                        // Scrollable parents can leave a surface laid out under a toolbar.
+                        // Only start gestures within the visible part of the surface.
+                        let visible = _area.intersect(&_window.content_mask().bounds);
                         _window.on_mouse_event(
                             move |event: &TouchDragEvent, dispatch_phase, window, cx| {
                                 if dispatch_phase != DispatchPhase::Bubble
-                                    || !_area.contains(&event.start_position)
+                                    || !visible.contains(&event.start_position)
                                 {
                                     return;
                                 }

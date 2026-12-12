@@ -1,19 +1,23 @@
 //! The sound finder's shared analysis in a one-pane touch layout.
 
 use auris_i18n::{Key, Language};
-use auris_session::{SoundEnvelope, TimbreMap, TimbreMapControl};
+use auris_session::{SoundEnvelope, TimbreMap, TimbreMapControl, TimbreSound};
 
 use crate::gpui::{
     Context, Div, PathBuilder, Pixels, Point, Window, canvas, div, point, prelude::*, px, rgb,
 };
 
 use super::{
-    Panel, PianoRoll, button, colour_swatch::colour_swatch, controls::history_controls,
+    Panel, PianoRoll, button, controls::history_controls,
     timbre_track_colour::default_cluster_color,
 };
 
 #[path = "../../auris-gpui/src/ui/timbre_envelope.rs"]
 mod envelope;
+#[path = "../../auris-gpui/src/ui/timbre_labels.rs"]
+mod labels;
+#[path = "gpui_timbre_metadata.rs"]
+mod metadata;
 #[path = "../../auris-gpui/src/ui/timbre_plot.rs"]
 mod plot;
 #[path = "../../auris-gpui/src/ui/timbre_search.rs"]
@@ -22,6 +26,7 @@ mod search;
 mod surface;
 
 use envelope::{EnvelopeFilter, Stage};
+pub(super) use metadata::TimbreCategories;
 use plot::TimbreView;
 
 const LANGUAGE: Language = Language::English;
@@ -52,6 +57,7 @@ pub(super) struct TimbreFinder {
     page: usize,
     preview: Option<TimbreMapControl>,
     pitch: Option<u8>,
+    metadata: metadata::TimbreMetadata,
 }
 
 impl TimbreFinder {
@@ -61,6 +67,8 @@ impl TimbreFinder {
 
     pub(super) fn clear_selection(&mut self) {
         self.cancel_preview();
+        self.metadata.reset_names();
+        self.metadata.editing_category = false;
         self.selected = None;
         self.similar_to = None;
         self.pane = Pane::Map;
@@ -97,6 +105,7 @@ impl PianoRoll {
     pub(super) fn close_timbre_finder(&mut self) {
         self.timbre_colours.cancel();
         self.timbre_finder.orbit = None;
+        self.timbre_finder.metadata.cancel_naming();
         self.stop_timbre_preview();
     }
 
@@ -107,6 +116,7 @@ impl PianoRoll {
 
     fn select_timbre_sound(&mut self, index: usize, from_list: bool, cx: &mut Context<Self>) {
         self.timbre_finder.selected = Some(index);
+        self.timbre_finder.metadata.editing_category = false;
         if from_list {
             self.timbre_finder.pane = Pane::Selected;
         }
@@ -165,16 +175,31 @@ impl PianoRoll {
         .detach();
     }
 
+    fn selected_timbre_sound(&self) -> Option<&TimbreSound> {
+        let session = self.editor.as_ref().ok()?.session();
+        self.current_timbre_map(session)?
+            .sounds
+            .get(self.timbre_finder.selected?)
+    }
+
+    fn attach_timbre_sound(&mut self, cx: &mut Context<Self>) {
+        let Some(sound) = self.selected_timbre_sound() else {
+            return;
+        };
+        let Ok(editor) = &self.editor else { return };
+        let value = auris_session::music_reference::sound_reference(editor.session(), sound);
+        let label = format!("sound-{}", sound.name);
+        match self.attach_agent_music_reference(&value, &label, cx) {
+            Ok(()) => self.show_panel(Panel::Agent, cx),
+            Err(error) => {
+                self.message = Some(error.into());
+                cx.notify();
+            }
+        }
+    }
+
     fn adopt_timbre_sound(&mut self, cx: &mut Context<Self>) {
-        let Some(sound) = self
-            .editor
-            .as_ref()
-            .ok()
-            .and_then(|editor| self.current_timbre_map(editor.session()))
-            .zip(self.timbre_finder.selected)
-            .and_then(|(map, index)| map.sounds.get(index))
-            .cloned()
-        else {
+        let Some(sound) = self.selected_timbre_sound().cloned() else {
             return;
         };
         self.edit_drum_source(
@@ -451,7 +476,7 @@ impl PianoRoll {
                 .w_full()
                 .justify_between()
                 .when(state.selected == Some(index), |row| row.bg(rgb(0x26635f)))
-                .child(colour_swatch(rgb(color.0).into()))
+                .child(metadata::icon(self.timbre_category(map, index), color.0))
                 .on_click(
                     cx.listener(move |view, _, _, cx| view.select_timbre_sound(index, true, cx)),
                 );
@@ -499,14 +524,7 @@ impl PianoRoll {
                 map.cluster_summaries()
                     .iter()
                     .find(|row| row.id == cluster)
-                    .map(|group| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(colour_swatch(rgb(default_cluster_color(cluster).0).into()))
-                            .child(group.representative.name.clone())
-                    }),
+                    .map(|group| self.timbre_group_label(map, group)),
             )
             .child(format!(
                 "{} {:.0}% · {} {:.0}%",
@@ -549,6 +567,11 @@ impl PianoRoll {
                     .when(target.is_none(), |row| row.opacity(0.48))
                     .on_click(cx.listener(|view, _, _, cx| view.adopt_timbre_sound(cx))),
             )
+            .child(
+                button("timbre-attach-chat", t(Key::AgentSoundAttach))
+                    .when(!self.agent.can_attach_music(), |row| row.opacity(0.48))
+                    .on_click(cx.listener(|view, _, _, cx| view.attach_timbre_sound(cx))),
+            )
             .child(history_controls(cx))
             .children(preparing.then_some(t(Key::TimbreMapPreparing)))
             .child(t(Key::TimbreMapKeyboard))
@@ -568,6 +591,7 @@ impl PianoRoll {
                             }))
                     })),
             )
+            .child(self.render_timbre_categories(map, index, cx))
             .child(
                 map.envelopes()[index]
                     .as_ref()

@@ -18,6 +18,9 @@ use plot::{TimbreView, plot_data};
 mod envelope;
 pub(crate) use envelope::EnvelopeFilter;
 use envelope::Stage;
+#[path = "timbre_labels.rs"]
+mod labels;
+use labels::sound_icon_label;
 #[path = "timbre_search.rs"]
 mod search;
 
@@ -149,25 +152,6 @@ fn pick_source_index(series: &[Vec<usize>], point: Option<PlotPoint>) -> Option<
     series.get(point.series)?.get(point.index).copied()
 }
 
-fn sound_icon_label(icon: SoundIcon) -> Key {
-    match icon {
-        SoundIcon::Sound => Key::SoundIconSound,
-        SoundIcon::Piano => Key::SoundIconPiano,
-        SoundIcon::Organ => Key::SoundIconOrgan,
-        SoundIcon::Guitar => Key::SoundIconGuitar,
-        SoundIcon::Bass => Key::SoundIconBass,
-        SoundIcon::Strings => Key::SoundIconStrings,
-        SoundIcon::Brass => Key::SoundIconBrass,
-        SoundIcon::Wind => Key::SoundIconWind,
-        SoundIcon::Drum => Key::SoundIconDrum,
-        SoundIcon::Bell => Key::SoundIconBell,
-        SoundIcon::Voice => Key::SoundIconVoice,
-        SoundIcon::Synth => Key::SoundIconSynth,
-        SoundIcon::Pad => Key::SoundIconPad,
-        SoundIcon::Pluck => Key::SoundIconPluck,
-    }
-}
-
 impl AurisApp {
     fn render_timbre_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.timbre_map;
@@ -290,21 +274,11 @@ impl AurisApp {
     }
 
     fn timbre_cluster_icon(&self, cluster: usize) -> SoundIcon {
-        self.timbre_map
-            .names
-            .iter()
-            .find(|name| name.id == cluster)
-            .map(|name| name.icon)
-            .or_else(|| {
-                self.timbre_map
-                    .map
-                    .as_ref()?
-                    .cluster_summaries()
-                    .iter()
-                    .find(|summary| summary.id == cluster)
-                    .map(|summary| summary.icon())
-            })
-            .unwrap_or_default()
+        labels::cluster_icon(
+            self.timbre_map.map.as_deref(),
+            &self.timbre_map.names,
+            cluster,
+        )
     }
 
     fn correct_sound_icon_with<E: std::fmt::Display>(

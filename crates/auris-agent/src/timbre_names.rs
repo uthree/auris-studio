@@ -30,6 +30,38 @@ impl TimbreNamer {
         clusters: &[TimbreCluster],
         language: &str,
     ) -> Result<Self, String> {
+        Self::start_with(prefs, clusters, language, completion::start)
+    }
+
+    /// Suggests cluster names over the configured relay, confined to its validated endpoint.
+    pub fn start_relay(
+        prefs: AgentPreferences,
+        credential: Option<String>,
+        clusters: &[TimbreCluster],
+        language: &str,
+    ) -> Result<Self, String> {
+        Self::start_with(
+            prefs,
+            clusters,
+            language,
+            move |prefs, instructions, input, limit, timeout| {
+                completion::start_relay(prefs, credential, instructions, input, limit, timeout)
+            },
+        )
+    }
+
+    fn start_with(
+        prefs: AgentPreferences,
+        clusters: &[TimbreCluster],
+        language: &str,
+        start: impl FnOnce(
+            AgentPreferences,
+            String,
+            String,
+            u64,
+            Duration,
+        ) -> Result<CompletionJob, String>,
+    ) -> Result<Self, String> {
         if !prefs.is_configured() {
             return Err("Configure an AI model first".into());
         }
@@ -57,7 +89,7 @@ impl TimbreNamer {
             "icon_presets":SoundIcon::ALL,
             "clusters":data
         });
-        let job = completion::start(
+        let job = start(
             prefs,
             instructions.into(),
             prompt.to_string(),

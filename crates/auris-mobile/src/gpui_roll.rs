@@ -250,6 +250,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     timbre_finder: timbre_finder::TimbreFinder,
     #[cfg(target_os = "android")]
+    timbre_categories: timbre_finder::TimbreCategories,
+    #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
@@ -351,6 +353,12 @@ impl PianoRoll {
             timbre_colours: Default::default(),
             #[cfg(target_os = "android")]
             timbre_finder: Default::default(),
+            #[cfg(target_os = "android")]
+            timbre_categories: timbre_finder::TimbreCategories::load(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::timbre_icons_path),
+            ),
             #[cfg(target_os = "android")]
             projects,
             editor,
