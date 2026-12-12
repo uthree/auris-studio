@@ -7,6 +7,81 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.27.0 — 2026-12-12
+
+**Version history on disk, scale-step glissandi, and physical instruments that carry the sounds of
+playing them.** Songs keep named versions and undone branches in a History panel where any version
+can be auditioned live; the SoundFont player and audio sampler become one instrument; the physical
+piano and ensemble gain mechanical noise, fretwork, and Steinway-matched voicing; and the agent
+composes faster with local audio transcription, measured singer ranges, and phase-scoped workshop
+sessions.
+
+### Editing and history
+
+* **Version history built on Undo**: projects keep `.auris-history/` on disk with every save,
+  before/after every agent request, and named versions (`File → Name Version…`). Undoing and
+  making a new edit preserves the discarded redo stack as a branch. **View → History** opens a
+  History panel showing semantic diffs in tracks, clips, notes and bars, with live A/B **Listen**
+  auditioning alongside **Restore**.
+* **Scale-step glissando lines**: draw a glissando as a curve on the piano roll (white, black,
+  chromatic or project-key steps) with draggable control points, dynamics and legato, or bake it
+  into ordinary notes. Agents and MCP clients reach the same lines through `edit_glissando`.
+* **Unified drum editor gestures**: the drum editor now uses the piano roll's create, select,
+  move, copy, delete and snap controls while keeping step-painting and sweep-erasing strokes.
+* **Simplified performance layer** (format v42): `NoteTransform` consolidates from 20 to 9 stages
+  and drops redundant groove, octave, transpose and volume-contour stages (existing projects
+  migrate on load).
+* Singer clips draw only the sung pitch curve, with a **Pitch curve** toggle in the piano roll
+  header to hide the curve and ornament handles while editing notes.
+* Mix export gains an **Intro + Loop** toggle for looping WAV and Ogg renders.
+
+### Physical instruments and sampler
+
+* **Unified sampler (`auris.sampler`)**: merges the SoundFont player and audio sampler into one
+  instrument with an opt-in **Envelope** override switch for SoundFonts, and aligns SoundFont
+  default loudness with the −23 LUFS built-in reference (format v40, migrated on load).
+* **Grand piano voiced against Iowa Steinway Model B recordings**: per-key partial and aftersound
+  tables, a two-stage duplex shimmer bank, wooden key-strike bloom, hammer felt grain, balanced
+  registers, damper hiss on moving strings, sustain-pedal knock, and smoother raised-cosine keybed
+  attacks with longitudinal-stretch optimizations.
+* **Mechanical and playing nuances across the physical suite**: guitars and bass gain dead notes,
+  fret buzz and wound-string slide squeaks; bowed strings gain fingerboard slur knocks, bow-speed
+  sway and per-instrument cello/contrabass bodies; winds gain key/valve knocks and audible breaths;
+  the harp adds pedal knocks, hand-stop noise and recorded-rate treble decay; the vibraphone adds
+  recorded damping, damper-rail knocks and motor hum; brass, reeds, flutes and choir refine
+  vibrato, transients and dynamic balance.
+
+### Singing
+
+* **Measured singing voice ranges**: `auris voice-range` and the agent's `measure_voice_range`
+  probe each speaker across C2–C6 to record usable and comfortable pitch spans; the score linter
+  warns outside the usable span and generated vocal lines stay within the comfortable range.
+* Japanese sokuon (っ/ッ) lyrics convert standalone sokuon notes into score rests with rhythm lints.
+
+### Composing with the agent and Song Workshop
+
+* **Local audio chord recognition and polyphonic transcription**: `analyze_chords` reads imported
+  audio tracks, and `transcribe_audio` transcribes polyphonic audio, instruments and vocals locally
+  with YIN and a bundled Basic Pitch ONNX model.
+* **Audio listening for Codex and longer excerpts**: audio-capable Codex models receive `listen`
+  and `localAudio` attachments automatically; `listen` now accepts excerpts up to ten minutes and
+  returns richer acoustic and mix diagnostics.
+* **Faster Song Workshop and agent workflows**: fresh phase-scoped workers (Score, Arrangement,
+  Mix) with batch editing tools and unified `set_performance` batches; workshop candidates record
+  model-wait, tool and host timing breakdowns, can be opened or saved from checkpoints when
+  stopped, and refresh agent limits on recovery.
+* **Sound design skill and `/sfx` command**: adds the `auris-sound-design` skill and `/sfx` in
+  the Agent panel; new songs composed from the Agent panel now run through all three phases without
+  stopping at a demo.
+* `silent_note` audio lint reports chord notes an instrument drops; omitted phrase seeds now draw
+  at random instead of counting up from zero; Antigravity CLI invocations isolate their profiles
+  with `--gemini_dir`; Claude Code 2.1.346+ MCP startup waits cleanly for `auris_live`.
+
+Projects now save at format v42 (v40 unified sampler, v41 glissando lines, v42 simplified
+performance transforms); older files migrate on load, though legacy `checkpoint-*.json` snapshots
+are replaced by `.auris-history/` and are not migrated. SoundFont tracks now play roughly 7.4 dB
+quieter by default to match built-in instruments at −23 LUFS.
+
 ## 0.26.0 — 2026-12-05
 
 **Sound effects and game cues, and the VOICEVOX Engine started for you.** A sound-effect
