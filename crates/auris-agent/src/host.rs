@@ -367,6 +367,17 @@ mod tests {
         assert!(text.starts_with("# Genre: Hip-hop"), "{text}");
         assert!(text.contains("## Mix"), "{text}");
 
+        let mut setup_result = styled.clone();
+        let setup_chosen =
+            json!({"operation":{"kind":"set_style","genre":"hip_hop_lofi","bpm":82}});
+        assert!(attach_style_guidance(&setup_chosen, &mut setup_result));
+        assert!(
+            setup_result["style_guidance"]
+                .as_str()
+                .unwrap()
+                .starts_with("# Genre: Hip-hop")
+        );
+
         let mut tempo = styled.clone();
         let other = json!({"operation":{"kind":"set_tempo","at_tick":0,"bpm":80}});
         assert!(!attach_style_guidance(&other, &mut tempo));

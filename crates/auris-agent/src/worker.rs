@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 static HISTORY_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
-mod production;
+pub(crate) mod production;
 use tokio::sync::{Mutex, mpsc as async_mpsc, oneshot};
 
 const HISTORY_GENERATION_BYTES: u64 = 32;
@@ -806,6 +806,16 @@ impl Worker {
         record: auris_session::production_record::Record,
     ) -> Result<(), String> {
         self.bridge.seed_production(record)
+    }
+
+    /// Pre-seed an already inspected document snapshot and phase bounds for a phase-scoped worker.
+    pub(crate) fn seed_phase_context(
+        &self,
+        document: serde_json::Value,
+        delivered: Option<auris_session::production_record::Phase>,
+        ceiling: Option<auris_session::production_record::Phase>,
+    ) -> Result<(), String> {
+        self.bridge.seed_phase_context(document, delivered, ceiling)
     }
 
     /// Cancel pending model and approval work without waiting for the worker thread.

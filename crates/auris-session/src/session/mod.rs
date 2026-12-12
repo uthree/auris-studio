@@ -529,6 +529,10 @@ pub struct Session {
     /// The last audio lint an agent asked for, kept so its fixes can be applied by id while
     /// the revision it measured is still the document's.
     pub(crate) lint_audio: Option<crate::lint::AudioLintResult>,
+    /// Tracks currently marked as disposable Score-phase guides, whose accompaniment-style lint
+    /// warnings (`harsh_interval`, `crowded_onset`, `avoid_note`, `muddy_low_interval`,
+    /// `dense_notes`) are downgraded to `Info` until Arrangement replaces them.
+    pub(crate) guide_tracks: std::collections::BTreeSet<TrackId>,
     pub(crate) execution_trace: std::cell::RefCell<crate::execution_trace::Recorder>,
     /// What each recently issued agent revision held, so an edit made on an older revision can
     /// still go through when the clips it touches have not changed since.
@@ -880,6 +884,7 @@ impl Session {
             transaction: None,
             revision: 0,
             lint_audio: None,
+            guide_tracks: Default::default(),
             execution_trace: Default::default(),
             issued_revisions: Default::default(),
             listening: Default::default(),

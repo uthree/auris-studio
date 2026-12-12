@@ -43,6 +43,8 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                     | "export_audio_attachment"
                     | "read_report"
                     | crate::script_tools::NAME
+                    // Saved projects have their own setup_tracks contract registered in catalog.rs.
+                    | crate::setup_tracks::NAME
                     // A card needs a window to draw it; a saved-project client has none.
                     | "offer_choices"
             )

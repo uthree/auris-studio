@@ -84,6 +84,10 @@ pub enum RhythmIssue {
     ShortMora,
     /// Silence of at least [`WORD_REST`] between two moras of one word (マフ・ラー).
     RestInWord,
+    /// A standalone voiceless sokuon (`っ`) placed on its own note instead of a rest.
+    SokuonNote,
+    /// A note ending in `っ` (`いっ`, `ずっ`) with less than a 32nd rest before the next note.
+    MissingSokuonRest,
 }
 
 /// One place to look at, located for edit_notes.
@@ -153,6 +157,8 @@ pub struct SectionRhythm {
     pub short_moras: usize,
     /// Rests of at least [`WORD_REST`] inside one word.
     pub rests_in_words: usize,
+    /// Sokuon (`っ`) placed on standalone notes or missing the rest after a `〜っ` note.
+    pub sokuon_issues: usize,
     /// Where they are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spots: Vec<RhythmSpot>,
@@ -342,6 +348,14 @@ fn measure_line(project: &Project, notes: &[SungNote]) -> LineRhythm {
             moras,
             ms: (duration * 1000.0).round() as u32,
         };
+        if closure {
+            spots.push(spot(RhythmIssue::SokuonNote, "っ".into()));
+        } else if (note.lyric.ends_with('っ') || note.lyric.ends_with('ッ'))
+            && let Some(next) = notes.get(index + 1)
+            && next.at < note.at + note.length + super::singer::SOKUON_REST
+        {
+            spots.push(spot(RhythmIssue::MissingSokuonRest, note.lyric.clone()));
+        }
         if count > 0 && !closure {
             lengths.push(note.length.raw());
             let per_mora = duration / count as f64;
@@ -574,6 +588,7 @@ fn report(lines: Vec<LineRhythm>) -> LyricRhythmReport {
                         outlasting_syllables: 0,
                         short_moras: 0,
                         rests_in_words: 0,
+                        sokuon_issues: 0,
                         spots: Vec::new(),
                     },
                     0.0,
@@ -596,6 +611,9 @@ fn report(lines: Vec<LineRhythm>) -> LyricRhythmReport {
                 RhythmIssue::OutlastingSyllable => section.outlasting_syllables += 1,
                 RhythmIssue::ShortMora => section.short_moras += 1,
                 RhythmIssue::RestInWord => section.rests_in_words += 1,
+                RhythmIssue::SokuonNote | RhythmIssue::MissingSokuonRest => {
+                    section.sokuon_issues += 1
+                }
             }
             section.spots.push(spot.clone());
         }
@@ -637,6 +655,12 @@ fn report(lines: Vec<LineRhythm>) -> LyricRhythmReport {
                     section.short_moras,
                     (SHORT_MORA_SECONDS * 1000.0) as u32,
                     section.shortest_mora_ms
+                ));
+            }
+            if section.sokuon_issues > 0 {
+                warnings.push(format!(
+                    "{name}: {} sokuon (っ) issue(s) — っ must be a rest after the preceding note (32nd to eighth rest), not a standalone note and not run directly into the next note. Remove standalone っ notes or shorten the preceding note to open a crisp rest",
+                    section.sokuon_issues
                 ));
             }
             if section.lines >= 3 && section.held_endings == 0 {
@@ -901,5 +925,40 @@ mod tests {
         let s = json.find("\"sections\"").unwrap();
         let l = json.find("\"lines\"").unwrap();
         assert!(w < s && s < l, "warnings must appear before grids: {json}");
+    }
+
+    #[test]
+    fn standalone_sokuon_note_and_missing_sokuon_rest_are_warned() {
+        // Standalone っ note (from raw write_lyrics_with_reading without '|') triggers a warning.
+        let (session, track) = singing("ずっと", None, &[(0, 1), (1, 1), (2, 2)]);
+        let report = session.lyric_rhythm(track).unwrap();
+        assert_eq!(report.sections[0].sokuon_issues, 1);
+        assert!(
+            report.sections[0]
+                .spots
+                .iter()
+                .any(|s| s.issue == RhythmIssue::SokuonNote)
+        );
+        assert!(report.warnings.iter().any(|w| w.contains("sokuon")));
+
+        // Once っ is represented as a rest (via write_lyrics_with_sokuon_rests), no sokuon warning.
+        let mut s = crate::session::fixtures::session();
+        let track = s.add_singer_track("Lead");
+        let clip = s
+            .add_midi_clip(track, "Verse", Ticks::ZERO, Ticks(4 * 480))
+            .unwrap();
+        for (at, len) in [(0, 1), (1, 1), (2, 2)] {
+            s.add_note(clip, Note::new(64, Ticks(at * 480), Ticks(len * 480)))
+                .unwrap();
+        }
+        s.write_lyrics_with_sokuon_rests(clip, &[0, 1, 2], "ずっと", None)
+            .unwrap();
+        let report = s.lyric_rhythm(track).unwrap();
+        assert_eq!(report.sections[0].sokuon_issues, 0);
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("sokuon")),
+            "{:?}",
+            report.warnings
+        );
     }
 }

@@ -542,12 +542,7 @@ async fn conversation(
     if !preloaded {
         bridge.emit(json!({"event":"history","summary":memory.summary,"turns":memory.turns}));
     }
-    let status = tokio::time::timeout(
-        STARTUP_TIMEOUT,
-        cli.request(json!({"subtype":"mcp_status"})),
-    )
-    .await
-    .map_err(|_| "Claude Code MCP startup timed out".to_string())??;
+    let status = wait_for_mcp_connection(cli).await?;
     validate_servers(&status)?;
     bridge.emit(json!({"event":"ready","model":prefs.model}));
     let mut context = native
@@ -634,6 +629,32 @@ fn read_stays_inside(root: &Path, tool: &str, input: &Value) -> bool {
         "Grep" => inside(input["path"].as_str()) && confined(input["glob"].as_str()),
         _ => false,
     }
+}
+
+/// Polls `mcp_status` until `auris_live` finishes connecting or `STARTUP_TIMEOUT` expires.
+///
+/// Newer Claude Code CLI releases connect HTTP MCP servers asynchronously and can briefly report
+/// `"status": "pending"` on the first `mcp_status` call after initialization.
+async fn wait_for_mcp_connection(cli: &mut Cli) -> Result<Value, String> {
+    tokio::time::timeout(STARTUP_TIMEOUT, async {
+        loop {
+            let status = cli.request(json!({"subtype":"mcp_status"})).await?;
+            if !is_pending_live_server(&status) {
+                return Ok::<Value, String>(status);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .map_err(|_| "Claude Code MCP startup timed out".to_string())?
+}
+
+fn is_pending_live_server(status: &Value) -> bool {
+    status["mcpServers"].as_array().is_some_and(|servers| {
+        servers.len() == 1
+            && servers[0]["name"] == "auris_live"
+            && servers[0]["status"] == "pending"
+    })
 }
 
 fn validate_servers(status: &Value) -> Result<(), String> {
