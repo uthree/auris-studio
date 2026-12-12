@@ -32,6 +32,9 @@ enum NameAction {
 impl PianoRoll {
     pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
         self.watch_signal_flow(false);
+        if self.panel == Panel::TimbreMap {
+            self.close_timbre_finder();
+        }
         let recording = self.is_recording();
         self.project_browser = ProjectBrowser {
             open: true,
@@ -605,6 +608,7 @@ impl PianoRoll {
         self.chord_analysis.clear();
         self.drum_analysis.reset();
         self.timbre_colours = Default::default();
+        self.timbre_finder = Default::default();
         self.hum_analysis.cancel();
         self.singer.cancel();
         self.recovery.dialog = RecoveryDialog::Hidden;

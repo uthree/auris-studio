@@ -33,6 +33,8 @@ pub(super) enum Panel {
     #[cfg(target_os = "android")]
     TrackColor,
     Sound,
+    #[cfg(target_os = "android")]
+    TimbreMap,
     SoundFonts,
     Parameters,
     Mixer,
@@ -74,6 +76,8 @@ impl Panel {
             #[cfg(target_os = "android")]
             Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(auris_i18n::Language::English),
             Self::Sound => "Sound",
+            #[cfg(target_os = "android")]
+            Self::TimbreMap => auris_i18n::Key::TimbreMap.get(Language::English),
             Self::SoundFonts => "SoundFonts",
             Self::Parameters => "Parameters",
             Self::Mixer => "Mixer",
@@ -119,6 +123,9 @@ impl PianoRoll {
                 if self.panel == Panel::TrackColor {
                     self.timbre_colours.cancel();
                 }
+                if self.panel == Panel::TimbreMap {
+                    self.close_timbre_finder();
+                }
                 self.curve_lane.cancel_drag();
                 self.arrangement.cancel_structure_interaction();
             }
@@ -137,15 +144,26 @@ impl PianoRoll {
         cx.notify();
     }
 
-    pub(super) fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let content = div()
+    pub(super) fn controls(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let content = div().flex_1().min_h_0().flex().flex_col().gap(px(6.));
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::TimbreMap {
+            return content
+                .id(("timbre-finder-scroll", self.timbre_finder.pane_index()))
+                .overflow_y_scroll()
+                .child(self.render_timbre_finder(_window, cx))
+                .into_any_element();
+        }
+        let content = content
             .id(("controls", self.panel as usize))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(6.));
+            .overflow_y_scroll();
+        #[cfg(target_os = "android")]
+        let content = content.when(self.panel == Panel::Sound, |content| {
+            content.child(
+                button("show-timbre-finder", Panel::TimbreMap.label())
+                    .on_click(cx.listener(|view, _, _, cx| view.open_timbre_finder(cx))),
+            )
+        });
         let default_mixer_back = match self.panel {
             Panel::EffectCatalog | Panel::EffectParameters => Panel::Effects,
             _ => Panel::Mixer,
@@ -177,6 +195,8 @@ impl PianoRoll {
         #[cfg(not(target_os = "android"))]
         let add_bus: Option<Stateful<Div>> = None;
         let content = match self.panel {
+            #[cfg(target_os = "android")]
+            Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),
             Panel::Tracks => content
                 .child(
                     div()

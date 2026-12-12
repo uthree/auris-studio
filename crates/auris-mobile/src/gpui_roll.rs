@@ -168,6 +168,9 @@ mod structure_ui;
 #[path = "gpui_timbre_colours.rs"]
 mod timbre_colours;
 #[cfg(target_os = "android")]
+#[path = "gpui_timbre_finder.rs"]
+mod timbre_finder;
+#[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/timbre_track_colour.rs"]
 mod timbre_track_colour;
 #[allow(dead_code)]
@@ -244,6 +247,8 @@ pub(super) struct PianoRoll {
     spectrograms: spectrogram::Spectrograms,
     #[cfg(target_os = "android")]
     timbre_colours: timbre_colours::TimbreColours,
+    #[cfg(target_os = "android")]
+    timbre_finder: timbre_finder::TimbreFinder,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
@@ -344,6 +349,8 @@ impl PianoRoll {
             spectrograms: Default::default(),
             #[cfg(target_os = "android")]
             timbre_colours: Default::default(),
+            #[cfg(target_os = "android")]
+            timbre_finder: Default::default(),
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -626,11 +633,12 @@ impl Render for PianoRoll {
             .gap(px(4.))
             .pb(px(6.))
             .children(Panel::ALL.map(|tab| {
+                let sound_subpanel = self.panel == Panel::SoundFonts;
+                #[cfg(target_os = "android")]
+                let sound_subpanel = sound_subpanel || self.panel == Panel::TimbreMap;
                 button(("panel", tab as usize), tab.label())
                     .bg(rgb(
-                        if self.panel == tab
-                            || (tab == Panel::Sound && self.panel == Panel::SoundFonts)
-                        {
+                        if self.panel == tab || (tab == Panel::Sound && sound_subpanel) {
                             0x26635f
                         } else {
                             0x354760
@@ -697,7 +705,7 @@ impl Render for PianoRoll {
             });
             let panel = panel.children(message);
             return panel
-                .child(self.controls(cx))
+                .child(self.controls(window, cx))
                 .children(self.render_parameter_choice(cx));
         }
         #[cfg(target_os = "android")]

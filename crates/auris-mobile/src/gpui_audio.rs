@@ -85,24 +85,36 @@ impl PianoRoll {
         if let Some(request) = self.reference_audio() {
             request.set_paused(request.is_playing());
         } else {
-            self.release_audition();
-            match self.start_output(|editor| editor.audition_reference(audio, options)) {
-                Ok(request) => {
-                    self.audio.reference = Some(request);
-                    self.audio.playing = false;
-                    self.audio.audition = None;
-                    self.count_in_beats = 0;
-                    self.ensure_audio_poll(cx);
-                }
-                Err(error) => {
-                    self.message = Some(error.to_string().into());
-                    cx.notify();
-                    return false;
-                }
-            }
+            return self.play_reference_audio(audio, options, cx);
         }
         cx.notify();
         true
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn play_reference_audio(
+        &mut self,
+        audio: std::sync::Arc<auris_session::prelude::AudioBuffer>,
+        options: auris_session::OutputPreviewOptions,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.release_audition();
+        let started = match self.start_output(|editor| editor.audition_reference(audio, options)) {
+            Ok(request) => {
+                self.audio.reference = Some(request);
+                self.audio.playing = false;
+                self.audio.audition = None;
+                self.count_in_beats = 0;
+                self.ensure_audio_poll(cx);
+                true
+            }
+            Err(error) => {
+                self.message = Some(error.to_string().into());
+                false
+            }
+        };
+        cx.notify();
+        started
     }
 
     #[cfg(target_os = "android")]

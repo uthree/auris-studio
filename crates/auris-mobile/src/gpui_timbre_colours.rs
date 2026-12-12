@@ -27,6 +27,7 @@ pub(super) struct TimbreColours {
 
 enum ScanAction {
     Colour(Option<TrackId>),
+    Browse,
     Rescan,
 }
 
@@ -58,7 +59,7 @@ impl PianoRoll {
         )
     }
 
-    fn current_timbre_map(&self, session: &Session) -> Option<&TimbreMap> {
+    pub(super) fn current_timbre_map(&self, session: &Session) -> Option<&TimbreMap> {
         self.timbre_colours
             .map
             .as_ref()
@@ -83,6 +84,15 @@ impl PianoRoll {
 
     pub(super) fn colour_by_timbre(&mut self, only: Option<TrackId>, cx: &mut Context<Self>) {
         self.scan_timbre(ScanAction::Colour(only), cx);
+    }
+
+    pub(super) fn scan_timbre_finder(&mut self, rescan: bool, cx: &mut Context<Self>) {
+        let action = if rescan {
+            ScanAction::Rescan
+        } else {
+            ScanAction::Browse
+        };
+        self.scan_timbre(action, cx);
     }
 
     fn scan_timbre(&mut self, action: ScanAction, cx: &mut Context<Self>) {
@@ -110,6 +120,10 @@ impl PianoRoll {
         let control = TimbreMapControl::default();
         self.timbre_colours.map = None;
         self.timbre_colours.control = Some(control.clone());
+        self.timbre_finder.clear_selection();
+        if self.panel == super::Panel::TimbreMap {
+            self.stop_reference_audio();
+        }
         self.message = None;
         cx.notify();
 
@@ -158,7 +172,7 @@ impl PianoRoll {
                             ScanAction::Colour(only) => {
                                 track_colors(session, &map, only, default_cluster_color)
                             }
-                            ScanAction::Rescan => Vec::new(),
+                            ScanAction::Browse | ScanAction::Rescan => Vec::new(),
                         };
                         view.timbre_colours.map = Some((scope, map));
                         if !colors.is_empty() {
@@ -185,6 +199,42 @@ impl PianoRoll {
         );
     }
 
+    pub(super) fn timbre_scan_progress(&self, cx: &Context<Self>) -> Option<Div> {
+        let control = self.timbre_colours.control.as_ref()?;
+        let progress = if control.total() == 0 {
+            Key::TimbreMapListing.get(LANGUAGE).to_owned()
+        } else {
+            format!(
+                "{} {}/{}",
+                Key::AnalysisRunning.get(LANGUAGE),
+                control.completed(),
+                control.total()
+            )
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(progress)
+                .when(control.worker_sounds() > 0, |rows| {
+                    rows.child(
+                        Key::TimbreMapPluginsSlow
+                            .get(LANGUAGE)
+                            .replace("{count}", &control.worker_sounds().to_string()),
+                    )
+                })
+                .child(
+                    button("cancel-timbre-colours", Key::Cancel.get(LANGUAGE)).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.timbre_colours.cancel();
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
+    }
+
     pub(super) fn timbre_colour_controls(&self, track: TrackId, cx: &Context<Self>) -> Option<Div> {
         let session = self.editor.as_ref().ok()?.session();
         let map = self.current_timbre_map(session);
@@ -193,35 +243,8 @@ impl PianoRoll {
             return None;
         }
         let rows = div().flex().flex_col().gap(px(6.));
-        if let Some(control) = &self.timbre_colours.control {
-            let progress = if control.total() == 0 {
-                Key::TimbreMapListing.get(LANGUAGE).to_owned()
-            } else {
-                format!(
-                    "{} {}/{}",
-                    Key::AnalysisRunning.get(LANGUAGE),
-                    control.completed(),
-                    control.total()
-                )
-            };
-            return Some(
-                rows.child(progress)
-                    .when(control.worker_sounds() > 0, |rows| {
-                        rows.child(
-                            Key::TimbreMapPluginsSlow
-                                .get(LANGUAGE)
-                                .replace("{count}", &control.worker_sounds().to_string()),
-                        )
-                    })
-                    .child(
-                        button("cancel-timbre-colours", Key::Cancel.get(LANGUAGE)).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.timbre_colours.cancel();
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
+        if let Some(progress) = self.timbre_scan_progress(cx) {
+            return Some(progress);
         }
         let (show_track, color) = self.timbre_colour_choice(session, track);
         let checked = color.is_some_and(|color| {

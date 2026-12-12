@@ -8,9 +8,7 @@ use atelier::{
 };
 use auris_agent::timbre_names::{ClusterName, TimbreNamer};
 use auris_i18n::Key;
-use auris_session::{
-    SoundIcon, TimbreMap, TimbreMapControl, TimbreSound, TimbreTargets, prelude::*,
-};
+use auris_session::{SoundIcon, TimbreMap, TimbreMapControl, TimbreSound, prelude::*};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use std::sync::Arc;
 #[path = "timbre_plot.rs"]
@@ -20,6 +18,8 @@ use plot::{TimbreView, plot_data};
 mod envelope;
 pub(crate) use envelope::EnvelopeFilter;
 use envelope::Stage;
+#[path = "timbre_search.rs"]
+mod search;
 
 /// A library row's note of the timbre cluster its sound belongs to.
 pub(crate) struct TimbreClusterTag {
@@ -800,32 +800,15 @@ impl AurisApp {
     /// The field takes names: every word must occur in the sound's name, as the agent's
     /// `search_instruments` treats its `name`. How a sound sounds is read off the map instead.
     fn timbre_results(&self, map: &TimbreMap) -> (Option<Vec<(usize, f64)>>, String) {
-        let query = self.timbre_map.search.trim();
-        let envelope = self.timbre_map.envelope.targets();
-        let candidates: Vec<usize> = match self.timbre_map.similar_to {
-            Some(anchor) if anchor < map.sounds.len() => map
-                .nearest(anchor, 12)
-                .into_iter()
-                .map(|(i, _)| i)
-                .collect(),
-            _ => (0..map.sounds.len()).collect(),
-        };
-        if query.is_empty() && envelope.is_empty() {
-            return (None, self.t(Key::TimbreSearchHint).to_owned());
-        }
-        let lowered = query.to_lowercase();
-        let names: Vec<&str> = lowered.split_whitespace().collect();
-        let ranked = map.search_character(&TimbreTargets::default(), &envelope);
-        let results = ranked
-            .into_iter()
-            .filter(|(i, _)| candidates.contains(i))
-            .filter(|(i, _)| {
-                let name = map.sounds[*i].name.to_lowercase();
-                names.iter().all(|word| name.contains(word))
-            })
-            .collect();
-        let message = self.t(Key::TimbreSearchHint).to_owned();
-        (Some(results), message)
+        (
+            search::ranked_sounds(
+                map,
+                &self.timbre_map.search,
+                &self.timbre_map.envelope.targets(),
+                self.timbre_map.similar_to,
+            ),
+            self.t(Key::TimbreSearchHint).to_owned(),
+        )
     }
 
     /// The envelope ranges: a disclosure holding one choice per stage.
