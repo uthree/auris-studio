@@ -11,8 +11,9 @@ use std::{
 
 use auris_i18n::{Key, Language, messages};
 use auris_session::{
-    SessionError, SingPlan, SingerLandingJob, SingerTakeState, SingerVoiceLoadResult,
-    StagedVoiceBank, library::installed_voices_in, prelude::TrackId, stage_project_voice_bank,
+    BackendKind, SessionError, SingPlan, SingerLandingJob, SingerTakeState, SingerVoiceLoadResult,
+    StagedVoiceBank, VoicevoxConnection, library::installed_voices_in, prelude::TrackId,
+    stage_project_voice_bank,
 };
 
 use crate::{
@@ -21,6 +22,9 @@ use crate::{
 };
 
 use super::{PianoRoll, button, singer_labels};
+
+#[path = "gpui_singer/voicevox.rs"]
+mod voicevox;
 
 const LANGUAGE: Language = Language::English;
 const MODEL_LOADING: u32 = u32::MAX;
@@ -31,6 +35,9 @@ enum Menu {
     Hidden,
     Voices(Vec<(String, PathBuf)>),
     Speakers,
+    Voicevox(Box<voicevox::Setup>),
+    VoicevoxStyles(Box<voicevox::Styles>),
+    VoicevoxConfirm(TrackId, Box<VoicevoxConnection>),
 }
 
 struct Work {
@@ -97,6 +104,17 @@ impl SingerPanel {
                 }));
         }
 
+        let extra = match &self.menu {
+            Menu::Voicevox(form) if form.track == track => Some(form.render(cx)),
+            Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
+            Menu::VoicevoxConfirm(selected_track, connection) if *selected_track == track => {
+                Some(voicevox::confirm(track, connection, cx))
+            }
+            _ => None,
+        };
+        if let Some(extra) = extra {
+            return content.child(extra);
+        }
         let content = content.child(
             button("singer-voice", voice_label)
                 .on_click(cx.listener(|view, _, _, cx| view.show_singer_voices(cx))),
@@ -132,34 +150,60 @@ impl SingerPanel {
                     cx.listener(move |view, _, _, cx| view.show_singer_speakers(track, cx)),
                 ));
         let content = if matches!(self.menu, Menu::Speakers) {
-            content.children(
-                info.speakers
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, speaker)| {
-                        button(("singer-speaker-choice", index), speaker.clone()).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.edit(
-                                    |editor| {
-                                        Ok(editor
-                                            .singer_session()
-                                            .set_singer_speaker(track, Some(&speaker))?)
-                                    },
-                                    cx,
-                                );
-                                view.singer.menu = Menu::Hidden;
-                            }),
-                        )
-                    }),
-            )
+            content
+                .children((info.backend == BackendKind::Voicevox).then(|| {
+                    button(
+                        "voicevox-refresh-singers",
+                        Key::VoicevoxRefreshSingers.get(LANGUAGE),
+                    )
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.load_voicevox_styles(track, cx)),
+                    )
+                }))
+                .children(
+                    info.speakers
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, speaker)| {
+                            button(("singer-speaker-choice", index), speaker.clone()).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit(
+                                        |editor| {
+                                            Ok(editor
+                                                .singer_session()
+                                                .set_singer_speaker(track, Some(&speaker))?)
+                                        },
+                                        cx,
+                                    );
+                                    view.singer.menu = Menu::Hidden;
+                                }),
+                            )
+                        }),
+                )
         } else {
             content
         };
+        let is_voicevox = info.backend == BackendKind::Voicevox;
         content
+            .children(is_voicevox.then(|| {
+                button(
+                    "voicevox-edit-connection",
+                    Key::BrowserSetupVoicevox.get(LANGUAGE),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.open_voicevox_setup(track, cx)))
+            }))
             .child(singer_labels::take_key(badge).get(LANGUAGE))
-            .child(button("sing", Key::CmdSing.get(LANGUAGE)).on_click(
-                cx.listener(move |view, _, _, cx| view.run_singer_action(track, Action::Sing, cx)),
-            ))
+            .child(
+                button("sing", Key::CmdSing.get(LANGUAGE)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        if is_voicevox {
+                            view.confirm_voicevox(track, cx);
+                        } else {
+                            view.run_singer_action(track, Action::Sing(None), cx);
+                        }
+                    },
+                )),
+            )
     }
 
     fn voice_buttons(&self, track: TrackId, cx: &Context<PianoRoll>) -> Option<Div> {
@@ -179,6 +223,11 @@ impl SingerPanel {
                         },
                     ))
                 }))
+                .child(
+                    button("voicevox-setup", Key::BrowserSetupVoicevox.get(LANGUAGE)).on_click(
+                        cx.listener(move |view, _, _, cx| view.open_voicevox_setup(track, cx)),
+                    ),
+                )
                 .child(
                     button("import-voice-folder", Key::SingerImportFolder.get(LANGUAGE)).on_click(
                         cx.listener(move |view, _, _, cx| {
@@ -205,7 +254,7 @@ enum Action {
     Choose(PathBuf),
     ChooseProject(StagedVoiceBank),
     Speakers,
-    Sing,
+    Sing(Option<Box<VoicevoxConnection>>),
 }
 
 enum ImportedVoice {
@@ -263,6 +312,18 @@ impl PianoRoll {
         }
     }
 
+    fn confirm_voicevox(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        match editor.session().singer_voicevox_connection(track) {
+            Ok(connection) => {
+                self.singer.menu = Menu::VoicevoxConfirm(track, Box::new(connection));
+                self.message = None;
+                cx.notify();
+            }
+            Err(error) => self.report_singer_error(error, cx),
+        }
+    }
+
     fn run_singer_action(&mut self, track: TrackId, action: Action, cx: &mut Context<Self>) {
         if self.singer.work.is_some() {
             return;
@@ -278,18 +339,29 @@ impl PianoRoll {
         action: Action,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let session = self
-            .editor
-            .as_mut()
-            .map_err(|_| "Open a project first")?
-            .singer_session();
+        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        if editor.track() != track {
+            return Ok(());
+        }
+        let session = editor.singer_session();
         let path = match &action {
             Action::Choose(path) => path.clone(),
             Action::ChooseProject(bank) => bank.entry().to_owned(),
-            Action::Sing | Action::Speakers => {
-                if matches!(action, Action::Sing) {
-                    session.preflight_singer_plan(track)?;
+            Action::Sing(confirmation) => {
+                let info = session
+                    .singer_voice_info(track)?
+                    .ok_or(Key::SingerNoVoice.get(LANGUAGE))?;
+                if info.backend == BackendKind::Voicevox {
+                    let connection = session.singer_voicevox_connection(track)?;
+                    if confirmation.as_deref() != Some(&connection) {
+                        self.singer.menu = Menu::VoicevoxConfirm(track, Box::new(connection));
+                        return Err(Key::VoicevoxConnectionChanged.get(LANGUAGE).into());
+                    }
                 }
+                session.preflight_singer_plan(track)?;
+                info.path
+            }
+            Action::Speakers => {
                 session
                     .singer_voice_info(track)?
                     .ok_or(Key::SingerNoVoice.get(LANGUAGE))?
@@ -301,7 +373,7 @@ impl PianoRoll {
             Action::Choose(_) | Action::ChooseProject(_) => {
                 session.begin_local_singer_voice_load(&path)
             }
-            Action::Speakers | Action::Sing => session.begin_singer_track_voice_load(track)?,
+            Action::Speakers | Action::Sing(_) => session.begin_singer_track_voice_load(track)?,
         };
         let work = Arc::new(Work {
             cancelled: AtomicBool::new(false),
@@ -430,7 +502,12 @@ impl PianoRoll {
                     bank.publish();
                 }
                 Action::Speakers => self.singer.menu = Menu::Speakers,
-                Action::Sing => {
+                Action::Sing(confirmation) => {
+                    if let Some(connection) = confirmation
+                        && session.singer_voicevox_connection(track)? != *connection
+                    {
+                        return Err(Key::VoicevoxConnectionChanged.get(LANGUAGE).into());
+                    }
                     let plan = session.sing_plan_from_voice_load(track, None, &load)?;
                     let landing = session.begin_singer_landing(&plan)?;
                     let name = session

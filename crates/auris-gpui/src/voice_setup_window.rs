@@ -1243,24 +1243,12 @@ impl VoiceSetupWindow {
             Ok(catalog) => {
                 // A failed refresh or changed Engine must never silently replace a chosen
                 // performer. Keep explicit IDs even when they are absent from the new list.
-                if !self.styles_selected && !self.advanced {
-                    let query = catalog.query.first().cloned();
-                    let decode = catalog
-                        .decode
-                        .iter()
-                        .find(|style| {
-                            query
-                                .as_ref()
-                                .is_some_and(|query| query.singer == style.singer)
-                        })
-                        .or_else(|| catalog.decode.first())
-                        .cloned();
-                    if let Some(query) = query {
-                        self.select_style(&query, true);
-                    }
-                    if let Some(decode) = decode {
-                        self.select_style(&decode, false);
-                    }
+                if !self.styles_selected
+                    && !self.advanced
+                    && let Some((query, decode)) = catalog.initial_style_pair()
+                {
+                    self.select_style(query, true);
+                    self.select_style(decode, false);
                 }
                 self.styles_selected = true;
                 let selection = self.voicevox_setup().and_then(|setup| {

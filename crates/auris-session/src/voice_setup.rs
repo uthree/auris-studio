@@ -155,6 +155,17 @@ pub struct VoicevoxCatalog {
 }
 
 impl VoicevoxCatalog {
+    /// Suggest the first melody style and prefer a decoding voice from the same singer.
+    pub fn initial_style_pair(&self) -> Option<(&VoicevoxStyle, &VoicevoxStyle)> {
+        let query = self.query.first()?;
+        let decode = self
+            .decode
+            .iter()
+            .find(|style| style.singer == query.singer)
+            .or_else(|| self.decode.first())?;
+        Some((query, decode))
+    }
+
     /// Offers every singing voice by name, retaining the selected melody style when valid.
     ///
     /// Engines may expose one singing teacher for many decoding voices. If the saved teacher
@@ -767,7 +778,8 @@ pub fn write_voicevox_connection(setup: &VoicevoxSetup) -> Result<PathBuf, Voice
     write_voicevox_connection_in(setup, &folder)
 }
 
-fn write_voicevox_connection_in(
+/// Writes a shelf connection in the frontend's managed Voices directory.
+pub fn write_voicevox_connection_in(
     setup: &VoicevoxSetup,
     folder: &Path,
 ) -> Result<PathBuf, VoiceSetupError> {
@@ -845,6 +857,7 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
     let root = url.trim().trim_end_matches('/');
     validate_voicevox_url(root)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .into();

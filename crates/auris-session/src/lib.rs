@@ -240,7 +240,7 @@ pub use voice_setup::{
     VoicevoxConnection, VoicevoxSetup, VoicevoxSpeakerChoice, VoicevoxStyle,
     check_leapsinger_setup, check_voicevox_connection, fetch_voicevox_catalog,
     read_leapsinger_setup, start_voicevox_engine, write_diffsinger_config,
-    write_leapsinger_manifest, write_voicevox_connection,
+    write_leapsinger_manifest, write_voicevox_connection, write_voicevox_connection_in,
 };
 
 /// What a `.clap` file says is inside it, for a frontend listing one.
