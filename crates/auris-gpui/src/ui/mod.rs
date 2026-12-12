@@ -96,6 +96,7 @@ pub(crate) mod roll_singing;
 mod sample_map_ui;
 mod sfx_designer;
 mod sfx_designer_ui;
+mod track_edits;
 mod workshop_ui;
 pub(crate) use roll_note::AUDITION_VELOCITY;
 mod recording_ui;

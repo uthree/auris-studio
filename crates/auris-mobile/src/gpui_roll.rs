@@ -246,6 +246,8 @@ mod timbre_track_colour;
 mod time_axis;
 #[path = "gpui_timing.rs"]
 mod timing;
+#[path = "../../auris-gpui/src/ui/track_edits.rs"]
+pub(crate) mod track_edits;
 #[path = "gpui_transport.rs"]
 mod transport;
 // The desktop probe uses the readout without opening Android text dialogs.

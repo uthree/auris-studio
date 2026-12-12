@@ -1709,6 +1709,44 @@ impl Editor {
         }
     }
 
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_track(
+        &mut self,
+        id: TrackId,
+        edit: crate::gpui_roll::track_edits::TrackEdit,
+    ) -> Result<()> {
+        use crate::gpui_roll::{track_edits::TrackEdit, ui_language};
+        let selected = match edit {
+            TrackEdit::Duplicate => self.session.duplicate_track(id)?,
+            TrackEdit::AddLayer => {
+                let track = self
+                    .session
+                    .project()
+                    .track(id)
+                    .ok_or("Missing source track")?;
+                let name = auris_i18n::messages::layer_track_name(ui_language(), &track.name);
+                self.session.add_default_layer_track(id, name)?
+            }
+            TrackEdit::DetachLayer => {
+                self.session.detach_layer(id)?;
+                id
+            }
+            TrackEdit::Delete => {
+                self.session.remove_track(id)?;
+                self.session
+                    .project()
+                    .tracks
+                    .first()
+                    .map_or(TrackId(0), |track| track.id)
+            }
+        };
+        self.selected = selected;
+        self.selected_clip = None;
+        Ok(())
+    }
+
+    // The original Java sketch always displays one active instrument.
+    #[cfg(any(test, target_os = "android"))]
     pub(super) fn remove_track(&mut self) -> Result<()> {
         let tracks = &self.session.project().tracks;
         if tracks.len() <= 1 {
@@ -4214,6 +4252,55 @@ mod tests {
         editor.end_agent_request();
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[cfg(feature = "gpui-desktop-probe")]
+    #[test]
+    fn track_menu_duplicates_layers_and_round_trips_an_empty_project() {
+        use crate::gpui_roll::track_edits::TrackEdit;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::new_document(&root.path().join("Song.auris"), SessionOptions::headless())
+                .unwrap();
+        editor.toggle(0, 60).unwrap();
+        let source = editor.track();
+        let choices = |editor: &Editor| {
+            TrackEdit::choices(editor.project().track(editor.track()).unwrap()).collect::<Vec<_>>()
+        };
+        assert!(choices(&editor).contains(&TrackEdit::AddLayer));
+        editor.edit_track(source, TrackEdit::Duplicate).unwrap();
+        let copy = editor.track();
+        assert_ne!(source, copy);
+        assert_eq!(editor.clip().unwrap().notes.len(), 1);
+        editor.edit_track(copy, TrackEdit::AddLayer).unwrap();
+        let layer = editor.track();
+        assert_eq!(editor.session.layer_source(layer), Some(copy));
+        assert!(choices(&editor).contains(&TrackEdit::DetachLayer));
+        editor.edit_track(layer, TrackEdit::DetachLayer).unwrap();
+        assert_eq!(editor.session.layer_source(layer), None);
+        editor.undo();
+        assert_eq!(editor.session.layer_source(layer), Some(copy));
+        editor.edit_track(copy, TrackEdit::Delete).unwrap();
+        assert_eq!(editor.track(), source);
+        assert_eq!(editor.session.layer_source(layer), None);
+        editor.undo();
+        assert_eq!(editor.session.layer_source(layer), Some(copy));
+        editor.redo();
+        editor.edit_track(layer, TrackEdit::Delete).unwrap();
+        assert!(choices(&editor).contains(&TrackEdit::Delete));
+        editor.edit_track(source, TrackEdit::Delete).unwrap();
+        assert_eq!(editor.track_rows().len(), 0);
+        assert!(editor.roll_clip().is_none());
+        editor.undo();
+        assert_eq!(editor.track(), source);
+        assert_eq!(editor.clip().unwrap().notes.len(), 1);
+        editor.redo();
+        editor.save().unwrap();
+        let mut reopened =
+            Editor::open_document(editor.document(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.track_rows().len(), 0);
+        reopened.add_named_track(false, "New instrument").unwrap();
+        assert!(reopened.roll_clip().is_some());
     }
 
     #[cfg(feature = "gpui-desktop-probe")]

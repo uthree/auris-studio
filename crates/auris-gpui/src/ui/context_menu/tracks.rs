@@ -15,6 +15,7 @@ use crate::app::AurisApp;
 use crate::ui::automation::automation_offer;
 use crate::ui::mixer_routing_ui::{output_choices, sidechain_choices};
 use crate::ui::recording_ui::{input_choices, input_label};
+use crate::ui::track_edits::TrackEdit;
 
 use super::{ContextMenu, MenuCommand};
 
@@ -42,26 +43,22 @@ impl AurisApp {
         // Only an audio track has an input to be recorded from; an instrument track's comes from
         // whatever is playing it.
         let records = entry.kind.as_audio().is_some();
-        let menu = ContextMenu::new(anchor, entry.name.clone())
-            .item_if(
-                entry.kind.holds_notes() && !entry.kind.is_drum(),
-                self.t(Key::MenuAnalyzeChords),
-                MenuCommand::AnalyzeChords(Some(track)),
-            )
-            .item(
-                self.t(Key::MenuDuplicateTrack),
-                MenuCommand::DuplicateTrack(track),
-            )
-            .item_if(
-                entry.kind.can_be_followed(),
-                self.t(Key::MenuAddLayer),
-                MenuCommand::AddLayer(track),
-            )
-            .item_if(
-                entry.kind.layer().is_some(),
-                self.t(Key::MenuDetachLayer),
-                MenuCommand::DetachLayer(track),
-            )
+        let menu = ContextMenu::new(anchor, entry.name.clone()).item_if(
+            entry.kind.holds_notes() && !entry.kind.is_drum(),
+            self.t(Key::MenuAnalyzeChords),
+            MenuCommand::AnalyzeChords(Some(track)),
+        );
+        let menu = TrackEdit::choices(entry).fold(menu, |menu, edit| {
+            let command = match edit {
+                TrackEdit::Duplicate => MenuCommand::DuplicateTrack(track),
+                TrackEdit::AddLayer => MenuCommand::AddLayer(track),
+                TrackEdit::DetachLayer => MenuCommand::DetachLayer(track),
+                // Keep deletion after rename and conversion.
+                TrackEdit::Delete => return menu,
+            };
+            menu.item(self.t(edit.label()), command)
+        });
+        let menu = menu
             .item(self.t(Key::MenuRename), MenuCommand::RenameTrack(track))
             .item_if(
                 entry.kind.holds_notes()
@@ -70,7 +67,10 @@ impl AurisApp {
                 self.t(Key::MenuConvertTrackToAudio),
                 MenuCommand::ConvertTrackToAudio(track),
             )
-            .item(self.t(Key::CmdDeleteTrack), MenuCommand::DeleteTrack(track))
+            .item(
+                self.t(TrackEdit::Delete.label()),
+                MenuCommand::DeleteTrack(track),
+            )
             .separator()
             .toggle(
                 self.t(Key::Mute),
@@ -278,7 +278,10 @@ impl AurisApp {
                 self.t(Key::MenuRenameTrack),
                 MenuCommand::RenameTrack(track),
             )
-            .item(self.t(Key::CmdDeleteTrack), MenuCommand::DeleteTrack(track))
+            .item(
+                self.t(TrackEdit::Delete.label()),
+                MenuCommand::DeleteTrack(track),
+            )
             .separator()
             .item(
                 self.t(Key::MenuNewInstrumentTrack),

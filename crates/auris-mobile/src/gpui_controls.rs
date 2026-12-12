@@ -321,7 +321,13 @@ impl PianoRoll {
                             })),
                     );
                     if track.selected {
-                        row.child(track_actions(track, index, editor.track_rows().len(), cx))
+                        row.child(track_actions(
+                            editor,
+                            track,
+                            index,
+                            editor.track_rows().len(),
+                            cx,
+                        ))
                     } else {
                         row
                     }
@@ -547,7 +553,21 @@ fn midi_panel_button(_: &Context<PianoRoll>) -> Option<AnyElement> {
     None
 }
 
+impl PianoRoll {
+    pub(super) fn apply_track_edit(
+        &mut self,
+        id: auris_session::prelude::TrackId,
+        edit: super::track_edits::TrackEdit,
+        cx: &mut Context<Self>,
+    ) {
+        // Duplication preserves the source drum map. Selecting a neighbour after
+        // deletion must also leave its instrument and mapping untouched.
+        self.edit(|editor| editor.edit_track(id, edit), cx);
+    }
+}
+
 fn track_actions(
+    editor: &Editor,
     track: crate::editor::TrackRow<'_>,
     index: usize,
     count: usize,
@@ -563,7 +583,7 @@ fn track_actions(
                 button("rename-track", auris_i18n::Key::Rename.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.request_editor_text(
-                            "Track name",
+                            auris_i18n::Key::MenuRenameTrack.get(ui_language()),
                             &name,
                             move |editor, value| editor.rename_track(id, value),
                             cx,
@@ -576,7 +596,7 @@ fn track_actions(
                     .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::TrackColor, cx))),
             )
     };
-    actions.children(
+    let actions = actions.children(
         [
             (
                 index.checked_sub(1),
@@ -595,6 +615,18 @@ fn track_actions(
                 }))
             })
         }),
+    );
+    let Some(entry) = editor.project().track(id) else {
+        return actions;
+    };
+    actions.children(
+        super::track_edits::TrackEdit::choices(entry)
+            .enumerate()
+            .map(|(index, edit)| {
+                button(("track-edit", index), edit.label().get(ui_language())).on_click(
+                    cx.listener(move |view, _, _, cx| view.apply_track_edit(id, edit, cx)),
+                )
+            }),
     )
 }
 

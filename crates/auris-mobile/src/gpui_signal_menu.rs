@@ -1,6 +1,6 @@
 //! Track, canvas, and comment commands for the touch mixer graph.
 
-use crate::gpui_roll::ui_language;
+use crate::gpui_roll::{track_edits::TrackEdit, ui_language};
 use auris_i18n::{Key, messages};
 use auris_session::{mixer_graph::MixerNode, prelude::*};
 use gpui_flow::FlowPoint;
@@ -21,12 +21,9 @@ pub(super) enum GraphMenu {
 enum TrackAction {
     Analyze,
     AnalyzeDrums,
-    Duplicate,
-    AddLayer,
-    DetachLayer,
+    Edit(TrackEdit),
     Rename,
     Convert,
-    Delete,
     Mute(bool),
     Solo(bool),
     Effect,
@@ -45,12 +42,9 @@ impl TrackAction {
         match self {
             Self::Analyze => Key::MenuAnalyzeChords,
             Self::AnalyzeDrums => Key::MenuAnalyzeDrums,
-            Self::Duplicate => Key::MenuDuplicateTrack,
-            Self::AddLayer => Key::MenuAddLayer,
-            Self::DetachLayer => Key::MenuDetachLayer,
+            Self::Edit(edit) => edit.label(),
             Self::Rename => Key::MenuRename,
             Self::Convert => Key::MenuConvertTrackToAudio,
-            Self::Delete => Key::CmdDeleteTrack,
             Self::Mute(_) => Key::Mute,
             Self::Solo(_) => Key::Solo,
             Self::Effect => Key::MenuAddEffect,
@@ -260,24 +254,14 @@ impl PianoRoll {
         let pan = ParamTarget::TrackPan(id);
         let active = self.arrangement.automation.opened_target(id);
         let (can_colour_by_timbre, timbre_colour) = self.timbre_colour_choice(session, id);
+        let analyze =
+            (track.kind.holds_notes() && !track.kind.is_drum()).then_some(TrackAction::Analyze);
         let actions = [
-            (track.kind.holds_notes() && !track.kind.is_drum()).then_some(TrackAction::Analyze),
-            Some(TrackAction::Duplicate),
-            track
-                .kind
-                .can_be_followed()
-                .then_some(TrackAction::AddLayer),
-            track
-                .kind
-                .layer()
-                .is_some()
-                .then_some(TrackAction::DetachLayer),
             Some(TrackAction::Rename),
             (track.kind.holds_notes()
                 && track.end_tick(&session.project().tempo_map, session.project().sample_rate)
                     > Ticks::ZERO)
                 .then_some(TrackAction::Convert),
-            (session.project().tracks.len() > 1).then_some(TrackAction::Delete),
             Some(TrackAction::Mute(track.mixer.mute)),
             Some(TrackAction::Solo(track.mixer.solo)),
             Some(TrackAction::Effect),
@@ -302,9 +286,10 @@ impl PianoRoll {
             Some(TrackAction::Color),
             can_colour_by_timbre.then_some(TrackAction::ColorByTimbre),
         ];
-        actions
+        analyze
             .into_iter()
-            .flatten()
+            .chain(TrackEdit::choices(track).map(TrackAction::Edit))
+            .chain(actions.into_iter().flatten())
             .enumerate()
             .map(|(index, action)| {
                 let swatch = match action {
@@ -335,17 +320,17 @@ impl PianoRoll {
 
     fn signal_track_action(&mut self, track: TrackId, action: TrackAction, cx: &mut Context<Self>) {
         self.dismiss_signal_menu(cx);
-        let Some((index, name)) = self.editor.as_ref().ok().and_then(|editor| {
-            let project = editor.project();
-            Some((
-                project.track_index(track)?,
-                project.track(track)?.name.clone(),
-            ))
+        let Some(name) = self.editor.as_ref().ok().and_then(|editor| {
+            editor
+                .project()
+                .track(track)
+                .map(|entry| entry.name.clone())
         }) else {
             return;
         };
         let node = MixerNode(Some(track));
         match action {
+            TrackAction::Edit(edit) => self.apply_track_edit(track, edit, cx),
             TrackAction::Rename => {
                 self.request_editor_text(
                     Key::MenuRenameTrack.get(ui_language()),
@@ -391,30 +376,6 @@ impl PianoRoll {
                     |editor| {
                         let session = editor.mixer_session();
                         match action {
-                            TrackAction::Duplicate => {
-                                let duplicate = session.duplicate_track(track)?;
-                                let index = session
-                                    .project()
-                                    .track_index(duplicate)
-                                    .ok_or("The duplicate track is missing")?;
-                                editor.select(index as i32)?;
-                            }
-                            TrackAction::AddLayer => {
-                                let layer = session.add_default_layer_track(
-                                    track,
-                                    messages::layer_track_name(ui_language(), &name),
-                                )?;
-                                let index = session
-                                    .project()
-                                    .track_index(layer)
-                                    .ok_or("The layer is missing")?;
-                                editor.select(index as i32)?;
-                            }
-                            TrackAction::DetachLayer => session.detach_layer(track)?,
-                            TrackAction::Delete => {
-                                editor.select(index as i32)?;
-                                editor.remove_track()?;
-                            }
                             TrackAction::Mute(value) => session.set_track_mute(track, !value)?,
                             TrackAction::Solo(value) => session.set_track_solo(track, !value)?,
                             TrackAction::ClearAutomation(target) => {
