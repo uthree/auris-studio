@@ -4,7 +4,11 @@ use super::{
 };
 use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use auris_i18n::Key;
-use auris_session::lint::Severity;
+use auris_session::lint::{LintSuppression, Severity};
+
+fn t(key: Key) -> &'static str {
+    key.get(ui_language())
+}
 
 pub(super) fn open_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
     button("open-problems", Panel::Problems.label())
@@ -12,6 +16,43 @@ pub(super) fn open_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    fn prompt_ignore_reason(&mut self, rule: LintSuppression, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let document = editor.document().to_owned();
+        let revision = editor.session().revision();
+        let current = rule.reason.clone();
+        self.request_editor_text(
+            t(Key::ProblemsWriteReason),
+            &current,
+            move |editor, reason| {
+                if editor.document() != document {
+                    return Err(t(Key::ErrorLintStale).into());
+                }
+                editor.change_ignore_reason(revision, &rule, reason)
+            },
+            cx,
+        );
+    }
+
+    fn set_ignore(
+        &mut self,
+        revision: u64,
+        rule: &LintSuppression,
+        ignore: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.ignore_menu = None;
+        let Ok(editor) = &mut self.editor else { return };
+        let stale = editor.change_ignore(revision, rule, ignore).is_err();
+        self.message = stale.then(|| t(Key::ErrorLintStale).into());
+        #[cfg(target_os = "android")]
+        if ignore && !stale {
+            self.prompt_ignore_reason(rule.clone(), cx);
+        }
+        cx.notify();
+    }
+
     fn fix_problem(&mut self, revision: u64, id: Option<&str>, cx: &mut Context<Self>) {
         let Ok(editor) = &mut self.editor else { return };
         let result = editor.fix_score(revision, id);
@@ -75,6 +116,89 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(6.));
+        if let Some((rev, id)) = &self.ignore_menu
+            && *rev == revision
+            && let Some(d) = report.find(id)
+        {
+            list = list.child(ui.message(d));
+            for (index, (label, rule)) in ui.lint_ignore_options(d).into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(("ignore-option", index))
+                        .flex_shrink_0()
+                        .min_h(px(36.))
+                        .p(px(8.))
+                        .bg(rgb(0x354760))
+                        .rounded(px(5.))
+                        .whitespace_normal()
+                        .child(label)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.set_ignore(revision, &rule, true, cx)
+                        })),
+                );
+            }
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(6.))
+                .child(row().child(t(Key::ProblemsIgnore)).child(
+                    button("cancel-ignore", t(Key::Cancel)).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.ignore_menu = None;
+                            cx.notify();
+                        },
+                    )),
+                ))
+                .child(list);
+        }
+        if !project.lint_suppressions.is_empty() {
+            list = list.child(
+                row()
+                    .child(
+                        t(Key::ProblemsIgnoreRules)
+                            .replace("{count}", &project.lint_suppressions.len().to_string()),
+                    )
+                    .child(
+                        t(Key::ProblemsIgnored).replace("{count}", &report.suppressed.to_string()),
+                    ),
+            );
+            for (index, rule) in project.lint_suppressions.iter().enumerate() {
+                let remove = rule.clone();
+                let actions = row().child(
+                    button(("show-again", index), t(Key::ProblemsUnignore)).on_click(cx.listener(
+                        move |view, _, _, cx| view.set_ignore(revision, &remove, false, cx),
+                    )),
+                );
+                #[cfg(target_os = "android")]
+                let actions = {
+                    let edit = rule.clone();
+                    actions.child(
+                        button(("edit-reason", index), t(Key::ProblemsWriteReason)).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.prompt_ignore_reason(edit.clone(), cx)
+                            }),
+                        ),
+                    )
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .p(px(8.))
+                        .bg(rgb(0x272e3a))
+                        .rounded(px(5.))
+                        .child(ui.lint_suppression_label(rule))
+                        .when(!rule.reason.is_empty(), |entry| {
+                            entry.child(div().whitespace_normal().child(rule.reason.clone()))
+                        })
+                        .child(actions),
+                );
+            }
+        }
         if report.diagnostics.is_empty() {
             list = list.child(Key::ProblemsEmpty.get(ui_language()));
         }
@@ -117,7 +241,15 @@ impl PianoRoll {
                         ),
                 );
             }
-            list = list.child(entry);
+            let id = d.id();
+            list = list.child(entry.child(row().child(
+                button(("ignore-problem", index), t(Key::ProblemsIgnore)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.ignore_menu = Some((revision, id.clone()));
+                        cx.notify();
+                    },
+                )),
+            )));
         }
         div()
             .flex()

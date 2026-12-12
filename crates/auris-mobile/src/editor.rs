@@ -2411,6 +2411,39 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn change_ignore(
+        &mut self,
+        revision: u64,
+        rule: &auris_session::lint::LintSuppression,
+        ignore: bool,
+    ) -> Result<()> {
+        if revision != self.session.revision() {
+            return Err(auris_session::SessionError::LintStale.into());
+        }
+        if ignore {
+            self.session.suppress_lint(rule.clone());
+        } else {
+            self.session.unsuppress_lint(rule);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn change_ignore_reason(
+        &mut self,
+        revision: u64,
+        rule: &auris_session::lint::LintSuppression,
+        reason: &str,
+    ) -> Result<()> {
+        if revision != self.session.revision()
+            || !self.session.set_lint_suppression_reason(rule, reason)
+        {
+            return Err(auris_session::SessionError::LintStale.into());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn score_problems(
         &mut self,
     ) -> (
@@ -4004,6 +4037,51 @@ mod tests {
         );
         reopened.undo();
         assert_eq!(reopened.session.track_sample_map(track), map);
+    }
+
+    #[test]
+    fn ignored_duplicates_keep_notes_and_reason_across_reopen() {
+        use auris_session::lint::{LintScope, LintSuppression, Rule};
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let mut editor = open();
+        let clip = editor.clip().unwrap().id;
+        let notes = vec![Note::new(60, Ticks::ZERO, Ticks::QUARTER); 2];
+        editor.session.replace_notes(clip, notes.clone()).unwrap();
+        let rule = LintSuppression {
+            rule: Some(Rule::DuplicateNote.name().into()),
+            scope: LintScope::Clip { clip },
+            reason: String::new(),
+        };
+        let rev = editor.score_problems().1.revision;
+        editor.change_ignore(rev, &rule, true).unwrap();
+        assert_eq!(editor.score_problems().1.suppressed, 1);
+        assert!(editor.change_ignore_reason(rev, &rule, "stale").is_err());
+        editor
+            .change_ignore_reason(editor.session.revision(), &rule, "Unison")
+            .unwrap();
+        editor.save().unwrap();
+        drop(editor);
+        let mut editor = open();
+        assert_eq!(
+            editor.session.project().lint_suppressions[0].reason,
+            "Unison"
+        );
+        assert_eq!(editor.score_problems().1.suppressed, 1);
+        editor
+            .change_ignore(editor.session.revision(), &rule, false)
+            .unwrap();
+        assert!(
+            editor
+                .score_problems()
+                .1
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == Rule::DuplicateNote)
+        );
+        editor.undo();
+        assert_eq!(editor.score_problems().1.suppressed, 1);
+        assert_eq!(editor.clip().unwrap().notes, notes);
     }
 
     #[test]

@@ -320,6 +320,7 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     workshop: workshop::State,
     versions: history_ui::HistoryPanel,
+    ignore_menu: Option<(u64, String)>,
     envelope_drag: Option<envelope::Drag>,
     parameter_scroll: crate::gpui::ScrollHandle,
     pad_list: Option<(auris_session::prelude::TrackId, bool)>,
@@ -460,6 +461,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             workshop: Default::default(),
             versions: Default::default(),
+            ignore_menu: None,
             envelope_drag: None,
             parameter_scroll: crate::gpui::ScrollHandle::new(),
             pad_list: None,

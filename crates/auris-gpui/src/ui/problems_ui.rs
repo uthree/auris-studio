@@ -3,7 +3,7 @@
 use crate::gpui;
 use auris_i18n::{Key, Language};
 use auris_session::{
-    lint::{Diagnostic, Fix, LintReport, Rule, Severity, SilenceCause},
+    lint::{Diagnostic, Fix, LintReport, LintScope, LintSuppression, Rule, Severity, SilenceCause},
     prelude::{ClipId, Project, midi_name},
 };
 use gpui::{Div, div, prelude::*};
@@ -189,5 +189,162 @@ impl Problems<'_> {
             self.t(Key::ProblemsLocation)
                 .replace("{bar}", &bar.to_string())
         )
+    }
+    /// A rule's short name, in the interface language.
+    pub(crate) fn lint_rule_name(&self, rule: Rule) -> &'static str {
+        self.t(match rule {
+            Rule::CrowdedOnset => Key::LintNameCrowdedOnset,
+            Rule::DenseNotes => Key::LintNameDenseNotes,
+            Rule::HarshInterval => Key::LintNameHarshInterval,
+            Rule::MuddyLowInterval => Key::LintNameMuddyLowInterval,
+            Rule::OutOfKey => Key::LintNameOutOfKey,
+            Rule::AvoidNote => Key::LintNameAvoidNote,
+            Rule::MissingChord => Key::LintNameMissingChord,
+            Rule::SingerOverlap => Key::LintNameSingerOverlap,
+            Rule::MissingLyric => Key::LintNameMissingLyric,
+            Rule::LongLyricLine => Key::LintNameLongLyricLine,
+            Rule::PitchMismatch => Key::LintNamePitchMismatch,
+            Rule::Unpitched => Key::LintNameUnpitched,
+            Rule::PhaseCancellation => Key::LintNamePhaseCancellation,
+            Rule::DuplicateNote => Key::LintNameDuplicateNote,
+            Rule::OverlappingClips => Key::LintNameOverlappingClips,
+            Rule::InaudibleVelocity => Key::LintNameInaudibleVelocity,
+            Rule::ExtremePitch => Key::LintNameExtremePitch,
+            Rule::TightStrum => Key::LintNameTightStrum,
+            Rule::ImpossibleDrumHit => Key::LintNameImpossibleDrumHit,
+            Rule::NoBreath => Key::LintNameNoBreath,
+            Rule::UnfrettableChord => Key::LintNameUnfrettableChord,
+            Rule::GuitarPositionJump => Key::LintNameGuitarPositionJump,
+            Rule::Clipping => Key::LintNameClipping,
+            Rule::TooLoud => Key::LintNameTooLoud,
+            Rule::TooQuiet => Key::LintNameTooQuiet,
+            Rule::OffTargetLoudness => Key::LintNameOffTargetLoudness,
+            Rule::SilentTrack => Key::LintNameSilentTrack,
+            Rule::SilentNote => Key::LintNameSilentNote,
+        })
+    }
+
+    fn lint_track_label(&self, track: auris_session::prelude::TrackId) -> String {
+        self.project.track(track).map_or_else(
+            || self.t(Key::ProblemsDeleted).to_string(),
+            |t| t.name.clone(),
+        )
+    }
+
+    /// Every way of ignoring `diagnostic`, narrowest last within each kind: this rule
+    /// everywhere, on its track, in its clip, in its section, then every rule on the same three.
+    pub(crate) fn lint_ignore_options(
+        &self,
+        diagnostic: &Diagnostic,
+    ) -> Vec<(String, LintSuppression)> {
+        let rule_name = self.lint_rule_name(diagnostic.rule);
+        let wire = Some(diagnostic.rule.name().to_string());
+        let project = self.project;
+        let mut clips: Vec<_> = diagnostic.notes.iter().map(|note| note.clip).collect();
+        clips.extend(&diagnostic.clips);
+        clips.dedup();
+        let clip = (clips.len() == 1).then(|| clips[0]);
+        let section = project
+            .sections
+            .section_at(diagnostic.start)
+            .map(|(label, _)| label.to_string());
+        let rule = |key: Key| self.t(key).replace("{rule}", rule_name);
+        let mut options = vec![(
+            rule(Key::ProblemsIgnoreRuleEverywhere),
+            LintSuppression {
+                rule: wire.clone(),
+                scope: LintScope::Song,
+                reason: String::new(),
+            },
+        )];
+        let mut wide = Vec::new();
+        if let Some(track) = diagnostic.track {
+            let name = self.lint_track_label(track);
+            options.push((
+                rule(Key::ProblemsIgnoreRuleTrack).replace("{track}", &name),
+                LintSuppression {
+                    rule: wire.clone(),
+                    scope: LintScope::Track { track },
+                    reason: String::new(),
+                },
+            ));
+            wide.push((
+                self.t(Key::ProblemsIgnoreTrack).replace("{track}", &name),
+                LintSuppression {
+                    rule: None,
+                    scope: LintScope::Track { track },
+                    reason: String::new(),
+                },
+            ));
+        }
+        if let Some(clip) = clip {
+            let name = self.lint_clip_label(clip);
+            options.push((
+                rule(Key::ProblemsIgnoreRuleClip).replace("{clip}", &name),
+                LintSuppression {
+                    rule: wire.clone(),
+                    scope: LintScope::Clip { clip },
+                    reason: String::new(),
+                },
+            ));
+            wide.push((
+                self.t(Key::ProblemsIgnoreClip).replace("{clip}", &name),
+                LintSuppression {
+                    rule: None,
+                    scope: LintScope::Clip { clip },
+                    reason: String::new(),
+                },
+            ));
+        }
+        if let Some(label) = section {
+            options.push((
+                rule(Key::ProblemsIgnoreRuleSection).replace("{section}", &label),
+                LintSuppression {
+                    rule: wire,
+                    scope: LintScope::Section {
+                        label: label.clone(),
+                    },
+                    reason: String::new(),
+                },
+            ));
+            wide.push((
+                self.t(Key::ProblemsIgnoreSection)
+                    .replace("{section}", &label),
+                LintSuppression {
+                    rule: None,
+                    scope: LintScope::Section { label },
+                    reason: String::new(),
+                },
+            ));
+        }
+        options.extend(wide);
+        options
+    }
+
+    /// One ignore rule, said as a row of the list.
+    pub(crate) fn lint_suppression_label(&self, suppression: &LintSuppression) -> String {
+        let rule = match suppression.rule.as_deref() {
+            None => self.t(Key::ProblemsEveryRule).to_string(),
+            Some(name) => Rule::ALL
+                .iter()
+                .find(|rule| rule.name() == name)
+                .map_or_else(
+                    || name.to_string(),
+                    |rule| self.lint_rule_name(*rule).into(),
+                ),
+        };
+        let scope = match &suppression.scope {
+            LintScope::Song => self.t(Key::ProblemsScopeSong).to_string(),
+            LintScope::Track { track } => self
+                .t(Key::ProblemsScopeTrack)
+                .replace("{track}", &self.lint_track_label(*track)),
+            LintScope::Clip { clip } => self
+                .t(Key::ProblemsScopeClip)
+                .replace("{clip}", &self.lint_clip_label(*clip)),
+            LintScope::Section { label } => self
+                .t(Key::ProblemsScopeSection)
+                .replace("{section}", label),
+        };
+        format!("{rule}: {scope}")
     }
 }

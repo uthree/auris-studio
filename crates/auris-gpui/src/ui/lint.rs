@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use auris_i18n::Key;
 use auris_session::lint::{
-    AudioLintResult, Diagnostic, Fix, LintReport, LintScope, LintSuppression, Rule, Severity,
+    AudioLintResult, Diagnostic, Fix, LintReport, LintSuppression, Severity,
 };
 use gpui::{AnyElement, Context, IntoElement, Pixels, Point, div, prelude::*, px};
 
@@ -378,170 +378,12 @@ impl AurisApp {
         menu
     }
 
-    /// A rule's short name, in the interface language.
-    pub(crate) fn lint_rule_name(&self, rule: Rule) -> &'static str {
-        self.t(match rule {
-            Rule::CrowdedOnset => Key::LintNameCrowdedOnset,
-            Rule::DenseNotes => Key::LintNameDenseNotes,
-            Rule::HarshInterval => Key::LintNameHarshInterval,
-            Rule::MuddyLowInterval => Key::LintNameMuddyLowInterval,
-            Rule::OutOfKey => Key::LintNameOutOfKey,
-            Rule::AvoidNote => Key::LintNameAvoidNote,
-            Rule::MissingChord => Key::LintNameMissingChord,
-            Rule::SingerOverlap => Key::LintNameSingerOverlap,
-            Rule::MissingLyric => Key::LintNameMissingLyric,
-            Rule::LongLyricLine => Key::LintNameLongLyricLine,
-            Rule::PitchMismatch => Key::LintNamePitchMismatch,
-            Rule::Unpitched => Key::LintNameUnpitched,
-            Rule::PhaseCancellation => Key::LintNamePhaseCancellation,
-            Rule::DuplicateNote => Key::LintNameDuplicateNote,
-            Rule::OverlappingClips => Key::LintNameOverlappingClips,
-            Rule::InaudibleVelocity => Key::LintNameInaudibleVelocity,
-            Rule::ExtremePitch => Key::LintNameExtremePitch,
-            Rule::TightStrum => Key::LintNameTightStrum,
-            Rule::ImpossibleDrumHit => Key::LintNameImpossibleDrumHit,
-            Rule::NoBreath => Key::LintNameNoBreath,
-            Rule::UnfrettableChord => Key::LintNameUnfrettableChord,
-            Rule::GuitarPositionJump => Key::LintNameGuitarPositionJump,
-            Rule::Clipping => Key::LintNameClipping,
-            Rule::TooLoud => Key::LintNameTooLoud,
-            Rule::TooQuiet => Key::LintNameTooQuiet,
-            Rule::OffTargetLoudness => Key::LintNameOffTargetLoudness,
-            Rule::SilentTrack => Key::LintNameSilentTrack,
-            Rule::SilentNote => Key::LintNameSilentNote,
-        })
+    fn lint_ignore_options(&self, diagnostic: &Diagnostic) -> Vec<(String, LintSuppression)> {
+        self.problems_ui().lint_ignore_options(diagnostic)
     }
 
-    fn lint_track_label(&self, track: auris_session::prelude::TrackId) -> String {
-        self.session.project().track(track).map_or_else(
-            || self.t(Key::ProblemsDeleted).to_string(),
-            |t| t.name.clone(),
-        )
-    }
-
-    fn lint_clip_label(&self, clip: auris_session::prelude::ClipId) -> String {
-        match self.clip_name(clip) {
-            Some(name) if !name.is_empty() => format!("“{name}”"),
-            Some(_) => self.t(Key::ProblemsThisClip).to_string(),
-            None => self.t(Key::ProblemsDeleted).to_string(),
-        }
-    }
-
-    /// Every way of ignoring `diagnostic`, narrowest last within each kind: this rule
-    /// everywhere, on its track, in its clip, in its section, then every rule on the same three.
-    pub(crate) fn lint_ignore_options(
-        &self,
-        diagnostic: &Diagnostic,
-    ) -> Vec<(String, LintSuppression)> {
-        let rule_name = self.lint_rule_name(diagnostic.rule);
-        let wire = Some(diagnostic.rule.name().to_string());
-        let project = self.session.project();
-        let mut clips: Vec<_> = diagnostic.notes.iter().map(|note| note.clip).collect();
-        clips.extend(&diagnostic.clips);
-        clips.dedup();
-        let clip = (clips.len() == 1).then(|| clips[0]);
-        let section = project
-            .sections
-            .section_at(diagnostic.start)
-            .map(|(label, _)| label.to_string());
-        let rule = |key: Key| self.t(key).replace("{rule}", rule_name);
-        let mut options = vec![(
-            rule(Key::ProblemsIgnoreRuleEverywhere),
-            LintSuppression {
-                rule: wire.clone(),
-                scope: LintScope::Song,
-                reason: String::new(),
-            },
-        )];
-        let mut wide = Vec::new();
-        if let Some(track) = diagnostic.track {
-            let name = self.lint_track_label(track);
-            options.push((
-                rule(Key::ProblemsIgnoreRuleTrack).replace("{track}", &name),
-                LintSuppression {
-                    rule: wire.clone(),
-                    scope: LintScope::Track { track },
-                    reason: String::new(),
-                },
-            ));
-            wide.push((
-                self.t(Key::ProblemsIgnoreTrack).replace("{track}", &name),
-                LintSuppression {
-                    rule: None,
-                    scope: LintScope::Track { track },
-                    reason: String::new(),
-                },
-            ));
-        }
-        if let Some(clip) = clip {
-            let name = self.lint_clip_label(clip);
-            options.push((
-                rule(Key::ProblemsIgnoreRuleClip).replace("{clip}", &name),
-                LintSuppression {
-                    rule: wire.clone(),
-                    scope: LintScope::Clip { clip },
-                    reason: String::new(),
-                },
-            ));
-            wide.push((
-                self.t(Key::ProblemsIgnoreClip).replace("{clip}", &name),
-                LintSuppression {
-                    rule: None,
-                    scope: LintScope::Clip { clip },
-                    reason: String::new(),
-                },
-            ));
-        }
-        if let Some(label) = section {
-            options.push((
-                rule(Key::ProblemsIgnoreRuleSection).replace("{section}", &label),
-                LintSuppression {
-                    rule: wire,
-                    scope: LintScope::Section {
-                        label: label.clone(),
-                    },
-                    reason: String::new(),
-                },
-            ));
-            wide.push((
-                self.t(Key::ProblemsIgnoreSection)
-                    .replace("{section}", &label),
-                LintSuppression {
-                    rule: None,
-                    scope: LintScope::Section { label },
-                    reason: String::new(),
-                },
-            ));
-        }
-        options.extend(wide);
-        options
-    }
-
-    /// One ignore rule, said as a row of the list.
-    pub(crate) fn lint_suppression_label(&self, suppression: &LintSuppression) -> String {
-        let rule = match suppression.rule.as_deref() {
-            None => self.t(Key::ProblemsEveryRule).to_string(),
-            Some(name) => Rule::ALL
-                .iter()
-                .find(|rule| rule.name() == name)
-                .map_or_else(
-                    || name.to_string(),
-                    |rule| self.lint_rule_name(*rule).into(),
-                ),
-        };
-        let scope = match &suppression.scope {
-            LintScope::Song => self.t(Key::ProblemsScopeSong).to_string(),
-            LintScope::Track { track } => self
-                .t(Key::ProblemsScopeTrack)
-                .replace("{track}", &self.lint_track_label(*track)),
-            LintScope::Clip { clip } => self
-                .t(Key::ProblemsScopeClip)
-                .replace("{clip}", &self.lint_clip_label(*clip)),
-            LintScope::Section { label } => self
-                .t(Key::ProblemsScopeSection)
-                .replace("{section}", label),
-        };
-        format!("{rule}: {scope}")
+    fn lint_suppression_label(&self, suppression: &LintSuppression) -> String {
+        self.problems_ui().lint_suppression_label(suppression)
     }
 
     /// Adds an ignore rule to the project and re-lints at once.
@@ -1199,6 +1041,7 @@ mod tests {
     use super::*;
     use crate::dock::Panel;
     use crate::harness;
+    use auris_session::lint::{LintScope, Rule};
     use auris_session::prelude::{Note, Ticks};
     use gpui::{TestAppContext, size};
 
