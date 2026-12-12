@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::mpsc};
 use auris_i18n::{Key, Language};
 use auris_session::issue_report::{ContextKind, Draft, Suggestion, bounded, redact};
 use gpui::{
-    AnyElement, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
+    AnyElement, Bounds, Context, Div, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
@@ -213,22 +213,9 @@ impl AurisApp {
     }
 }
 
-/// The crash report the start screen should offer, once per process and once per report.
-///
-/// Marked as offered as soon as it is taken, so a report the user dismisses is not offered on
-/// every launch after — it stays on disk, and **Help → Report a problem** still attaches it. Once
-/// per process because every project window builds its own view, and the offer belongs to the
-/// first.
-pub(crate) fn take_crash_offer() -> Option<auris_session::diagnostics::CrashReport> {
-    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
-    let crashes = auris_session::diagnostics::Crashes::default();
-    let report = crashes.unseen()?;
-    crashes.mark_seen(&report);
-    Some(report)
-}
+#[path = "ui/crash_offer.rs"]
+mod crash_offer;
+pub(crate) use crash_offer::take_crash_offer;
 
 impl AurisApp {
     /// Show the folder holding the log files and crash reports in the system's file manager.
@@ -264,12 +251,11 @@ impl AurisApp {
                 .pb(spacing.md)
                 .text_size(theme.atelier.typography.size_sm)
                 .text_color(theme.text)
-                .child(self.t(Key::CrashOffer))
-                .child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child(bounded(crash.summary(), 200)),
-                )
+                .child(crash_offer::message(
+                    crash,
+                    self.language(),
+                    div().text_color(theme.text_muted),
+                ))
                 .child(
                     div()
                         .flex()

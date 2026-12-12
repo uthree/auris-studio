@@ -81,6 +81,9 @@ mod silent_export_ui;
 #[path = "gpui_back.rs"]
 mod back;
 #[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/crash_offer.rs"]
+mod crash_offer;
+#[cfg(target_os = "android")]
 #[path = "gpui_recovery.rs"]
 mod recovery;
 
@@ -290,6 +293,10 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     video_export: video_export::VideoExportState,
     #[cfg(target_os = "android")]
+    reviewing_crash: bool,
+    #[cfg(target_os = "android")]
+    crash: Option<auris_session::diagnostics::CrashReport>,
+    #[cfg(target_os = "android")]
     recovery: recovery::Recovery,
     #[cfg(target_os = "android")]
     autosave: recovery::Autosave,
@@ -385,6 +392,10 @@ impl PianoRoll {
             view.midi_foreground(window.is_window_active(), cx);
         });
         #[cfg(target_os = "android")]
+        let startup_crash = android_app
+            .internal_data_path()
+            .and_then(|_| crash_offer::take_crash_offer());
+        #[cfg(target_os = "android")]
         let (recovery, recovery_error) = recovery::Recovery::startup(projects.as_ref(), cx);
         #[cfg(target_os = "android")]
         let message = match &editor {
@@ -432,6 +443,10 @@ impl PianoRoll {
             clip_processor: None,
             #[cfg(target_os = "android")]
             video_export: video_export::VideoExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            reviewing_crash: false,
+            #[cfg(target_os = "android")]
+            crash: startup_crash,
             #[cfg(target_os = "android")]
             recovery,
             #[cfg(target_os = "android")]
@@ -639,6 +654,78 @@ impl Render for PianoRoll {
             } else {
                 panel.child(label)
             };
+        }
+        #[cfg(target_os = "android")]
+        if let Some(report) = &self.crash {
+            use auris_i18n::Key;
+            let lang = ui_language();
+            if self.reviewing_crash {
+                return panel
+                    .gap(px(8.))
+                    .child(Key::IssueCrashReport.get(lang))
+                    .child(
+                        div()
+                            .id("crash-review")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(
+                                auris_session::issue_report::bounded(&report.text, 60000)
+                                    .lines()
+                                    .map(|line| {
+                                        div().flex_shrink_0().text_sm().child(line.to_owned())
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ),
+                    )
+                    .child(
+                        button("close-crash-review", Key::CrashOfferDismiss.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.crash = None;
+                                view.reviewing_crash = false;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+            }
+            return panel
+                .gap(px(12.))
+                .child(
+                    div()
+                        .id("startup-crash-offer")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(crash_offer::message(
+                            report,
+                            lang,
+                            div().text_color(rgb(0xb3c3d8)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            button("startup-crash-report", Key::IssueReviewContext.get(lang))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.reviewing_crash = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button("startup-crash-dismiss", Key::CrashOfferDismiss.get(lang))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.crash = None;
+                                    cx.notify();
+                                })),
+                        ),
+                );
         }
         #[cfg(target_os = "android")]
         if let Some(dialog) = self.render_recovery(cx) {

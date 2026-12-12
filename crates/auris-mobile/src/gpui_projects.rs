@@ -26,6 +26,7 @@ pub(super) struct ProjectBrowser {
 }
 
 pub(super) struct About {
+    crash: Option<auris_session::diagnostics::CrashReport>,
     notices: Vec<String>,
     error: Option<String>,
     pub(super) document: Option<(String, String)>,
@@ -81,6 +82,10 @@ impl PianoRoll {
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
         self.project_browser.about = Some(About {
+            crash: self
+                .android_app
+                .internal_data_path()
+                .and_then(|_| auris_session::diagnostics::Crashes::default().latest()),
             notices,
             error,
             document: None,
@@ -127,6 +132,21 @@ impl PianoRoll {
                 directory.as_deref(),
             ) {
                 list = list.child(div().flex_shrink_0().child(line));
+            }
+            if about.crash.is_some() {
+                list = list.child(
+                    button("latest-crash", Key::IssueCrashReport.get(lang)).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.crash = view
+                                .project_browser
+                                .about
+                                .as_ref()
+                                .and_then(|a| a.crash.clone());
+                            view.reviewing_crash = view.crash.is_some();
+                            cx.notify();
+                        },
+                    )),
+                );
             }
             list = list.child(
                 div()

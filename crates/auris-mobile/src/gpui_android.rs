@@ -25,7 +25,22 @@ fn android_main(app: android_activity::AndroidApp) {
         }
     }
     init_logger();
-    jni::install_panic_hook();
+    // Chain the desktop writer onto logcat once, even if Android recreates the activity.
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        use auris_session::diagnostics;
+        jni::install_panic_hook();
+        if let Some(root) = app.internal_data_path() {
+            unsafe {
+                std::env::set_var(diagnostics::LOG_DIR_VAR, root.join("logs"));
+            }
+            diagnostics::install_crash_reports(diagnostics::CrashContext {
+                build: diagnostics::build_line("Auris Studio Android"),
+                recent: Box::new(String::new),
+                log: None,
+            });
+        }
+    });
     jni::init_platform(&app);
     let tag = jni::with_env(|env| {
         let locale = env
