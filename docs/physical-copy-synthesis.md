@@ -786,6 +786,7 @@ uv run tools/eval/wind_profile.py fetch target/wind-reference
 uv run tools/eval/wind_profile.py measure target/wind-reference <after-worker>
 uv run tools/eval/timpani_profile.py fetch target/timpani-reference
 uv run tools/eval/timpani_profile.py measure target/timpani-reference <after-worker>
+uv run tools/eval/bow_profile.py measure target/physical-reference \n  <before-worker> <after-worker> --json target/bow-profile.json
 # Fitting needs a worker built with --features physical-calibration.
 uv run tools/eval/wind_profile.py fit target/wind-reference <calibration-worker> Oboe
 ```

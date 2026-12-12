@@ -234,6 +234,34 @@ const STAGGER_CHANCE: f32 = 0.1;
 /// still be taken for a period of the note.
 const EVEN: f32 = 0.06;
 
+/// The sounding length of a violin's, a viola's, a cello's and a bass's open strings, in metres.
+const SCALE: [f32; 4] = [0.325, 0.37, 0.69, 1.06];
+/// How far off square to the string a bow is drawn, at most: the metres its contact walks
+/// along the string for each metre of hair drawn past it. Nobody draws a bow quite parallel to
+/// the bridge, and the hand that holds it is a long way from the string, so as the hair goes by
+/// the place it meets the string creeps toward the bridge or away from it, and the other way
+/// once the bow is turned. Not measured: a degree or two, which is what an arm drawing a long
+/// stroke by eye is off by.
+const SKEW: f32 = 0.035;
+/// Seconds in which a player steers a wandering contact back to where they mean to draw.
+const STEER: f32 = 0.45;
+/// How far the arm trembles the contact about that, as a share of where it is, and how quickly
+/// a tremble comes and goes, in seconds.
+const TREMOR: f32 = 0.04;
+const TREMOR_SECONDS: f32 = 0.2;
+/// How much the weight of the hand on the bow wavers with it, as a share of the weight: the arm
+/// that moves the contact presses unevenly as it does. Never past the lightest and the heaviest
+/// bow the pressure control asks for: a player hears the string go and does not.
+const PRESS_TREMOR: f32 = 0.1;
+/// How far from the place asked each desk of a section draws, at most, as a share of it.
+const DESKS: f32 = 0.12;
+/// Seconds into a stroke after which the arm starts to wander, and over which it comes to do so
+/// fully. A player sets the bow down where they mean to and starts the stroke there; and the
+/// first few tenths of a second of a high note are where this string is least forgiving of
+/// where it is bowed.
+const WANDER_FROM: f32 = 0.15;
+const WANDER_OVER: f32 = 0.35;
+
 /// How the strings are played.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Technique {
@@ -299,6 +327,18 @@ fn stopped(body: usize, hz: f32) -> f32 {
         .find(|open| **open <= hz * 1.03)
         .unwrap_or(&strings[0]);
     (hz / open).max(1.0).sqrt()
+}
+
+/// The sounding length of the string a note at `hz` is stopped on, in metres.
+fn sounding_length(body: usize, hz: f32) -> f32 {
+    let body = body.min(3);
+    let strings = OPEN_STRINGS[body];
+    let open = strings
+        .iter()
+        .rev()
+        .find(|open| **open <= hz * 1.03)
+        .unwrap_or(&strings[0]);
+    SCALE[body] * (open / hz).min(1.0)
 }
 
 /// How many times nearer the bridge controller 74 moves the bow at the top of its travel, and
@@ -459,7 +499,23 @@ struct Player {
     drive: f32,
     /// Internal samples before this player comes in.
     wait: usize,
-    bridge_delay: usize,
+    /// How far the place this player's bow meets the string has wandered from where it is
+    /// meant to be, and trembles about that, as shares of it; how the hand's weight wavers, in
+    /// units of the most it does; how far off square this player's bow goes, as a share of
+    /// the skew; and how far from the place asked this desk draws, as a factor.
+    wander: f32,
+    tremble: f32,
+    pressing: f32,
+    skew: f32,
+    desk: f32,
+    /// How much heavier than the player means it the bow now bears on the string, and what the
+    /// arm's wandering is drawn from.
+    heft: f32,
+    arm: Noise,
+    /// The waves' delay from the bow to the bridge and back, and how much it moves each
+    /// internal sample on its way to where the bow now is.
+    bridge_delay: f32,
+    bridge_step: f32,
     nut_delay: f32,
     nut_step: f32,
     noise: Noise,
@@ -514,6 +570,11 @@ impl Player {
         self.speed = 0.0;
         self.drift = 0.0;
         self.nut_delay = 0.0;
+        self.bridge_step = 0.0;
+        self.wander = 0.0;
+        self.tremble = 0.0;
+        self.pressing = 0.0;
+        self.heft = 1.0;
         self.even = 0.0;
         self.evens = 0;
         self.hold = 0.0;
@@ -586,7 +647,8 @@ impl Player {
     #[inline]
     fn step(&mut self, bow: &Bow) -> f32 {
         self.nut_delay += self.nut_step;
-        let from_bridge = self.bridge.tap(self.bridge_delay);
+        self.bridge_delay += self.bridge_step;
+        let from_bridge = self.bridge.read(self.bridge_delay);
         let from_nut = self.nut.read(self.nut_delay);
         let (target, force) = if self.wait > 0 {
             self.wait -= 1;
@@ -607,7 +669,7 @@ impl Player {
         self.speed += (target - self.speed) * ramp;
         let wanted = self.speed - (from_bridge + from_nut);
         let rough = bow.rough * self.noise.next();
-        let weight = force * self.press;
+        let weight = force * self.press * self.heft;
         // What the string is still rolling with is taken off what the hair asks of it, and the
         // rest is shared between carrying the string and twisting it.
         let twist = if self.slipped {
@@ -960,12 +1022,15 @@ impl Bowed {
             voice.technique == Technique::Pizzicato,
             voice.technique == Technique::Tremolo,
         );
-        let (position, lean) = if plucked {
-            (voice.position, 1.0)
+        let (position, lean, free) = if plucked {
+            (voice.position, 1.0, 0.0)
         } else {
             let asked = (voice.position * stopped(voice.body, fundamental)).min(0.3);
             let held = asked.max(dial(dials::BOW_NEAREST, NEAREST_HELD));
-            (held, (held / asked).powf(dial(dials::BOW_LEAN, LEAN)))
+            // A player asked to go nearer the bridge than the string holds keeps the bow pressed
+            // to that edge and lets it wander the less, the harder they are pushing for it.
+            let free = 1.0 - ((held / asked).ln() / TOWARD_BRIDGE.ln()).clamp(0.0, 1.0);
+            (held, (held / asked).powf(dial(dials::BOW_LEAN, LEAN)), free)
         };
         // The bow comes round to what evens the note out over a few hundredths of a second.
         voice.evening += 0.2 * (voice.evened - voice.evening);
@@ -1043,13 +1108,45 @@ impl Bowed {
         };
         let (changes, hair) = (settings.changes, HAIR[voice.body.min(3)]);
         let (held, steps) = (voice.held, (TICK * voice.oversampling) as f32);
+        // Where the players mean the bow to meet the string, in internal samples of the waves'
+        // trip from there to the bridge and back; and how many of those a metre of the sounding
+        // string is.
+        let whole = internal / fundamental
+            - lowpass_delay(pole, TAU * fundamental / internal) * filter_share;
+        let aimed = position * whole;
+        let per_metre = whole / sounding_length(voice.body, fundamental);
+        let nearest = dial(dials::BOW_NEAREST, NEAREST_HELD) * whole;
+        let tick = 1.0 / ticks_per_second;
+        let pressing = dial(dials::BOW_PRESS_TREMOR, PRESS_TREMOR);
+        let (skew, steer, tremor) = (
+            dial(dials::BOW_SKEW, SKEW),
+            dial(dials::BOW_STEER, STEER).max(0.01),
+            dial(dials::BOW_TREMOR, TREMOR),
+        );
+        // The arm wanders once the stroke is under way.
+        let under_way = ((seconds - WANDER_FROM) / WANDER_OVER).clamp(0.0, 1.0);
+        let under_way = under_way * under_way * (3.0 - 2.0 * under_way);
+        let trembling = (-tick / dial(dials::BOW_TREMOR_SECONDS, TREMOR_SECONDS).max(0.005)).exp();
         for player in voice.players.iter_mut().take(voice.count) {
             if tremolo {
                 player.tremolo = (player.tremolo + player.tremolo_rate / ticks_per_second).fract();
                 player.stroke = if player.tremolo < 0.5 { 1.0 } else { -1.0 };
             } else if changes && held && !plucked && !start {
-                let tick = 1.0 / ticks_per_second;
                 player.draw(tick, hair, TURN_LONG * turn, lean);
+            }
+            player.heft = (1.0 + under_way * pressing * player.pressing).clamp(
+                LIGHTEST / share.max(LIGHTEST),
+                (HEAVIEST / share.max(LIGHTEST)).max(1.0),
+            );
+            // A bow drawn a little off square walks its contact along the string as it goes, the
+            // other way once it is turned, and the player steers it back; the arm trembles too.
+            if !plucked && !start {
+                let walked = skew * player.skew * player.speed * METRES * tick * per_metre;
+                player.wander += walked / aimed.max(1.0) - player.wander * tick / steer;
+                player.tremble = player.tremble * trembling
+                    + tremor * 1.732 * (1.0 - trembling * trembling).sqrt() * player.arm.next();
+                player.pressing = player.pressing * trembling
+                    + 1.732 * (1.0 - trembling * trembling).sqrt() * player.arm.next();
             }
             // No hand holds a pitch still: a cent or two of slow wander, which also gently
             // breathes life into vibrato rate and depth so it does not sound like a fixed LFO.
@@ -1062,16 +1159,43 @@ impl Bowed {
                 + depth * player.depth * depth_sway * (TAU * player.vibrato).sin();
             let hz = hertz(voice.pitch + cents / 100.0).max(LOWEST_HZ);
             let period = internal / hz - lowpass_delay(pole, TAU * hz / internal) * filter_share;
+            // A plucked string was plucked where it was; a bow meets it where it now is.
+            let bridge = if plucked {
+                if start {
+                    (position * period).round().max(2.0)
+                } else {
+                    player.bridge_delay
+                }
+            } else {
+                // Set down on a whole sample, as the string has always been bowed at, and moved
+                // from there by the arm and to the desk's own place as the stroke gets under way.
+                let set = aimed.round();
+                let away = player.desk - 1.0 + player.wander + player.tremble;
+                let drawn = set * (1.0 + under_way * free * away);
+                // Nearer the bridge than the string holds its note, a heavy bow crushes it: a
+                // player who feels the bow get there draws it back as far again, and a bow set
+                // there wanders only away from it.
+                let floor = nearest.min(set).max(2.0);
+                let drawn = if drawn < floor {
+                    2.0 * floor - drawn
+                } else {
+                    drawn
+                };
+                drawn.clamp(floor, (0.3 * whole).max(floor))
+            };
             if start {
-                player.bridge_delay = ((position * period).round() as usize).max(2);
-                player.real = ((0.4 * player.bridge_delay as f32) as u32).max(2);
-                player.chatter = (0.16 * player.bridge_delay as f32) as u32;
+                player.bridge_delay = bridge;
+                player.bridge_step = 0.0;
+            } else {
+                player.bridge_step = (bridge - player.bridge_delay) / steps;
             }
+            player.real = ((0.4 * bridge) as u32).max(2);
+            player.chatter = (0.16 * bridge) as u32;
             player.meant += internal / hz;
             player.expect = internal / hz;
             player.ticks += 1;
             // Pieces of one slide come a trip to the bridge and back apart, or two.
-            player.apart = (2.6 * player.bridge_delay as f32).min(0.42 * period) as u32;
+            player.apart = (2.6 * bridge).min(0.42 * period) as u32;
             let listened = (LISTEN_PERIODS * period).max(LISTEN_SECONDS * internal);
             if held && player.watched as f32 >= listened {
                 let meant = player.meant / player.ticks as f32;
@@ -1120,8 +1244,7 @@ impl Bowed {
                 }
                 player.forget();
             }
-            let wanted = (period * (1.0 + player.trim) - player.bridge_delay as f32)
-                .clamp(3.0, player.nut.reach());
+            let wanted = (period * (1.0 + player.trim) - bridge).clamp(3.0, player.nut.reach());
             if start || player.nut_delay == 0.0 {
                 player.nut_delay = wanted;
                 player.nut_step = 0.0;
@@ -1148,7 +1271,7 @@ impl Bowed {
         let (bow, strength) = (voice.bow, voice.velocity * voice.evened);
         let let_go = (LET_GO * rate * voice.oversampling as f32).max(1.0);
         for player in voice.players.iter_mut().take(voice.count) {
-            let bridge = player.bridge_delay as f32;
+            let bridge = player.bridge_delay;
             let at = bridge / (bridge + player.nut_delay).max(1.0);
             let amount = strength * player.drive;
             let (toward_bridge, toward_nut) = (amount * (1.0 - at), amount * at);
@@ -1324,6 +1447,18 @@ impl Engine for Bowed {
                 (0.022 * seeded(note.seed, seat + 5) * internal) as usize
             };
             player.tremolo = seeded(note.seed, seat + 6);
+            // Each player's bow is off square their own way, and each desk but the first draws a
+            // little away from the place asked.
+            player
+                .arm
+                .seed(note.seed ^ (0x2C1B_3C6D_u32.wrapping_mul(number as u32 + 1)));
+            // Off by between half the most and the most, either way.
+            player.skew = (0.75 + 0.25 * near(8)).copysign(near(10));
+            player.desk = if number == 0 {
+                1.0
+            } else {
+                1.0 + dial(dials::BOW_DESKS, DESKS) * near(9)
+            };
             player.tremolo_rate = 0.5 * TREMOLO_HZ * (1.0 + TREMOLO_SPREAD * near(7));
             if let Some((desk, rested)) = desk {
                 let hair = HAIR[body.min(3)];
@@ -1543,11 +1678,12 @@ impl Engine for Bowed {
             return;
         };
         picture.level = self.level(index);
-        picture.contact = voice.position;
+        // Where the bow now meets the string, which is not always where it was asked to.
+        picture.contact = player.bridge_delay / (player.bridge_delay + player.nut_delay).max(1.0);
         picture.excitation = player.speed;
         // The string's slope is the wave going one way less the wave going the other; summed
         // along the string that is its shape, the kink of Helmholtz's motion.
-        let bridge = player.bridge_delay as f32;
+        let bridge = player.bridge_delay;
         let nut = player.nut_delay.max(4.0);
         let position = (bridge / (bridge + nut)).clamp(0.01, 0.9);
         let count = picture.points.len();

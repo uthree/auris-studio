@@ -121,6 +121,18 @@ Some of what these do is worth knowing before you hear it.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
+- **The bow does not stay where it is put.** Where the hair meets the string decides which
+  partials it drives: a string bowed at an eleventh of its length from the bridge is barely
+  driven at its eleventh and twenty-second partials, so a bow held still carves the same notches
+  into every period. No arm holds it still. Each player's bow is drawn a degree or two off
+  square, so its contact walks along the string as the hair goes by, the other way once the bow
+  is turned, and the player steers it back over about half a second; the arm trembles it by a
+  few per cent about that, and the hand's weight on the stick wavers with it by about a tenth.
+  Each desk of a section draws up to an eighth nearer the bridge or further from it than the
+  first. The wandering sets in over the note's first half second, and a bow asked nearer
+  the bridge than the string holds stays pressed to that edge and wanders the less for it. Measured
+  over the sustain of a solo violin, each partial's level moves by four fifths of what the
+  recorded violin's does, where a bow held still moved it by half (see below).
 - **A bow is only so long.** With **Bow Changes** on, as it starts, each player's hair is drawn
   past the string as fast as the bow moves, and where it ends the bow is turned round: a dip of
   about six decibels, a twenty-fifth of a second on a violin and a tenth or more on the low strings,
@@ -619,6 +631,24 @@ on through a turn, reversing it at a constant acceleration, or starting it at on
 
 One thing was found and left: the lowest notes of a bowed bass, E1 and F1, are rougher than a
 recorded one's a third above them.
+
+On 2026-12-12 the bow was set moving along the string, read with `tools/eval/bow_profile.py`
+over the sustains of the Iowa violin's 23 notes (G, D and E strings, three dynamics) and the
+same notes from a solo violin. Once a note's own level is taken out, a recorded partial's level
+moves from one ninety-millisecond frame to the next by 2.65 dB, the median over partials 2 to
+20; a bow held at one place moved them by 1.32 dB, and one that wanders, trembles and is
+steered back moves them by 2.14. The spectral centroid moves by 5.6 per cent where it moved by
+5.0, against the recording's 6.7, and the partials' mean levels are 7.9 dB from the recording's
+where they were 8.4. The notches a still bow carves are shallower for it: the envelope departs
+from its own running median by 2.2 dB rms where it did by 2.9, and the recording's by 4.8, whose
+unevenness is mostly its body rather than its bow. The mel distance of the table is unchanged
+within a per cent: 0.1116 to 0.1125 on the fitted notes and 0.1140 to 0.1144 on the held-out
+ones. Two things were tried and dropped. A bow bearing six per cent harder at the frog than at
+the tip made the fitted notes' mel distance five per cent worse, and at twelve left the lowest
+key 5 dB under its neighbours. A tremble of eight per cent rather than four filled the notches
+to 1.6 dB for nothing the other measures showed. A level that wavers by 1.4 dB, as the
+recording's does, is still out of reach: what moves it is a player's bow changing speed within
+a stroke, and that is not modelled here.
 
 A recorded classical guitar's first string was found then to have about 17 dB less between two
 and four kilohertz than at its fundamental in a note's first half second, where these had
