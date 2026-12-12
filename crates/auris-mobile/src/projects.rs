@@ -298,6 +298,14 @@ impl ProjectLibrary {
 
     pub(super) fn save_as(&self, editor: &mut Editor, name: &str) -> Result<usize> {
         let (slot, path) = self.reserve(name)?;
+        #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+        crate::gpui_agent::copy_project_conversations(
+            editor,
+            &self.root,
+            &slot
+                .path()
+                .join(path.file_stem().expect("reserved project name")),
+        )?;
         let missing = editor.save_document_as(&path)?;
         let slot = slot.keep();
         self.set_active(

@@ -166,6 +166,14 @@ impl ConversationStore {
     /// The small identity file follows autosave recovery; conversation contents stay outside
     /// the temporary workspace so a normal workspace cleanup cannot interrupt a final save.
     pub fn for_unsaved_document(workspace: &Path) -> Result<Self, String> {
+        Self::for_unsaved_document_in(
+            workspace,
+            &crate::settings::config_dir().join("agent-recovery"),
+        )
+    }
+
+    /// Resolve an unsaved document's persistent store below an application-owned directory.
+    pub fn for_unsaved_document_in(workspace: &Path, root: &Path) -> Result<Self, String> {
         let marker = workspace.join(RECOVERY_ID);
         let id: String = if marker.exists() {
             read_json(&marker)?
@@ -177,11 +185,7 @@ impl ConversationStore {
         if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
             return Err("Invalid conversation recovery identity".into());
         }
-        Ok(Self::at(
-            crate::settings::config_dir()
-                .join("agent-recovery")
-                .join(id),
-        ))
+        Ok(Self::at(root.join(id)))
     }
 
     /// Carry an unsaved conversation's identity into a promoted or recovered workspace.

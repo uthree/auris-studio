@@ -433,6 +433,7 @@ impl PianoRoll {
                 self.close_projects(cx);
             }
             NameAction::SaveAs => {
+                self.agent.can_leave_project()?;
                 self.suspend_audio()?;
                 let library = self
                     .projects
@@ -442,6 +443,9 @@ impl PianoRoll {
                 let missing = library.save_as(editor, name)?;
                 self.autosave.reset();
                 self.disconnect_project_agent();
+                if self.panel == Panel::Agent {
+                    self.open_agent_history(cx);
+                }
                 self.close_projects(cx);
                 if missing != 0 {
                     self.message = Some(
@@ -568,6 +572,7 @@ impl PianoRoll {
     }
 
     pub(super) fn prepare_project_switch(&mut self) -> Result<()> {
+        self.agent.can_leave_project()?;
         self.suspend_audio()?;
         if let Ok(editor) = &mut self.editor {
             if editor.needs_save_as() {

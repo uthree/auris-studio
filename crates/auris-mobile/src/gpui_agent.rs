@@ -4,6 +4,7 @@ use auris_agent::Worker;
 use auris_i18n::{Key, Language};
 use auris_session::{
     AgentPreferences, SfxDesign,
+    conversations::ConversationContent,
     live_agent::{Command, note_editing::NoteEdit},
     prelude::{TrackId, midi_name},
 };
@@ -16,6 +17,23 @@ use crate::{
     gpui_roll::{PianoRoll, button, sfx_designer_ui::category_label},
     gpui_text_input::request_text,
 };
+
+mod conversation_ui;
+mod conversations;
+use conversations::{History, Location, Operation, Prepared};
+
+pub(super) fn copy_project_conversations(
+    editor: &Editor,
+    private_dir: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<(), String> {
+    let source = Location::for_editor(editor, Some(private_dir))?.store()?;
+    if !source.list()?.is_empty() {
+        source
+            .copy_to(&auris_session::conversations::ConversationStore::for_project(destination))?;
+    }
+    Ok(())
+}
 
 const TOOLS: &[&str] = &[
     "inspect_project",
@@ -50,6 +68,8 @@ enum Input {
     Server,
     Model,
     Prompt,
+    Rename,
+    Search,
 }
 
 struct Approval {
@@ -219,9 +239,10 @@ pub(super) struct AgentPanel {
     pending: Option<Approval>,
     approved: Option<(Value, Option<u64>)>,
     busy: bool,
-    messages: Vec<(&'static str, String)>,
+    history: History,
     status: Option<String>,
     scroll: ScrollHandle,
+    expanded_message: Option<u64>,
 }
 
 impl AgentPanel {
@@ -239,20 +260,61 @@ impl AgentPanel {
             pending: None,
             approved: None,
             busy: false,
-            messages: Vec::new(),
+            history: History::default(),
             status: None,
             scroll: ScrollHandle::new(),
+            expanded_message: None,
         }
     }
 
+    pub(super) fn can_leave_project(&self) -> Result<(), String> {
+        if self.busy {
+            return Err(Key::AgentSlashBusy.get(LANGUAGE).into());
+        }
+        if self.input.is_some() || self.history.pending() || self.history.dirty {
+            return Err("Finish saving the agent conversation before switching projects.".into());
+        }
+        Ok(())
+    }
+
     fn open_input(&mut self, input: Input) -> Result<(), String> {
-        if self.busy || self.input.is_some() {
+        if self.busy || self.input.is_some() || self.history.pending() || self.history.dirty {
             return Ok(());
         }
         let (title, current) = match input {
             Input::Server => ("Ollama server URL", self.settings.server.as_str()),
             Input::Model => ("Ollama model name", self.settings.model.as_str()),
-            Input::Prompt => ("Message to the agent", ""),
+            Input::Prompt => {
+                let active = self
+                    .history
+                    .active
+                    .as_ref()
+                    .ok_or("Choose a conversation first")?;
+                if active.info.archived {
+                    return Err("Restore the conversation before sending messages".into());
+                }
+                (
+                    "Message to the agent",
+                    self.history
+                        .draft
+                        .as_deref()
+                        .unwrap_or(&active.transcript.draft),
+                )
+            }
+            Input::Rename => (
+                Key::AgentRenameConversation.get(LANGUAGE),
+                self.history
+                    .active
+                    .as_ref()
+                    .ok_or("Choose a conversation first")?
+                    .info
+                    .title
+                    .as_str(),
+            ),
+            Input::Search => (
+                Key::AgentSearchConversations.get(LANGUAGE),
+                self.history.search.as_str(),
+            ),
         };
         if matches!(input, Input::Prompt) && self.settings.model.is_empty() {
             return Err("Set the Ollama server and model first.".into());
@@ -263,44 +325,23 @@ impl AgentPanel {
         Ok(())
     }
 
-    fn apply_input(
-        &mut self,
-        input: Input,
-        value: &str,
-        editor: &mut Editor,
-    ) -> Result<(), String> {
+    fn apply_input(&mut self, input: Input, value: &str) -> Result<(), String> {
         let value = value.trim();
+        if matches!(input, Input::Search) {
+            self.history.search = value.to_owned();
+            return Ok(());
+        }
         if value.is_empty() {
             return Ok(());
         }
         if matches!(input, Input::Prompt) {
-            if self.worker.is_none() {
-                let withheld_tools = auris_toolbox::live_agent::definitions()
-                    .into_iter()
-                    .map(|tool| tool.name)
-                    .chain([auris_toolbox::internet_search::NAME.into()])
-                    .filter(|name| !TOOLS.contains(&name.as_str()))
-                    .collect();
-                self.worker = Some(Worker::spawn(
-                    AgentPreferences {
-                        provider: "ollama".into(),
-                        url: self.settings.server.clone(),
-                        model: self.settings.model.clone(),
-                        withheld_tools,
-                        system_prompt: "Help the user edit the open Auris sketch. Inspect the project before editing. Use inline edit_notes with its expected revision. For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. Use existing tracks if the user asks to change their sound. The host asks for approval for each project operation. Reply in the user's language.".into(),
-                        ..Default::default()
-                    },
-                    None,
-                    false,
-                    None,
-                )?);
-            }
-            self.send(json!({"say": value}))?;
-            editor.begin_agent_request();
-            self.busy = true;
-            self.messages.push(("You", value.to_owned()));
-            self.scroll.scroll_to_bottom();
-            return Ok(());
+            self.history.draft = Some(value.to_owned());
+            return self.history.request(Operation::Begin {
+                prompt: value.to_owned(),
+            });
+        }
+        if matches!(input, Input::Rename) {
+            return self.history.request(Operation::Rename(value.to_owned()));
         }
 
         let mut settings = self.settings.clone();
@@ -321,7 +362,7 @@ impl AgentPanel {
                 settings.server = value.to_owned();
             }
             Input::Model => settings.model = value.to_owned(),
-            Input::Prompt => unreachable!(),
+            Input::Prompt | Input::Rename | Input::Search => unreachable!(),
         }
         if let Some(path) = self.path.as_ref() {
             let mut file =
@@ -332,8 +373,33 @@ impl AgentPanel {
             file.persist(path).map_err(|error| error.to_string())?;
         }
         self.settings = settings;
-        self.worker = None;
-        self.messages.clear();
+        Ok(())
+    }
+
+    fn start(&mut self, prepared: Prepared, editor: &mut Editor) -> Result<(), String> {
+        let withheld_tools = auris_toolbox::live_agent::definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .chain([auris_toolbox::internet_search::NAME.into()])
+            .filter(|name| !TOOLS.contains(&name.as_str()))
+            .collect();
+        self.history.draft = None;
+        self.scroll.scroll_to_bottom();
+        let worker = Worker::spawn_conversation(
+            AgentPreferences {
+                provider: "ollama".into(),
+                url: self.settings.server.clone(),
+                model: self.settings.model.clone(),
+                withheld_tools,
+                system_prompt: "Help the user edit the open Auris sketch. Inspect the project before editing. Use inline edit_notes with its expected revision. For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. Use existing tracks if the user asks to change their sound. The host asks for approval for each project operation. Reply in the user's language.".into(),
+                ..Default::default()
+            },
+            prepared.memory,
+        )?;
+        worker.send(&json!({"say": prepared.prompt}).to_string())?;
+        self.worker = Some(worker);
+        editor.begin_agent_request();
+        self.busy = true;
         Ok(())
     }
 
@@ -357,6 +423,12 @@ impl AgentPanel {
             self.approved = Some((approval.command, approval.revision));
         } else {
             self.reject(&json!(approval.id), "The user declined this operation.")?;
+            self.history.push(
+                ConversationContent::Status {
+                    text: format!("Denied {}.", approval.label),
+                },
+                String::new(),
+            );
         }
         Ok(())
     }
@@ -368,11 +440,39 @@ impl AgentPanel {
         self.busy = false;
         self.pending = None;
         self.approved = None;
+        self.worker = None;
     }
 
     pub(super) fn stop(&mut self, editor: &mut Editor) {
-        self.worker = None;
+        if self.busy {
+            self.history.push(
+                ConversationContent::Status {
+                    text: Key::AgentStopped.get(LANGUAGE).into(),
+                },
+                String::new(),
+            );
+            // Keep the interruption flag. The model may never have recorded this turn.
+            self.save_history();
+        }
         self.finish(editor);
+    }
+
+    fn save_history(&mut self) {
+        if let Err(error) = self.history.request(Operation::Save) {
+            self.status = Some(error);
+        }
+    }
+
+    fn fail_turn(&mut self, editor: &mut Editor, error: String) {
+        self.history.push(
+            ConversationContent::Error {
+                text: error.clone(),
+            },
+            self.settings.model.clone(),
+        );
+        self.status = Some(error);
+        self.finish(editor);
+        self.save_history();
     }
 
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
@@ -407,20 +507,55 @@ impl AgentPanel {
                     }
                     None => Err("This operation has no matching approval.".into()),
                 };
-                self.send(json!({"event":"edit_result", "ok":result.is_ok(), "text":result.unwrap_or_else(|error| error)}))?;
+                let ok = result.is_ok();
+                let detail = result.unwrap_or_else(|error| error);
+                let line = detail
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(160)
+                    .collect();
+                self.history.push(
+                    ConversationContent::Tool {
+                        name: "edit_project".into(),
+                        args: event["command"].to_string(),
+                        ok,
+                        line,
+                        detail: detail.clone(),
+                    },
+                    self.settings.model.clone(),
+                );
+                self.send(json!({"event":"edit_result", "ok":ok, "text":detail}))?;
             }
             "answer" => {
                 if let Some(text) = event["text"].as_str() {
-                    self.messages.push(("Agent", text.to_owned()));
+                    self.history.push(
+                        ConversationContent::Assistant {
+                            text: text.to_owned(),
+                        },
+                        self.settings.model.clone(),
+                    );
                     self.scroll.scroll_to_bottom();
                 }
+                if let Some(active) = &mut self.history.active {
+                    active.transcript.interrupted = false;
+                    self.history.dirty = true;
+                }
                 self.finish(editor);
+                self.save_history();
             }
             "error" | "ended" => {
-                if let Some(text) = event["message"].as_str() {
-                    self.status = Some(text.to_owned());
-                }
-                self.stop(editor);
+                self.fail_turn(
+                    editor,
+                    event["message"]
+                        .as_str()
+                        .unwrap_or("The agent disconnected")
+                        .to_owned(),
+                );
+            }
+            "notice" => {
+                self.status = event["message"].as_str().map(str::to_owned);
             }
             _ => {}
         }
@@ -434,9 +569,8 @@ impl AgentPanel {
                 Ok(value) => {
                     self.input = None;
                     if let Some(value) = value
-                        && let Err(error) = self.apply_input(input, &value, editor)
+                        && let Err(error) = self.apply_input(input, &value)
                     {
-                        self.stop(editor);
                         self.status = Some(error);
                     }
                 }
@@ -444,27 +578,75 @@ impl AgentPanel {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if let Some(result) = self.history.poll() {
+            match result {
+                Ok(Some(prepared)) => {
+                    if let Err(error) = self.start(prepared, editor) {
+                        self.fail_turn(editor, error);
+                    }
+                }
+                Ok(None) => self.scroll.scroll_to_bottom(),
+                Err(error) => self.status = Some(error),
+            }
+        }
         while let Some(worker) = &self.worker {
             match worker.try_recv() {
                 Ok(event) => {
                     if let Err(error) = self.receive(editor, event) {
-                        self.status = Some(error);
-                        self.stop(editor);
+                        self.fail_turn(editor, error);
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.stop(editor),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.fail_turn(editor, "The agent disconnected".into());
+                }
             }
         }
     }
 }
 
 impl PianoRoll {
+    pub(super) fn open_agent_history(&mut self, cx: &mut Context<Self>) {
+        if self.agent.history.active.is_some() || self.agent.history.pending() {
+            return;
+        }
+        let result = self
+            .editor
+            .as_ref()
+            .map_err(|_| "Open a project first".to_owned())
+            .and_then(|editor| {
+                Location::for_editor(
+                    editor,
+                    self.agent.path.as_deref().and_then(std::path::Path::parent),
+                )
+            });
+        match result {
+            Ok(location) => self.agent_operation(Operation::Initialize(location), cx),
+            Err(error) => self.agent.status = Some(error),
+        }
+    }
+
+    fn agent_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        if self.agent.busy || self.agent.input.is_some() || self.agent.history.pending() {
+            return;
+        }
+        self.agent.status = self.agent.history.request(operation).err();
+        self.agent.expanded_message = None;
+        self.watch_agent_if_needed(cx);
+        cx.notify();
+    }
+
+    fn watch_agent_if_needed(&mut self, cx: &mut Context<Self>) {
+        if self.agent_poll.is_none() {
+            self.agent_poll = Some(self.watch_agent(cx));
+        }
+    }
+
     fn agent_input(&mut self, input: Input, cx: &mut Context<Self>) {
         if let Err(error) = self.agent.open_input(input) {
             self.agent.status = Some(error);
-        } else if self.agent.input.is_some() && self.agent_poll.is_none() {
-            self.agent_poll = Some(self.watch_agent(cx));
+        } else if self.agent.input.is_some() {
+            self.watch_agent_if_needed(cx);
         }
         cx.notify();
     }
@@ -480,7 +662,10 @@ impl PianoRoll {
                             view.agent.poll(editor);
                         }
                         cx.notify();
-                        if view.agent.input.is_some() || view.agent.busy {
+                        if view.agent.input.is_some()
+                            || view.agent.busy
+                            || view.agent.history.pending()
+                        {
                             return true;
                         }
                         if let Some(task) = view.agent_poll.take() {
@@ -498,6 +683,18 @@ impl PianoRoll {
     }
 
     pub(super) fn render_agent(&self, cx: &Context<Self>) -> impl IntoElement {
+        let header = self.render_conversation_header(cx);
+        let frame = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(header);
+        if self.agent.history.browser {
+            return frame.child(self.render_conversation_browser(cx));
+        }
+        let history = &self.agent.history;
         let setup = div().flex().flex_wrap().gap(px(6.)).children(
             [
                 ("agent-server", Input::Server, "Server".to_owned()),
@@ -525,17 +722,22 @@ impl PianoRoll {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .children(self.agent.messages.iter().map(|(role, message)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .gap(px(4.))
-                    .p(px(8.))
-                    .bg(rgb(0x292e39))
-                    .child(*role)
-                    .child(message.clone())
-            }))
+            .children(
+                history
+                    .active
+                    .iter()
+                    .flat_map(|active| &active.transcript.messages)
+                    .map(|message| self.render_agent_message(message, cx)),
+            )
+            .children(
+                (!self.agent.busy
+                    && !history.pending()
+                    && history
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.transcript.interrupted))
+                .then(|| Key::AgentConversationInterrupted.get(LANGUAGE)),
+            )
             .children(
                 self.agent
                     .pending
@@ -600,12 +802,7 @@ impl PianoRoll {
                         ),
                 )
         });
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap(px(8.))
+        frame
             .child(setup)
             .child(
                 div()
@@ -624,13 +821,65 @@ impl PianoRoll {
                         cx.notify();
                     },
                 )))
+            } else if history.dirty && !history.pending() {
+                let mut recovery = div().flex().flex_col().gap(px(6.));
+                if history.confirm_reload {
+                    recovery = recovery
+                        .child(Key::AgentReloadConversationBody.get(LANGUAGE))
+                        .child(
+                            button(
+                                "agent-confirm-reload",
+                                Key::AgentReloadConversationConfirm.get(LANGUAGE),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.agent.history.confirm_reload = false;
+                                if let Some(active) = &view.agent.history.active {
+                                    view.agent_operation(
+                                        Operation::Open(active.info.id.clone()),
+                                        cx,
+                                    );
+                                }
+                            })),
+                        );
+                } else {
+                    recovery = recovery
+                        .child(
+                            button(
+                                "agent-retry-save",
+                                Key::AgentConversationRetry.get(LANGUAGE),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.agent_operation(Operation::Save, cx)
+                            })),
+                        )
+                        .child(
+                            button(
+                                "agent-reload-history",
+                                Key::AgentReloadConversation.get(LANGUAGE),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.agent.history.confirm_reload = true;
+                                cx.notify();
+                            })),
+                        );
+                }
+                recovery
             } else {
                 div()
                     .flex()
                     .gap(px(6.))
-                    .child(button("agent-compose", "Write message").on_click(
-                        cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
-                    ))
+                    .children(
+                        (!history.pending()
+                            && history
+                                .active
+                                .as_ref()
+                                .is_some_and(|active| !active.info.archived))
+                        .then(|| {
+                            button("agent-compose", "Write message").on_click(
+                                cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
+                            )
+                        }),
+                    )
                     .child(
                         button("agent-undo", "Undo").on_click(cx.listener(|view, _, _, cx| {
                             view.edit(

@@ -121,6 +121,10 @@ impl PianoRoll {
         }
         self.panel = panel;
         self.message = None;
+        #[cfg(target_os = "android")]
+        if panel == Panel::Agent {
+            self.open_agent_history(cx);
+        }
         cx.notify();
     }
 
