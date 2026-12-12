@@ -81,6 +81,7 @@ const TOOLS: &[&str] = &[
     "edit_glissando",
     "suggest_harmony",
     "edit_harmony",
+    "edit_comments",
     "design_sfx",
     "offer_choices",
 ];
@@ -241,6 +242,37 @@ impl Approval {
                     bar_range(request.start_bar, request.bars),
                 ),
             ),
+            Command::EditComments { operation } => {
+                let value = json!(operation);
+                let title = match value["kind"].as_str()? {
+                    "add" => Key::MenuAddComment,
+                    "edit" => Key::MenuEditComment,
+                    "remove" => Key::MenuRemoveComment,
+                    _ => return None,
+                };
+                let fields = [
+                    "track",
+                    "clip",
+                    "mixer_node",
+                    "comment",
+                    "bar",
+                    "beat",
+                    "pitch",
+                ]
+                .iter()
+                .filter(|&&field| !value[field].is_null())
+                .map(|&field| format!("{field} {}", value[field]))
+                .collect::<Vec<_>>()
+                .join(" · ");
+                let text = value["text"]
+                    .as_str()
+                    .map(approval_value)
+                    .unwrap_or_default();
+                (
+                    "editing comments",
+                    format!("{} · {fields} {text}", title.get(ui_language())),
+                )
+            }
             Command::EditHarmony {
                 start_bar,
                 bars,
@@ -1017,6 +1049,7 @@ impl AgentPanel {
                     "Pass audio=true to measure sound. Only use ignore_lint if asked to ignore a finding, with the user’s reason. ",
                     "Use inline edit_notes with its expected revision. ",
                     "Use suggest_harmony to propose chords from pitched melody clips. ",
+                    "Read comments in inspect_project before editing and respect them unless instructed otherwise. Use edit_comments only for annotations. Remove a comment only on explicit request. ",
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
                     "Put each bar of chords in one array entry and inspect the song after writing. ",
                     "For backing around existing melodies use accompaniment with a fresh revision, explicit protected and foreground clip IDs and separate backing tracks. Only regenerate requested backing clips. ",

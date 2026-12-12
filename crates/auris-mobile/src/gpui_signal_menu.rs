@@ -440,7 +440,139 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_signal_menu(cx);
-        let host = CommentHost::Mixer(node);
+        self.edit_pin(CommentHost::Mixer(node), id, Ticks::ZERO, cx);
+    }
+
+    pub(in crate::gpui_roll) fn arrangement_comments(&self, cx: &Context<Self>) -> Div {
+        let Ok(editor) = &self.editor else {
+            return div();
+        };
+        let session = editor.session();
+        let cursor = editor.playhead();
+        let mut list = div().flex().flex_col().gap(px(6.)).flex_shrink_0();
+        let track = editor.track();
+        let mut hosts = vec![(
+            CommentHost::Track(track),
+            Ticks::ZERO,
+            cursor,
+            format!("Track #{}", track.0),
+        )];
+        if let Some(id) = editor.roll_clip()
+            && let Some((_, clip)) = editor.project().midi_clip(id)
+        {
+            let local = if cursor >= clip.start && cursor <= clip.start + clip.length {
+                cursor - clip.start
+            } else {
+                Ticks::ZERO
+            };
+            hosts.push((
+                CommentHost::Clip(id),
+                clip.start,
+                local,
+                format!("Clip #{}", id.0),
+            ));
+        }
+        let position = |at| {
+            let (bar, beat, tick) = editor.project().signatures.bar_beat_at(at);
+            format!("{bar}:{beat}.{tick:03}")
+        };
+        for (host, origin, at, label) in hosts {
+            let kind = if matches!(host, CommentHost::Clip(_)) {
+                "clip-pin"
+            } else {
+                "track-pin"
+            };
+            list = list.child(
+                button(
+                    kind,
+                    format!(
+                        "{} · {label} · {}",
+                        Key::MenuAddComment.get(ui_language()),
+                        position(origin + at)
+                    ),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.edit_pin(host, None, at, cx))),
+            );
+            for note in session.comments(host) {
+                let id = note.id;
+                let pitch = note
+                    .pitch
+                    .map(|p| format!(" · {}", midi_name(i32::from(p))))
+                    .unwrap_or_default();
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(format!(
+                            "{}{} · #{}",
+                            position(origin + note.at),
+                            pitch,
+                            id.0
+                        ))
+                        .child(super::mixer_note_ui::mixer_note(
+                            &note.text,
+                            1.,
+                            rgb(0x61c5bc).into(),
+                            rgb(0x263649).into(),
+                            rgb(0xe7eef6).into(),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .child(
+                                    button(
+                                        SharedString::from(format!(
+                                            "edit-{}",
+                                            super::mixer_note_ui::tag_selector(host, id)
+                                        )),
+                                        Key::MenuEditComment.get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| view.edit_pin(host, Some(id), at, cx),
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        SharedString::from(format!(
+                                            "remove-{}",
+                                            super::mixer_note_ui::tag_selector(host, id)
+                                        )),
+                                        Key::MenuRemoveComment.get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            view.edit(
+                                                |editor| {
+                                                    editor
+                                                        .mixer_session()
+                                                        .remove_comment(host, id)?;
+                                                    Ok(())
+                                                },
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                ),
+                        ),
+                );
+            }
+        }
+        list
+    }
+
+    fn edit_pin(
+        &mut self,
+        host: CommentHost,
+        id: Option<CommentId>,
+        at: Ticks,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(editor) = &self.editor else { return };
+        let revision = editor.session().revision();
+        let document = editor.document().to_owned();
         let initial = if let Some(id) = id {
             let Some(comment) = self
                 .editor
@@ -454,19 +586,32 @@ impl PianoRoll {
         } else {
             String::new()
         };
-        let Some(state) = self.signal_flow.as_ref().map(|flow| flow.state.clone()) else {
-            return;
+        let state = if matches!(host, CommentHost::Mixer(_)) {
+            let Some(flow) = &self.signal_flow else {
+                return;
+            };
+            Some(flow.state.clone())
+        } else {
+            None
         };
         self.request_text_with_mode(
             Key::CommentTitle.get(ui_language()),
             &initial,
             true,
             move |view, text, cx| {
-                if !view
-                    .signal_flow
-                    .as_ref()
-                    .is_some_and(|flow| flow.state == state)
-                {
+                if state.as_ref().is_some_and(|expected| {
+                    !view
+                        .signal_flow
+                        .as_ref()
+                        .is_some_and(|flow| &flow.state == expected)
+                }) {
+                    return;
+                }
+                if !view.editor.as_ref().is_ok_and(|live| {
+                    live.document() == document && live.session().revision() == revision
+                }) {
+                    view.message = Some(Key::BackgroundCommandChanged.get(ui_language()).into());
+                    cx.notify();
                     return;
                 }
                 view.edit(
@@ -475,7 +620,7 @@ impl PianoRoll {
                         if let Some(id) = id {
                             session.set_comment_text(host, id, text)?;
                         } else {
-                            session.add_comment(host, Ticks::ZERO, None, text)?;
+                            session.add_comment(host, at, None, text)?;
                         }
                         Ok(())
                     },

@@ -4254,6 +4254,71 @@ mod tests {
     }
 
     #[test]
+    fn agent_comments_use_live_hosts_and_undo_without_changing_notes() {
+        use auris_session::prelude::CommentHost;
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.clip().unwrap().id;
+        let track = editor.track();
+        let before = editor.session.project().clone();
+        editor.begin_agent_request("Annotate this passage");
+        let call = |editor: &mut Editor, operation: Value| -> std::result::Result<Value, String> {
+            let command =
+                serde_json::from_value(json!({"action":"edit_comments","operation":operation}))
+                    .unwrap();
+            let result = editor.agent_command(command, None)?;
+            Ok(serde_json::from_str(&result).unwrap())
+        };
+        let added = call(
+            &mut editor,
+            json!({"kind":"add","clip":clip.0,"bar":1,"pitch":60,"text":"hold"}),
+        )
+        .unwrap();
+        let id = &added["comment"];
+        call(
+            &mut editor,
+            json!({"kind":"add","track":track.0,"bar":1,"text":"intro"}),
+        )
+        .unwrap();
+        call(
+            &mut editor,
+            json!({"kind":"add","mixer_node":"track:master","text":"headroom"}),
+        )
+        .unwrap();
+        call(
+            &mut editor,
+            json!({"kind":"edit","clip":clip.0,"comment":id,"text":"keep\nquiet","bar":1,"beat":2}),
+        )
+        .unwrap();
+        let note = &editor.session.comments(CommentHost::Clip(clip))[0];
+        assert_eq!(note.at, Ticks::QUARTER);
+        assert_eq!(note.pitch, Some(60));
+        assert_eq!(note.text, "keep\nquiet");
+        assert!(
+            call(
+                &mut editor,
+                json!({"kind":"remove","track":track.0,"comment":99999})
+            )
+            .is_err()
+        );
+        call(
+            &mut editor,
+            json!({"kind":"remove","clip":clip.0,"comment":id}),
+        )
+        .unwrap();
+        assert!(editor.session.comments(CommentHost::Clip(clip)).is_empty());
+        let remaining = &editor.session.comments(CommentHost::Track(track))[0];
+        assert_eq!(remaining.id.0, id.as_u64().unwrap());
+        assert_eq!(remaining.text, "intro");
+        assert_eq!(editor.clip().unwrap().notes.len(), 1);
+        editor.end_agent_request();
+        editor.undo();
+        assert!(editor.session.project() == &before);
+    }
+
+    #[test]
     fn agent_backing_preserves_the_lead_and_rejects_cancelled_or_stale_work() {
         use serde_json::{Value, json};
         use std::sync::atomic::AtomicBool;

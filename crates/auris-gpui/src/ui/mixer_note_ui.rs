@@ -4,6 +4,17 @@
 use crate::gpui;
 use gpui::{Div, Hsla, div, prelude::*, px};
 
+use auris_session::prelude::{CommentHost, CommentId};
+
+/// Comment IDs are local to their host. Keep controls distinct across tracks and clips.
+pub(crate) fn tag_selector(host: CommentHost, id: CommentId) -> String {
+    match host {
+        CommentHost::Track(track) => format!("comment-track-{}-{}", track.0, id.0),
+        CommentHost::Clip(clip) => format!("comment-clip-{}-{}", clip.0, id.0),
+        CommentHost::Mixer(node) => format!("comment-mixer-{}-{}", node.key(), id.0),
+    }
+}
+
 /// What fits on the node. The comment editor also shows the remaining lines.
 pub(super) fn note_text(text: &str) -> String {
     let mut lines = text.lines();

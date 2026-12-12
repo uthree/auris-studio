@@ -51,6 +51,8 @@ pub(super) struct ArrangementState {
     page: u32,
     overview: bool,
     more_controls: bool,
+    #[cfg(target_os = "android")]
+    comments: bool,
     draw_mode: bool,
     write_mode: bool,
     write_press: Option<(TrackId, Point<Pixels>)>,
@@ -902,6 +904,23 @@ impl PianoRoll {
                 let toggle = None::<crate::gpui::Stateful<Div>>;
                 toggle
             });
+        #[cfg(target_os = "android")]
+        let extra = extra.child(
+            button(
+                "arrangement-comments",
+                auris_i18n::Key::MenuComment.get(ui_language()),
+            )
+            .bg(rgb(if state.comments { 0x26635f } else { 0x354760 }))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.arrangement.comments = !view.arrangement.comments;
+                cx.notify();
+            })),
+        );
+        #[cfg(target_os = "android")]
+        let comments =
+            (state.more_controls && state.comments).then(|| self.arrangement_comments(cx));
+        #[cfg(not(target_os = "android"))]
+        let comments = None::<Div>;
         let content = div()
             .id("arrangement-view")
             .flex()
@@ -960,6 +979,7 @@ impl PianoRoll {
                     ),
             )
             .children(state.more_controls.then_some(extra))
+            .children(comments)
             .children(audio_actions)
             .children(automation_actions)
             .child(

@@ -45,14 +45,7 @@ pub(crate) fn tag_text(text: &str) -> String {
     shown
 }
 
-/// The selector a window test finds a tag by.
-pub(crate) fn tag_selector(host: CommentHost, id: CommentId) -> String {
-    match host {
-        CommentHost::Track(track) => format!("comment-track-{}-{}", track.0, id.0),
-        CommentHost::Clip(clip) => format!("comment-clip-{}-{}", clip.0, id.0),
-        CommentHost::Mixer(node) => format!("comment-mixer-{}-{}", node.key(), id.0),
-    }
-}
+pub(crate) use crate::ui::mixer_note_ui::tag_selector;
 
 impl AurisApp {
     /// Opens the text sheet for a new comment pinned at `at` (and `pitch`, inside a clip).
