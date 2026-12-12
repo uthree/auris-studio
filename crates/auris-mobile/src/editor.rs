@@ -1710,6 +1710,16 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_layer_shape(
+        &mut self,
+        track: TrackId,
+        shape: auris_session::prelude::LayerShape,
+    ) -> Result<()> {
+        self.session.set_layer_shape(track, shape)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn edit_track(
         &mut self,
         id: TrackId,
@@ -4252,6 +4262,56 @@ mod tests {
         editor.end_agent_request();
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[cfg(feature = "gpui-desktop-probe")]
+    #[test]
+    fn layer_dials_and_agent_share_one_shape_and_detach_the_selected_voice() {
+        use crate::gpui_roll::layer_shape_ui::{LayerDial, with_layer_dial};
+        use auris_session::prelude::{LayerShape, LayerVoice};
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        editor.toggle(0, 64).unwrap();
+        let call = |editor: &mut Editor, operation: Value| -> Value {
+            let command =
+                serde_json::from_value(json!({"action":"layer","operation":operation})).unwrap();
+            serde_json::from_str(&editor.agent_command(command, None).unwrap()).unwrap()
+        };
+        let source = editor.track();
+        let added = call(&mut editor, json!({"kind":"add","source":source.0}));
+        let layer = TrackId(added["track"].as_u64().unwrap());
+        let next = with_layer_dial(
+            editor.session.layer_shape(layer).unwrap(),
+            LayerDial::Transpose,
+            0.75,
+        );
+        editor.set_layer_shape(layer, next.clone()).unwrap();
+        assert_eq!(next.transpose, 12);
+        editor.undo();
+        assert!(editor.session.layer_shape(layer).unwrap().is_identity());
+        editor.redo();
+        call(
+            &mut editor,
+            json!({"kind":"shape","track":layer.0,"shape":{"voice":"top","velocity":0.5}}),
+        );
+        let report = call(&mut editor, json!({"kind":"read","track":layer.0}));
+        assert_eq!(report["shape"]["transpose"], 12);
+        assert_eq!(
+            editor.session.layer_shape(layer).unwrap().voice,
+            LayerVoice::Top
+        );
+        editor
+            .set_layer_shape(layer, LayerShape::default())
+            .unwrap();
+        assert!(editor.session.layer_shape(layer).unwrap().is_identity());
+        editor.undo();
+        call(&mut editor, json!({"kind":"detach","track":layer.0}));
+        editor.select(1).unwrap();
+        assert!(editor.notes().eq([(0, 76)]));
+        editor.undo();
+        assert_eq!(editor.session.layer_source(layer), Some(source));
     }
 
     #[cfg(feature = "gpui-desktop-probe")]

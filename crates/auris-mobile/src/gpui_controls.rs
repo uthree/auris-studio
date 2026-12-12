@@ -35,6 +35,7 @@ pub(super) enum Panel {
     Problems,
     #[cfg(target_os = "android")]
     TrackColor,
+    Layer,
     Sound,
     #[cfg(target_os = "android")]
     TimbreMap,
@@ -80,6 +81,7 @@ impl Panel {
             Self::History => auris_i18n::Key::HistoryPanel.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(ui_language()),
+            Self::Layer => auris_i18n::Key::InspectorLayer.get(ui_language()),
             Self::Sound => auris_i18n::Key::InspectorSound.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::TimbreMap => auris_i18n::Key::TimbreMap.get(ui_language()),
@@ -150,6 +152,7 @@ impl PianoRoll {
             self.pad_list = None;
             self.pad_choke = None;
             self.sample_layers = None;
+            self.layer_drag = None;
             self.parameter_preview = None;
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
@@ -254,6 +257,7 @@ impl PianoRoll {
         let content = match self.panel {
             #[cfg(target_os = "android")]
             Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),
+            Panel::Layer => content.child(Self::layer_controls(self.layer_drag, editor, cx)),
             Panel::Tracks => content
                 .child(
                     div()
@@ -619,6 +623,12 @@ fn track_actions(
     let Some(entry) = editor.project().track(id) else {
         return actions;
     };
+    let actions = actions.when(entry.kind.layer().is_some(), |row| {
+        row.child(
+            button("open-layer", Panel::Layer.label())
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Layer, cx))),
+        )
+    });
     actions.children(
         super::track_edits::TrackEdit::choices(entry)
             .enumerate()
@@ -1059,6 +1069,17 @@ fn value_bar(
     slider_bar(key, target, descriptor, value, readout, px(32.), cx)
 }
 
+pub(super) fn slider_look() -> SliderLook {
+    SliderLook {
+        radius: px(5.),
+        background: rgb(0x242b38).into(),
+        border: rgb(0x3c4659).into(),
+        edge: rgb(0x64728b).into(),
+        accent: rgb(0x52c9bc).into(),
+        ink: rgb(0xe0e8f5).into(),
+    }
+}
+
 pub(super) fn slider_bar(
     id: impl Into<ElementId>,
     target: ParamTarget,
@@ -1078,14 +1099,7 @@ pub(super) fn slider_bar(
             descriptor.normalize(value),
             slider_fill_for(&descriptor),
             readout.into(),
-            SliderLook {
-                radius: px(5.),
-                background: rgb(0x242b38).into(),
-                border: rgb(0x3c4659).into(),
-                edge: rgb(0x64728b).into(),
-                accent: rgb(0x52c9bc).into(),
-                ink: rgb(0xe0e8f5).into(),
-            },
+            slider_look(),
         ));
     pointer_input(widget, cx, move |view, area, phase, position, cx| {
         if area.size.width <= px(0.) {

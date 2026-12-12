@@ -50,6 +50,7 @@ pub(crate) mod inline_edit;
 pub mod inspector;
 pub(crate) mod key_face;
 pub mod layer;
+mod layer_shape_ui;
 pub mod library;
 pub mod lint;
 pub mod log_panel;

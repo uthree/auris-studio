@@ -82,6 +82,7 @@ const TOOLS: &[&str] = &[
     "suggest_harmony",
     "edit_harmony",
     "edit_comments",
+    "layer",
     "design_sfx",
     "offer_choices",
 ];
@@ -242,6 +243,36 @@ impl Approval {
                     bar_range(request.start_bar, request.bars),
                 ),
             ),
+            Command::Layer { operation } => {
+                use auris_session::live_agent::layers::Operation;
+                match operation {
+                    Operation::Add { source, name } => (
+                        "adding a layer",
+                        format!(
+                            "{} · {} · {}",
+                            Key::MenuAddLayer.get(ui_language()),
+                            track_name(*source),
+                            name.as_deref().map(approval_value).unwrap_or_default()
+                        ),
+                    ),
+                    Operation::Read { track } => ("reading a layer", track_name(*track)),
+                    Operation::Detach { track } => (
+                        "detaching a layer",
+                        format!(
+                            "{} · {}",
+                            Key::MenuDetachLayer.get(ui_language()),
+                            track_name(*track)
+                        ),
+                    ),
+                    Operation::Shape { track, shape } => {
+                        let patch = crate::gpui_roll::shape_summary(shape, ui_language());
+                        (
+                            "shaping a layer",
+                            format!("{} · {patch}", track_name(*track)),
+                        )
+                    }
+                }
+            }
             Command::EditComments { operation } => {
                 let value = json!(operation);
                 let title = match value["kind"].as_str()? {
@@ -1049,6 +1080,7 @@ impl AgentPanel {
                     "Pass audio=true to measure sound. Only use ignore_lint if asked to ignore a finding, with the user’s reason. ",
                     "Use inline edit_notes with its expected revision. ",
                     "Use suggest_harmony to propose chords from pitched melody clips. ",
+                    "Use layer to add, read, shape or detach a layer. Edit notes on its source while linked. ",
                     "Read comments in inspect_project before editing and respect them unless instructed otherwise. Use edit_comments only for annotations. Remove a comment only on explicit request. ",
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
                     "Put each bar of chords in one array entry and inspect the song after writing. ",

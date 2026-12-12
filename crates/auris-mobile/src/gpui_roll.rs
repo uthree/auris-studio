@@ -165,6 +165,12 @@ mod about;
 mod balance_ui;
 #[path = "../../auris-gpui/src/ui/drum_pad_ui.rs"]
 mod drum_pad_ui;
+#[path = "gpui_layer.rs"]
+mod layer;
+#[cfg(target_os = "android")]
+pub(crate) use layer::shape_summary;
+#[path = "../../auris-gpui/src/ui/layer_shape_ui.rs"]
+pub(crate) mod layer_shape_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_midi.rs"]
 mod midi;
@@ -344,6 +350,7 @@ pub(super) struct PianoRoll {
     pad_list: Option<(auris_session::prelude::TrackId, bool)>,
     pad_choke: Option<(auris_session::prelude::TrackId, u8)>,
     sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
+    layer_drag: Option<layer::LayerDrag>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
     part: part::PartState,
@@ -504,6 +511,7 @@ impl PianoRoll {
             pad_list: None,
             pad_choke: None,
             sample_layers: None,
+            layer_drag: None,
             parameter_preview: None,
             parameter_choice: None,
             part: part::PartState::default(),

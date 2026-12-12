@@ -158,6 +158,7 @@ impl PianoRoll {
             Panel::Effects | Panel::SignalFlow | Panel::Routing => {
                 Action::Panel(self.graph_mixer_back(Panel::Mixer))
             }
+            Panel::Layer => Action::Panel(Panel::Tracks),
             Panel::TrackColor => Action::Panel(self.graph_mixer_back(Panel::Tracks)),
             Panel::TimbreMap | Panel::SoundFonts => Action::Panel(Panel::Sound),
             Panel::AudioClip | Panel::Automation => Action::Panel(Panel::Arrangement),
