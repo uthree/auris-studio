@@ -149,6 +149,8 @@ impl PianoRoll {
         #[cfg(not(target_os = "android"))]
         let mixer_back = default_mixer_back;
         #[cfg(target_os = "android")]
+        let track_color_back = self.graph_mixer_back(Panel::Tracks);
+        #[cfg(target_os = "android")]
         let record_punch = (self.panel == Panel::Recording && !self.is_recording())
             .then(|| self.punch_controls(cx));
         let Ok(editor) = &mut self.editor else {
@@ -208,9 +210,11 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::TrackColor => content
                 .child(
-                    button("colour-back", "Tracks").on_click(cx.listener(|view, _, _, cx| {
-                        view.show_panel(Panel::Tracks, cx);
-                    })),
+                    button("colour-back", track_color_back.label()).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.show_panel(track_color_back, cx);
+                        },
+                    )),
                 )
                 .children(
                     editor
@@ -447,7 +451,7 @@ fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) ->
                     .when(selected, |row| row.bg(rgb(0x26635f)))
                     .child(super::colour_swatch::colour_swatch(rgb(colour.0).into()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.show_panel(Panel::Tracks, cx);
+                        view.show_panel(view.graph_mixer_back(Panel::Tracks), cx);
                         view.edit(|editor| editor.set_track_color(id, colour), cx);
                     }))
                 }),

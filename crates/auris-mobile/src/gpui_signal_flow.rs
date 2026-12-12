@@ -1,21 +1,30 @@
 //! Android's touch panel for the shared mixer signal-flow graph.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use auris_i18n::{Key, Language};
 use auris_session::mixer_graph::{MixerEdgeKind, MixerGraph, MixerNode, MixerPort};
 use auris_session::prelude::{MixerGraphView, MixerNodePosition};
-use gpui_flow::{EdgeFlow, EdgeId, FlowGraph, FlowNode, FlowState, Viewport};
+use gpui_flow::{EdgeFlow, EdgeId, FlowGraph, FlowNode, FlowState, TouchMenu, Viewport};
 
 use crate::gpui::{Context, Div, Entity, Stateful, Window, div, prelude::*, px, rgb};
 
 use super::{Panel, PianoRoll, button, controls::history_controls_with};
 
+#[path = "gpui_signal_conversion.rs"]
+mod conversion;
+#[path = "gpui_signal_menu.rs"]
+mod menu;
+#[path = "../../auris-gpui/src/ui/mixer_note_ui.rs"]
+mod mixer_note_ui;
 #[path = "../../auris-gpui/src/ui/mixer_graph_ui.rs"]
 mod shared;
 #[path = "gpui_signal_strip.rs"]
 mod strip;
+
+use menu::GraphMenu;
 
 use shared::{
     Gesture, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, SIGNAL_FLOW_LENGTH, SIGNAL_FLOW_SPACING, edge_id,
@@ -42,6 +51,16 @@ pub(super) struct SignalFlow {
     animate: bool,
     selection: Option<EdgeId>,
     return_panel: Option<Panel>,
+    menu: Option<GraphMenu>,
+    conversion: Option<Arc<conversion::Conversion>>,
+}
+
+impl Drop for SignalFlow {
+    fn drop(&mut self) {
+        if let Some(work) = &self.conversion {
+            work.cancel();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -85,6 +104,7 @@ impl PianoRoll {
             let state = cx.new(|_| {
                 let mut state = FlowState::new(Vec::new(), Vec::new());
                 state.externally_managed = true;
+                state.touch_menus = true;
                 state.connection_radius = 20.0;
                 state.min_zoom = MIN_ZOOM.min(saved.zoom);
                 state.max_zoom = MAX_ZOOM;
@@ -127,6 +147,8 @@ impl PianoRoll {
                 animate: true,
                 selection: None,
                 return_panel: None,
+                menu: None,
+                conversion: None,
             });
             if saved.zoom == 1.0 && saved.pan_x == 0.0 && saved.pan_y == 0.0 {
                 cx.on_next_frame(window, move |_, window, cx| {
@@ -285,7 +307,10 @@ impl PianoRoll {
             )
         });
         let graph = flow.graph.clone();
-        graph.update(cx, |_, cx| cx.notify());
+        let menu = flow.menu;
+        if menu.is_none() {
+            graph.update(cx, |_, cx| cx.notify());
+        }
         div()
             .flex()
             .flex_col()
@@ -323,6 +348,13 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(4.))
                     .pb(px(5.))
+                    .child(
+                        graph_button("flow-new-track", Key::MenuNewTrack.get(LANGUAGE)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.open_signal_menu(GraphMenu::Canvas(None), cx);
+                            }),
+                        ),
+                    )
                     .child(
                         graph_button("flow-arrange", Key::MixerLayout.get(LANGUAGE))
                             .on_click(cx.listener(|view, _, _, cx| view.arrange_signal_flow(cx))),
@@ -373,8 +405,13 @@ impl PianoRoll {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(graph),
+                    .child(if let Some(menu) = menu {
+                        self.render_signal_menu(menu, cx).into_any_element()
+                    } else {
+                        graph.into_any_element()
+                    }),
             )
+            .children(self.render_signal_conversion(cx))
             .children(details.map(|details| {
                 div()
                     .flex()
@@ -440,9 +477,14 @@ impl PianoRoll {
                 | Panel::EffectCatalog
                 | Panel::EffectParameters
                 | Panel::EffectSidechain
+                | Panel::TrackColor
+                | Panel::Recording
+                | Panel::Arrangement
+                | Panel::Analysis
         ) && let Some(flow) = &mut self.signal_flow
         {
             flow.return_panel = None;
+            flow.menu = None;
         }
     }
 
@@ -541,10 +583,11 @@ impl PianoRoll {
         if self.panel != Panel::SignalFlow || self.project_browser.open {
             return;
         }
-        let (pending, activated) = state.update(cx, |state, _| {
+        let (pending, activated, context) = state.update(cx, |state, _| {
             (
                 std::mem::take(&mut state.pending_connections),
                 state.pending_node_activation.take(),
+                state.pending_touch_menu.take(),
             )
         });
         let activated = activated.and_then(|node| {
@@ -607,7 +650,20 @@ impl PianoRoll {
             };
             repaint = true;
         }
-        if let Some(node) = activated {
+        let context = match context {
+            Some(TouchMenu::Node(id)) => flow
+                .document
+                .nodes
+                .iter()
+                .copied()
+                .find(|node| node_id(*node) == id)
+                .map(GraphMenu::Node),
+            Some(TouchMenu::Canvas(position)) => Some(GraphMenu::Canvas(Some(position))),
+            None => None,
+        };
+        if let Some(menu) = context {
+            self.open_signal_menu(menu, cx);
+        } else if let Some(node) = activated {
             self.open_signal_flow_strip(node, Panel::Mixer, cx);
         } else if repaint {
             cx.notify();

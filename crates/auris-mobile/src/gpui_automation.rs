@@ -169,6 +169,10 @@ impl AutomationPlot {
 }
 
 impl AutomationEditor {
+    pub(super) fn opened_target(&self, track: TrackId) -> Option<ParamTarget> {
+        self.opened.get(&track).copied()
+    }
+
     pub(super) fn plots(&self, editor: &mut Editor) -> BTreeMap<TrackId, AutomationPlot> {
         self.opened
             .iter()

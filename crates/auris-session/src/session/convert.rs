@@ -174,6 +174,25 @@ impl Session {
         &mut self,
         track: TrackId,
     ) -> Result<TrackConversionJob, SessionError> {
+        self.prepare_track_conversion(track, true)
+    }
+
+    /// Prepares track conversion without starting a new singing synthesis.
+    ///
+    /// A singer must have a current take in this session. Frontends can use this for remote
+    /// voices whose lyrics and score may leave the device only during a confirmed synthesis.
+    pub fn convert_track_job_from_take(
+        &mut self,
+        track: TrackId,
+    ) -> Result<TrackConversionJob, SessionError> {
+        self.prepare_track_conversion(track, false)
+    }
+
+    fn prepare_track_conversion(
+        &mut self,
+        track: TrackId,
+        synthesize_singer: bool,
+    ) -> Result<TrackConversionJob, SessionError> {
         self.require_track(track)?;
         let entry = self.project.track(track).expect("checked track");
         if !entry.kind.holds_notes()
@@ -198,10 +217,14 @@ impl Session {
                 && let Some(buffer) = buffer
             {
                 Source::Take(buffer)
-            } else {
+            } else if synthesize_singer {
                 let plan = self.sing_plan(track, None)?;
                 let model = self.voice_model_at(&plan.voice)?;
                 Source::Singer(Box::new(plan), model)
+            } else {
+                return Err(SessionError::TrackConversion(
+                    "render the singer's current take before converting the track".into(),
+                ));
             }
         } else {
             if self.playback_readiness().iter().any(|readiness| {
@@ -690,7 +713,9 @@ mod tests {
             seed: 0,
         });
         let before = session.project.clone();
-        session.convert_track_to_audio(track).unwrap();
+        let job = session.convert_track_job_from_take(track).unwrap();
+        let rendered = job.render(&mut |_| {}, &AtomicBool::new(false)).unwrap();
+        session.land_track_conversion(rendered).unwrap();
         let audio = session
             .project
             .track(track)
@@ -707,6 +732,10 @@ mod tests {
         session.transpose_notes(clip, &[0], 4).unwrap();
         let changed = session.project.clone();
         assert!(session.convert_track_job(track).is_err());
+        assert!(matches!(
+            session.convert_track_job_from_take(track),
+            Err(SessionError::TrackConversion(message)) if message.contains("current take")
+        ));
         assert_eq!(session.project, changed);
     }
 

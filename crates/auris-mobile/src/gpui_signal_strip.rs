@@ -2,7 +2,7 @@
 
 use auris_i18n::Key;
 use auris_session::mixer_graph::MixerNode;
-use auris_session::prelude::{EffectSlot, ParamTarget, Session, Tap};
+use auris_session::prelude::{CommentHost, EffectSlot, ParamTarget, Session, Tap};
 use gpui_flow::FlowNode;
 
 use crate::{
@@ -15,6 +15,8 @@ use crate::{
 
 use super::{
     ACCENT, FOREGROUND, LANGUAGE, Panel, PianoRoll,
+    menu::GraphMenu,
+    mixer_note_ui::mixer_note,
     shared::{NODE_WIDTH, node_id, output_levels_shown, strip_of, strip_targets},
 };
 use crate::gpui_roll::{
@@ -67,11 +69,34 @@ impl PianoRoll {
             .bg(rgb(0x252f40))
             .text_color(rgb(FOREGROUND))
             .text_size(px(12. * scale))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.open_signal_menu(GraphMenu::Node(identity), cx);
+                }),
+            )
             .child(
                 div()
-                    .truncate()
-                    .text_color(rgb(0xa5b5cd))
-                    .child(node.label.clone()),
+                    .flex()
+                    .items_center()
+                    .gap(gap)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(0xa5b5cd))
+                            .child(node.label.clone()),
+                    )
+                    .child(tap_control(
+                        "signal-node-menu-control",
+                        menu_button("signal-node-menu", scale).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                view.open_signal_menu(GraphMenu::Node(identity), cx);
+                            },
+                        )),
+                    )),
             )
             .children(
                 strip
@@ -175,7 +200,48 @@ impl PianoRoll {
                 }
             }
         }
-        card.into_any_element()
+        let notes = editor.session().comments(CommentHost::Mixer(identity));
+        card.children(notes.iter().map(|comment| {
+            let id = comment.id;
+            div()
+                .flex()
+                .items_start()
+                .gap(gap)
+                .child(
+                    tap_control(
+                        ("signal-note-control", id.0),
+                        mixer_note(
+                            &comment.text,
+                            scale,
+                            rgb(0xd4aa6e).into(),
+                            rgb(0x354760).into(),
+                            rgb(FOREGROUND).into(),
+                        )
+                        .id(("signal-note", id.0))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.open_signal_menu(GraphMenu::Comment(identity, id), cx);
+                            }),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_signal_comment(identity, Some(id), cx)
+                        })),
+                    )
+                    .min_w_0()
+                    .flex_1(),
+                )
+                .child(tap_control(
+                    ("signal-comment-menu-control", id.0),
+                    menu_button("signal-comment-menu", scale).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.open_signal_menu(GraphMenu::Comment(identity, id), cx);
+                        },
+                    )),
+                ))
+        }))
+        .into_any_element()
     }
 }
 
@@ -289,6 +355,16 @@ fn card_button(id: &'static str, label: impl Into<SharedString>, scale: f32) -> 
         .h(px(24. * scale))
         .rounded(px(3. * scale))
         .child(div().truncate().child(label.into()))
+}
+
+fn menu_button(id: &'static str, scale: f32) -> Stateful<Div> {
+    let size = px((24. * scale).clamp(22., 42.));
+    button(id, "⋯")
+        .px_0()
+        .w(size)
+        .h(size)
+        .justify_center()
+        .flex_shrink_0()
 }
 
 /// Give the button its normal synthesized tap while preventing the canvas from claiming it

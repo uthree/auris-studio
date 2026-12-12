@@ -376,7 +376,19 @@ impl PianoRoll {
         commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let receiver = match crate::gpui_text_input::request_text(title, initial, false) {
+        self.request_text_with_mode(title, initial, false, commit, cx);
+    }
+
+    #[cfg(target_os = "android")]
+    fn request_text_with_mode(
+        &mut self,
+        title: &str,
+        initial: &str,
+        multiline: bool,
+        commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = match crate::gpui_text_input::request_text(title, initial, multiline) {
             Ok(receiver) => receiver,
             Err(error) => {
                 self.message = Some(error.into());

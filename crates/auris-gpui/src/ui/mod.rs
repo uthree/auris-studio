@@ -50,6 +50,7 @@ pub(crate) mod midi_ui;
 pub(crate) mod missing_assets;
 pub mod mixer;
 pub(crate) mod mixer_graph;
+mod mixer_note_ui;
 mod mixer_routing_ui;
 pub(crate) mod music_analysis;
 mod music_analysis_ui;

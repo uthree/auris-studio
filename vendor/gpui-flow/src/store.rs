@@ -60,6 +60,14 @@ pub struct FlowState {
     pub(crate) pinch: Option<crate::touch::Pinch>,
     #[cfg(target_os = "android")]
     pub(crate) touch_moved: bool,
+    #[cfg(target_os = "android")]
+    pub(crate) touch_started_at: Option<std::time::Instant>,
+    /// Enable touch context menu requests for the document owner.
+    #[cfg(target_os = "android")]
+    pub touch_menus: bool,
+    /// Long press on a card or empty canvas, pending the document owner's menu.
+    #[cfg(target_os = "android")]
+    pub pending_touch_menu: Option<crate::TouchMenu>,
     /// Card tapped with a finger, for the owner to open that strip if appropriate.
     #[cfg(target_os = "android")]
     pub pending_node_activation: Option<NodeId>,
@@ -127,6 +135,12 @@ impl FlowState {
             pinch: None,
             #[cfg(target_os = "android")]
             touch_moved: false,
+            #[cfg(target_os = "android")]
+            touch_started_at: None,
+            #[cfg(target_os = "android")]
+            touch_menus: false,
+            #[cfg(target_os = "android")]
+            pending_touch_menu: None,
             #[cfg(target_os = "android")]
             pending_node_activation: None,
             connecting: None,

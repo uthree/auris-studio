@@ -29,7 +29,7 @@ mod wire_tooltip;
 
 #[path = "mixer_graph_menu.rs"]
 mod menu;
-pub use menu::NewMixerTrack;
+pub use shared::NewMixerTrack;
 
 #[cfg(test)]
 #[path = "mixer_graph_wires_tests.rs"]

@@ -23,6 +23,9 @@ use crate::theme::Metrics;
 use crate::ui::automation::RowKind;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::inline_edit::InlinePlace;
+use crate::ui::mixer_note_ui::mixer_note;
+#[cfg(test)]
+use crate::ui::mixer_note_ui::note_text;
 use crate::ui::prompt::{Prompt, PromptTarget};
 
 /// How tall a comment tag is.
@@ -49,24 +52,6 @@ pub(crate) fn tag_selector(host: CommentHost, id: CommentId) -> String {
         CommentHost::Clip(clip) => format!("comment-clip-{}-{}", clip.0, id.0),
         CommentHost::Mixer(node) => format!("comment-mixer-{}-{}", node.key(), id.0),
     }
-}
-
-/// How many lines of a comment a mixer node shows; the tooltip has the rest.
-const NOTE_LINES: usize = 4;
-
-/// What a note on a mixer node shows: the first few lines as written, and an ellipsis when
-/// there is more. Each line is still wrapped to the node's width as it is drawn.
-pub(crate) fn note_text(text: &str) -> String {
-    let mut lines = text.lines();
-    let mut shown = lines
-        .by_ref()
-        .take(NOTE_LINES)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if lines.next().is_some() {
-        shown.push('…');
-    }
-    shown
 }
 
 impl AurisApp {
@@ -297,49 +282,38 @@ impl AurisApp {
             .map(|comment| {
                 let id = comment.id;
                 let selector = tag_selector(host, id);
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector.clone())
-                    .w_full()
-                    .flex()
-                    .gap_1()
-                    .p(px(3.0 * zoom))
-                    .rounded(Metrics::RADIUS_XS)
-                    .border_1()
-                    .border_color(theme.warning)
-                    .bg(theme.surface_raised)
-                    .hover(|style| style.bg(theme.surface_hover))
-                    .text_color(theme.text)
-                    .cursor(gpui::CursorStyle::PointingHand)
-                    .child(div().w(px(3.0)).flex_none().bg(theme.warning))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(note_text(&comment.text)),
-                    )
-                    // Where the note stands, so editing it opens the editor over it.
-                    .child(self.canvas.spots.spot(tag_selector(host, id)))
-                    .tooltip(crate::ui::tooltip::text_tip(comment.text.clone()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.press_comment(host, id, event);
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            let menu = this.comment_menu(event.position, host, id);
-                            this.open_menu(menu);
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element()
+                mixer_note(
+                    &comment.text,
+                    zoom,
+                    theme.warning,
+                    theme.surface_raised,
+                    theme.text,
+                )
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .hover(|style| style.bg(theme.surface_hover))
+                .cursor(gpui::CursorStyle::PointingHand)
+                // Where the note stands, so editing it opens the editor over it.
+                .child(self.canvas.spots.spot(tag_selector(host, id)))
+                .tooltip(crate::ui::tooltip::text_tip(comment.text.clone()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.press_comment(host, id, event);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let menu = this.comment_menu(event.position, host, id);
+                        this.open_menu(menu);
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
             })
             .collect()
     }

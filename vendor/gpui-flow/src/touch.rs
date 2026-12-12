@@ -1,11 +1,23 @@
 //! Native Android gestures for the flow canvas.
 
+use std::time::{Duration, Instant};
+
 use gpui::{
     Bounds, DispatchPhase, Entity, EntityId, PinchEvent, Pixels, Point, TouchDragEvent, TouchPhase,
     Window,
 };
 
 use crate::{FlowState, types::*};
+
+/// The graph object under a stationary touch when it is released.
+pub enum TouchMenu {
+    /// A card under the finger.
+    Node(NodeId),
+    /// Empty space, in flow coordinates.
+    Canvas(FlowPoint),
+}
+
+const LONG_PRESS: Duration = Duration::from_millis(500);
 
 pub(crate) struct Pinch {
     previous: Point<Pixels>,
@@ -23,6 +35,12 @@ pub(crate) fn register(
         if dispatch != DispatchPhase::Bubble || !bounds.contains(&event.start_position) {
             return;
         }
+        let state = drag.read(cx);
+        if state.pinch.is_some()
+            || (event.phase != TouchPhase::Started && state.touch_started_at.is_none())
+        {
+            return;
+        }
         window.prevent_default();
         cx.stop_propagation();
         let start = (
@@ -30,36 +48,38 @@ pub(crate) fn register(
             event.start_position.y.as_f32(),
         );
         let position = (event.position.x.as_f32(), event.position.y.as_f32());
-        drag.update(cx, |state, cx| {
-            if state.pinch.is_some() {
-                return;
+        drag.update(cx, |state, cx| match event.phase {
+            TouchPhase::Started => {
+                state.touch_started_at = Some(Instant::now());
+                state.touch_moved = false;
             }
-            match event.phase {
-                TouchPhase::Started => state.touch_moved = false,
-                TouchPhase::Moved | TouchPhase::Ended => {
-                    if !state.touch_moved
-                        && (position.0 - start.0).hypot(position.1 - start.1) >= 6.0
-                    {
-                        state.start_touch(start);
-                        state.touch_moved = true;
-                    }
-                    if state.touch_moved {
-                        state.move_pointer(position);
-                    }
-                    if event.phase == TouchPhase::Ended {
-                        if state.touch_moved {
-                            state.finish_pointer();
-                        } else {
-                            state.tap_touch(position);
-                        }
-                        state.touch_moved = false;
-                        cx.notify();
-                    }
+            TouchPhase::Moved | TouchPhase::Ended => {
+                if !state.touch_moved && (position.0 - start.0).hypot(position.1 - start.1) >= 6.0 {
+                    state.start_touch(start);
+                    state.touch_moved = true;
                 }
-                TouchPhase::Cancelled => {
-                    state.cancel_touch();
+                if state.touch_moved {
+                    state.move_pointer(position);
+                }
+                if event.phase == TouchPhase::Ended {
+                    let held = state
+                        .touch_started_at
+                        .take()
+                        .is_some_and(|started| started.elapsed() >= LONG_PRESS);
+                    if state.touch_moved {
+                        state.finish_pointer();
+                    } else if held && state.touch_menus {
+                        state.hold_touch(position);
+                    } else {
+                        state.tap_touch(position);
+                    }
+                    state.touch_moved = false;
                     cx.notify();
                 }
+            }
+            TouchPhase::Cancelled => {
+                state.cancel_touch();
+                cx.notify();
             }
         });
         cx.notify(graph);
@@ -191,7 +211,21 @@ impl FlowState {
         }
     }
 
+    fn hold_touch(&mut self, (x, y): (f32, f32)) {
+        if let Some(node) = self.node_at((x, y)) {
+            self.pending_touch_menu = Some(TouchMenu::Node(node));
+        } else if let Some(wire) = crate::edges::hit_test_hover_edges(self, x, y, 11.0) {
+            self.select_edge(&wire, false);
+        } else {
+            let point = self
+                .viewport
+                .screen_to_flow(x - self.origin.0, y - self.origin.1);
+            self.pending_touch_menu = Some(TouchMenu::Canvas(point));
+        }
+    }
+
     fn cancel_touch(&mut self) {
+        self.touch_started_at = None;
         self.touch_moved = false;
         self.connecting = None;
         if let Some(drag) = self.drag_state.take() {

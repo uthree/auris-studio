@@ -9,6 +9,41 @@ use auris_session::prelude::*;
 use gpui_flow::NodeId as SharedString;
 use gpui_flow::{Connection, EdgeStroke, FlowEdge, FlowPoint, HandleDef, HandlePosition};
 
+/// A track the canvas menu can add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewMixerTrack {
+    /// An instrument track playing the default instrument.
+    Instrument,
+    /// A drum track with the built-in kit.
+    Drum,
+    /// A singer track.
+    Singer,
+    /// An empty audio track.
+    Audio,
+    /// A summing bus.
+    Bus,
+}
+
+impl NewMixerTrack {
+    pub(super) const CHOICES: [Self; 5] = [
+        Self::Instrument,
+        Self::Drum,
+        Self::Singer,
+        Self::Audio,
+        Self::Bus,
+    ];
+
+    pub(super) fn label(self) -> Key {
+        match self {
+            Self::Instrument => Key::MenuNewInstrumentTrack,
+            Self::Drum => Key::MenuNewDrumTrack,
+            Self::Singer => Key::MenuNewSingerTrack,
+            Self::Audio => Key::MenuNewAudioTrack,
+            Self::Bus => Key::MenuNewBusTrack,
+        }
+    }
+}
+
 pub(super) const NODE_WIDTH: f32 = 176.0;
 /// The handle on a strip's top edge that a sidechain lands on.
 pub(super) const KEY_HANDLE: &str = "key";
@@ -139,7 +174,7 @@ pub(super) fn strip_of(project: &Project, owner: Option<TrackId>) -> Option<&Mix
 }
 
 /// Longest-path columns make every dependency point forward, including sidechains. Rows leave
-/// room for each card's inserts, which are part of the card rather than nodes of their own.
+/// room for the inserts, output controls and comments within each card.
 pub(super) fn positions(graph: &MixerGraph, project: &Project) -> HashMap<MixerNode, FlowPoint> {
     let indices: HashMap<_, _> = graph
         .nodes
@@ -172,8 +207,6 @@ pub(super) fn positions(graph: &MixerGraph, project: &Project) -> HashMap<MixerN
     }
     let mut rows = HashMap::new();
     let mut y = 24.0;
-    let effect_rows =
-        |owner: &Option<TrackId>| strip_of(project, *owner).map_or(0, |strip| strip.effects.len());
     for node in &graph.nodes {
         {
             let owner = &node.0;
@@ -202,7 +235,10 @@ pub(super) fn positions(graph: &MixerGraph, project: &Project) -> HashMap<MixerN
             } else {
                 0
             };
-            y += ROW + rows as f32 * 64.0 + effect_rows(owner) as f32 * 40.0;
+            let strip_rows = strip_of(project, *owner).map_or(0.0, |strip| {
+                strip.effects.len() as f32 * 40.0 + strip.comments.len() as f32 * 88.0
+            });
+            y += ROW + rows as f32 * 64.0 + strip_rows;
         }
     }
     graph

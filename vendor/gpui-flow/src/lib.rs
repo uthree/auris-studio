@@ -7,6 +7,8 @@ mod rem_scope;
 pub mod store;
 #[cfg(target_os = "android")]
 mod touch;
+#[cfg(target_os = "android")]
+pub use touch::TouchMenu;
 pub mod types;
 
 pub use controls::Controls;

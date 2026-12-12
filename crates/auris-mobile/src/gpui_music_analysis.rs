@@ -44,7 +44,7 @@ pub(super) fn analysis_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
 }
 
 impl PianoRoll {
-    fn analyze_written_chords(&mut self, selected: bool, cx: &mut Context<Self>) {
+    pub(super) fn analyze_written_chords(&mut self, selected: bool, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
         let track = selected.then(|| editor.track());
         let job = match editor.session().written_chord_analysis_job(track) {
