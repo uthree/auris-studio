@@ -987,6 +987,10 @@ impl AgentPanel {
 }
 
 impl PianoRoll {
+    pub(super) fn agent_preview_open(&self) -> bool {
+        self.agent.file_preview.is_some()
+    }
+
     fn show_agent_conversation(&mut self, id: String, cx: &mut Context<Self>) {
         self.close_agent_file_preview();
         self.agent.history.browser = false;

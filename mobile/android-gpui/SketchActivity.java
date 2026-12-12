@@ -725,8 +725,41 @@ public final class SketchActivity extends NativeActivity {
         });
     }
 
+    private long backTarget;
+    private Object backCallback;
+    private static native void commitBack(long token);
+
+    public void setBackTarget(long token) {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing()) updateBackTarget(token);
+        });
+    }
+
+    private void updateBackTarget(long token) {
+        backTarget = token;
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (token != 0 && backCallback == null) {
+                android.window.OnBackInvokedCallback callback = () -> commitBack(backTarget);
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+                backCallback = callback;
+            } else if (token == 0 && backCallback != null) {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (android.window.OnBackInvokedCallback) backCallback);
+                backCallback = null;
+            }
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (backTarget != 0) commitBack(backTarget);
+        else super.onBackPressed();
+    }
+
     @Override
     protected void onDestroy() {
+        updateBackTarget(0);
         synchronized (this) {
             outputFocusClosed = true;
             abandonOutputFocus(outputFocusId);

@@ -40,6 +40,10 @@ pub(super) struct AudioExportState {
 }
 
 impl AudioExportState {
+    pub(super) fn dialog_open(&self) -> bool {
+        self.prompt.is_some()
+    }
+
     pub(super) fn new(projects: Option<&ProjectLibrary>) -> Self {
         let preferences = projects
             .and_then(|projects| read_config_text(&projects.export_settings_path()).ok())

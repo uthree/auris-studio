@@ -78,6 +78,9 @@ mod video_export_ui;
 mod silent_export_ui;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_back.rs"]
+mod back;
+#[cfg(target_os = "android")]
 #[path = "gpui_recovery.rs"]
 mod recovery;
 
@@ -251,6 +254,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     project_browser: projects::ProjectBrowser,
     #[cfg(target_os = "android")]
+    back: back::Navigation,
+    #[cfg(target_os = "android")]
     _viewed_project_listener: Task<()>,
     #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
@@ -376,6 +381,8 @@ impl PianoRoll {
             retired_agent_images: Vec::new(),
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            back: back::Navigation::new(window, cx),
             #[cfg(target_os = "android")]
             _viewed_project_listener: Self::watch_viewed_projects(cx),
             #[cfg(target_os = "android")]
@@ -562,6 +569,7 @@ impl Render for PianoRoll {
             .pr(right + px(10.));
         #[cfg(target_os = "android")]
         {
+            self.sync_back();
             self.video_export.release_previews(window);
             self.spectrograms.release_images(window);
             for image in self.retired_agent_images.drain(..) {

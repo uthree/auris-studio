@@ -56,6 +56,10 @@ pub(super) struct SignalFlow {
 }
 
 impl SignalFlow {
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub(super) fn close_menu(&mut self) {
         self.menu = None;
     }

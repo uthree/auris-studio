@@ -841,7 +841,7 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn close_parameter_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_parameter_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(choice) = self.parameter_choice.take() else {
             return;
         };

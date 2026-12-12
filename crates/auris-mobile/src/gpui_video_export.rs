@@ -58,6 +58,10 @@ pub(super) struct VideoExportState {
 }
 
 impl VideoExportState {
+    pub(super) fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub(super) fn new(projects: Option<&ProjectLibrary>) -> Self {
         let style = projects
             .and_then(|library| read_config_text(&library.video_settings_path()).ok())
