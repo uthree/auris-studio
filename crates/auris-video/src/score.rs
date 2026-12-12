@@ -422,7 +422,10 @@ mod tests {
         assert!((score.notes[0].velocity - 0.4).abs() < 1e-6);
         let beat = 60.0 / project.tempo_map.bpm_at(Ticks::ZERO);
         assert!((score.notes[0].start - beat).abs() < 1e-9);
-        assert!((score.notes[0].end - beat * 1.5).abs() < 1e-9);
+        assert!(
+            (score.notes[0].end - beat * 1.25).abs() < 1e-9,
+            "source gate precedes layer length"
+        );
 
         project.track_mut(layer).unwrap().mixer.mute = true;
         assert!(NoteScore::from_project(&project).notes.is_empty());
