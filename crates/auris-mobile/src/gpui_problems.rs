@@ -111,10 +111,10 @@ impl PianoRoll {
                         cx,
                         job,
                         flag,
-                        |view, flag| view.editor.as_mut().ok()?.normalization_session(flag),
+                        |view, flag| view.editor.as_mut().ok()?.audio_job_session(flag),
                         |view, result, cx| {
                             let Ok(editor) = &mut view.editor else { return };
-                            editor.end_normalization();
+                            editor.end_audio_job();
                             view.fixed_result(result.map(|_| 1).map_err(Into::into), cx);
                         },
                     );

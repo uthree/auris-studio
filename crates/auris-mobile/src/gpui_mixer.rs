@@ -66,7 +66,50 @@ pub(super) fn mixer_controls(
             ),
         )
         .child(navigate("mixer-inserts", "Effects", Panel::Effects, cx))
-        .child(history_controls(cx));
+        .child(history_controls(cx))
+        .child({
+            use auris_i18n::Key;
+            let language = super::ui_language();
+            let title = editor.balance_progress().map_or_else(
+                || Key::CmdBalanceLevels.get(language).to_string(),
+                |progress| format!("{} {:.0}%", Key::Cancel.get(language), 100. * progress),
+            );
+            button("balance-mix", title).on_click(cx.listener(|view, _, _, cx| {
+                let Ok(editor) = &mut view.editor else { return };
+                let language = super::ui_language();
+                if editor.balance_progress().is_some() {
+                    editor.cancel_balance();
+                    view.message = Some(Key::BackgroundCommandCancelled.get(language).into());
+                } else if let Some((job, flag, progress)) = editor.begin_balance() {
+                    view.message = None;
+                    super::balance_ui::balance(
+                        cx,
+                        job,
+                        flag,
+                        progress,
+                        |view, flag| view.editor.as_mut().ok()?.audio_job_session(flag),
+                        |view, result, _| {
+                            let Ok(editor) = &mut view.editor else { return };
+                            editor.end_audio_job();
+                            let language = super::ui_language();
+                            view.message = Some(
+                                match result {
+                                    Ok(report) => super::balance_ui::summary(language, &report),
+                                    Err(auris_session::SessionError::StaleBalance) => {
+                                        Key::BackgroundCommandChanged.get(language).to_string()
+                                    }
+                                    Err(error) => error.to_string(),
+                                }
+                                .into(),
+                            );
+                        },
+                    );
+                } else {
+                    view.message = Some("Audio check in progress".into());
+                }
+                cx.notify();
+            }))
+        });
     #[cfg(target_os = "android")]
     let toolbar = toolbar
         .child(navigate(

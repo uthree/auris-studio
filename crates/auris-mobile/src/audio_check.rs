@@ -14,6 +14,7 @@ pub(super) struct State {
     revision: u64,
     wanted: Option<Instant>,
     automatic: bool,
+    balance: Option<Arc<std::sync::atomic::AtomicU32>>,
     running: Option<(u64, Arc<AtomicBool>)>,
     error: Option<(u64, String)>,
 }
@@ -24,6 +25,7 @@ impl State {
             revision,
             wanted: None,
             automatic: false,
+            balance: None,
             running: None,
             error: None,
         }
@@ -41,6 +43,7 @@ impl State {
     }
 
     fn cancel(&mut self) {
+        self.balance = None;
         self.automatic = false;
         if let Some((_, flag)) = self.running.take() {
             flag.store(true, Ordering::Relaxed);
@@ -130,6 +133,40 @@ impl Editor {
             .is_some_and(|d| matches!(d.fix, Some(auris_session::lint::Fix::NormalizeMix)))
     }
 
+    pub(crate) fn balance_progress(&self) -> Option<f32> {
+        self.audio_check
+            .balance
+            .as_ref()
+            .map(|v| f32::from_bits(v.load(Ordering::Relaxed)))
+    }
+
+    pub(crate) fn cancel_balance(&mut self) {
+        if self.audio_check.balance.is_some() {
+            self.audio_check.cancel();
+        }
+    }
+
+    pub(crate) fn begin_balance(
+        &mut self,
+    ) -> Option<(
+        auris_session::ComposeBalanceJob,
+        Arc<AtomicBool>,
+        Arc<std::sync::atomic::AtomicU32>,
+    )> {
+        let state = &mut self.audio_check;
+        if state.running.is_some() && !state.automatic {
+            return None;
+        }
+        state.cancel();
+        let flag = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        state.running = Some((self.session.revision(), flag.clone()));
+        state.balance = Some(progress.clone());
+        state.wanted = None;
+        state.error = None;
+        Some((self.session.begin_balance_levels_job(), flag, progress))
+    }
+
     pub(crate) fn begin_normalization(
         &mut self,
         revision: u64,
@@ -143,7 +180,7 @@ impl Editor {
         Ok((job, flag))
     }
 
-    pub(crate) fn normalization_session(
+    pub(crate) fn audio_job_session(
         &mut self,
         flag: &Arc<AtomicBool>,
     ) -> Option<&mut auris_session::Session> {
@@ -151,7 +188,8 @@ impl Editor {
         Arc::ptr_eq(ours, flag).then_some(&mut self.session)
     }
 
-    pub(crate) fn end_normalization(&mut self) {
+    pub(crate) fn end_audio_job(&mut self) {
+        self.audio_check.balance = None;
         self.audio_check.running = None;
         self.problems = None;
     }
@@ -212,6 +250,48 @@ mod tests {
         lint::{LintScope, LintSuppression, Rule},
         prelude::{ParamTarget, Ticks},
     };
+
+    #[test]
+    fn balance_owns_its_measurements_and_undo_restores_the_mix() {
+        use auris_session::{ComposeBalanceStep, prelude::RenderProgress};
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        for beat in 0..4 {
+            editor.toggle(beat * 4, 60).unwrap();
+        }
+        let track = editor.track();
+        editor
+            .session
+            .set_param(ParamTarget::TrackGain(track), -20.);
+        let before = editor.session.project().clone();
+        let (stale, old, _) = editor.begin_balance().unwrap();
+        let _late = stale.run(&mut RenderProgress::default()).unwrap();
+        assert!(editor.begin_balance().is_none());
+        editor.cancel_balance();
+        assert!(old.load(Ordering::Relaxed));
+        let (mut job, current, _) = editor.begin_balance().unwrap();
+        assert!(editor.audio_job_session(&old).is_none());
+        let other = tempfile::tempdir().unwrap();
+        let mut second = Editor::open(other.path(), SessionOptions::headless()).unwrap();
+        let _second_job = second.begin_balance().unwrap();
+        assert!(second.audio_job_session(&current).is_none());
+        loop {
+            let data = job.run(&mut RenderProgress::default()).unwrap();
+            let live = editor.audio_job_session(&current).unwrap();
+            match live.continue_composed_balance(data).unwrap() {
+                ComposeBalanceStep::Pending(next) => job = next,
+                ComposeBalanceStep::Complete(report) => {
+                    assert!(!report.tracks.is_empty());
+                    break;
+                }
+            }
+        }
+        editor.end_audio_job();
+        assert!(editor.balance_progress().is_none());
+        assert!(editor.session.project() != &before);
+        editor.undo();
+        assert!(editor.session.project() == &before);
+    }
 
     #[test]
     fn idle_checks_wait_for_edits_and_yield_to_manual_control() {
@@ -324,7 +404,7 @@ mod tests {
         let (job, flag) = editor.begin_normalization(rev).unwrap();
         let stale = job.run(&flag).unwrap();
         assert!(editor.toggle_audio_check(false).is_none());
-        assert!(editor.normalization_session(&flag).is_none());
+        assert!(editor.audio_job_session(&flag).is_none());
         assert!(
             editor
                 .session
@@ -335,7 +415,7 @@ mod tests {
         let (mut job, flag) = editor.begin_normalization(rev).unwrap();
         loop {
             let measured = job.run(&flag).unwrap();
-            let session = editor.normalization_session(&flag).unwrap();
+            let session = editor.audio_job_session(&flag).unwrap();
             let Some(next) = session
                 .continue_lint_normalization(measured, &flag)
                 .unwrap()
@@ -344,7 +424,7 @@ mod tests {
             };
             job = next;
         }
-        editor.end_normalization();
+        editor.end_audio_job();
         assert!(!editor.check_status().0);
         assert!(editor.session.project().track(track).unwrap().mixer.gain_db > -20.);
         editor.undo();

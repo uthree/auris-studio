@@ -2892,81 +2892,33 @@ impl AurisApp {
         // native-plugin setup on the GPUI thread.
         let job = self.session.begin_balance_levels_job();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let mut next = Some(job);
-            while let Some(job) = next {
-                let worker_progress = Arc::clone(&progress);
-                let worker_cancelled = Arc::clone(&cancelled);
-                let measured = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let mut update = |fraction: f32| {
-                            worker_progress.store(fraction.to_bits(), Ordering::Relaxed);
-                        };
-                        job.run(
-                            &mut RenderProgress::reporting(&mut update)
-                                .cancelled_by(&worker_cancelled),
-                        )
-                    })
-                    .await;
-                let continued = this.update(cx, |this, cx| {
-                    if !this.background_command_is_current(id) {
-                        return None;
+        super::balance_ui::balance(
+            cx,
+            job,
+            cancelled,
+            progress,
+            move |view, _| {
+                view.background_command_is_current(id)
+                    .then_some(&mut view.session)
+            },
+            |view, result, _| {
+                view.background_command = None;
+                match result {
+                    Ok(report) => {
+                        view.set_status(super::balance_ui::summary(view.language(), &report))
                     }
-                    let step =
-                        measured.and_then(|result| this.session.continue_composed_balance(result));
-                    match &step {
-                        Ok(auris_session::ComposeBalanceStep::Pending(_)) => {}
-                        _ => {
-                            this.background_command = None;
-                        }
+                    Err(SessionError::StaleBalance) => {
+                        view.set_status(view.t(Key::BackgroundCommandChanged).to_string())
                     }
-                    cx.notify();
-                    Some(step)
-                });
-                match continued {
-                    Ok(Some(Ok(auris_session::ComposeBalanceStep::Pending(job)))) => {
-                        next = Some(job);
+                    Err(error) if error.is_cancellation() => {
+                        view.set_status(view.t(Key::BackgroundCommandCancelled).to_string())
                     }
-                    Ok(Some(Ok(auris_session::ComposeBalanceStep::Complete(report)))) => {
-                        let _ = this.update(cx, |this, cx| {
-                            let language = this.language();
-                            let parts = report.tracks.len();
-                            let lufs = report.now_lufs.unwrap_or(auris_session::TARGET_LUFS);
-                            let short = report.short_by_db();
-                            this.set_status(match short >= 1.0 {
-                                true => messages::mix_balanced_short(language, parts, lufs, short),
-                                false => messages::mix_balanced(language, parts, lufs),
-                            });
-                            cx.notify();
-                        });
-                        return;
+                    Err(error) => {
+                        view.set_failed_status(view.failure(Key::CmdBalanceLevels, &error))
                     }
-                    Ok(Some(Err(SessionError::StaleBalance))) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.set_status(this.t(Key::BackgroundCommandChanged).to_string());
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    Ok(Some(Err(error))) => {
-                        let _ = this.update(cx, |this, cx| {
-                            if error.is_cancellation() {
-                                this.set_status(
-                                    this.t(Key::BackgroundCommandCancelled).to_string(),
-                                );
-                            } else {
-                                this.set_failed_status(this.failure(Key::CmdBalanceLevels, &error));
-                            }
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    Ok(None) | Err(_) => return,
                 }
-            }
-        })
-        .detach();
+            },
+        );
     }
 
     /// Prompts for an audio file and drops it onto a new audio track.

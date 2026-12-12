@@ -158,6 +158,8 @@ pub(super) use workshop::workshop_button;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/about.rs"]
 mod about;
+#[path = "../../auris-gpui/src/ui/balance_ui.rs"]
+mod balance_ui;
 #[path = "../../auris-gpui/src/ui/drum_pad_ui.rs"]
 mod drum_pad_ui;
 #[cfg(target_os = "android")]
