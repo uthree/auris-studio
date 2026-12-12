@@ -22,6 +22,13 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     selected: Option<String>,
     confirm_delete: bool,
+    pub(super) about: Option<About>,
+}
+
+pub(super) struct About {
+    notices: Vec<String>,
+    error: Option<String>,
+    pub(super) document: Option<(String, String)>,
 }
 
 enum NameAction {
@@ -54,7 +61,121 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn notice_asset(&self, name: &str) -> Result<String> {
+        use std::io::Read;
+        let assets = self.android_app.asset_manager();
+        let mut file = assets
+            .open(&std::ffi::CString::new(name)?)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    fn show_about(&mut self, cx: &mut Context<Self>) {
+        let index = self
+            .notice_asset("auris-notices.json")
+            .and_then(|s| Ok(serde_json::from_str::<Vec<String>>(&s)?));
+        let (notices, error) = match index {
+            Ok(names) => (names, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        };
+        self.project_browser.about = Some(About {
+            notices,
+            error,
+            document: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn leave_about(&mut self, cx: &mut Context<Self>) {
+        if let Some(about) = &mut self.project_browser.about
+            && about.document.take().is_none()
+        {
+            self.project_browser.about = None;
+        }
+        cx.notify();
+    }
+
+    fn render_about(&self, about: &About, cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let title = about.document.as_ref().map_or_else(
+            || Key::CmdAbout.get(lang).to_owned(),
+            |(name, _)| name.clone(),
+        );
+        let mut list = div()
+            .id(if about.document.is_some() {
+                "notice-text"
+            } else {
+                "about-list"
+            })
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(10.));
+        if let Some((_, text)) = &about.document {
+            for paragraph in text.split("\n\n") {
+                list = list.child(div().flex_shrink_0().text_sm().child(paragraph.to_owned()));
+            }
+        } else {
+            let directory = self.android_app.internal_data_path();
+            for line in super::about::lines(
+                lang,
+                self.editor.as_ref().ok().map(Editor::session),
+                directory.as_deref(),
+            ) {
+                list = list.child(div().flex_shrink_0().child(line));
+            }
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .child(Key::ThirdPartyLicenses.get(lang)),
+            );
+            if let Some(error) = &about.error {
+                list = list.child(error.clone());
+            }
+            for (index, name) in about.notices.iter().enumerate() {
+                let name = name.clone();
+                list = list.child(button(("open-notice", index), name.clone()).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        let text = view
+                            .notice_asset(&name)
+                            .map(|text| text.replace("\r\n", "\n"))
+                            .unwrap_or_else(|err| err.to_string());
+                        if let Some(about) = &mut view.project_browser.about {
+                            about.document = Some((name.clone(), text));
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button("about-back", Key::WorkshopBack.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.leave_about(cx))),
+                    )
+                    .child(div().flex_1().child(title)),
+            )
+            .child(list)
+    }
+
     pub(super) fn render_projects(&self, cx: &Context<Self>) -> Div {
+        if let Some(about) = &self.project_browser.about {
+            return self.render_about(about, cx);
+        }
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
         if open.is_some() {
@@ -103,7 +224,11 @@ impl PianoRoll {
                     } else {
                         auris_i18n::Key::MobileProjects.get(ui_language())
                     }))
-                    .child(page),
+                    .child(page)
+                    .child(
+                        button("project-about", Key::CmdAbout.get(ui_language()))
+                            .on_click(cx.listener(|view, _, _, cx| view.show_about(cx))),
+                    ),
             );
         let content = content.when(!deleted, |content| {
             content

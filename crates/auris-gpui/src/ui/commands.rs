@@ -3605,20 +3605,11 @@ impl AurisApp {
     /// built. What people are usually after when they open this is exactly that number — it is
     /// the first thing any bug report needs.
     pub(crate) fn show_about(&mut self) {
-        let status = self.session.audio_status();
-        let lines = [
-            format!("Auris Studio {}", env!("CARGO_PKG_VERSION")),
-            // What the engine actually opened, and where the preferences live. Both are the
-            // first things anybody is asked for when something is wrong, and both were only
-            // findable by hunting through Settings and the file system.
-            messages::audio_status(
-                self.language(),
-                &status.device,
-                status.sample_rate,
-                status.channels,
-            ),
-            auris_session::config_dir().display().to_string(),
-        ];
+        let lines = super::about::lines(
+            self.language(),
+            Some(&self.session),
+            Some(&auris_session::config_dir()),
+        );
         self.open_prompt(crate::ui::prompt::Prompt::notice(
             self.t(Key::CmdAbout),
             lines

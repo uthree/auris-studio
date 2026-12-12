@@ -30,6 +30,8 @@ enum Action {
     Video,
     Processor,
     Projects,
+    About,
+    License,
     GraphMenu,
     Choice,
     Preview,
@@ -120,6 +122,13 @@ impl PianoRoll {
         if self.clip_processor.is_some() {
             return Some(Action::Processor);
         }
+        if let Some(about) = &self.project_browser.about {
+            return Some(if about.document.is_some() {
+                Action::License
+            } else {
+                Action::About
+            });
+        }
         if self.editor.is_err() {
             return None;
         }
@@ -165,6 +174,7 @@ impl PianoRoll {
             Action::Audio => self.audio_export.cancel(),
             Action::Video => self.video_export.close_dialog(),
             Action::Processor => self.clip_processor = None,
+            Action::About | Action::License => return self.leave_about(cx),
             Action::Projects => return self.close_projects(cx),
             Action::GraphMenu => {
                 if let Some(flow) = &mut self.signal_flow {

@@ -110,7 +110,7 @@ fn android_main(app: android_activity::AndroidApp) {
             Err(error) => (Err(error), None),
         };
         cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| PianoRoll::new(editor, projects, window, cx))
+            cx.new(|cx| PianoRoll::new(editor, projects, app.clone(), window, cx))
         })
         .expect("open Android piano roll");
     });

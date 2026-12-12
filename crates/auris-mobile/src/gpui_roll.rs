@@ -155,6 +155,9 @@ mod workshop;
 mod workshop_ui;
 #[cfg(target_os = "android")]
 pub(super) use workshop::workshop_button;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/about.rs"]
+mod about;
 #[path = "../../auris-gpui/src/ui/drum_pad_ui.rs"]
 mod drum_pad_ui;
 #[cfg(target_os = "android")]
@@ -258,6 +261,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     project_browser: projects::ProjectBrowser,
     #[cfg(target_os = "android")]
+    android_app: android_activity::AndroidApp,
+    #[cfg(target_os = "android")]
     back: back::Navigation,
     #[cfg(target_os = "android")]
     _viewed_project_listener: Task<()>,
@@ -339,6 +344,7 @@ impl PianoRoll {
     pub(super) fn new(
         editor: Result<Editor>,
         #[cfg(target_os = "android")] projects: Option<crate::projects::ProjectLibrary>,
+        #[cfg(target_os = "android")] android_app: android_activity::AndroidApp,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -394,6 +400,8 @@ impl PianoRoll {
             retired_agent_images: Vec::new(),
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            android_app,
             #[cfg(target_os = "android")]
             back: back::Navigation::new(window, cx),
             #[cfg(target_os = "android")]

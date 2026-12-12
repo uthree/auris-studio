@@ -81,7 +81,9 @@ Invoke-Checked "$buildTools/d8.bat" (
 
 $library = Join-Path $lib $libraryName
 Copy-Item -LiteralPath $NativeLibrary -Destination $library
-Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $library)
+# Keep Cargo's original libraries for symbolication. Only strip the APK staging copies.
+$stripMode = if ($Gpui) { '--strip-unneeded' } else { '--strip-debug' }
+Invoke-Checked "$toolchain/bin/llvm-strip.exe" @($stripMode, $library)
 function Copy-PackagedVst3([string[]] $Plugins) {
     $names = @{}
     foreach ($plugin in $Plugins) {
@@ -114,7 +116,7 @@ if ($Gpui) {
     $workerName = 'libauris_drum_probe.so'
     $workerFile = Join-Path $lib $workerName
     Copy-Item -LiteralPath $drumWorker -Destination $workerFile
-    Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $workerFile)
+    Invoke-Checked "$toolchain/bin/llvm-strip.exe" @($stripMode, $workerFile)
     $nativeNames += $workerName
 }
 if ($Abi -eq 'arm64-v8a') {
@@ -133,6 +135,7 @@ foreach ($oldNotice in Get-ChildItem -LiteralPath $assets -File) {
     Remove-Item -LiteralPath $oldNotice.FullName
 }
 Copy-Item -Path "$PSScriptRoot/../../licenses/*" -Destination $assets
+$notices = @(Get-ChildItem -LiteralPath $assets -File | Sort-Object Name | ForEach-Object { $_.Name })
 # Stage only the compiled dictionary files. Keep the assets flat so the
 # existing notice cleanup also removes a previous build's dictionary.
 if ($DictionaryRoot -and !$Gpui) { throw 'The Japanese dictionary requires -Gpui.' }
@@ -147,6 +150,7 @@ if ($Gpui) {
             throw 'The NAIST dictionary requires its license. Run tools/fetch-dictionary.ps1.'
         }
         Copy-Item -LiteralPath $license -Destination $assets
+        $notices += 'naist-jdic_License.md'
         foreach ($file in Get-Content -LiteralPath "$source/dictionary-files.txt") {
             if ($file -notmatch '^[a-z_]+[.][a-z]+$') { throw "Invalid dictionary filename $file" }
             $compiled = Join-Path $DictionaryRoot "naist-jdic/$file"
@@ -164,9 +168,13 @@ foreach ($notice in $Vst3Notice) {
         throw "Two notice files have the same name: $target"
     }
     Copy-Item -LiteralPath $path -Destination $target
+    $notices += [IO.Path]::GetFileName($path)
 }
 $resourceArgs = @()
 if ($Gpui) {
+    $index = Join-Path $assets 'auris-notices.json'
+    if (Test-Path -LiteralPath $index) { throw 'Reserved notice filename auris-notices.json' }
+    [IO.File]::WriteAllText($index, (ConvertTo-Json -InputObject $notices -Compress))
     $root = Join-Path $PSScriptRoot '../..'
     $manifest = Get-Content -Raw -LiteralPath "$root/Cargo.toml"
     $section = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
