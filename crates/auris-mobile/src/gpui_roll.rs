@@ -282,7 +282,11 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     drum_analysis: drum_analysis::DrumAnalysis,
     #[cfg(target_os = "android")]
-    _drum_analysis_watcher: Task<()>,
+    analysis_foreground: bool,
+    #[cfg(target_os = "android")]
+    background_lint: bool,
+    #[cfg(target_os = "android")]
+    _analysis_watcher: Task<()>,
     #[cfg(target_os = "android")]
     hum_analysis: music_analysis::HumAnalysis,
     #[cfg(target_os = "android")]
@@ -341,7 +345,10 @@ impl PianoRoll {
         cx.observe_window_activation(window, |view, window, cx| {
             #[cfg(target_os = "android")]
             {
-                view.drum_analysis.foreground = window.is_window_active();
+                view.analysis_foreground = window.is_window_active();
+                if !view.analysis_foreground {
+                    view.poll_background_check(false, cx);
+                }
             }
             #[cfg(target_os = "android")]
             view.midi_foreground(window.is_window_active(), cx);
@@ -352,6 +359,7 @@ impl PianoRoll {
         .detach();
         #[cfg(target_os = "android")]
         cx.defer_in(window, |view, window, cx| {
+            view.analysis_foreground = window.is_window_active();
             view.midi_foreground(window.is_window_active(), cx);
         });
         #[cfg(target_os = "android")]
@@ -415,7 +423,17 @@ impl PianoRoll {
                     .map(crate::projects::ProjectLibrary::drum_maps_path),
             ),
             #[cfg(target_os = "android")]
-            _drum_analysis_watcher: Self::watch_drum_analysis(cx),
+            analysis_foreground: window.is_window_active(),
+            #[cfg(target_os = "android")]
+            background_lint: projects
+                .as_ref()
+                .and_then(|p| {
+                    auris_session::settings::read_config_text(&p.background_lint_path()).ok()
+                })
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(true),
+            #[cfg(target_os = "android")]
+            _analysis_watcher: Self::watch_background_analysis(cx),
             #[cfg(target_os = "android")]
             hum_analysis: Default::default(),
             #[cfg(target_os = "android")]

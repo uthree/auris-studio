@@ -54,6 +54,11 @@ pub(super) struct SingerPanel {
 }
 
 impl SingerPanel {
+    #[cfg(target_os = "android")]
+    pub(super) fn busy(&self) -> bool {
+        self.work.is_some()
+    }
+
     pub(super) fn cancel(&mut self) {
         if let Some(work) = &self.work {
             work.cancelled.store(true, Ordering::Relaxed);

@@ -8,6 +8,10 @@ use auris_session::{
 };
 use gpui::{Div, div, prelude::*};
 
+#[allow(dead_code)]
+/// How long the document must hold still after an edit before the song is rendered.
+pub const AUDIO_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// Both editors focus the first affected clip, selecting only notes belonging to it.
 pub(crate) fn note_selection(
     diagnostic: &Diagnostic,

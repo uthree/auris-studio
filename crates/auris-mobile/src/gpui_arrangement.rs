@@ -67,6 +67,11 @@ pub(super) struct ArrangementState {
 
 impl ArrangementState {
     #[cfg(target_os = "android")]
+    pub(super) fn busy(&self) -> bool {
+        self.clip_drag.is_some() || self.audio_drag.is_some()
+    }
+
+    #[cfg(target_os = "android")]
     pub(super) fn cancel_structure_interaction(&mut self) {
         self.structure.cancel_interaction();
     }

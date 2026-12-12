@@ -9,14 +9,30 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Default)]
+use std::time::Instant;
 pub(super) struct State {
+    revision: u64,
+    wanted: Option<Instant>,
+    automatic: bool,
     running: Option<(u64, Arc<AtomicBool>)>,
     error: Option<(u64, String)>,
 }
 
 impl State {
+    pub(super) fn new(revision: u64) -> Self {
+        Self {
+            revision,
+            wanted: None,
+            automatic: false,
+            running: None,
+            error: None,
+        }
+    }
+
     pub(super) fn carry(&mut self, before: u64, after: u64) {
+        if self.revision == before {
+            self.revision = after;
+        }
         if let Some((revision, _)) = &mut self.running
             && *revision == before
         {
@@ -25,6 +41,7 @@ impl State {
     }
 
     fn cancel(&mut self) {
+        self.automatic = false;
         if let Some((_, flag)) = self.running.take() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -38,7 +55,51 @@ impl Drop for State {
 }
 
 impl Editor {
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn automatic_check_running(&self) -> bool {
+        self.audio_check.automatic
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn background_due(
+        &mut self,
+        now: Instant,
+        wait: std::time::Duration,
+        idle: bool,
+    ) -> bool {
+        self.observe_audio_edit(now);
+        let state = &mut self.audio_check;
+        if !state.automatic && state.wanted.is_none() {
+            return false;
+        }
+        if !idle
+            || self.session.is_playing()
+            || self.session.is_recording()
+            || self.session.has_hosted_plugins()
+        {
+            if state.automatic {
+                state.cancel();
+                state.wanted = Some(now);
+            }
+            return false;
+        }
+        state.running.is_none()
+            && state
+                .wanted
+                .is_some_and(|at| now.saturating_duration_since(at) >= wait)
+    }
+
     pub(crate) fn cancel_stale_check(&mut self) {
+        self.observe_audio_edit(Instant::now());
+    }
+
+    fn observe_audio_edit(&mut self, now: Instant) {
+        if self.audio_check.revision != self.session.revision() {
+            self.audio_check.revision = self.session.revision();
+            if self.session.is_dirty() {
+                self.audio_check.wanted = Some(now);
+            }
+        }
         if self
             .audio_check
             .running
@@ -61,11 +122,17 @@ impl Editor {
         )
     }
 
-    pub(crate) fn toggle_audio_check(&mut self) -> Option<(AudioLintJob, Arc<AtomicBool>)> {
+    pub(crate) fn toggle_audio_check(
+        &mut self,
+        automatic: bool,
+    ) -> Option<(AudioLintJob, Arc<AtomicBool>)> {
+        self.cancel_stale_check();
+        self.audio_check.wanted = None;
         if self.audio_check.running.is_some() {
             self.audio_check.cancel();
             return None;
         }
+        self.audio_check.automatic = automatic;
         let job = self.session.audio_lint_job();
         let flag = Arc::new(AtomicBool::new(false));
         self.audio_check.running = Some((job.revision(), flag.clone()));
@@ -86,6 +153,7 @@ impl Editor {
         }
         let revision = *revision;
         self.audio_check.running = None;
+        self.audio_check.automatic = false;
         if revision != self.session.revision() || flag.load(Ordering::Relaxed) {
             return;
         }
@@ -112,6 +180,35 @@ mod tests {
     };
 
     #[test]
+    fn idle_checks_wait_for_edits_and_yield_to_manual_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        let now = Instant::now();
+        let wait = std::time::Duration::from_secs(4);
+        assert!(!editor.background_due(now, wait, true));
+        editor
+            .toggle_roll_note(Ticks::ZERO, Ticks::QUARTER, 60)
+            .unwrap();
+        assert!(!editor.background_due(now, wait, true));
+        editor
+            .toggle_roll_note(Ticks::ZERO, Ticks::QUARTER, 64)
+            .unwrap();
+        assert!(!editor.background_due(now + wait, wait, true));
+        assert!(!editor.background_due(now + wait * 2, wait, false));
+        assert!(editor.background_due(now + wait * 2, wait, true));
+        let (_, flag) = editor.toggle_audio_check(true).unwrap();
+        assert!(!editor.background_due(now + wait * 3, wait, false));
+        assert!(!editor.automatic_check_running());
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(editor.background_due(now + wait * 4, wait, true));
+        let (_, manual) = editor.toggle_audio_check(false).unwrap();
+        assert!(!editor.background_due(now + wait * 5, wait, false));
+        assert!(!manual.load(Ordering::Relaxed));
+        assert!(editor.toggle_audio_check(false).is_none());
+        assert!(!editor.background_due(now + wait * 6, wait, true));
+    }
+
+    #[test]
     fn a_silent_track_can_be_found_ignored_restored_and_fixed() {
         let dir = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
@@ -122,7 +219,7 @@ mod tests {
         editor
             .session
             .set_param(ParamTarget::TrackGain(track), -120.);
-        let (job, flag) = editor.toggle_audio_check().unwrap();
+        let (job, flag) = editor.toggle_audio_check(false).unwrap();
         let rule = LintSuppression {
             rule: Some(Rule::SilentTrack.name().into()),
             scope: LintScope::Track { track },
@@ -149,7 +246,7 @@ mod tests {
             .id();
         editor.fix_score(rev, Some(&id)).unwrap();
         assert!(editor.score_problems().1.audio.is_none());
-        let (job, flag) = editor.toggle_audio_check().unwrap();
+        let (job, flag) = editor.toggle_audio_check(false).unwrap();
         editor.finish_audio_check(&flag, job.run(&flag));
         assert!(
             editor
@@ -177,7 +274,7 @@ mod tests {
             .session
             .set_param(ParamTarget::TrackGain(track), -20.);
         let before = editor.session.project().clone();
-        let (job, flag) = editor.toggle_audio_check().unwrap();
+        let (job, flag) = editor.toggle_audio_check(false).unwrap();
         editor.finish_audio_check(&flag, job.run(&flag));
         let report = editor.score_problems().1;
         let rev = report.revision;
@@ -199,11 +296,11 @@ mod tests {
     fn cancelled_and_stale_checks_cannot_replace_another_run() {
         let dir = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
-        let (job, flag) = editor.toggle_audio_check().unwrap();
+        let (job, flag) = editor.toggle_audio_check(false).unwrap();
         let result = job.run(&flag);
-        assert!(editor.toggle_audio_check().is_none());
+        assert!(editor.toggle_audio_check(false).is_none());
         assert!(flag.load(Ordering::Relaxed));
-        let (next, active) = editor.toggle_audio_check().unwrap();
+        let (next, active) = editor.toggle_audio_check(false).unwrap();
         editor.finish_audio_check(&flag, result);
         assert!(editor.check_status().0);
         editor
@@ -212,7 +309,7 @@ mod tests {
         let result = next.run(&active);
         editor.finish_audio_check(&active, result);
         assert!(editor.score_problems().1.audio.is_none());
-        let (_, last) = editor.toggle_audio_check().unwrap();
+        let (_, last) = editor.toggle_audio_check(false).unwrap();
         drop(editor);
         assert!(last.load(Ordering::Relaxed));
     }

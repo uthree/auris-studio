@@ -123,9 +123,63 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn toggle_audio_check(&mut self, cx: &mut Context<Self>) {
+    #[cfg(target_os = "android")]
+    pub(super) fn poll_background_check(&mut self, drums_busy: bool, cx: &mut Context<Self>) {
+        let idle = self.background_lint
+            && self.analysis_foreground
+            && !drums_busy
+            && self.audio.idle()
+            && !self.monitoring_input()
+            && !self.is_recording()
+            && !self.project_browser.open
+            && self.document_transfer.is_none()
+            && self.export_progress.is_none()
+            && self.clip_processor.is_none()
+            && self.agent_poll.is_none()
+            && !self.workshop.open
+            && self.parameter_preview.is_none()
+            && self.envelope_drag.is_none()
+            && !self.grid.busy()
+            && !self.arrangement.busy()
+            && !self.singer.busy();
         let Ok(editor) = &mut self.editor else { return };
-        let pending = editor.toggle_audio_check();
+        let running = editor.automatic_check_running();
+        if editor.background_due(
+            std::time::Instant::now(),
+            super::problems_ui::AUDIO_DEBOUNCE,
+            idle,
+        ) && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
+        {
+            self.toggle_audio_check(true, cx);
+        } else if running && !editor.automatic_check_running() {
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn toggle_background_check(&mut self, cx: &mut Context<Self>) {
+        self.background_lint = !self.background_lint;
+        if let Some(projects) = &self.projects
+            && let Err(error) = auris_session::settings::write_config_bytes(
+                &projects.background_lint_path(),
+                if self.background_lint {
+                    b"true"
+                } else {
+                    b"false"
+                },
+            )
+        {
+            self.message = Some(error.to_string().into());
+        }
+        if !self.background_lint {
+            self.poll_background_check(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_audio_check(&mut self, automatic: bool, cx: &mut Context<Self>) {
+        let Ok(editor) = &mut self.editor else { return };
+        let pending = editor.toggle_audio_check(automatic);
         cx.notify();
         let Some((job, flag)) = pending else { return };
         cx.spawn(async move |view, cx| {
@@ -238,7 +292,7 @@ impl PianoRoll {
             row()
                 .child(
                     button("problems-audio", t(action))
-                        .on_click(cx.listener(|view, _, _, cx| view.toggle_audio_check(cx))),
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_audio_check(false, cx))),
                 )
                 .child(
                     div()
@@ -249,6 +303,23 @@ impl PianoRoll {
                         .child(status),
                 ),
         );
+        #[cfg(target_os = "android")]
+        {
+            let value = if self.background_lint {
+                Key::ValueOn
+            } else {
+                Key::ValueOff
+            };
+            list = list.child(
+                row().child(
+                    button(
+                        "problems-background",
+                        format!("{} · {}", t(Key::ProblemsBackground), t(value)),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_background_check(cx))),
+                ),
+            );
+        }
         if !project.lint_suppressions.is_empty() {
             list = list.child(
                 row()

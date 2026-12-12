@@ -26,8 +26,7 @@ use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled};
 
 /// How long the score must hold still before the score rules run again.
 pub const SCORE_DEBOUNCE: Duration = Duration::from_millis(400);
-/// How long the document must hold still after an edit before the song is rendered.
-pub const AUDIO_DEBOUNCE: Duration = Duration::from_secs(4);
+pub use super::problems_ui::AUDIO_DEBOUNCE;
 /// The most marks drawn on the lanes; the list holds the rest.
 const MAX_MARKS: usize = 200;
 

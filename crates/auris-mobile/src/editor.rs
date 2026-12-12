@@ -298,11 +298,11 @@ impl Editor {
 
     fn with_document(session: Session, document: PathBuf, selected: TrackId) -> Self {
         Self {
-            session,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             problems: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-            audio_check: Default::default(),
+            audio_check: audio_check::State::new(session.revision()),
+            session,
             selected,
             selected_clip: None,
             document,

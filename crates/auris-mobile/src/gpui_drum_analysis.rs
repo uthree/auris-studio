@@ -29,7 +29,6 @@ use state::{CHECK_INTERVAL, DrumAnalysisState, Outcome};
 pub(super) struct DrumAnalysis {
     state: DrumAnalysisState,
     book_path: Option<PathBuf>,
-    pub(super) foreground: bool,
 }
 
 impl DrumAnalysis {
@@ -37,7 +36,6 @@ impl DrumAnalysis {
         Self {
             state: Default::default(),
             book_path,
-            foreground: true,
         }
     }
 
@@ -53,13 +51,16 @@ impl Drop for DrumAnalysis {
 }
 
 impl PianoRoll {
-    pub(super) fn watch_drum_analysis(cx: &mut Context<Self>) -> Task<()> {
+    pub(super) fn watch_background_analysis(cx: &mut Context<Self>) -> Task<()> {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             loop {
                 executor.timer(CHECK_INTERVAL).await;
                 if view
-                    .update(cx, |view, cx| view.poll_drum_analysis(cx))
+                    .update(cx, |view, cx| {
+                        view.poll_drum_analysis(cx);
+                        view.poll_background_check(view.drum_analysis.state.busy(), cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -84,7 +85,7 @@ impl PianoRoll {
     }
 
     fn poll_drum_analysis(&mut self, cx: &mut Context<Self>) {
-        if !self.drum_analysis.foreground
+        if !self.analysis_foreground
             || self.project_browser.open
             || self.is_recording()
             || self.document_transfer.is_some()

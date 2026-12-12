@@ -41,6 +41,11 @@ pub(super) struct Job {
 }
 
 impl DrumAnalysisState {
+    #[cfg(target_os = "android")]
+    pub(super) fn busy(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub(super) fn observe_session(&mut self, session: &Session, now: Instant) {
         let sources = session
             .project()

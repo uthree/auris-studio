@@ -295,6 +295,11 @@ impl Default for GridState {
 
 impl GridState {
     #[cfg(target_os = "android")]
+    pub(super) fn busy(&self) -> bool {
+        self.note_drag.is_some() || self.run_drag.is_some() || self.drum_stroke.is_some()
+    }
+
+    #[cfg(target_os = "android")]
     pub(super) fn is_event_note_selected(&self, clip: ClipId, index: usize) -> bool {
         self.selected
             .iter()
