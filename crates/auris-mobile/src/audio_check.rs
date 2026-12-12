@@ -122,6 +122,40 @@ impl Editor {
         )
     }
 
+    pub(crate) fn normalization_requested(&self, revision: u64, id: &str) -> bool {
+        self.problems
+            .as_ref()
+            .filter(|r| r.revision == revision)
+            .and_then(|r| r.find(id))
+            .is_some_and(|d| matches!(d.fix, Some(auris_session::lint::Fix::NormalizeMix)))
+    }
+
+    pub(crate) fn begin_normalization(
+        &mut self,
+        revision: u64,
+    ) -> Result<(auris_session::session::NormalizeJob, Arc<AtomicBool>), SessionError> {
+        let job = self.session.begin_lint_normalization(revision)?;
+        self.audio_check.cancel();
+        let flag = Arc::new(AtomicBool::new(false));
+        self.audio_check.running = Some((revision, flag.clone()));
+        self.audio_check.wanted = None;
+        self.audio_check.error = None;
+        Ok((job, flag))
+    }
+
+    pub(crate) fn normalization_session(
+        &mut self,
+        flag: &Arc<AtomicBool>,
+    ) -> Option<&mut auris_session::Session> {
+        let (_, ours) = self.audio_check.running.as_ref()?;
+        Arc::ptr_eq(ours, flag).then_some(&mut self.session)
+    }
+
+    pub(crate) fn end_normalization(&mut self) {
+        self.audio_check.running = None;
+        self.problems = None;
+    }
+
     pub(crate) fn toggle_audio_check(
         &mut self,
         automatic: bool,
@@ -286,7 +320,32 @@ mod tests {
             .id();
         assert!(editor.fix_score(rev, None).is_err());
         assert_eq!(editor.session.project(), &before);
-        editor.fix_score(rev, Some(&id)).unwrap();
+        assert!(editor.normalization_requested(rev, &id));
+        let (job, flag) = editor.begin_normalization(rev).unwrap();
+        let stale = job.run(&flag).unwrap();
+        assert!(editor.toggle_audio_check(false).is_none());
+        assert!(editor.normalization_session(&flag).is_none());
+        assert!(
+            editor
+                .session
+                .continue_lint_normalization(stale, &flag)
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &before);
+        let (mut job, flag) = editor.begin_normalization(rev).unwrap();
+        loop {
+            let measured = job.run(&flag).unwrap();
+            let session = editor.normalization_session(&flag).unwrap();
+            let Some(next) = session
+                .continue_lint_normalization(measured, &flag)
+                .unwrap()
+            else {
+                break;
+            };
+            job = next;
+        }
+        editor.end_normalization();
+        assert!(!editor.check_status().0);
         assert!(editor.session.project().track(track).unwrap().mixer.gain_db > -20.);
         editor.undo();
         assert_eq!(editor.session.project(), &before);

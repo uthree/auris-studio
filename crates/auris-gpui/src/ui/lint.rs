@@ -237,7 +237,44 @@ impl AurisApp {
             cx.notify();
             return;
         };
-        match self.session.apply_lint_fix(&diagnostic, revision) {
+        if matches!(diagnostic.fix, Some(Fix::NormalizeMix)) {
+            match self.session.begin_lint_normalization(revision) {
+                Err(err) => self.finish_lint_fix(Err(err), cx),
+                Ok(job) => {
+                    if let Some((_, old)) = self.lint.running.take() {
+                        old.store(true, Ordering::Relaxed);
+                    }
+                    let flag = Arc::new(AtomicBool::new(false));
+                    self.lint.running = Some((revision, flag.clone()));
+                    self.lint.audio_error = None;
+                    super::problems_ui::normalize(
+                        cx,
+                        job,
+                        flag,
+                        |view, flag| {
+                            let (_, ours) = view.lint.running.as_ref()?;
+                            Arc::ptr_eq(ours, flag).then_some(&mut view.session)
+                        },
+                        |view, result, cx| {
+                            view.lint.running = None;
+                            view.finish_lint_fix(result, cx);
+                        },
+                    );
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let result = self.session.apply_lint_fix(&diagnostic, revision);
+        self.finish_lint_fix(result, cx);
+    }
+
+    fn finish_lint_fix(
+        &mut self,
+        result: Result<(), auris_session::SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
             Ok(()) => {
                 self.set_status(self.t(Key::ProblemsFixed).replace("{count}", "1"));
             }

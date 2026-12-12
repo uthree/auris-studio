@@ -304,6 +304,12 @@ cargo build --locked -p auris-mobile --features gpui-experiment --target $target
 adb install -r "target/mobile-probe/apk/AurisGpui-$abi.apk"
 ```
 
+The GPUI packager takes the numeric release version from `[workspace.package]` in
+the root Cargo manifest. It uses `major * 1_000_000 + minor * 1_000 + patch` for
+Android's version code, with three digits each for minor and patch. It converts
+the desktop small icon's Au path into an Android vector at packaging time. The
+launcher and the system splash screen share that adaptive icon.
+
 The Android 14 emulator passed piano-roll editing, AAudio playback,
 backgrounding, and reopening a saved sketch with native x86-64 and translated
 ARM64, using Vulkan on the host GPU (`-gpu host`). The x86-64 build also
@@ -313,6 +319,20 @@ and reopened the resulting sketch. With this emulator's
 SwiftShader, Vulkan aborted during shader initialization and OpenGL ES
 reported no compute workgroups. Physical-device GPU compatibility and audio
 latency still need testing.
+
+### Checking and normalizing a mix
+
+Open **Tracks → Problems** to check the score and sound. Both GPUI editors
+wait four seconds after an edit before checking an idle mix automatically.
+Android remembers the switch across launches and suspends automatic checks
+when the app loses focus. Use **Check the sound** for hosted plugins.
+
+**Fix all obvious** skips normalization. Choose **Fix** on a mix warning
+to request it explicitly. Both GPUI editors measure the mix on a worker,
+including a pass with the master limiter bypassed when applicable. They
+render the proposed changes before committing the fader and limiter settings
+as one undo step. An edit, a different session or an interrupted render
+invalidates the result. Android's **Cancel** button stops the pending fix.
 
 ### Note-roll video
 

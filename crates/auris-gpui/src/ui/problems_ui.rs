@@ -3,14 +3,60 @@
 use crate::gpui;
 use auris_i18n::{Key, Language};
 use auris_session::{
+    Session, SessionError,
     lint::{Diagnostic, Fix, LintReport, LintScope, LintSuppression, Rule, Severity, SilenceCause},
     prelude::{ClipId, Project, midi_name},
+    session::NormalizeJob,
 };
 use gpui::{Div, div, prelude::*};
 
 #[allow(dead_code)]
 /// How long the document must hold still after an edit before the song is rendered.
 pub const AUDIO_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(4);
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Drive detached measurements in both Problems panels. The editor owns the cancellation
+/// token, so closing a song or replacing a run also discards its queued completion.
+pub(crate) fn normalize<T: 'static>(
+    cx: &mut gpui::Context<T>,
+    mut job: NormalizeJob,
+    cancel: Arc<AtomicBool>,
+    session: impl for<'a> Fn(&'a mut T, &Arc<AtomicBool>) -> Option<&'a mut Session> + 'static,
+    finish: impl Fn(&mut T, Result<(), SessionError>, &mut gpui::Context<T>) + 'static,
+) {
+    cx.spawn(async move |view, cx| {
+        loop {
+            let flag = cancel.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { job.run(&flag) })
+                .await;
+            let next = view.update(cx, |view, cx| {
+                let live = session(view, &cancel)?;
+                let step = result
+                    .and_then(|measurement| live.continue_lint_normalization(measurement, &cancel));
+                match step {
+                    Ok(Some(next)) => Some(next),
+                    done => {
+                        if !cancel.load(Ordering::Relaxed) {
+                            finish(view, done.map(|_| ()), cx);
+                        } else {
+                            finish(view, Err(SessionError::LintStale), cx);
+                        }
+                        None
+                    }
+                }
+            });
+            let Ok(Some(next)) = next else { break };
+            job = next;
+        }
+    })
+    .detach();
+}
 
 /// Both editors focus the first affected clip, selecting only notes belonging to it.
 pub(crate) fn note_selection(

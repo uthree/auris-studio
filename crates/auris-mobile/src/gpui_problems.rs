@@ -102,7 +102,32 @@ impl PianoRoll {
 
     fn fix_problem(&mut self, revision: u64, id: Option<&str>, cx: &mut Context<Self>) {
         let Ok(editor) = &mut self.editor else { return };
+        if id.is_some_and(|id| editor.normalization_requested(revision, id)) {
+            match editor.begin_normalization(revision) {
+                Err(err) => self.fixed_result(Err(err.into()), cx),
+                Ok((job, flag)) => {
+                    self.message = None;
+                    super::problems_ui::normalize(
+                        cx,
+                        job,
+                        flag,
+                        |view, flag| view.editor.as_mut().ok()?.normalization_session(flag),
+                        |view, result, cx| {
+                            let Ok(editor) = &mut view.editor else { return };
+                            editor.end_normalization();
+                            view.fixed_result(result.map(|_| 1).map_err(Into::into), cx);
+                        },
+                    );
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let result = editor.fix_score(revision, id);
+        self.fixed_result(result, cx);
+    }
+
+    fn fixed_result(&mut self, result: crate::editor::Result<usize>, cx: &mut Context<Self>) {
         self.message = Some(
             match result {
                 Ok(n) => Key::ProblemsFixed

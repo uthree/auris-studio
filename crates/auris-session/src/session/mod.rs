@@ -172,7 +172,8 @@ pub(crate) use levels::NEW_DOCUMENT_CEILING_DB;
 pub use levels::{
     BalanceReport, CEILING_DB, ComposeBalanceJob, ComposeBalancePhase, ComposeBalanceProgress,
     ComposeBalanceResult, ComposeBalanceStep, LIMITER_ALLOWANCE_DB, NORMALIZE_LIMITER_ALLOWANCE_DB,
-    NormalizeMixReport, TARGET_LUFS, TrackLevel, fader_for, faders_lift_db, master_gain_db,
+    NormalizeJob, NormalizeMeasurement, NormalizeMixReport, TARGET_LUFS, TrackLevel, fader_for,
+    faders_lift_db, master_gain_db,
 };
 pub use lyric_lines::SungLine;
 pub use lyrics::LyricsMeasure;
