@@ -281,8 +281,12 @@ impl Session {
             // A sung line is written once and then carries lyrics: a recipe would let the next
             // regeneration discard them, so the take arrives frozen and the singer's feel comes
             // from the performance presets like any typed vocal.
+            // The voice's own comfortable range when it has been measured; a range is a fact
+            // about the voice, and the default is a guess about voices in general.
             let default = auris_compose::VocalRange::default();
-            let range = range.unwrap_or((default.low, default.high));
+            let range = range
+                .or_else(|| self.singer_voice_range(track)?.range.comfortable)
+                .unwrap_or((default.low, default.high));
             let shift = 12 * octaves_into(&candidate.notes, range);
             for note in &mut candidate.notes {
                 note.pitch = (i32::from(note.pitch) + shift).clamp(0, 127) as u8;

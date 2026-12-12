@@ -154,6 +154,7 @@ impl Session {
                     .map(|job| AgentJob::Modulation(Box::new(job)))
             }
             command @ (Command::ListVoices { .. }
+            | Command::MeasureVoiceRange { .. }
             | Command::SetSingerVoice { .. }
             | Command::Sing { .. }) => self
                 .begin_agent_vocal(command, settings)

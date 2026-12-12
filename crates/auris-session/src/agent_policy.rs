@@ -225,6 +225,7 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.arrangement_shape",
     "edit_project.edit_harmony",
     "edit_project.list_voices",
+    "edit_project.measure_voice_range",
     "edit_project.inspect_singer",
     "edit_project.set_singer_voice",
     "edit_project.write_lyrics",
@@ -631,6 +632,7 @@ mod tests {
         "edit_project.load_sample",
         "edit_project.lyric_accent",
         "edit_project.lyric_rhythm",
+        "edit_project.measure_voice_range",
         "edit_project.melody_shape",
         "edit_project.mix_balance",
         "edit_project.mixer_graph.add_effect",
@@ -912,6 +914,7 @@ mod tests {
         }
         for command in [
             serde_json::json!({"action":"list_voices"}),
+            serde_json::json!({"action":"measure_voice_range","voice":"/v/a.voicevox.json"}),
             serde_json::json!({"action":"inspect_performance","clip":1}),
             serde_json::json!({"action":"inspect_singer","track":1}),
         ] {

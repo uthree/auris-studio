@@ -13,6 +13,7 @@ pub mod chords;
 pub mod hum;
 pub mod pitch;
 pub mod presence;
+pub mod voice_range;
 
 use std::sync::{
     Arc,

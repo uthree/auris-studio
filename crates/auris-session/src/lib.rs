@@ -105,6 +105,7 @@ pub use video::{
     BackgroundImage, Ffmpeg, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, VideoCodec,
     VideoError, VideoJob, VideoSize, VideoSummary, ffmpeg_install_command, ffmpeg_install_page,
 };
+pub mod voice_ranges;
 pub mod voice_setup;
 pub mod voicevox_engine;
 

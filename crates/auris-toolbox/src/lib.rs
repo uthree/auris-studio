@@ -168,7 +168,8 @@ set_sidechain replaces or clears a sidechain. Add/remove/move/enable inserts and
 through this tool. All routing must remain a DAG. Parallel effects use bus branches.
 Use automation for parameter curves. Static settings may be overridden by existing automation.
 
-Choose a singer voice with list_voices/set_singer_voice and inspect_singer; write_lyrics then sing creates
+Choose a singer voice with list_voices/set_singer_voice and inspect_singer, by measured range where the
+voices have one (measure_voice_range); write_lyrics then sing creates
 a real take. Confirm take_state current before completion. A guide voice or stale take is unfinished.
 Every song with words must carry the song-wide lyrics annotation (video captions and lyric sheets read it,
 never the clips): write_lyrics writes it for the lines it sets; after editing sung notes or

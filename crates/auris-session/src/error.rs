@@ -204,6 +204,15 @@ pub enum SessionError {
     #[error("performance preset: {0}")]
     PerformancePreset(crate::performance_presets::KeepRefusal),
 
+    /// A range probe was asked for more speakers than one request sings, or for none.
+    #[error("measure 1 to {limit} speakers at a time; this voice has {offered}")]
+    TooManyRangeSpeakers {
+        /// The most one request measures.
+        limit: usize,
+        /// How many speakers the voice has.
+        offered: usize,
+    },
+
     /// The requested clip does not exist.
     #[error("no clip with id {0}")]
     UnknownClip(u64),

@@ -234,6 +234,37 @@ noise behavior follow the upstream
 [export wrappers](https://github.com/wavtechyukky/LeapSinger/blob/6c99e2b4194def02888ada33c20198a16bca2eb5/export/wrappers.py)
 and [excitation graph](https://github.com/wavtechyukky/LeapSinger/blob/6c99e2b4194def02888ada33c20198a16bca2eb5/export/excitation_onnx.py).
 
+## Measured range
+
+A voice model sings wherever it is told to, and does not say where it stops following. Auris
+therefore measures each speaker once: `Session::measure_voice_range` sings a chromatic run from
+C2 to C6 on あ, い and ら, reads every note back with YIN, and keeps two spans in
+`voice_ranges.json` in the configuration folder.
+
+* **Usable** — the longest run of notes whose pitch, on at least two of the three vowels, lies
+  within a quarter tone of the written note. The pitch is the median of every frame, voiced or
+  breathy, so a voice that frays without changing pitch keeps its notes here. Octave errors count
+  as misses.
+* **Comfortable** — the part of the usable span that stays clean on every vowel, judged against
+  the speaker's own median roughness rather than one fixed limit, so a whispering style is not
+  marked rough everywhere.
+
+The music linter warns about sung notes outside the usable span, and generated vocal melodies keep
+to the comfortable one. The agent's `list_voices` shows both, and `measure_voice_range` measures a
+voice it has not seen. From the command line:
+
+```powershell
+cargo run -p auris-cli -- voice-range "C:/Voices/VOICEVOX singer.voicevox.json"
+```
+
+With VOICEVOX Engine 0.26.2, every style whose pitch comes from the shared singing query model
+measured usable E3–G5: below it the model's pitch runs sharp by up to three octaves, above it an
+octave flat. The comfortable span is where the styles differ — E3 for the male voices measured and
+roughly B3–C4 for most female ones, whose low notes turn breathy. A full measurement of seventeen
+styles took about four minutes. A measurement is looked up by the voice file's path and speaker
+name, so measure again after editing the file; a new version of the probe discards the old
+measurements.
+
 ## Adding a curve predictor
 
 `auris_singer::CurveGenerator` is the common interface for a backend that predicts pitch,

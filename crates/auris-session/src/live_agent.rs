@@ -525,11 +525,18 @@ pub enum Command {
         /// add, edit or remove.
         operation: comments::Operation,
     },
-    /// Discover installed singing voices in pages of 16 without loading their models. Copy a returned voice path into set_singer_voice. Discovery is not validation; no models are downloaded.
+    /// Discover installed singing voices in pages of 16 without loading their models. Copy a returned voice path into set_singer_voice. Each voice lists the measured ranges of its speakers (ranges; empty until measure_voice_range has run): usable is where the voice sings in tune, comfortable where it also stays clean. Choose a voice and speaker whose comfortable range holds the melody, or set the key so it does. Discovery is not validation; no models are downloaded.
     ListVoices {
         /// Zero-based page offset; follow next_offset.
         #[serde(default)]
         offset: usize,
+    },
+    /// Measure where an installed voice sings, once per installation: each speaker sings a held note on every semitone from C2 to C6 on three vowels, and pitch analysis reads where the notes come out in tune (usable) and also clean (comfortable). A note outside usable does not sound as written. Costs about 15 s of synthesis per speaker on VOICEVOX and more on CPU models, so measure the candidates you are choosing between rather than a whole shelf. Results are kept and shown by list_voices and inspect_singer. Does not edit the project.
+    MeasureVoiceRange {
+        /// Absolute local voice entry path returned by list_voices.
+        voice: String,
+        /// Exact speaker names to measure; omit for every speaker of the voice (at most 64).
+        speakers: Option<Vec<String>>,
     },
     /// Read voice, speakers, take state and section_coverage of note/lyric onsets. Follow next_section_offset and compare later sung sections with the plan. Read-only; no model loading.
     InspectSinger {
@@ -919,6 +926,7 @@ impl Command {
             | Self::InspectInstrument { .. }
             | Self::InspectPerformance { .. }
             | Self::ListVoices { .. }
+            | Self::MeasureVoiceRange { .. }
             | Self::InspectSinger { .. }
             | Self::InspectAudio { .. }
             | Self::MixBalance { .. }
@@ -997,6 +1005,7 @@ impl Command {
                 | Self::SoundDesign { .. }
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
+                | Self::MeasureVoiceRange { .. }
                 | Self::SetSingerVoice { .. }
                 | Self::Sing { .. }
                 | Self::Render { .. }
@@ -1506,6 +1515,7 @@ impl Session {
             | Command::SoundDesign { .. }
             | Command::Accompaniment { .. }
             | Command::ListVoices { .. }
+            | Command::MeasureVoiceRange { .. }
             | Command::SetSingerVoice { .. }
             | Command::Sing { .. }
             | Command::Render { .. }
