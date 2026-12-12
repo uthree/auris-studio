@@ -2127,17 +2127,17 @@ impl Editor {
         }
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn begin_agent_request(&mut self, text: &str) {
         self.session.begin_agent_request(text);
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn end_agent_request(&mut self) {
         self.session.end_agent_request();
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn agent_command(
         &mut self,
         command: auris_session::live_agent::Command,
@@ -3966,6 +3966,95 @@ mod tests {
         );
         reopened.undo();
         assert_eq!(reopened.session.track_sample_map(track), map);
+    }
+
+    #[test]
+    fn agent_sound_performance_and_loop_share_one_undo() {
+        use auris_session::live_agent::{
+            Command, InstrumentControl, performance::PerformancePatch,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument("auris.synth.lead").unwrap();
+        editor.toggle(0, 60).unwrap();
+        let track = editor.track().0;
+        let clip = editor.clip().unwrap().id.0;
+        let cutoff = |editor: &mut Editor| {
+            editor
+                .instrument_parameters()
+                .into_iter()
+                .find(|(d, _)| d.key == "cutoff")
+                .unwrap()
+        };
+        let (descriptor, original) = cutoff(&mut editor);
+        let before = editor.session.project().clone();
+        let inspect = || Command::InspectPerformance {
+            clip,
+            drum_voice: None,
+        };
+        let patch = |param: &str| InstrumentControl {
+            track,
+            param: param.into(),
+            value: descriptor.min,
+        };
+        editor.begin_agent_request("Adjust the lead and loop two bars");
+        editor.agent_command(inspect(), None).unwrap();
+        assert!(
+            editor
+                .agent_command(
+                    Command::SetInstrumentParams {
+                        edits: vec![patch("cutoff"), patch("unknown_control")],
+                        expected_revision: None
+                    },
+                    None
+                )
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &before);
+        editor
+            .agent_command(
+                Command::SetInstrumentParams {
+                    edits: vec![patch("cutoff")],
+                    expected_revision: None,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(cutoff(&mut editor).1, descriptor.min);
+        editor
+            .agent_command(
+                Command::SetPerformance {
+                    clip,
+                    drum_voice: None,
+                    settings: Box::new(PerformancePatch {
+                        swing_percent: Some(60),
+                        ..Default::default()
+                    }),
+                },
+                None,
+            )
+            .unwrap();
+        let report = editor.agent_command(inspect(), None).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["settings"]["swing_percent"], 60);
+        editor
+            .agent_command(
+                Command::SetLoop {
+                    start_bar: 2,
+                    bars: 2,
+                },
+                None,
+            )
+            .unwrap();
+        editor.end_agent_request();
+        assert_eq!(
+            editor.loop_region(),
+            Some((Ticks::from_beats(4.), Ticks::from_beats(12.)))
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        assert_eq!(cutoff(&mut editor).1, original);
     }
 
     #[test]

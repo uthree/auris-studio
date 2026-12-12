@@ -51,6 +51,10 @@ const TOOLS: &[&str] = &[
     "set_instrument",
     "add_clip",
     "inspect_instrument",
+    "set_instrument_params",
+    "inspect_performance",
+    "set_performance",
+    "set_loop",
     "suggest_harmony",
     "edit_harmony",
     "design_sfx",
@@ -188,6 +192,56 @@ impl Approval {
                     format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
                 )
             }
+            Command::SetInstrumentParams { edits, .. } => {
+                let first = edits.first()?;
+                let mut summary = format!(
+                    "{}: {} → {}",
+                    track_name(first.track),
+                    first.param,
+                    first.value
+                );
+                if edits.len() > 1 {
+                    let tracks = edits
+                        .iter()
+                        .map(|e| e.track)
+                        .collect::<std::collections::BTreeSet<_>>();
+                    summary.push_str(&format!(
+                        " ({} changes across {} track(s), see details)",
+                        edits.len(),
+                        tracks.len()
+                    ));
+                }
+                ("changing instrument controls", summary)
+            }
+            Command::InspectPerformance { clip, drum_voice } => (
+                "reading performance settings",
+                format!(
+                    "Inspect clip #{clip}{}.",
+                    drum_voice
+                        .as_deref()
+                        .map_or_else(String::new, |name| format!(" · {name}"))
+                ),
+            ),
+            Command::SetPerformance {
+                clip, drum_voice, ..
+            } => {
+                let fields = command["settings"]
+                    .as_object()?
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let target = drum_voice
+                    .as_deref()
+                    .map_or_else(String::new, |name| format!(" · {name}"));
+                (
+                    "changing performance settings",
+                    format!("Clip #{clip}{target}: {}", fields.join(", ")),
+                )
+            }
+            Command::SetLoop { start_bar, bars } => (
+                "setting the playback loop",
+                format!("Enable looping over {}.", bar_range(*start_bar, *bars)),
+            ),
             Command::DesignSfx { track, design } => {
                 let name = track_name(*track);
                 match design {
@@ -642,6 +696,9 @@ impl AgentPanel {
                     "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
                     "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
                     "Use existing tracks if the user asks to change their sound. ",
+                    "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
+                    "For non-destructive playing changes inspect_performance before and after set_performance. ",
+                    "Use set_loop for playback loops in whole bars. ",
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
                 ..self.preferences()
