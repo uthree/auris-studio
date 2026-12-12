@@ -289,8 +289,14 @@ cargo run --locked -p auris-mobile --features gpui-desktop-probe --example gpui_
 
 Pass `-- --verify` to open the sketch, draw the initial view, and exit.
 
-Use the toolchain variables from the preceding section, then build and
-package with the experiment enabled. For Japanese kanji readings and pitch
+For the GPUI build on Windows, set the three SDK, NDK and JDK environment
+variables above and install the Rust target with `rustup target add aarch64-linux-android`.
+Run `./tools/mobile-probe/build-gpui-android.ps1 -Abi arm64-v8a` in a fresh
+PowerShell session. This is the same build and APK verification used by
+`.github/workflows/android.yml`. The emulator target is `x86_64-linux-android`
+with `-Abi x86_64`. The workflow also runs the host editor and GPUI preview tests.
+
+For Japanese kanji readings and pitch
 accent analysis, run `./tools/fetch-dictionary.ps1` once before packaging.
 The GPUI packager includes the desktop NAIST dictionary and its license
 when `Dictionary/naist-jdic` exists. Pass `-DictionaryRoot` to use another
@@ -298,17 +304,35 @@ fetch destination containing the same pinned dictionary and notice.
 The first launch needs about 80 MB of private storage to extract it.
 Without these assets the editor still accepts explicit kana readings.
 
+**Projects → About Auris Studio** shows the build, audio status and app files
+directory. The notice list comes from the packaged files under `licenses/`,
+the optional dictionary license and any supplied VST3 notices. Supply plain
+UTF-8 text. Select a filename to read it offline. Back returns to the list.
+
+To run the two build steps separately, set the target-specific compiler
+and linker variables above first. Also point `CXX_$ccKey` at `clang++.exe`
+and set `CXXFLAGS_$ccKey` to the same target flag as `CFLAGS_$ccKey`.
+
 ```powershell
 cargo build --locked -p auris-mobile --features gpui-experiment --target $target
 ./tools/mobile-probe/package-android.ps1 -Gpui -Abi $abi -NativeLibrary "target/$target/debug/libauris_mobile.so"
 adb install -r "target/mobile-probe/apk/AurisGpui-$abi.apk"
 ```
 
+Build ARM64 with downloads enabled for the pinned ONNX Runtime archive.
+An offline first build can compile but fail to link the drum worker. On x86
+Android hosts translating ARM64, ONNX Runtime 1.31 can crash in its ARM CPU
+topology probe before the activity starts. The editor and worker report that
+probe as unavailable on these hosts. Native ARM64 devices still run the probe.
+Recheck this workaround when updating the runtime.
+
 The GPUI packager takes the numeric release version from `[workspace.package]` in
 the root Cargo manifest. It uses `major * 1_000_000 + minor * 1_000 + patch` for
 Android's version code, with three digits each for minor and patch. It converts
 the desktop small icon's Au path into an Android vector at packaging time. The
-launcher and the system splash screen share that adaptive icon.
+launcher and the system splash screen share that adaptive icon. Packaging
+strips unneeded symbols from the staged editor and worker. Keep the matching
+Cargo outputs for symbolication.
 
 The Android 14 emulator passed piano-roll editing, AAudio playback,
 backgrounding, and reopening a saved sketch with native x86-64 and translated
