@@ -206,11 +206,9 @@ impl AurisApp {
         };
         let spectrogram = self.spectrogram_tracks.contains(&track);
         menu.toggle(
-            self.t(if entry.kind.as_audio().is_some() {
-                Key::MenuWaveform
-            } else {
-                Key::MenuClipDisplay
-            }),
+            self.t(crate::ui::spectrogram_ui::clip_display_key(
+                entry.kind.as_audio().is_some(),
+            )),
             MenuCommand::SetTrackSpectrogram {
                 track,
                 enabled: false,

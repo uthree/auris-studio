@@ -153,6 +153,12 @@ mod soundfont_picker;
 #[path = "gpui_soundfonts.rs"]
 mod soundfonts;
 #[cfg(target_os = "android")]
+#[path = "gpui_spectrogram.rs"]
+mod spectrogram;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/spectrogram_ui.rs"]
+mod spectrogram_ui;
+#[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/structure_ui.rs"]
 mod structure_ui;
 #[allow(dead_code)]
@@ -221,6 +227,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     curve_lane: curve_lane::CurveLane,
     arrangement: arrangement::ArrangementState,
+    #[cfg(target_os = "android")]
+    spectrograms: spectrogram::Spectrograms,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
@@ -305,6 +313,8 @@ impl PianoRoll {
             hum_analysis: Default::default(),
             #[cfg(target_os = "android")]
             singer: Default::default(),
+            #[cfg(target_os = "android")]
+            spectrograms: Default::default(),
             #[cfg(target_os = "android")]
             projects,
             editor,
@@ -440,6 +450,7 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         {
             self.video_export.release_previews(window);
+            self.spectrograms.release_images(window);
             for image in self.retired_agent_images.drain(..) {
                 if let Err(error) = window.drop_image(image) {
                     log::debug!("could not release an attachment preview: {error}");

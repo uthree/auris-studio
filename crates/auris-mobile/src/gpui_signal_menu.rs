@@ -13,6 +13,7 @@ pub(super) enum GraphMenu {
     Node(MixerNode),
     Canvas(Option<FlowPoint>),
     Comment(MixerNode, CommentId),
+    AudioDisplay(TrackId),
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +29,7 @@ enum TrackAction {
     Solo(bool),
     Effect,
     RecordInput,
+    AudioDisplay,
     Routing,
     Automate(ParamTarget),
     ClearAutomation(ParamTarget),
@@ -49,6 +51,7 @@ impl TrackAction {
             Self::Solo(_) => Key::Solo,
             Self::Effect => Key::MenuAddEffect,
             Self::RecordInput => Key::MenuRecordInput,
+            Self::AudioDisplay => Key::MenuAudioDisplay,
             Self::Routing => Key::MenuRouteTo,
             Self::Automate(ParamTarget::TrackPan(_)) => Key::MenuAutomatePan,
             Self::Automate(_) => Key::MenuAutomateVolume,
@@ -109,7 +112,7 @@ impl PianoRoll {
 
     fn dismiss_signal_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(flow) = self.signal_flow.as_mut() {
-            flow.menu = None;
+            flow.close_menu();
         }
         cx.notify();
     }
@@ -120,6 +123,11 @@ impl PianoRoll {
         };
         let session = editor.session();
         match menu {
+            GraphMenu::AudioDisplay(track) => panel(
+                Key::MenuAudioDisplay.get(LANGUAGE),
+                div().children(self.audio_display_choices(track, cx).into_iter().flatten()),
+                cx,
+            ),
             GraphMenu::Canvas(at) => panel(
                 Key::MixerGraph.get(LANGUAGE),
                 div().children(new_tracks(at, cx)).child(
@@ -268,6 +276,7 @@ impl PianoRoll {
                 .as_audio()
                 .is_some()
                 .then_some(TrackAction::RecordInput),
+            Some(TrackAction::AudioDisplay),
             Some(TrackAction::Routing),
             Some(TrackAction::Automate(gain)),
             Some(TrackAction::Automate(pan)),
@@ -323,6 +332,7 @@ impl PianoRoll {
             TrackAction::Effect => self.open_signal_flow_strip(node, Panel::EffectCatalog, cx),
             TrackAction::Routing => self.open_signal_flow_strip(node, Panel::Routing, cx),
             TrackAction::Color => self.open_signal_flow_strip(node, Panel::TrackColor, cx),
+            TrackAction::AudioDisplay => self.open_signal_menu(GraphMenu::AudioDisplay(track), cx),
             TrackAction::RecordInput => {
                 self.open_signal_flow_strip(node, Panel::Recording, cx);
                 self.show_recording(cx);

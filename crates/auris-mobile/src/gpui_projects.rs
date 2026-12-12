@@ -624,6 +624,7 @@ impl PianoRoll {
         self.event_list = Default::default();
         self.curve_lane = Default::default();
         self.arrangement = Default::default();
+        self.spectrograms.clear();
         self.signal_flow = None;
         self.master_mixer = false;
         self.effect_in_editor = None;

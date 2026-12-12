@@ -66,6 +66,8 @@ pub(super) struct ClipRow<'a> {
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 pub(super) struct AudioPreview<'a> {
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) source: auris_session::prelude::SourceId,
     pub(super) peaks: Option<&'a std::sync::Arc<WaveformPeaks>>,
     pub(super) offset_frames: u64,
     pub(super) length_frames: u64,
@@ -983,6 +985,8 @@ impl Editor {
                 muted: clip.muted,
                 notes: &[],
                 audio: Some(AudioPreview {
+                    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+                    source: clip.source,
                     peaks: self.session.waveform(clip.source),
                     offset_frames: clip.offset_frames,
                     length_frames: clip.length_frames,

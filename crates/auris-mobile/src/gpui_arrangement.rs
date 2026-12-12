@@ -24,6 +24,11 @@ use super::{
 #[cfg(target_os = "android")]
 use super::transport::RulerAction;
 #[cfg(target_os = "android")]
+use super::{
+    spectrogram::{RenderedSpectrum, Spectrograms},
+    spectrogram_ui::paint_texture,
+};
+#[cfg(target_os = "android")]
 #[path = "gpui_structure.rs"]
 mod structure;
 
@@ -31,6 +36,8 @@ const PAGE_BARS: u32 = 4;
 const MIN_OVERVIEW_BARS: u32 = 32;
 const TITLE_HEIGHT: Pixels = px(17.);
 const LANE_HEIGHT: Pixels = px(42.);
+#[cfg(target_os = "android")]
+const SPECTRUM_LANE_HEIGHT: Pixels = px(76.);
 const LANE_GAP: Pixels = px(6.);
 const CLIP_INSET: Pixels = px(2.);
 const AUDIO_HANDLE_MIN_WIDTH: Pixels = px(20.);
@@ -278,7 +285,7 @@ fn snap_beat(tick: Ticks, signatures: &SignatureMap) -> Ticks {
 
 #[derive(Clone, Copy)]
 enum TrackLane {
-    Clips(TrackId),
+    Clips(TrackId, Pixels),
     Automation(TrackId),
 }
 
@@ -288,7 +295,7 @@ fn track_lane_bounds(
 ) -> impl Iterator<Item = (TrackLane, Bounds<Pixels>)> + '_ {
     rows.iter().copied().scan(area.origin.y, move |top, lane| {
         let height = match lane {
-            TrackLane::Clips(_) => LANE_HEIGHT,
+            TrackLane::Clips(_, height) => height,
             TrackLane::Automation(_) => automation_geometry::ROW_HEIGHT,
         };
         let bounds = Bounds {
@@ -301,22 +308,19 @@ fn track_lane_bounds(
 }
 
 impl PianoRoll {
-    pub(super) fn render_arrangement(&mut self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_arrangement(&mut self, cx: &mut Context<Self>) -> Div {
         #[cfg(target_os = "android")]
         if let Some(menu) = self.structure_menu(cx) {
             return menu;
         }
-        let Ok(editor) = &mut self.editor else {
+        let Ok(editor) = &self.editor else {
             return div();
         };
-        let state = &self.arrangement;
-        let plots = state.automation.plots(editor);
-        let editor = self.editor.as_ref().expect("open editor");
         let signatures = editor.signatures();
         let timeline_end = editor.timeline_end();
-        let harmony = editor.harmony();
-        let first = state.first_bar();
-        let count = if state.overview {
+        let first = self.arrangement.first_bar();
+        let count = if self.arrangement.overview {
+            let harmony = editor.harmony();
             let last_key = harmony
                 .keys
                 .points()
@@ -333,6 +337,15 @@ impl PianoRoll {
             start: signatures.bar_start(first),
             end: signatures.bar_start(first.saturating_add(count)),
         };
+        #[cfg(target_os = "android")]
+        self.poll_spectrograms(range.start, range.end, cx);
+        let state = &self.arrangement;
+        let plots = state
+            .automation
+            .plots(self.editor.as_mut().expect("open editor"));
+        let editor = self.editor.as_ref().expect("open editor");
+        let signatures = editor.signatures();
+        let harmony = editor.harmony();
         let stride = if state.overview {
             count.div_ceil(32).next_power_of_two()
         } else {
@@ -527,11 +540,18 @@ impl PianoRoll {
             )
         });
         let tracks: Vec<_> = editor.track_rows().collect();
+        let lane_height = |_track: TrackId| {
+            #[cfg(target_os = "android")]
+            if self.spectrograms.enabled(_track) {
+                return SPECTRUM_LANE_HEIGHT;
+            }
+            LANE_HEIGHT
+        };
         let lane_rows: Vec<_> = tracks
             .iter()
             .flat_map(|track| {
                 let id = track.id;
-                std::iter::once(TrackLane::Clips(id))
+                std::iter::once(TrackLane::Clips(id, lane_height(id)))
                     .chain(plots.contains_key(&id).then_some(TrackLane::Automation(id)))
             })
             .collect();
@@ -544,7 +564,7 @@ impl PianoRoll {
             .children(tracks.iter().enumerate().map(|(index, track)| {
                 let label = div()
                     .id(("arrangement-track", index))
-                    .h(LANE_HEIGHT)
+                    .h(lane_height(track.id))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -596,6 +616,20 @@ impl PianoRoll {
             .flex_col()
             .gap(LANE_GAP)
             .children(tracks.iter().map(|track| {
+                #[cfg(target_os = "android")]
+                let spectrum = self
+                    .spectrograms
+                    .enabled(track.id)
+                    .then_some(&self.spectrograms);
+                #[cfg(target_os = "android")]
+                let rendered = spectrum
+                    .filter(|_| {
+                        editor
+                            .project()
+                            .track(track.id)
+                            .is_some_and(|entry| entry.kind.as_audio().is_none())
+                    })
+                    .map(|cache| cache.rendered(Some(track.id)));
                 let drag = state.clip_drag;
                 let existing = editor
                     .clip_rows(track.id)
@@ -611,6 +645,7 @@ impl PianoRoll {
                     });
                 let clips = Self::arrangement_lane(
                     track.color,
+                    lane_height(track.id),
                     existing.chain(moved),
                     range,
                     lines.clone(),
@@ -625,6 +660,10 @@ impl PianoRoll {
                         .audio_drag
                         .filter(|drag| drag.track == track.id && drag.target != drag.handle.at())
                         .map(|drag| drag.target),
+                    #[cfg(target_os = "android")]
+                    spectrum,
+                    #[cfg(target_os = "android")]
+                    rendered,
                 );
                 div().flex().flex_col().gap(LANE_GAP).child(clips).children(
                     plots.get(&track.id).map(|plot| {
@@ -646,7 +685,7 @@ impl PianoRoll {
                             .get(&track)
                             .filter(|plot| plot.target == target)
                             .map(|plot| (plot, bounds)),
-                        TrackLane::Clips(_) => None,
+                        TrackLane::Clips(..) => None,
                     })
                 {
                     view.automation_pointer(plot, range, row, phase, position, cx);
@@ -684,7 +723,7 @@ impl PianoRoll {
                 return;
             }
             let track = hovered.and_then(|(lane, _)| match lane {
-                TrackLane::Clips(track) => Some(track),
+                TrackLane::Clips(track, _) => Some(track),
                 TrackLane::Automation(_) => None,
             });
             let state = &mut view.arrangement;
@@ -833,7 +872,9 @@ impl PianoRoll {
                 cx.notify();
             }));
         #[cfg(target_os = "android")]
-        let controls = controls.child(super::music_analysis::analysis_button(cx));
+        let controls = controls
+            .child(super::music_analysis::analysis_button(cx))
+            .child(self.arrangement_spectrum_controls(editor.track(), cx));
         let content = div()
             .id("arrangement-view")
             .flex()
@@ -890,6 +931,13 @@ impl PianoRoll {
             .children({
                 #[cfg(target_os = "android")]
                 let lane = structure_lane;
+                #[cfg(not(target_os = "android"))]
+                let lane = None::<Div>;
+                lane
+            })
+            .children({
+                #[cfg(target_os = "android")]
+                let lane = self.project_spectrum_lane(range, key_width);
                 #[cfg(not(target_os = "android"))]
                 let lane = None::<Div>;
                 lane
@@ -971,6 +1019,7 @@ impl PianoRoll {
     #[allow(clippy::too_many_arguments)]
     fn arrangement_lane<'a>(
         tint: u32,
+        height: Pixels,
         clips: impl Iterator<Item = ClipRow<'a>>,
         range: Range,
         lines: Rc<[(u32, Ticks)]>,
@@ -979,11 +1028,15 @@ impl PianoRoll {
         playhead: Option<Ticks>,
         draft: Option<(Ticks, Ticks)>,
         audio_guide: Option<Ticks>,
+        #[cfg(target_os = "android")] spectrum: Option<&Spectrograms>,
+        #[cfg(target_os = "android")] rendered: Option<RenderedSpectrum>,
     ) -> Div {
         let color: Hsla = rgb(tint & 0xffffff).into();
-        div()
+        #[cfg(target_os = "android")]
+        let status = rendered.as_ref().and_then(RenderedSpectrum::status);
+        let lane = div()
             .relative()
-            .h(LANE_HEIGHT)
+            .h(height)
             .flex_shrink_0()
             .w_full()
             .bg(rgb(0x232936))
@@ -993,6 +1046,23 @@ impl PianoRoll {
                     |_, _, _| {},
                     move |area, (), window, _| {
                         paint_timeline(window, area, range, &lines, region, 0.18);
+                        #[cfg(target_os = "android")]
+                        if let Some(rendered) = &rendered {
+                            rendered.paint(
+                                window,
+                                Bounds {
+                                    origin: point(
+                                        area.origin.x,
+                                        area.origin.y + TITLE_HEIGHT + CLIP_INSET,
+                                    ),
+                                    size: size(
+                                        area.size.width,
+                                        area.size.height - TITLE_HEIGHT - CLIP_INSET,
+                                    ),
+                                },
+                                range,
+                            );
+                        }
                         paint_punch(window, area, range, punch, 0.16);
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
@@ -1014,7 +1084,16 @@ impl PianoRoll {
                 .top_0()
                 .size_full(),
             )
-            .children(clips.filter_map(|clip| clip_element(clip, range, color)))
+            .children(clips.filter_map(|clip| {
+                clip_element(
+                    clip,
+                    range,
+                    color,
+                    height,
+                    #[cfg(target_os = "android")]
+                    spectrum,
+                )
+            }))
             .children(
                 audio_guide
                     .filter(|tick| (range.start..=range.end).contains(tick))
@@ -1026,11 +1105,27 @@ impl PianoRoll {
                             .w(px(2.))
                             .bg(rgb(0x52c9bc))
                     }),
-            )
+            );
+        #[cfg(target_os = "android")]
+        let lane = lane.children(status.map(|label| {
+            div()
+                .absolute()
+                .top(TITLE_HEIGHT + CLIP_INSET)
+                .px(px(5.0))
+                .text_size(px(10.0))
+                .child(label)
+        }));
+        lane
     }
 }
 
-fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
+fn clip_element(
+    clip: ClipRow<'_>,
+    range: Range,
+    color: Hsla,
+    height: Pixels,
+    #[cfg(target_os = "android")] spectrum: Option<&Spectrograms>,
+) -> Option<Div> {
     let ClipRow {
         start,
         length,
@@ -1050,6 +1145,23 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
         color
     };
     let notes = clip.notes.to_vec();
+    #[cfg(target_os = "android")]
+    let spectrum_enabled = spectrum.is_some();
+    #[cfg(not(target_os = "android"))]
+    let spectrum_enabled = false;
+    #[cfg(target_os = "android")]
+    let spectrum_image = spectrum
+        .zip(clip.audio.as_ref())
+        .and_then(|(cache, audio)| {
+            cache
+                .source(audio.source)
+                .cloned()
+                .map(|image| (image, audio.offset_frames, audio.length_frames))
+        });
+    #[cfg(target_os = "android")]
+    let spectrum_loading = spectrum
+        .zip(clip.audio.as_ref())
+        .is_some_and(|(cache, audio)| audio.peaks.is_some() && cache.source_pending(audio.source));
     let unavailable = clip
         .audio
         .as_ref()
@@ -1082,7 +1194,7 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
             .left(relative(left))
             .w(relative(visible_width))
             .top(CLIP_INSET)
-            .h(LANE_HEIGHT - CLIP_INSET * 2.)
+            .h(height - CLIP_INSET * 2.)
             .overflow_hidden()
             .child(
                 canvas(
@@ -1098,7 +1210,11 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
                             fill(
                                 full,
                                 Hsla {
-                                    a: if muted { 0.08 } else { 0.30 },
+                                    a: if muted || spectrum_enabled {
+                                        0.08
+                                    } else {
+                                        0.30
+                                    },
                                     ..color
                                 },
                             )
@@ -1128,6 +1244,15 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
                             window.with_content_mask(
                                 Some(ContentMask { bounds: visible }),
                                 |window| {
+                                    #[cfg(target_os = "android")]
+                                    if spectrum_enabled {
+                                        if let Some((image, offset, frames)) = &spectrum_image {
+                                            paint_texture(
+                                                window, content, image, *offset, *frames, muted,
+                                            );
+                                        }
+                                        return;
+                                    }
                                     if let Some((peaks, offset_frames, length_frames)) = &preview {
                                         clip_waveform(
                                             window,
@@ -1198,6 +1323,23 @@ fn clip_element(clip: ClipRow<'_>, range: Range, color: Hsla) -> Option<Div> {
                 .top_0()
                 .size_full(),
             )
+            .children({
+                #[cfg(target_os = "android")]
+                let label = spectrum_loading.then(|| {
+                    div()
+                        .absolute()
+                        .top(TITLE_HEIGHT)
+                        .px(px(4.))
+                        .text_size(px(9.))
+                        .truncate()
+                        .child(
+                            auris_i18n::Key::SpectrogramLoading.get(auris_i18n::Language::English),
+                        )
+                });
+                #[cfg(not(target_os = "android"))]
+                let label = None::<Div>;
+                label
+            })
             .child(
                 div()
                     .relative()

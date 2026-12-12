@@ -55,6 +55,12 @@ pub(super) struct SignalFlow {
     conversion: Option<Arc<conversion::Conversion>>,
 }
 
+impl SignalFlow {
+    pub(super) fn close_menu(&mut self) {
+        self.menu = None;
+    }
+}
+
 impl Drop for SignalFlow {
     fn drop(&mut self) {
         if let Some(work) = &self.conversion {

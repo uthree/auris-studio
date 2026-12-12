@@ -113,6 +113,9 @@ impl PianoRoll {
                 }
                 self.watch_signal_flow(panel == Panel::SignalFlow);
                 self.leave_graph_mixer_subpanel(panel);
+                if self.panel == Panel::Arrangement {
+                    self.spectrograms.cancel_render();
+                }
                 self.curve_lane.cancel_drag();
                 self.arrangement.cancel_structure_interaction();
             }

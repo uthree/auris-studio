@@ -98,6 +98,7 @@ pub(crate) mod singer_portrait;
 pub(crate) mod song_workshop;
 mod soundfont_picker;
 pub(crate) mod spectrogram;
+mod spectrogram_ui;
 pub mod status_bar;
 mod structure_ui;
 pub(crate) mod strum;
