@@ -1103,9 +1103,11 @@ fn a_blow_knocks_the_case_and_the_knock_is_gone_in_a_third_of_a_second() {
         knock(16_800) < knock(0) * 0.1,
         "still knocking after a third of a second"
     );
-    // The same blow under a bass note is nothing beside it.
-    let low = whole(Model::Piano).render(9_600, &[on(36, 0.8)]);
-    assert!(level_db(&low[..4_800]) > level_db(&audio[..4_800]) + 6.0);
+    // Struck hard, the recorded grand's C2 and C7 are within a decibel of each other over
+    // their first tenth of a second, the knock and all.
+    let hard = |key: u8| level_db(&whole(Model::Piano).render(4_800, &[on(key, 0.95)]));
+    let apart = hard(36) - hard(96);
+    assert!(apart.abs() < 4.0, "C2 stands {apart:+.1} dB over C7");
 }
 
 #[test]
