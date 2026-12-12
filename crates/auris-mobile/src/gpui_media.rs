@@ -27,13 +27,16 @@ pub(super) fn clap_import_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
 pub(super) enum ImportMedia {
     Audio,
     Sample { replace: bool },
+    Pads { target: Option<(u8, bool)> },
     Midi,
 }
 
 impl ImportMedia {
     fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Audio | Self::Sample { .. } => auris_session::supported_audio_extensions(),
+            Self::Audio | Self::Pads { .. } | Self::Sample { .. } => {
+                auris_session::supported_audio_extensions()
+            }
             Self::Midi => auris_session::midi_extensions(),
         }
     }
@@ -41,7 +44,7 @@ impl ImportMedia {
     fn status(self) -> &'static str {
         match self {
             Self::Audio => "Importing audio…",
-            Self::Sample { .. } => "Loading sample…",
+            Self::Pads { .. } | Self::Sample { .. } => "Loading sample…",
             Self::Midi => "Importing MIDI…",
         }
     }
@@ -104,7 +107,7 @@ impl PianoRoll {
     fn start_media_import(&mut self, kind: ImportMedia, cx: &mut Context<Self>) -> Result<()> {
         let staging = tempfile::tempdir()?;
         let placement = match kind {
-            ImportMedia::Audio | ImportMedia::Sample { .. } => {
+            ImportMedia::Audio | ImportMedia::Pads { .. } | ImportMedia::Sample { .. } => {
                 let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
                 Some((
                     self.playhead.unwrap_or(Ticks::ZERO),
@@ -116,7 +119,10 @@ impl PianoRoll {
             }
             ImportMedia::Midi => None,
         };
-        let reply = if matches!(kind, ImportMedia::Sample { .. }) {
+        let reply = if matches!(
+            kind,
+            ImportMedia::Sample { .. } | ImportMedia::Pads { target: None }
+        ) {
             gpui_document_picker::pick_samples(staging.path(), kind.extensions())?
         } else {
             gpui_document_picker::pick_import(staging.path(), kind.extensions(), None)?
@@ -132,8 +138,10 @@ impl PianoRoll {
                     let source = path.clone();
                     let mut decoded = executor
                         .spawn(async move {
-                            let paths = if matches!(kind, ImportMedia::Sample { .. })
-                                && source.is_dir()
+                            let paths = if matches!(
+                                kind,
+                                ImportMedia::Sample { .. } | ImportMedia::Pads { target: None }
+                            ) && source.is_dir()
                             {
                                 crate::editor::sample_paths(&source).map_err(|e| e.to_string())?
                             } else {
@@ -151,7 +159,7 @@ impl PianoRoll {
                         .await?;
                     view.update(cx, |view, cx| {
                         let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
-                        if let ImportMedia::Sample { replace } = kind {
+                        if !matches!(kind, ImportMedia::Audio) {
                             if editor.document() != document
                                 || editor.session().revision() != revision
                                 || editor.track() != track
@@ -166,7 +174,15 @@ impl PianoRoll {
                             } else {
                                 format!("{count} samples")
                             };
-                            editor.place_recordings(track, decoded, replace)?;
+                            match kind {
+                                ImportMedia::Sample { replace } => {
+                                    editor.place_recordings(track, decoded, replace)?
+                                }
+                                ImportMedia::Pads { target } => {
+                                    editor.place_pads(track, decoded, target)?
+                                }
+                                _ => unreachable!(),
+                            }
                             view.show_panel(Panel::Parameters, cx);
                             return Ok(format!("Loaded {label}"));
                         }

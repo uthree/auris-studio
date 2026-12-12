@@ -31,6 +31,7 @@ mod design_language_tests;
 pub mod drop;
 pub mod drum_assignments;
 pub mod drum_editor;
+mod drum_pad_ui;
 pub mod drum_pads;
 pub mod drums;
 pub mod envelope;

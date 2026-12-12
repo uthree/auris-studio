@@ -328,6 +328,61 @@ impl Editor {
         Ok(report.uncollected.len())
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn place_pads(
+        &mut self,
+        track: TrackId,
+        samples: Vec<(std::path::PathBuf, auris_session::prelude::AudioBuffer)>,
+        target: Option<(u8, bool)>,
+    ) -> Result<()> {
+        if self.track() != track
+            || !self.is_drum()
+            || samples.is_empty()
+            || (target.is_some() && samples.len() != 1)
+        {
+            return Err("Invalid drum pad selection".into());
+        }
+        self.session.begin_transaction(Edit::LoadSample);
+        let result: Result<()> = samples.into_iter().try_for_each(|(file, audio)| {
+            let (note, layer) = match target {
+                Some(pair) => pair,
+                None => (
+                    self.session
+                        .free_drum_pad_key(track)
+                        .ok_or("No free drum pads")?,
+                    false,
+                ),
+            };
+            let id = self
+                .session
+                .place_drum_sample(track, note, &file, audio, layer)?;
+            if !self
+                .session
+                .project()
+                .audio_sources
+                .get(&id)
+                .is_some_and(|source| source.path.is_inside())
+            {
+                return Err("Could not collect the drum sample".into());
+            }
+            Ok(())
+        });
+        if result.is_ok() {
+            self.session.end_transaction();
+        } else {
+            self.session.revert_transaction();
+        }
+        result
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn pad_session(&mut self, track: TrackId, revision: u64) -> Result<&mut Session> {
+        if self.track() != track || self.session.revision() != revision || !self.is_drum() {
+            return Err("The drum kit changed".into());
+        }
+        Ok(&mut self.session)
+    }
+
     /// SAF provides a temporary copy. Keep the edit only when the session collected it.
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn place_recordings(
@@ -3743,6 +3798,92 @@ mod tests {
         assert_eq!(control(&mut editor, "sustain").unwrap().1, s);
     }
 
+    fn sample_file(
+        staging: &tempfile::TempDir,
+        rate: f64,
+        name: &str,
+    ) -> (std::path::PathBuf, auris_session::prelude::AudioBuffer) {
+        let path = staging.path().join(name);
+        let mut wav = hound::WavWriter::create(
+            &path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for i in 0..4800 {
+            wav.write_sample((12000. * (i as f32 * 0.056).sin()) as i16)
+                .unwrap();
+        }
+        wav.finalize().unwrap();
+        let audio = auris_session::decode_audio(&path, rate).unwrap();
+        (path, audio)
+    }
+
+    #[test]
+    fn drum_pad_import_edit_layer_replace_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let track = editor.track();
+        let rate = editor.session.project().sample_rate;
+        let file = |name: &str| sample_file(&staging, rate, name);
+        let initial = editor.current_instrument().unwrap().to_owned();
+        editor
+            .place_pads(track, vec![file("hit.wav"), file("bell.wav")], None)
+            .unwrap();
+        assert_eq!(editor.session.drum_pads(track).len(), 2);
+        editor.undo();
+        assert_eq!(editor.current_instrument(), Some(initial.as_str()));
+        assert!(editor.session.drum_pads(track).is_empty());
+        let note = editor.rows()[0].pitch;
+        editor
+            .place_pads(track, vec![file("kick.wav")], Some((note, false)))
+            .unwrap();
+        let revision = editor.session.revision();
+        editor
+            .pad_session(track, revision)
+            .unwrap()
+            .set_drum_pad(
+                track,
+                note,
+                auris_session::DrumPadEdit {
+                    gain_db: Some(-3.),
+                    tune: Some(2.),
+                    one_shot: Some(false),
+                    choke: Some(Some(2)),
+                },
+            )
+            .unwrap();
+        assert!(editor.pad_session(track, revision).is_err());
+        editor
+            .place_pads(track, vec![file("layer.wav")], Some((note, true)))
+            .unwrap();
+        assert_eq!(editor.session.drum_pads(track)[0].names.len(), 2);
+        editor
+            .place_pads(track, vec![file("new.wav")], Some((note, false)))
+            .unwrap();
+        assert_eq!(editor.session.drum_pads(track)[0].names.len(), 1);
+        editor.undo();
+        editor.save().unwrap();
+        drop(editor);
+        drop(staging);
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let pad = &editor.session.drum_pads(track)[0];
+        assert!(pad.loaded && !pad.one_shot);
+        assert_eq!(pad.names.len(), 2);
+        assert_eq!(pad.choke, Some(2));
+        assert!((pad.gain_db + 3.).abs() < 0.01 && (pad.tune - 2.).abs() < 0.01);
+        assert!(editor.session.remove_drum_pad(track, note).unwrap());
+        assert!(editor.session.drum_pads(track).is_empty());
+        editor.undo();
+        assert_eq!(editor.session.drum_pads(track).len(), 1);
+    }
+
     #[test]
     fn sampler_import_preserves_the_clip_collects_files_and_undoes_a_replacement() {
         use auris_session::prelude::{SAMPLER_ID, VelocityRange};
@@ -3753,26 +3894,7 @@ mod tests {
         let track = editor.track();
         let clip = editor.clip().unwrap().id;
         let rate = editor.session.project().sample_rate;
-        let file = |name: &str| {
-            let path = staging.path().join(name);
-            let mut wav = hound::WavWriter::create(
-                &path,
-                hound::WavSpec {
-                    channels: 1,
-                    sample_rate: 48000,
-                    bits_per_sample: 16,
-                    sample_format: hound::SampleFormat::Int,
-                },
-            )
-            .unwrap();
-            for i in 0..4800 {
-                wav.write_sample((12000. * (i as f32 * 0.056).sin()) as i16)
-                    .unwrap();
-            }
-            wav.finalize().unwrap();
-            let audio = auris_session::decode_audio(&path, rate).unwrap();
-            (path, audio)
-        };
+        let file = |name: &str| sample_file(&staging, rate, name);
         let sf = root.path().join("Tiny.sf2");
         std::fs::write(&sf, super::test_soundfont::bytes()).unwrap();
         let font = editor.session.import_soundfont(&sf).unwrap();

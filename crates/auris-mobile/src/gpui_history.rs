@@ -46,6 +46,8 @@ impl PianoRoll {
         self.lane_page = None;
         self.effect_in_editor = None;
         self.part = Default::default();
+        self.pad_list = None;
+        self.pad_choke = None;
         self.sample_layers = None;
         self.soundfonts = Default::default();
         self.parameter_preview = None;

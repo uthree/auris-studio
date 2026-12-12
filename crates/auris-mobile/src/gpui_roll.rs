@@ -125,6 +125,8 @@ mod workshop;
 mod workshop_ui;
 #[cfg(target_os = "android")]
 pub(super) use workshop::workshop_button;
+#[path = "../../auris-gpui/src/ui/drum_pad_ui.rs"]
+mod drum_pad_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_midi.rs"]
 mod midi;
@@ -287,6 +289,8 @@ pub(super) struct PianoRoll {
     workshop: workshop::State,
     versions: history_ui::HistoryPanel,
     envelope_drag: Option<envelope::Drag>,
+    pad_list: Option<(auris_session::prelude::TrackId, bool)>,
+    pad_choke: Option<(auris_session::prelude::TrackId, u8)>,
     sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
@@ -422,6 +426,8 @@ impl PianoRoll {
             workshop: Default::default(),
             versions: Default::default(),
             envelope_drag: None,
+            pad_list: None,
+            pad_choke: None,
             sample_layers: None,
             parameter_preview: None,
             parameter_choice: None,

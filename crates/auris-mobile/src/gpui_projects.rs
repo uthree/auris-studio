@@ -630,6 +630,8 @@ impl PianoRoll {
         self.video_export.close_dialog();
         self.versions = Default::default();
         self.envelope_drag = None;
+        self.pad_list = None;
+        self.pad_choke = None;
         self.sample_layers = None;
         self.editor = editor;
         self.playhead = None;

@@ -36,9 +36,19 @@ pub(super) fn load_button(replace: bool, cx: &Context<PianoRoll>) -> crate::gpui
 pub(super) fn map(
     editor: &Editor,
     layers: Option<(TrackId, usize)>,
+    list: Option<(TrackId, bool)>,
+    choke: Option<(TrackId, u8)>,
     cx: &Context<PianoRoll>,
 ) -> Option<Div> {
-    if editor.current_instrument() != Some(SAMPLER_ID) || editor.is_drum() {
+    if editor.is_drum() {
+        let track = editor.track();
+        let open = list.filter(|(id, _)| *id == track).map_or_else(
+            || editor.session().is_on_drum_sampler(track),
+            |(_, visible)| visible,
+        );
+        return Some(pads(editor, open, choke, cx));
+    }
+    if editor.current_instrument() != Some(SAMPLER_ID) {
         return None;
     }
     let track = editor.track();
@@ -186,4 +196,205 @@ pub(super) fn map(
         }
     }
     Some(panel.child(super::controls::history_controls(cx)))
+}
+
+fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<PianoRoll>) -> Div {
+    use super::drum_pad_ui::*;
+    use auris_session::DrumPadEdit;
+    let track = editor.track();
+    let session = editor.session();
+    let revision = session.revision();
+    let lanes = editor.rows();
+    let pads = session.drum_pads(track);
+    let keys = pad_keys(
+        &lanes.iter().map(|row| row.pitch).collect::<Vec<_>>(),
+        &pads,
+    );
+    let row = || {
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap(px(6.))
+    };
+    let header = row().child(
+        button(
+            "toggle-pads",
+            format!(
+                "{} {}",
+                if open { "-" } else { "+" },
+                text(Key::DrumSamplerPads)
+            ),
+        )
+        .on_click(cx.listener(move |v, _, _, cx| {
+            v.pad_list = Some((track, !open));
+            v.pad_choke = None;
+            cx.notify();
+        })),
+    );
+    if !open {
+        return header;
+    }
+    #[cfg(target_os = "android")]
+    let header = header.child(
+        button("pw-pad-add", text(Key::DrumPadAdd)).on_click(cx.listener(|v, _, _, cx| {
+            v.import_media(super::media::ImportMedia::Pads { target: None }, cx);
+        })),
+    );
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(8.))
+        .child(header);
+    if !session.is_on_drum_sampler(track) {
+        panel=panel.child("Loading a pad switches this track to the drum sampler. Unassigned lanes will be silent.");
+    }
+    for note in keys {
+        let index = usize::from(note);
+        let pad = pads.iter().find(|p| p.note == note);
+        let lane = lanes
+            .iter()
+            .find(|l| l.pitch == note)
+            .map_or("", |l| l.label.as_str());
+        let file = match pad {
+            None => text(Key::DrumPadEmpty).to_string(),
+            Some(p) if p.loaded => names_label(&p.names),
+            Some(p) => format!(
+                "{} ({})",
+                names_label(&p.names),
+                text(Key::SamplerSampleMissing)
+            ),
+        };
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(5.))
+            .p(px(6.))
+            .rounded(px(5.))
+            .bg(rgb(0x1d293b))
+            .child(format!("{note} {lane} / {file}"));
+        let actions = row();
+        #[cfg(target_os = "android")]
+        let actions = {
+            let load = |layer| {
+                cx.listener(move |v: &mut PianoRoll, _, _, cx| {
+                    v.import_media(
+                        super::media::ImportMedia::Pads {
+                            target: Some((note, layer)),
+                        },
+                        cx,
+                    )
+                })
+            };
+            actions
+                .child(
+                    button(
+                        ("pw-pad-load", index),
+                        if pad.is_some() {
+                            "Replace..."
+                        } else {
+                            "Load..."
+                        },
+                    )
+                    .on_click(load(false)),
+                )
+                .when(pad.is_some(), |r| {
+                    r.child(button(("pw-pad-layer", index), "Layer...").on_click(load(true)))
+                })
+        };
+        if let Some(p) = pad {
+            let edit = |change: DrumPadEdit| {
+                cx.listener(move |v: &mut PianoRoll, _, _, cx| {
+                    v.edit(
+                        |e| {
+                            e.pad_session(track, revision)?
+                                .set_drum_pad(track, note, change)?;
+                            Ok(())
+                        },
+                        cx,
+                    )
+                })
+            };
+            let mut controls = row();
+            for level in [true, false] {
+                controls = controls.child(steps(p, level, |id, up, _, change| {
+                    button((id, index), if up { "+" } else { "-" }).on_click(edit(change))
+                }));
+            }
+            let choosing = choke == Some((track, note));
+            card = card.child(controls).child(
+                row()
+                    .child(
+                        button(("pw-pad-one-shot", index), text(Key::DrumPadOneShot))
+                            .bg(rgb(if p.one_shot { 0x26635f } else { 0x354760 }))
+                            .on_click(edit(DrumPadEdit {
+                                one_shot: Some(!p.one_shot),
+                                ..Default::default()
+                            })),
+                    )
+                    .child(
+                        button(
+                            ("pw-pad-choke", index),
+                            format!(
+                                "{} {}",
+                                text(Key::DrumPadChoke),
+                                p.choke.map_or_else(|| "-".into(), |g| g.to_string())
+                            ),
+                        )
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.pad_choke = (!choosing).then_some((track, note));
+                            cx.notify();
+                        })),
+                    ),
+            );
+            if choosing {
+                card = card.child(row().children((0..=OFFERED_CHOKE_GROUPS).map(|n| {
+                    let group = (n != 0).then_some(n);
+                    button(
+                        ("pad-group", index * 16 + n as usize),
+                        if n == 0 {
+                            text(Key::DrumPadChokeNone).to_string()
+                        } else {
+                            n.to_string()
+                        },
+                    )
+                    .bg(rgb(if p.choke == group { 0x26635f } else { 0x354760 }))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.pad_choke = None;
+                        v.edit(
+                            |e| {
+                                e.pad_session(track, revision)?.set_drum_pad(
+                                    track,
+                                    note,
+                                    DrumPadEdit {
+                                        choke: Some(group),
+                                        ..Default::default()
+                                    },
+                                )?;
+                                Ok(())
+                            },
+                            cx,
+                        )
+                    }))
+                })));
+            }
+        }
+        let actions = actions.child(button(("pw-pad-remove", index), "Remove pad").on_click(
+            cx.listener(move |v, _, _, cx| {
+                v.edit(
+                    |e| {
+                        e.pad_session(track, revision)?
+                            .remove_drum_pad(track, note)?;
+                        Ok(())
+                    },
+                    cx,
+                )
+            }),
+        ));
+        panel = panel.child(card.child(actions));
+    }
+    panel
 }

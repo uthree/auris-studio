@@ -140,6 +140,8 @@ impl PianoRoll {
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
             self.envelope_drag = None;
+            self.pad_list = None;
+            self.pad_choke = None;
             self.sample_layers = None;
             self.parameter_preview = None;
             self.parameter_choice = None;
@@ -372,7 +374,13 @@ impl PianoRoll {
                 } else {
                     content
                 };
-                let content = content.children(super::sampler::map(editor, self.sample_layers, cx));
+                let content = content.children(super::sampler::map(
+                    editor,
+                    self.sample_layers,
+                    self.pad_list,
+                    self.pad_choke,
+                    cx,
+                ));
                 let parameters = editor.instrument_parameters();
                 let content = content.children(super::envelope::graph(
                     &parameters,
