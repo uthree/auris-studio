@@ -20,6 +20,10 @@ use auris_session::prelude::{Destination, Tap};
 #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 use auris_session::prelude::{ClipPreset, ClipRecipe, Project};
 
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "audio_check.rs"]
+mod audio_check;
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
@@ -181,6 +185,8 @@ pub(super) struct Editor {
     session: Session,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    audio_check: audio_check::State,
     selected: TrackId,
     selected_clip: Option<ClipId>,
     document: PathBuf,
@@ -295,6 +301,8 @@ impl Editor {
             session,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             problems: None,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            audio_check: Default::default(),
             selected,
             selected_clip: None,
             document,
@@ -2425,6 +2433,7 @@ impl Editor {
         } else {
             self.session.unsuppress_lint(rule);
         }
+        self.audio_check.carry(revision, self.session.revision());
         Ok(())
     }
 
@@ -2440,6 +2449,7 @@ impl Editor {
         {
             return Err(auris_session::SessionError::LintStale.into());
         }
+        self.audio_check.carry(revision, self.session.revision());
         Ok(())
     }
 
@@ -2455,7 +2465,7 @@ impl Editor {
             .as_ref()
             .is_none_or(|report| report.revision != self.session.revision())
         {
-            self.problems = Some(self.session.lint_score());
+            self.problems = Some(self.session.current_lint());
         }
         (self.session.project(), self.problems.as_ref().unwrap())
     }
@@ -2467,12 +2477,18 @@ impl Editor {
             .as_ref()
             .filter(|r| r.revision == revision && revision == self.session.revision())
             .ok_or(auris_session::SessionError::LintStale)?;
+        if let Some(id) = id {
+            let diagnostic = report
+                .find(id)
+                .ok_or(auris_session::SessionError::LintStale)?;
+            self.session.apply_lint_fix(diagnostic, revision)?;
+            return Ok(1);
+        }
+        // Like desktop, only an explicit single fix can render and normalize the mix.
         let fixes: Vec<_> = report
             .diagnostics
             .iter()
-            .filter(|d| {
-                id.is_none_or(|id| d.id() == id) && d.fix.as_ref().is_some_and(|fix| !fix.renders())
-            })
+            .filter(|d| d.fix.as_ref().is_some_and(|fix| !fix.renders()))
             .collect();
         if fixes.is_empty() {
             return Err(auris_session::SessionError::LintStale.into());

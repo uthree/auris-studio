@@ -458,35 +458,21 @@ impl AurisApp {
             .diagnostics
             .iter()
             .any(|d| d.fix.as_ref().is_some_and(|fix| !fix.renders()));
-        let audio_line = if running {
-            Some((self.t(Key::ProblemsAnalyzing).to_string(), theme.text_muted))
-        } else if let Some(error) = &self.lint.audio_error {
-            Some((
-                self.t(Key::ProblemsAudioFailed).replace("{error}", error),
-                theme.danger,
-            ))
-        } else if let Some(summary) = self.lint.report.audio.as_ref() {
-            Some((
-                match summary.integrated_lufs {
-                    Some(lufs) => self
-                        .t(Key::ProblemsAudioSummary)
-                        .replace("{lufs}", &format!("{lufs:.1}"))
-                        .replace("{peak}", &format!("{:.1}", summary.peak_db)),
-                    None => self.t(Key::ProblemsAudioSilent).to_string(),
-                },
-                theme.text_muted,
-            ))
-        } else if self.session.has_hosted_plugins() {
-            Some((
-                self.t(Key::ProblemsHostedManual).to_string(),
-                theme.text_faint,
-            ))
-        } else {
-            Some((
-                self.t(Key::ProblemsAudioPending).to_string(),
-                theme.text_faint,
-            ))
-        };
+        let (line, status) = self.problems_ui().audio_status(
+            &self.lint.report,
+            running,
+            self.lint.audio_error.as_deref(),
+            self.session.has_hosted_plugins(),
+        );
+        use super::problems_ui::AudioStatus;
+        let audio_line = Some((
+            line,
+            match status {
+                AudioStatus::Failed => theme.danger,
+                AudioStatus::Pending => theme.text_faint,
+                AudioStatus::Measured => theme.text_muted,
+            },
+        ));
         let agent = self.lint_agent_available();
         let rows: Vec<AnyElement> = self
             .lint

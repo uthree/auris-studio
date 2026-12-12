@@ -35,6 +35,12 @@ pub(crate) struct Problems<'a> {
     pub(crate) language: Language,
 }
 
+pub(crate) enum AudioStatus {
+    Failed,
+    Pending,
+    Measured,
+}
+
 impl Problems<'_> {
     fn t(&self, key: Key) -> &'static str {
         key.get(self.language)
@@ -51,6 +57,43 @@ impl Problems<'_> {
             Some(_) => self.t(Key::ProblemsThisClip).to_string(),
             None => self.t(Key::ProblemsDeleted).to_string(),
         }
+    }
+
+    pub(crate) fn audio_status(
+        &self,
+        report: &LintReport,
+        running: bool,
+        error: Option<&str>,
+        hosted: bool,
+    ) -> (String, AudioStatus) {
+        if running {
+            return (
+                self.t(Key::ProblemsAnalyzing).to_owned(),
+                AudioStatus::Measured,
+            );
+        }
+        if let Some(error) = error {
+            return (
+                self.t(Key::ProblemsAudioFailed).replace("{error}", error),
+                AudioStatus::Failed,
+            );
+        }
+        if let Some(summary) = &report.audio {
+            let line = match summary.integrated_lufs {
+                Some(lufs) => self
+                    .t(Key::ProblemsAudioSummary)
+                    .replace("{lufs}", &format!("{lufs:.1}"))
+                    .replace("{peak}", &format!("{:.1}", summary.peak_db)),
+                None => self.t(Key::ProblemsAudioSilent).to_owned(),
+            };
+            return (line, AudioStatus::Measured);
+        }
+        let key = if hosted {
+            Key::ProblemsHostedManual
+        } else {
+            Key::ProblemsAudioPending
+        };
+        (self.t(key).to_owned(), AudioStatus::Pending)
     }
 
     pub(crate) fn summary(&self, report: &LintReport) -> String {

@@ -643,6 +643,27 @@ pub(crate) fn sort(diagnostics: &mut [Diagnostic]) {
 }
 
 impl crate::Session {
+    /// The score lint plus the last audio lint, when that still describes this revision.
+    pub fn current_lint(&self) -> LintReport {
+        let mut report = self.lint_score();
+        if let Some(audio) = &self.lint_audio
+            && audio.revision == self.revision()
+        {
+            report.merge_audio(audio.clone(), self.project());
+        }
+        report
+    }
+
+    /// Keep a completed sound check for the current document. The caller must
+    /// check that the job belongs to this session before handing it back.
+    pub fn accept_audio_lint(&mut self, result: AudioLintResult) -> bool {
+        if result.revision != self.revision() {
+            return false;
+        }
+        self.lint_audio = Some(result);
+        true
+    }
+
     /// Lints the open document's score at the current revision, less what it suppresses.
     pub fn lint_score(&self) -> LintReport {
         let project = self.project();

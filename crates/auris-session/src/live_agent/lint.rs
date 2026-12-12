@@ -82,17 +82,6 @@ fn unresolved_counts(report: &LintReport) -> serde_json::Value {
 }
 
 impl Session {
-    /// The score lint plus the last audio lint, when that still describes this revision.
-    pub(crate) fn current_lint(&self) -> LintReport {
-        let mut report = self.lint_score();
-        if let Some(audio) = &self.lint_audio
-            && audio.revision == self.revision()
-        {
-            report.merge_audio(audio.clone(), self.project());
-        }
-        report
-    }
-
     pub(crate) fn agent_lint_report(&self, request: &LintRequest) -> Result<String, String> {
         let report = self.current_lint();
         let project = self.project();

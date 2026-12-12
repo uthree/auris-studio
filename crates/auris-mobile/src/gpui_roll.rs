@@ -554,6 +554,9 @@ impl PianoRoll {
 
 impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Ok(editor) = &mut self.editor {
+            editor.cancel_stale_check();
+        }
         #[cfg(target_os = "android")]
         let (top, bottom, left, right) = {
             let safe = window.insets().safe_area;

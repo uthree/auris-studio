@@ -123,10 +123,33 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn toggle_audio_check(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &mut self.editor else { return };
+        let pending = editor.toggle_audio_check();
+        cx.notify();
+        let Some((job, flag)) = pending else { return };
+        cx.spawn(async move |view, cx| {
+            let cancel = flag.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { job.run(&cancel) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if let Ok(editor) = &mut view.editor {
+                    editor.finish_audio_check(&flag, result);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn render_problems(&mut self, cx: &Context<Self>) -> Div {
         let Ok(editor) = &mut self.editor else {
             return div();
         };
+        let (running, error) = editor.check_status();
+        let hosted = editor.session().has_hosted_plugins();
         let (project, report) = editor.score_problems();
         let ui = Problems {
             project,
@@ -200,6 +223,32 @@ impl PianoRoll {
                 ))
                 .child(list);
         }
+        let (status, kind) = ui.audio_status(report, running, error.as_deref(), hosted);
+        let color = match kind {
+            super::problems_ui::AudioStatus::Failed => 0xff9393,
+            super::problems_ui::AudioStatus::Measured => 0xf0f4fa,
+            super::problems_ui::AudioStatus::Pending => 0xabb6c6,
+        };
+        let action = if running {
+            Key::Cancel
+        } else {
+            Key::ProblemsAnalyzeAudio
+        };
+        list = list.child(
+            row()
+                .child(
+                    button("problems-audio", t(action))
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_audio_check(cx))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(rgb(color))
+                        .child(status),
+                ),
+        );
         if !project.lint_suppressions.is_empty() {
             list = list.child(
                 row()
@@ -282,7 +331,7 @@ impl PianoRoll {
                             view.reveal_problem(revision, &reveal, cx)
                         })),
                 );
-            if let Some(fix) = d.fix.as_ref().filter(|f| !f.renders()) {
+            if let Some(fix) = d.fix.as_ref() {
                 let id = d.id();
                 entry = entry.child(
                     row()
