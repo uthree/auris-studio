@@ -684,6 +684,14 @@ impl Worker {
         Self::spawn_with_backend(prefs, backend, history)
     }
 
+    pub(crate) fn spawn_isolated_relay(
+        prefs: auris_session::AgentPreferences,
+        credential: Option<String>,
+    ) -> Result<Self, String> {
+        let backend = backends::Backend::for_relay(&prefs, credential)?;
+        Self::spawn_at(prefs, backend, None, true, None, None)
+    }
+
     /// Resume a conversation through an explicitly configured OpenAI-compatible relay.
     /// The relay credential comes from the host and is confined to that HTTPS endpoint.
     /// HTTP is accepted on loopback when there is no credential.

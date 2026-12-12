@@ -15,13 +15,14 @@ pub struct SongPlanner {
 
 impl SongPlanner {
     pub(crate) fn conversation(prefs: AgentPreferences, prompt: String) -> Result<Self, String> {
-        Self::conversation_with_attachments(prefs, prompt, &[])
+        Self::conversation_with_attachments(prefs, prompt, &[], &crate::workshop::Route::Configured)
     }
 
     pub(crate) fn conversation_with_attachments(
         prefs: AgentPreferences,
         prompt: String,
         attachments: &[std::path::PathBuf],
+        route: &crate::workshop::Route,
     ) -> Result<Self, String> {
         crate::validate_attachments(&prefs, attachments)?;
         let mut prefs = prefs;
@@ -35,7 +36,7 @@ impl SongPlanner {
             crate::MUSICAL_DESIGN_INSTRUCTIONS,
             auris_toolbox::workshop::DIRECTOR
         );
-        let worker = Worker::spawn(prefs.clone(), None, true, None)?;
+        let worker = route.worker(prefs.clone())?;
         // Tool requests are denied by poll_text. Do not advertise a document planning mode:
         // that context otherwise leaks into the assignments for authorized composer workers.
         worker.send(&serde_json::json!({"say":prompt,"attachments":attachments}).to_string())?;

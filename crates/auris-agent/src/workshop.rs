@@ -37,8 +37,92 @@ pub struct Preview {
 /// Automatic restarts allowed per candidate and explicit recovery request.
 pub const AUTO_RECOVERY_LIMIT: u32 = 3;
 
+/// A validated model operation with credentials confined to its original endpoint.
+/// This envelope never enters the transcript, settings or model inputs.
+pub struct RelayCommand {
+    command: Box<Command>,
+    route: Route,
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum Route {
+    #[default]
+    Configured,
+    Relay {
+        endpoint: String,
+        credential: Option<String>,
+    },
+}
+
+impl Route {
+    pub(crate) fn worker(&self, prefs: AgentPreferences) -> Result<crate::Worker, String> {
+        match self {
+            Self::Configured => crate::Worker::spawn(prefs, None, true, None),
+            Self::Relay {
+                endpoint,
+                credential,
+            } if endpoint == &prefs.url => {
+                crate::Worker::spawn_isolated_relay(prefs, credential.clone())
+            }
+            Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+        }
+    }
+    fn summary(
+        &self,
+        prefs: AgentPreferences,
+        instructions: String,
+        input: String,
+        max_tokens: u64,
+        timeout: Duration,
+    ) -> Result<crate::completion::CompletionJob, String> {
+        match self {
+            Self::Configured => {
+                crate::completion::start(prefs, instructions, input, max_tokens, timeout)
+            }
+            Self::Relay {
+                endpoint,
+                credential,
+            } if endpoint == &prefs.url => crate::completion::start_relay(
+                prefs,
+                credential.clone(),
+                instructions,
+                input,
+                max_tokens,
+                timeout,
+            ),
+            Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+        }
+    }
+}
+
+impl Command {
+    /// Bind a single generation request and its follow-up jobs to an explicit relay.
+    /// Even an anonymous relay must bypass ambient provider credentials.
+    pub fn via_relay(self, credential: Option<String>) -> Result<Self, String> {
+        let prefs = match &self {
+            Self::Send(_, prefs, _)
+            | Self::SendTo(_, _, prefs, _)
+            | Self::Select(_, prefs, _)
+            | Self::Recover(_, prefs)
+            | Self::Retry(_, prefs) => prefs,
+            _ => return Err("Expected a Workshop model request".into()),
+        };
+        crate::backends::Backend::for_relay(prefs, credential.clone())?;
+        let route = Route::Relay {
+            endpoint: prefs.url.clone(),
+            credential,
+        };
+        Ok(Self::ViaRelay(RelayCommand {
+            command: Box::new(self),
+            route,
+        }))
+    }
+}
+
 /// Commands accepted by the background workshop owner.
 pub enum Command {
+    /// An endpoint-bound request created by [Command::via_relay].
+    ViaRelay(RelayCommand),
     /// Create an independent song conversation. Work in the one being left carries on.
     NewThread,
     /// Open a conversation by its host-assigned identity. Work in the one being left carries on.
@@ -583,6 +667,7 @@ struct Owner {
     preference_digest_failed: usize,
     planned_parent: Option<u64>,
     selection_followup: bool,
+    route: Route,
     prefs: AgentPreferences,
     jobs: BTreeMap<u64, Arc<AtomicBool>>,
     job_sender: mpsc::Sender<JobEvent>,
@@ -674,6 +759,7 @@ impl Owner {
             .collect();
         Self {
             lease: None,
+            route: Route::Configured,
             prefs: settings.agent.clone(),
             store,
             settings,
@@ -1054,6 +1140,12 @@ impl Owner {
         }
     }
     fn command(&mut self, command: Command) {
+        match command {
+            Command::ViaRelay(request) => self.dispatch(*request.command, request.route),
+            other => self.dispatch(other, Route::Configured),
+        }
+    }
+    fn dispatch(&mut self, command: Command, route: Route) {
         if let Some(thread) = Self::addressee(&command)
             && thread != self.thread_id()
             && !self.is_parked
@@ -1067,7 +1159,7 @@ impl Owner {
                 return;
             }
             if let Some(owner) = self.parked.get_mut(&thread) {
-                owner.command(command);
+                owner.dispatch(command, route);
                 owner.publish(true);
                 return;
             }
@@ -1152,6 +1244,7 @@ impl Owner {
                 }
                 self.snapshot.document.draft = text.clone();
                 self.snapshot.document.draft_attachments = attachments.clone();
+                self.route = route;
                 self.prefs = *prefs;
                 let attachments = match crate::validate_attachments(&self.prefs, &attachments)
                     .and_then(|()| self.store.capture_attachments(&attachments))
@@ -1219,6 +1312,7 @@ impl Owner {
                     self.prefs.clone(),
                     prompt,
                     &references,
+                    &self.route,
                 ) {
                     Ok(planner) => self.planner = Some(planner),
                     Err(e) => self.snapshot.error = Some(e),
@@ -1275,6 +1369,7 @@ impl Owner {
                         Err(e) => self.snapshot.error = Some(e),
                     }
                 }
+                self.route = route;
                 self.prefs = *prefs;
                 self.selection_followup = true;
                 self.planned_parent = Some(id);
@@ -1303,7 +1398,12 @@ impl Owner {
                     "preference_recorded":recorded,
                     "instruction":"Acknowledge the selected song and propose 3 to 5 concrete, distinct arrangement or improvement options as a choices card with multiple true, so several can be combined, grounded in this song and the conversation. Ask which to pursue in its question and invite a custom request in reply; do not list the options in reply. Mention preference recording only if preference_recorded is true. Return an empty directions array; selection requests suggestions, not another production batch. Do not claim to have listened."
                 }).to_string();
-                match crate::song_ideas::SongPlanner::conversation(self.prefs.clone(), prompt) {
+                match crate::song_ideas::SongPlanner::conversation_with_attachments(
+                    self.prefs.clone(),
+                    prompt,
+                    &[],
+                    &self.route,
+                ) {
                     Ok(planner) => self.planner = Some(planner),
                     Err(e) => self.snapshot.error = Some(e),
                 }
@@ -1323,6 +1423,7 @@ impl Owner {
                 if let Some(candidate) = candidate {
                     candidate.recoveries = 0;
                     let candidate = candidate.clone();
+                    self.route = route;
                     self.prefs = *prefs;
                     self.launch(candidate);
                 }
@@ -1341,6 +1442,7 @@ impl Owner {
                     .find(|c| c.id == id)
                     .cloned();
                 if let Some(mut candidate) = candidate {
+                    self.route = route;
                     self.prefs = *prefs;
                     self.snapshot.document.next_id += 1;
                     candidate.id = self.snapshot.document.next_id;
@@ -1455,8 +1557,11 @@ impl Owner {
             && let Some(to) = self.snapshot.document.digest_due()
             && to > self.conversation_digest_failed
         {
-            self.conversation_digest =
-                digest::ConversationDigest::start(&self.prefs, &self.snapshot.document);
+            self.conversation_digest = digest::ConversationDigest::start(
+                &self.route,
+                &self.prefs,
+                &self.snapshot.document,
+            );
             if self.conversation_digest.is_none() {
                 self.conversation_digest_failed = to;
             }
@@ -1465,8 +1570,11 @@ impl Owner {
             && let Some(folded) = self.snapshot.preferences.digest_due().map(<[_]>::len)
             && folded > self.preference_digest_failed
         {
-            self.preference_digest =
-                digest::PreferenceDigest::start(&self.prefs, &self.snapshot.preferences);
+            self.preference_digest = digest::PreferenceDigest::start(
+                &self.route,
+                &self.prefs,
+                &self.snapshot.preferences,
+            );
             if self.preference_digest.is_none() {
                 self.preference_digest_failed = folded;
             }
@@ -1569,6 +1677,7 @@ impl Owner {
             .insert(candidate.id, std::time::Instant::now());
         let settings = self.settings.clone();
         let prefs = self.prefs.clone();
+        let route = self.route.clone();
         let sender = self.job_sender.clone();
         let folder = self.store.candidate_path(candidate.id);
         let parent = candidate
@@ -1606,7 +1715,7 @@ impl Owner {
                     wait_for_recovery,
                     |candidate| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            compose(
+                            compose_guided(
                                 candidate,
                                 prefs.clone(),
                                 settings.clone(),
@@ -1615,6 +1724,8 @@ impl Owner {
                                 &cancel,
                                 &sender,
                                 &references,
+                                Guidance::Full,
+                                &route,
                             )
                         }))
                         .unwrap_or_else(|_| Err(AttemptError::permanent("Candidate worker failed")))
@@ -1938,6 +2049,7 @@ pub fn compose_trial(
                             &sender,
                             &[],
                             guidance,
+                            &Route::Configured,
                         )
                     }))
                     .unwrap_or_else(|_| Err(AttemptError::permanent("Candidate worker failed")))
@@ -1969,6 +2081,7 @@ pub fn compose_trial(
 // Render and voice inference share a conservative process-wide gate; model turns remain parallel.
 static AUDIO_WORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "isolated candidate inputs and worker channels"
@@ -1993,6 +2106,7 @@ fn compose(
         sender,
         references,
         Guidance::Full,
+        &Route::Configured,
     )
 }
 
@@ -2022,6 +2136,7 @@ fn compose_guided(
     sender: &mpsc::Sender<JobEvent>,
     references: &[PathBuf],
     guidance: Guidance,
+    route: &Route,
 ) -> Result<SongCandidate, AttemptError> {
     if cancel.load(Ordering::Acquire) {
         return Err("Cancelled".into());
@@ -2113,7 +2228,7 @@ fn compose_guided(
         }
     };
     prefs.withheld_tools = candidate_withheld(&prefs.policy.deny);
-    let worker = crate::Worker::spawn(prefs.clone(), None, true, None)?;
+    let worker = route.worker(prefs.clone())?;
     let kept = folder.join(CHECKPOINT_RECORD);
     if checkpoint_exists && kept.is_file() {
         // A recovery resumes the record its checkpoint was saved with, phase and roles included.
@@ -3374,6 +3489,47 @@ mod tests {
 
     #[test]
     fn unselected_single_song_is_inherited_by_followup_composer_after_reopening() {
+        followup_after_reopening(false);
+    }
+
+    #[test]
+    fn relay_director_and_composer_preserve_the_reopened_score() {
+        followup_after_reopening(true);
+    }
+
+    #[test]
+    fn workshop_relay_rejects_mismatched_endpoints_and_plaintext_tokens() {
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            model: "mock".into(),
+            url: "http://127.0.0.1:12345/v1".into(),
+            ..Default::default()
+        };
+        assert!(
+            Command::Retry(1, Box::new(prefs.clone()))
+                .via_relay(Some("dummy".into()))
+                .is_err()
+        );
+        assert!(Command::Stop(None).via_relay(None).is_err());
+        let route = super::Route::Relay {
+            endpoint: "https://relay.invalid/v1".into(),
+            credential: Some("dummy".into()),
+        };
+        assert!(route.worker(prefs.clone()).is_err());
+        assert!(
+            route
+                .summary(
+                    prefs,
+                    String::new(),
+                    String::new(),
+                    32,
+                    Duration::from_secs(1)
+                )
+                .is_err()
+        );
+    }
+
+    fn followup_after_reopening(relay: bool) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().into());
         let cancel = AtomicBool::new(false);
@@ -3442,7 +3598,7 @@ mod tests {
         ]);
         let (events, snapshots) = mpsc::channel();
         let mut owner = Owner::new(store.clone(), Settings::default(), events);
-        owner.command(Command::Send(
+        let command = Command::Send(
             "Keep the arrangement, but slow it to 90 BPM.".into(),
             Box::new(AgentPreferences {
                 provider: "openai".into(),
@@ -3451,7 +3607,13 @@ mod tests {
                 ..Default::default()
             }),
             vec![],
-        ));
+        );
+        owner.command(if relay {
+            command.via_relay(None).unwrap()
+        } else {
+            command
+        });
+        assert_eq!(matches!(owner.route, super::Route::Relay { .. }), relay);
         assert_eq!(
             owner.planned_parent,
             Some(1),

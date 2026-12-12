@@ -233,7 +233,8 @@ impl PianoRoll {
                                     v.workshop_submission(&thread).map(|(prefs, files)| {
                                         Command::SendTo(thread, text.into(), Box::new(prefs), files)
                                     });
-                                v.workshop.send(command);
+                                v.workshop
+                                    .send(command.and_then(|cmd| v.agent.workshop_route(cmd)));
                                 cx.notify();
                             },
                             cx,
@@ -575,7 +576,14 @@ impl PianoRoll {
                             } else {
                                 v.agent.workshop_preferences()
                             };
-                            v.workshop.send(prefs.map(|p| action.command(p)));
+                            v.workshop.send(prefs.and_then(|p| {
+                                let cmd = action.command(p);
+                                if running {
+                                    Ok(cmd)
+                                } else {
+                                    v.agent.workshop_route(cmd)
+                                }
+                            }));
                             cx.notify();
                         }),
                     ),
@@ -636,9 +644,14 @@ impl PianoRoll {
                 buttons = buttons.child(
                     button(("workshop-continue", id as usize), t(Key::WorkshopContinue)).on_click(
                         cx.listener(move |v, _, _, cx| {
-                            v.workshop.send(v.agent.workshop_preferences().map(|prefs| {
-                                Command::Select(id, Box::new(prefs), message.clone())
-                            }));
+                            v.workshop
+                                .send(v.agent.workshop_preferences().and_then(|prefs| {
+                                    v.agent.workshop_route(Command::Select(
+                                        id,
+                                        Box::new(prefs),
+                                        message.clone(),
+                                    ))
+                                }));
                             cx.notify();
                         }),
                     ),

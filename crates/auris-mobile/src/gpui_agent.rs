@@ -566,12 +566,20 @@ impl AgentPanel {
         Ok(auris_session::workshop::Store::new(root.to_owned()))
     }
     pub(super) fn workshop_preferences(&self) -> Result<AgentPreferences, String> {
-        if matches!(self.settings.provider, Provider::Relay) {
-            return Err("Workshop generation requires an Ollama connection".into());
-        }
         self.settings.check_ready()?;
         Ok(self.preferences())
     }
+    pub(super) fn workshop_route(
+        &self,
+        command: auris_agent::workshop::Command,
+    ) -> Result<auris_agent::workshop::Command, String> {
+        if matches!(self.settings.provider, Provider::Relay) {
+            command.via_relay(self.settings.credential()?)
+        } else {
+            Ok(command)
+        }
+    }
+
     fn preferences(&self) -> AgentPreferences {
         let profile = self.settings.profile();
         AgentPreferences {
