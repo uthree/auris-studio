@@ -1663,18 +1663,9 @@ impl AurisApp {
             }
             MenuCommand::AccompanyClip(clip) => {
                 let seed = self.next_seed();
-                match self.session.accompany(clip, &DEFAULT_PARTS, seed) {
-                    Ok(report) => {
-                        // The melody stays selected. What was added is around it, and pointing the
-                        // editors at a bass line somebody did not ask to look at would be the
-                        // application deciding it knows better than the person who was mid-phrase.
-                        self.set_status(messages::accompaniment_written(
-                            self.language(),
-                            &report.key.to_text(),
-                            report.parts.len(),
-                            report.chords,
-                        ));
-                    }
+                let language = self.language();
+                match crate::ui::part_recipe::accompany(&mut self.session, clip, seed, language) {
+                    Ok(message) => self.set_status(message),
                     Err(error) => self.set_failed_status(self.failure(Key::MenuAccompany, &error)),
                 }
             }

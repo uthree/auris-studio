@@ -1,6 +1,38 @@
 //! Condensed values for the live approval card. Never change the approved command.
 use serde_json::Value;
 
+/// Spell out every target, including the middle of a long set of backing parts.
+pub(super) fn accompaniment(operation: &Value) -> Option<String> {
+    match operation["kind"].as_str()? {
+        "generate" => operation["parts"]
+            .as_array()?
+            .iter()
+            .map(|part| {
+                Some(format!(
+                    "{} → #{} · {} · bar {} (+{}) · seed {}",
+                    part["part"].as_str()?,
+                    part["track"].as_u64()?,
+                    part["name"].as_str()?,
+                    part["start_bar"].as_u64()?,
+                    part["bars"].as_u64()?,
+                    part["seed"].as_u64()?
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|parts| parts.join(" / ")),
+        "regenerate" => Some(format!(
+            "regenerate {}{}",
+            operation["clips"],
+            if operation["harmony"].is_null() {
+                String::new()
+            } else {
+                format!(" · harmony {}", operation["harmony"])
+            }
+        )),
+        _ => None,
+    }
+}
+
 pub(super) fn performance(settings: &Value) -> Option<String> {
     // The worker serializes a typed patch, including every absent option and an
     // empty reset list. Keep explicit zeroes and the names of stages being reset.
@@ -72,6 +104,27 @@ pub(super) fn arrangement(operation: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backing_approval_includes_each_target_and_harmony_change() {
+        let parts: Vec<_> = (1..=5)
+            .map(|track| {
+                serde_json::json!({
+                    "part":"bass","track":track,"name":"Low","start_bar":2,"bars":4,"seed":37
+                })
+            })
+            .collect();
+        let summary = accompaniment(&serde_json::json!({"kind":"generate","parts":parts})).unwrap();
+        for track in 1..=5 {
+            assert!(summary.contains(&format!("bass → #{track} · Low · bar 2 (+4) · seed 37")));
+        }
+        let redo =
+            serde_json::json!({"kind":"regenerate","clips":[3,5],"harmony":{"key":"C major"}});
+        assert_eq!(
+            accompaniment(&redo).unwrap(),
+            r#"regenerate [3,5] · harmony {"key":"C major"}"#
+        );
+    }
     use serde_json::json;
 
     #[test]

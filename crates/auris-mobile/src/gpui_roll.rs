@@ -179,7 +179,7 @@ mod param_widget;
 #[path = "gpui_part.rs"]
 mod part;
 #[path = "../../auris-gpui/src/ui/part_recipe.rs"]
-mod part_recipe;
+pub(crate) mod part_recipe;
 #[path = "../../auris-gpui/src/ui/picker_label.rs"]
 mod picker_label;
 #[path = "gpui_pointer_input.rs"]

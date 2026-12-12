@@ -977,6 +977,22 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn accompany_selection(&mut self, clip: ClipId) -> Result<String> {
+        if self.roll_clip() != Some(clip) {
+            return Err(auris_i18n::Key::NoClipToAccompany
+                .get(crate::gpui_roll::ui_language())
+                .into());
+        }
+        let seed = crate::gpui_roll::part_recipe::next_seed(self.project());
+        Ok(crate::gpui_roll::part_recipe::accompany(
+            &mut self.session,
+            clip,
+            seed,
+            crate::gpui_roll::ui_language(),
+        )?)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_clip(&self) -> Option<ClipId> {
         self.clip().map(|clip| clip.id)
     }
@@ -2147,26 +2163,34 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
-    pub(super) fn begin_agent_check(
+    pub(super) fn begin_agent_job(
         &mut self,
         command: auris_session::live_agent::Command,
-    ) -> std::result::Result<auris_session::live_agent::file_jobs::FileJob, String> {
+    ) -> std::result::Result<auris_session::live_agent::AgentJob, String> {
         if !matches!(
             command,
             auris_session::live_agent::Command::LintProject { audio: true, .. }
+                | auris_session::live_agent::Command::Accompaniment { .. }
         ) {
-            return Err("Expected an audio check".into());
+            return Err("Unsupported Android worker operation".into());
         }
-        self.session.begin_agent_file_job(command)
+        self.session
+            .begin_agent_job(command, auris_session::Settings::default())
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
-    pub(super) fn finish_agent_check(
+    pub(super) fn finish_agent_job(
         &mut self,
-        result: auris_session::live_agent::file_jobs::FileResult,
+        result: auris_session::live_agent::AgentResult,
+        lock: Option<&auris_session::phase::Lock>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<String, String> {
-        let reply = self.session.continue_agent_file_job(result, cancel)?;
+        let auris_session::live_agent::AgentStep::Done(reply) = self
+            .session
+            .continue_agent_job_locked(result, lock, cancel)?
+        else {
+            return Err("Unexpected additional worker stage".into());
+        };
         self.problems = None;
         Ok(reply)
     }
@@ -4178,10 +4202,10 @@ mod tests {
         let command = |args| serde_json::from_value(args).unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let job = editor
-            .begin_agent_check(command(json!({"action":"lint_project","audio":true})))
+            .begin_agent_job(command(json!({"action":"lint_project","audio":true})))
             .unwrap();
         let result = job.run(&cancel).unwrap();
-        let response = editor.finish_agent_check(result, &cancel).unwrap();
+        let response = editor.finish_agent_job(result, None, &cancel).unwrap();
         let report: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(report["audio_checked"], true);
         assert!(editor.score_problems().1.audio.is_some());
@@ -4199,6 +4223,91 @@ mod tests {
             .unwrap();
         assert_eq!(editor.clip().unwrap().notes.len(), 1);
         assert!(editor.score_problems().1.audio.is_none());
+        editor.end_agent_request();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[cfg(feature = "gpui-desktop-probe")]
+    #[test]
+    fn accompany_keeps_the_melody_selected_and_undoes_all_three_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        let id = editor.roll_clip().unwrap();
+        assert!(!crate::gpui_roll::part_recipe::can_accompany(
+            editor.project(),
+            id
+        ));
+        editor.toggle(0, 60).unwrap();
+        editor.toggle(4, 64).unwrap();
+        assert!(crate::gpui_roll::part_recipe::can_accompany(
+            editor.project(),
+            id
+        ));
+        let before = editor.project().clone();
+        editor.accompany_selection(id).unwrap();
+        assert_eq!(editor.roll_clip(), Some(id));
+        assert_eq!(editor.project().tracks.len(), before.tracks.len() + 3);
+        assert_eq!(editor.project().midi_clip(id), before.midi_clip(id));
+        editor.undo();
+        assert_eq!(editor.project(), &before);
+    }
+
+    #[test]
+    fn agent_backing_preserves_the_lead_and_rejects_cancelled_or_stale_work() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        editor.toggle(4, 64).unwrap();
+        let lead = editor.clip().unwrap().id;
+        let bass = editor.session.add_default_instrument_track("Bass").unwrap();
+        let harmony =
+            json!({"action":"edit_harmony","start_bar":1,"bars":1,"key":"C major","chords":["I"]});
+        editor
+            .agent_command(serde_json::from_value(harmony).unwrap(), None)
+            .unwrap();
+        let make = |editor: &mut Editor| {
+            let args = json!({"action":"accompaniment","expected_revision":editor.session.agent_document_revision().unwrap(),"protected_clips":[lead.0],"foreground_clips":[lead.0],"operation":{"kind":"generate","parts":[{"name":"Bass","track":bass.0,"part":"bass","start_bar":1,"bars":1,"seed":37}]}});
+            editor
+                .begin_agent_job(serde_json::from_value(args).unwrap())
+                .unwrap()
+        };
+        let cancel = AtomicBool::new(false);
+        let stale = make(&mut editor).run(&cancel).unwrap();
+        editor.toggle(8, 67).unwrap();
+        let before = editor.session.project().clone();
+        assert!(editor.finish_agent_job(stale, None, &cancel).is_err());
+        editor.begin_agent_request("Add bass behind the melody");
+        let stopped = make(&mut editor).run(&cancel).unwrap();
+        assert!(
+            editor
+                .finish_agent_job(stopped, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &before);
+        let measured = make(&mut editor).run(&cancel).unwrap();
+        assert_eq!(editor.session.project(), &before);
+        let answer = editor.finish_agent_job(measured, None, &cancel).unwrap();
+        let result: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(result["changed"], true);
+        assert_eq!(
+            editor.session.project().midi_clip(lead),
+            before.midi_clip(lead)
+        );
+        assert_eq!(
+            editor
+                .session
+                .project()
+                .track(bass)
+                .unwrap()
+                .kind
+                .note_clips()
+                .unwrap()
+                .len(),
+            1
+        );
         editor.end_agent_request();
         editor.undo();
         assert_eq!(editor.session.project(), &before);

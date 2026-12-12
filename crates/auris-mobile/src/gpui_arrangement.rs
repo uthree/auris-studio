@@ -898,6 +898,31 @@ impl PianoRoll {
                     .gap(LANE_GAP)
                     .child(draw)
                     .child(write)
+                    .children(
+                        editor
+                            .roll_clip()
+                            .filter(|&clip| {
+                                super::part_recipe::can_accompany(editor.project(), clip)
+                            })
+                            .map(|clip| {
+                                button(
+                                    "accompany-melody",
+                                    auris_i18n::Key::MenuAccompany.get(ui_language()),
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        let Ok(editor) = &mut view.editor else { return };
+                                        view.message = Some(
+                                            editor
+                                                .accompany_selection(clip)
+                                                .unwrap_or_else(|error| error.to_string())
+                                                .into(),
+                                        );
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                    )
                     .child(button("harmony-panel", "Harmony").on_click(cx.listener(
                         |view, _, _, cx| {
                             view.arrangement.show_harmony = true;

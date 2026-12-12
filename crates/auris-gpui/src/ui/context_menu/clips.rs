@@ -73,11 +73,7 @@ impl AurisApp {
             .midi_clip(clip)
             .and_then(|(track, _)| self.project().track(track))
             .is_some_and(|track| track.kind.is_drum());
-        let has_melody = !is_drum
-            && self
-                .session
-                .midi_clip(clip)
-                .is_some_and(|midi| !midi.notes.is_empty());
+        let has_melody = crate::ui::part_recipe::can_accompany(self.project(), clip);
 
         let menu = ContextMenu::new(anchor, name)
             .item_if(

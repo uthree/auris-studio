@@ -2,6 +2,29 @@
 
 use auris_session::prelude::*;
 
+/// Accompaniment reads pitches from nonempty melodic clips only.
+pub(crate) fn can_accompany(project: &Project, clip: ClipId) -> bool {
+    project.midi_clip(clip).is_some_and(|(track, midi)| {
+        !midi.notes.is_empty() && project.track(track).is_some_and(|t| !t.kind.is_drum())
+    })
+}
+
+/// Keep both editors on the same backing parts and report the inferred key.
+pub(crate) fn accompany(
+    session: &mut Session,
+    clip: ClipId,
+    seed: u64,
+    language: auris_i18n::Language,
+) -> Result<String, SessionError> {
+    let report = session.accompany(clip, &DEFAULT_PARTS, seed)?;
+    Ok(auris_i18n::messages::accompaniment_written(
+        language,
+        &report.key.to_text(),
+        report.parts.len(),
+        report.chords,
+    ))
+}
+
 /// One continuous dial on a [`ClipRecipe`].
 ///
 /// The seed, the preset, the groove and the subdivision are all choices from a set and are picked
@@ -243,7 +266,7 @@ pub fn voice_choices() -> impl Iterator<Item = u8> {
 ///
 /// Counted up from the highest in use rather than drawn at random, so a session writes the same
 /// run of clips twice and a phrase somebody wants back can be reached again.
-pub(super) fn next_seed(project: &Project) -> u64 {
+pub(crate) fn next_seed(project: &Project) -> u64 {
     project
         .tracks
         .iter()

@@ -56,6 +56,7 @@ const TOOLS: &[&str] = &[
     "set_instrument",
     "add_clip",
     "generate_phrase",
+    "accompaniment",
     "melody_shape",
     "arrangement_shape",
     "edit_recipe",
@@ -398,6 +399,18 @@ impl Approval {
                     Key::MenuArrangement.get(ui_language())
                 ),
             ),
+            Command::Accompaniment {
+                protected_clips,
+                foreground_clips,
+                ..
+            } => (
+                "arranging accompaniment",
+                format!(
+                    "{} · protected {protected_clips:?} · foreground {foreground_clips:?} · {}",
+                    Key::MenuAccompany.get(ui_language()),
+                    crate::agent_arguments::accompaniment(&command["operation"])?
+                ),
+            ),
             Command::GeneratePhrase {
                 track,
                 part,
@@ -618,20 +631,21 @@ fn note_edit_summary(edits: &[NoteEdit]) -> String {
     )
 }
 
-struct SoundCheck {
+struct PendingAgentJob {
+    lock: Option<auris_session::phase::Lock>,
     command: Value,
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    receiver: mpsc::Receiver<Result<auris_session::live_agent::file_jobs::FileResult, String>>,
+    receiver: mpsc::Receiver<Result<auris_session::live_agent::AgentResult, String>>,
 }
 
-impl Drop for SoundCheck {
+impl Drop for PendingAgentJob {
     fn drop(&mut self) {
         self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 pub(super) struct AgentPanel {
-    check: Option<SoundCheck>,
+    job: Option<PendingAgentJob>,
     pending_problem: Option<String>,
     settings: Connection,
     choosing_provider: bool,
@@ -665,7 +679,7 @@ impl AgentPanel {
             .unwrap_or_default();
         Self {
             settings,
-            check: None,
+            job: None,
             pending_problem: None,
             choosing_provider: false,
             path,
@@ -1005,6 +1019,7 @@ impl AgentPanel {
                     "Use suggest_harmony to propose chords from pitched melody clips. ",
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
                     "Put each bar of chords in one array entry and inspect the song after writing. ",
+                    "For backing around existing melodies use accompaniment with a fresh revision, explicit protected and foreground clip IDs and separate backing tracks. Only regenerate requested backing clips. ",
                     "Use generate_phrase for new parts, then read_notes to check the result. Read edit_recipe before regenerating. ",
                     "Use melody_shape to check a lead and arrangement_shape to check the whole score. Both analyze written notes, not rendered audio. ",
                     "Only replace hand edits or remap existing drum clips with set_drum_assignment when explicitly requested. ",
@@ -1086,7 +1101,7 @@ impl AgentPanel {
             editor.end_agent_request();
         }
         self.busy = false;
-        self.check = None;
+        self.job = None;
         self.pending = None;
         self.approved = None;
         self.worker = None;
@@ -1097,7 +1112,7 @@ impl AgentPanel {
         if !self.busy {
             return;
         }
-        self.check = None;
+        self.job = None;
         // Cancel immediately, but record the stop after any in-flight queue snapshot returns.
         self.worker = None;
         self.pending = None;
@@ -1141,23 +1156,25 @@ impl AgentPanel {
         self.save_history();
     }
 
-    fn start_sound_check(
+    fn start_agent_job(
         &mut self,
         editor: &mut Editor,
         command: Command,
         args: Value,
+        lock: Option<auris_session::phase::Lock>,
     ) -> Result<(), String> {
-        let job = editor.begin_agent_check(command)?;
+        let job = editor.begin_agent_job(command)?;
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = flag.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
-            .name("agent-sound-check".into())
+            .name("agent-project-job".into())
             .spawn(move || {
                 let _ = sender.send(job.run(&cancel));
             })
             .map_err(|e| e.to_string())?;
-        self.check = Some(SoundCheck {
+        self.job = Some(PendingAgentJob {
+            lock,
             flag,
             receiver,
             command: args,
@@ -1221,8 +1238,8 @@ impl AgentPanel {
                         let command: Result<Command, _> = serde_json::from_value(command);
                         let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
                         match (command, lock) {
-                            (Ok(command @ Command::LintProject{audio:true,..}),Ok(_))=>{
-                                match self.start_sound_check(editor,command,event["command"].clone()){
+                            (Ok(command),Ok(lock)) if command.needs_worker()=>{
+                                match self.start_agent_job(editor,command,event["command"].clone(),lock){
                                     Ok(())=>return Ok(()),
                                     Err(error)=>Err(error),
                                 }
@@ -1376,18 +1393,18 @@ impl AgentPanel {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(check) = self.check.take() {
-            let result = match check.receiver.try_recv() {
-                Ok(result) => {
-                    result.and_then(|report| editor.finish_agent_check(report, &check.flag))
-                }
+        if let Some(job) = self.job.take() {
+            let result = match job.receiver.try_recv() {
+                Ok(result) => result.and_then(|report| {
+                    editor.finish_agent_job(report, job.lock.as_ref(), &job.flag)
+                }),
                 Err(mpsc::TryRecvError::Empty) => {
-                    self.check = Some(check);
+                    self.job = Some(job);
                     return;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => Err("Sound check interrupted".into()),
+                Err(mpsc::TryRecvError::Disconnected) => Err("Agent operation interrupted".into()),
             };
-            if let Err(error) = self.reply_tool(&check.command, result) {
+            if let Err(error) = self.reply_tool(&job.command, result) {
                 self.fail_turn(editor, error);
                 return;
             }
@@ -1395,7 +1412,7 @@ impl AgentPanel {
         // A queue write owns a snapshot of the transcript. Leave worker events in the
         // channel until that snapshot is installed so they cannot be lost or applied twice.
         while !self.history.pending()
-            && self.check.is_none()
+            && self.job.is_none()
             && let Some(worker) = &self.worker
         {
             match worker.try_recv() {
