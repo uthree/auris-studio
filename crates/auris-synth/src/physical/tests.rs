@@ -4512,3 +4512,80 @@ fn a_grands_bass_and_treble_keep_their_steinway_balance() {
         "C7 fortissimo 80 Hz case thump relative to 200 Hz knock: {thump_db:.1} dB"
     );
 }
+
+#[test]
+fn a_grands_upper_partials_ring_open_without_muffling() {
+    use crate::test_support::band_amplitude;
+    let mut piano = whole(Model::Piano);
+
+    // E4 fortissimo: upper partials around 5.5 kHz should sustain naturally over 0.1–0.7 s
+    // rather than collapsing within the attack from excessive high-frequency damping.
+    let e4 = piano.render(48_000, &[on(64, 0.95)]);
+    let early = band_amplitude(&e4[2_400..7_200], 48_000.0, 5_500.0);
+    let late = band_amplitude(&e4[28_800..38_400], 48_000.0, 5_500.0);
+    let drop_db = 20.0 * (early / late.max(1.0e-12)).log10();
+    assert!(
+        drop_db < 24.0,
+        "E4 fortissimo 5.5 kHz drop over 0.1–0.7 s was too steep: {drop_db:.1} dB"
+    );
+
+    // C2 mezzo-forte: wound-string upper harmonics across 1.5–3.5 kHz remain clearly audible
+    // against the 65 Hz fundamental instead of being buried under excessive sub-125 Hz bloom.
+    piano.instrument.reset();
+    let c2 = piano.render(24_000, &[on(36, 0.65)]);
+    let low = band_amplitude(&c2[2_400..19_200], 48_000.0, 65.4);
+    let upper = [1_500.0, 2_000.0, 2_500.0, 3_000.0, 3_500.0]
+        .into_iter()
+        .map(|hz| band_amplitude(&c2[2_400..19_200], 48_000.0, hz).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let balance_db = 20.0 * (upper / low.max(1.0e-12)).log10();
+    assert!(
+        balance_db > -20.0,
+        "C2 mezzo-forte 1.5–3.5 kHz harmonics relative to 65 Hz fundamental: {balance_db:.1} dB"
+    );
+
+    // C4 fortissimo: middle-register plain steel strings retain longitudinal phantom partials
+    // slightly flat of the upper transverse partials (e.g. f5 + f6 near 2905 Hz beside H11).
+    piano.instrument.reset();
+    let c4 = piano.render(24_000, &[on(60, 0.95)]);
+    let c4_fund = band_amplitude(&c4[3_840..19_200], 48_000.0, 261.63);
+    let phantom = band_amplitude(&c4[3_840..19_200], 48_000.0, 2_905.0);
+    let phantom_db = 20.0 * (phantom / c4_fund.max(1.0e-12)).log10();
+    assert!(
+        phantom_db > -55.0,
+        "C4 fortissimo phantom partial near 2.9 kHz relative to fundamental: {phantom_db:.1} dB"
+    );
+
+    // C4 mezzo-forte: keybed/action knock below the 262 Hz fundamental stays audibly present
+    // at moderate touches rather than vanishing below the strings.
+    piano.instrument.reset();
+    let c4_mf = piano.render(14_400, &[on(60, 0.65)]);
+    let body_rms = f64::from(rms(&c4_mf[2_400..12_000])).max(1.0e-12);
+    let sub_knock = [80.0, 110.0, 145.0, 180.0]
+        .into_iter()
+        .map(|hz| band_amplitude(&c4_mf[..2_400], 48_000.0, hz).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let knock_db = 20.0 * (sub_knock / body_rms).max(1.0e-12).log10();
+    assert!(
+        knock_db > -44.0,
+        "C4 mezzo-forte sub-fundamental key knock relative to body RMS: {knock_db:.1} dB"
+    );
+
+    // C6 fortissimo: hammer-wire metallic attack transient (duplex/plate edge + longitudinal ring)
+    // supplies clear non-harmonic energy between the 1047 Hz transverse partials in the first 50 ms.
+    piano.instrument.reset();
+    let c6_ff = piano.render(14_400, &[on(84, 0.95)]);
+    let c6_body = f64::from(rms(&c6_ff[2_400..12_000])).max(1.0e-12);
+    let metallic = [1_600.0, 2_650.0, 3_750.0, 4_850.0]
+        .into_iter()
+        .map(|hz| band_amplitude(&c6_ff[..2_400], 48_000.0, hz).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let metallic_db = 20.0 * (metallic / c6_body).max(1.0e-12).log10();
+    assert!(
+        metallic_db > -34.0,
+        "C6 fortissimo 0–50 ms metallic attack energy relative to body RMS: {metallic_db:.1} dB"
+    );
+}
