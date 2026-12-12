@@ -1571,6 +1571,16 @@ impl Editor {
             .map(|track| track.instrument_id.as_str())
     }
 
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn design_sfx(
+        &mut self,
+        track: TrackId,
+        design: &auris_session::SfxDesign,
+    ) -> Result<()> {
+        self.session.design_sfx(track, design)?;
+        Ok(())
+    }
+
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn instrument_parameters(&mut self) -> Vec<(ParamDescriptor, f32)> {
         let track = self.track();

@@ -157,6 +157,7 @@ pub use session::SungLine;
 pub use session::accompaniment;
 pub use session::arrangement;
 pub use session::lyric_harness;
+pub use session::sfx_design::{SfxDesign, sfx_categories};
 pub use session::source_material;
 pub use session::workspace_relative;
 pub use session::{

@@ -25,6 +25,9 @@
 //! [`Physical`] is the sample-free instruments — piano, hammered strings, guitars, bass, bowed
 //! strings, mallets, bells, reeds and whistles — as one polyphonic shell around an engine per
 //! family: [`Model`] chooses the instrument and [`Quality`] how much of it is computed.
+//! [`Sfx`] is the game sound-effect voice: one oscillator under a pitch program of slides,
+//! jumps and retriggers, with sweeps and a crusher, whose patches [`sfx::generate`] writes from a
+//! category and a seed.
 //! [`Choir`] adds a stereo, wordless vocal ensemble: self-oscillating two-mass vocal folds
 //! coupled to physical vocal-tract waveguides, played with ordinary polyphonic MIDI notes.
 //!
@@ -69,6 +72,7 @@ pub mod params;
 pub mod physical;
 pub mod render;
 pub mod resonators;
+pub mod sfx;
 pub mod vocal;
 pub mod voice;
 
@@ -105,6 +109,7 @@ pub use resonators::{
     BodyKind, BodyResonance, PlateReverb, RotarySpeaker, SpringReverb, SympatheticStrings,
     TapeEcho, TubeStage, Tuning,
 };
+pub use sfx::{Sfx, SfxCategory};
 pub use vocal::Vocal;
 pub use voice::{MAX_VOICES, VoiceAllocator, VoiceAssignment, VoiceMask, VoiceSlot, VoiceState};
 

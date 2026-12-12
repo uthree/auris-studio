@@ -35,6 +35,7 @@ impl PluginPack for SynthPack {
         registry.register_instrument(|| Box::new(Choir::new()));
         registry.register_instrument(|| Box::new(Chiptune::new()));
         registry.register_instrument(|| Box::new(Fm2::new()));
+        registry.register_instrument(|| Box::new(crate::Sfx::new()));
         for patch in AnalogPatch::ALL {
             registry.register_instrument(move || Box::new(Analog::new(patch)));
         }
@@ -160,13 +161,14 @@ mod tests {
                 "auris.synth.pluck",
                 "auris.synth.pwm_strings",
                 "auris.synth.reese_bass",
+                "auris.synth.sfx",
                 "auris.synth.sub_bass",
                 "auris.synth.supersaw",
                 "auris.synth.trap_kit",
                 "auris.synth.vocal"
             ]
         );
-        assert_eq!(registry.instruments().count(), 35);
+        assert_eq!(registry.instruments().count(), 36);
         // The effects modelled the way the instruments are, beside the instruments.
         let effects: Vec<&str> = registry.effects().map(|d| d.id.as_ref()).collect();
         assert_eq!(

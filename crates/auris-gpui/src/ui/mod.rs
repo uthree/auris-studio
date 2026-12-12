@@ -77,6 +77,8 @@ pub(crate) mod resonance_view;
 pub(crate) mod rhythm_grid;
 mod roll_grid;
 mod roll_note;
+mod sfx_designer;
+mod sfx_designer_ui;
 pub(crate) use roll_note::AUDITION_VELOCITY;
 mod recording_ui;
 mod recovery_ui;

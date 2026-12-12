@@ -78,6 +78,11 @@ mod tests {
             "auris.fx.distortion",
             "auris.fx.guitar_amp",
             "auris.fx.limiter",
+            "auris.fx.filter",
+            "auris.fx.ring_mod",
+            "auris.fx.pitch_shift",
+            "auris.fx.transient",
+            "auris.fx.gate",
         ] {
             assert!(registry.has_effect(id), "{id} is not registered");
         }

@@ -12,13 +12,14 @@ crate-type = ["cdylib"]
 
 [features]
 gpui-experiment = ["dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-flow", "dep:gpui-mobile", "dep:image", "dep:serde", "dep:url"]
-gpui-desktop-probe = ["dep:gpui"]
+gpui-desktop-probe = ["dep:auris-i18n", "dep:gpui"]
 
 [[example]]
 name = "gpui_desktop_probe"
 required-features = ["gpui-desktop-probe"]
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+auris-i18n = { workspace = true, optional = true }
 gpui = { version = "=0.2.2", features = ["runtime_shaders"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

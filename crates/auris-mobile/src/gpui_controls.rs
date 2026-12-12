@@ -1,3 +1,4 @@
+use auris_i18n::{Language, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget};
 
 use crate::{
@@ -15,6 +16,7 @@ use super::{
     param_widget::{ParamControl, SliderLook, control_for, slider_face, slider_fill_for},
     picker_label::bounded_picker_label,
     pointer_input::{Pointer, pointer_input},
+    sfx_designer_ui::{SFX_ID, designer_row},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -244,6 +246,24 @@ impl PianoRoll {
             Panel::SoundFonts => self.soundfonts.controls(content, editor, cx),
             Panel::Parameters => {
                 let track = editor.track();
+                let content = if editor.current_instrument() == Some(SFX_ID) {
+                    content
+                        .child(designer_row(Language::English, |(index, action)| {
+                            button(("sfx-action", index), action.label().get(Language::English))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    let (seed, design) = action.design();
+                                    view.edit(|editor| editor.design_sfx(track, &design), cx);
+                                    if view.message.is_none() {
+                                        view.message = Some(
+                                            messages::sfx_designed(Language::English, seed).into(),
+                                        );
+                                    }
+                                }))
+                        }))
+                        .child(history_controls(cx))
+                } else {
+                    content
+                };
                 let parameters = editor.instrument_parameters();
                 if parameters.is_empty() {
                     content.child("This instrument has no parameters")

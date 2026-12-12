@@ -7,10 +7,15 @@ use crate::compressor::Compressor;
 use crate::delay::Delay;
 use crate::distortion::Distortion;
 use crate::eq::Equalizer;
+use crate::filter::Filter;
 use crate::gain::GainPan;
+use crate::gate::Gate;
 use crate::guitar_amp::GuitarAmp;
 use crate::limiter::Limiter;
+use crate::pitch_shift::PitchShifter;
 use crate::reverb::Reverb;
+use crate::ring_mod::RingModulator;
+use crate::transient::TransientShaper;
 
 /// Installs the built-in effects into a [`PluginRegistry`].
 ///
@@ -35,6 +40,11 @@ impl PluginPack for DspPack {
         registry.register_effect(|| Box::new(Distortion::new()));
         registry.register_effect(|| Box::new(GuitarAmp::new()));
         registry.register_effect(|| Box::new(Limiter::new()));
+        registry.register_effect(|| Box::new(Filter::new()));
+        registry.register_effect(|| Box::new(RingModulator::new()));
+        registry.register_effect(|| Box::new(PitchShifter::new()));
+        registry.register_effect(|| Box::new(TransientShaper::new()));
+        registry.register_effect(|| Box::new(Gate::new()));
     }
 }
 
@@ -47,16 +57,21 @@ mod tests {
     const SR: f64 = 48_000.0;
     const FRAMES: usize = 2_048;
 
-    const EXPECTED_IDS: [&str; 9] = [
+    const EXPECTED_IDS: [&str; 14] = [
         "auris.fx.chorus",
         "auris.fx.compressor",
         "auris.fx.delay",
         "auris.fx.distortion",
         "auris.fx.eq",
+        "auris.fx.filter",
         "auris.fx.gain",
+        "auris.fx.gate",
         "auris.fx.guitar_amp",
         "auris.fx.limiter",
+        "auris.fx.pitch_shift",
         "auris.fx.reverb",
+        "auris.fx.ring_mod",
+        "auris.fx.transient",
     ];
 
     fn registry() -> PluginRegistry {

@@ -354,6 +354,12 @@ impl AurisApp {
             PluginSubject::Instrument(track) if plugin_id == DRUM_SAMPLER_ID => Some(track),
             _ => None,
         };
+        let sfx = match subject {
+            PluginSubject::Instrument(track) if plugin_id == super::sfx_designer_ui::SFX_ID => {
+                Some(track)
+            }
+            _ => None,
+        };
         let wide = host_window.viewport_size().width >= host_window.rem_size() * 48.;
         // A resonating effect is drawn the way a physical instrument is: its body beside its
         // parameters.
@@ -420,6 +426,7 @@ impl AurisApp {
                 .flex_col()
                 .gap_1()
                 .p_2()
+                .children(sfx.map(|track| self.sfx_designer(track, cx)))
                 .children(self.param_panel(
                     &descriptors,
                     move |param| subject.param_target(param),
