@@ -1,3 +1,5 @@
+#[path = "gpui_sung_pitch.rs"]
+mod sung;
 use super::roll_drum::{HIT_WIDTH, paint_hit, paint_step, stroke_cell, stroke_cells, swept};
 use super::roll_glissando::{DYNAMICS, HOLDS, step_choices};
 use super::roll_glissando::{
@@ -7,6 +9,7 @@ use auris_i18n::{Key, Language};
 use auris_session::prelude::{Glissando, GlissandoId, PitchClasses};
 use std::collections::BTreeSet;
 use std::{ops::RangeInclusive, rc::Rc, time::Duration};
+use sung::SungState;
 
 use auris_session::{
     PianoRollGrid,
@@ -47,6 +50,7 @@ const MOBILE_GRIDS: [PianoRollGrid; 6] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RollMenu {
+    Ornaments,
     Grid,
     Quantize,
     Edit,
@@ -241,6 +245,7 @@ impl DrumStroke {
 }
 
 pub(super) struct GridState {
+    sung: SungState,
     pub(super) bar: usize,
     octave: i8,
     division: PianoRollGrid,
@@ -264,6 +269,7 @@ pub(super) struct GridState {
 impl Default for GridState {
     fn default() -> Self {
         Self {
+            sung: SungState::default(),
             bar: 0,
             octave: 4,
             division: PianoRollGrid::Sixteenth,
@@ -301,6 +307,7 @@ impl GridState {
     pub(super) fn forget_notes(&mut self) {
         self.selected.clear();
         self.run_menu = None;
+        self.sung.drag = None;
         self.drum_stroke = None;
         self.run_drag = None;
         self.note_drag = None;
@@ -605,6 +612,9 @@ impl PianoRoll {
         }
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
+        let overlay = self.grid.sung.overlay(editor, clip);
+        let hit_overlay = overlay.clone();
+        let handle_drag = self.grid.sung.drag.clone();
         let local_start = start - clip_start;
         let beats = musical_beats(&signatures, start, end);
         let drawn_beats = beats.clone();
@@ -780,6 +790,9 @@ impl PianoRoll {
                                 }
                             }
                         }
+                        if let Some(overlay) = &overlay {
+                            overlay.paint(window, grid, handle_drag.as_ref());
+                        }
                         if let Some(drag) =
                             drag.filter(|drag| matches!(drag.action, DragAction::Band))
                         {
@@ -804,8 +817,29 @@ impl PianoRoll {
                     cell,
                     pitches: &hit_pitches,
                 };
+                if matches!(phase, Pointer::Start) {
+                    view.grid.sung.drag = hit_overlay
+                        .as_ref()
+                        .filter(|_| !view.grid.velocity && view.grid.paste_into.is_none())
+                        .and_then(|overlay| overlay.grab(grid, position, touch));
+                }
+                if let Some(mut drag) = view.grid.sung.drag.take() {
+                    drag.current = position;
+                    match phase {
+                        Pointer::Cancel => {}
+                        Pointer::End => {
+                            if drag.moved() {
+                                view.edit(|editor| drag.commit(editor, grid), cx);
+                            }
+                        }
+                        _ => view.grid.sung.drag = Some(drag),
+                    }
+                    cx.notify();
+                    return;
+                }
                 if drum && let Some(tool) = view.grid.drum_tool {
                     if matches!(phase, Pointer::Cancel) {
+                        view.grid.sung.drag = None;
                         view.grid.drum_stroke = None;
                     } else {
                         if matches!(phase, Pointer::Start) {
@@ -1287,6 +1321,16 @@ impl PianoRoll {
                     }),
                 ),
             ),
+            Some(RollMenu::Ornaments) => (self.editor.as_ref().is_ok_and(Editor::is_singer)
+                && selected.len() == 1)
+                .then(|| {
+                    sung::ornament_buttons(
+                        div().flex().flex_wrap().gap(px(6.)),
+                        self,
+                        selected[0],
+                        cx,
+                    )
+                }),
             Some(RollMenu::Edit) | None => None,
         };
         div()
@@ -1301,6 +1345,21 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(page_controls)
+                    .when(self.editor.as_ref().is_ok_and(Editor::is_singer), |bar| {
+                        let visible = !self.grid.sung.hidden;
+                        bar.child(
+                            button(
+                                "roll-sung-pitch",
+                                Key::SingerPitchCurve.get(Language::English),
+                            )
+                            .bg(rgb(if visible { 0x26635f } else { 0x354760 }))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.grid.sung.hidden = !view.grid.sung.hidden;
+                                view.grid.sung.drag = None;
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .when(
                         self.editor.as_ref().is_ok_and(|editor| editor.is_drum()),
                         |mut bar| {
@@ -1418,6 +1477,7 @@ impl PianoRoll {
                 button.on_click(cx.listener(|view, _, _, cx| {
                     view.grid.drum_tool = None;
                     view.grid.run_tool = None;
+                    view.grid.sung.drag = None;
                     view.grid.drum_stroke = None;
                     view.grid.run_drag = None;
                     view.grid.paste_into = view.editor.as_ref().ok().and_then(Editor::roll_clip);
@@ -1630,6 +1690,7 @@ impl PianoRoll {
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.grid.drum_tool = None;
                                 view.grid.run_tool = None;
+                                view.grid.sung.drag = None;
                                 view.grid.drum_stroke = None;
                                 view.grid.run_drag = None;
                                 view.grid.velocity = !view.grid.velocity;
@@ -1639,6 +1700,25 @@ impl PianoRoll {
                     .child(undo)
                     .child(redo)
                     .children(lyric)
+                    .when(
+                        self.editor.as_ref().is_ok_and(Editor::is_singer) && selected.len() == 1,
+                        |row| {
+                            row.child(
+                                button("ornaments", "Ornaments")
+                                    .bg(rgb(if self.grid.menu == Some(RollMenu::Ornaments) {
+                                        0x26635f
+                                    } else {
+                                        0x354760
+                                    }))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.grid.menu = (view.grid.menu
+                                            != Some(RollMenu::Ornaments))
+                                        .then_some(RollMenu::Ornaments);
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
                     .children((!selected.is_empty()).then(|| {
                         button("delete-note", "Delete").on_click(cx.listener(
                             move |view, _, _, cx| {
@@ -1781,6 +1861,7 @@ fn pinch_input(
             match event.phase {
                 TouchPhase::Started if area.contains(&event.position) => {
                     view.grid.pinch_center = Some(event.position.x);
+                    view.grid.sung.drag = None;
                     view.grid.drum_stroke = None;
                     view.grid.run_drag = None;
                     view.grid.note_drag = None;

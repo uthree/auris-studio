@@ -10,7 +10,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
-use crate::app::{AurisApp, Drag, OrnamentHandle, PhonemeSpan, PitchContour, SungGeometry};
+use crate::app::{AurisApp, Drag, OrnamentHandle, PhonemeSpan, SungGeometry};
 use crate::dock::Dock;
 use crate::gestures::{EmptyPress, empty_press};
 use crate::theme::{Metrics, Theme};
@@ -242,42 +242,12 @@ fn grabbed_phoneme_boundary(
         .map(|(index, (from, _))| (index, start_seconds + from))
 }
 
-/// The pitch contour a singer track's frames describe, as drawable runs.
-///
-/// One run per voiced span — silence is a gap in the line, not a dive to nowhere — each
-/// point a timeline tick and a *fractional* MIDI pitch, so a drawn bend reads as the slide
-/// it is and a consonant rides its vowel's pitch the way the model will sing it. Pure
-/// arithmetic on the frames, which is what lets a test hear it without a window.
-fn f0_contour(frames: &SingerFrames, tempo: &TempoMap) -> PitchContour {
-    pitch_contour(
-        frames.f0_hz.iter().map(|hz| f64::from(*hz)),
-        frames.hop_seconds,
-        tempo,
-    )
-}
-
-fn pitch_contour(
-    hz: impl Iterator<Item = f64>,
-    hop_seconds: f64,
-    tempo: &TempoMap,
-) -> PitchContour {
-    let mut runs: PitchContour = Vec::new();
-    let mut run: Vec<(Ticks, f32)> = Vec::new();
-    for (index, hz) in hz.enumerate() {
-        if hz.is_finite() && hz > 0.0 {
-            let seconds = index as f64 * hop_seconds;
-            let tick = tempo.seconds_to_ticks(Seconds(seconds));
-            let pitch = 69.0 + 12.0 * (hz / 440.0).log2();
-            run.push((tick, pitch as f32));
-        } else if !run.is_empty() {
-            runs.push(std::mem::take(&mut run));
-        }
-    }
-    if !run.is_empty() {
-        runs.push(run);
-    }
-    runs
-}
+#[cfg(test)]
+use super::roll_singing::{f0_contour, note_pitch_contour, pitch_contour};
+use super::roll_singing::{
+    note_pitch_spans, ornament_handles, paint_curve as paint_sung_curve, paint_handles,
+    sung_contour,
+};
 
 /// The phoneme segmentation a singer track's frames describe: each sung span's half-open
 /// tick range and the symbol the model is given for it.
@@ -396,170 +366,6 @@ fn within_ornament_handle(dx: f32, dy: f32) -> bool {
     dx.abs() <= ORNAMENT_GRAB / 2.0 && dy.abs() <= ORNAMENT_GRAB / 2.0
 }
 
-/// Where a note's ornament handles sit: `(handle, seconds into the note, semitones off it)`.
-///
-/// The scoop's and the fall's handles sit at the *corner* of each gesture — as far into the
-/// note as it reaches, the full depth under it — because the corner is the one point whose x
-/// is the span and whose y is the depth, so a single drag shapes both. The vibrato's sits at
-/// the crest of its first sway: where the sway begins, the depth above. Spans wear the same
-/// half-note cap the sung shape wears, so a handle always sits on the audible gesture.
-fn ornament_handles(note: &Note, length: f64) -> Vec<(OrnamentHandle, f64, f32)> {
-    let mut handles = Vec::new();
-    if let Some(scoop) = &note.scoop {
-        handles.push((
-            OrnamentHandle::Scoop,
-            ornament_reach(scoop.seconds, length),
-            -scoop.depth,
-        ));
-    }
-    if let Some(fall) = &note.fall {
-        handles.push((
-            OrnamentHandle::Fall,
-            length - ornament_reach(fall.seconds, length),
-            -fall.depth,
-        ));
-    }
-    if let Some(vibrato) = &note.vibrato {
-        handles.push((
-            OrnamentHandle::Vibrato,
-            vibrato.delay.clamp(0.0, length),
-            vibrato.depth,
-        ));
-    }
-    handles
-}
-
-/// Draws the grab handles of every ornamented note: a small square at each shaping point.
-///
-/// Painted with the contour they shape and in its accent, and only while the sung geometry
-/// is on screen — a handle on a track that cannot sing would offer a gesture nothing hears.
-#[allow(clippy::too_many_arguments)]
-fn paint_ornament_handles(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    notes: &[Note],
-    clip_start: Ticks,
-    tempo: &TempoMap,
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    theme: &Theme,
-) {
-    let half = px(ORNAMENT_GRAB / 2.0);
-    for note in notes {
-        if note.scoop.is_none() && note.fall.is_none() && note.vibrato.is_none() {
-            continue;
-        }
-        let start = tempo.ticks_to_seconds(clip_start + note.start).0;
-        let end = tempo.ticks_to_seconds(clip_start + note.end()).0;
-        let centre = (pitch_view.top_pitch as f32 - f32::from(note.pitch)) * pitch_view.row_height
-            + pitch_view.row_height / 2.0;
-        for (_, t, semis) in ornament_handles(note, end - start) {
-            let x = bounds.origin.x + view.tick_to_x(tempo.seconds_to_ticks(Seconds(start + t)));
-            let y = bounds.origin.y + px(centre - semis * pitch_view.row_height);
-            paint::rect(
-                window,
-                Bounds {
-                    origin: point(x - half, y - half),
-                    size: size(px(ORNAMENT_GRAB), px(ORNAMENT_GRAB)),
-                },
-                theme.accent,
-            );
-        }
-    }
-}
-
-/// The selected clip's occupied time ranges, merging overlapping and adjacent notes.
-fn note_pitch_spans(notes: &[Note], clip_start: Ticks, clip_end: Ticks) -> Vec<(Ticks, Ticks)> {
-    let mut spans: Vec<_> = notes
-        .iter()
-        .filter_map(|note| {
-            let start = (clip_start + note.start).max(clip_start);
-            let end = (clip_start + note.end()).min(clip_end);
-            (start < end).then_some((start, end))
-        })
-        .collect();
-    spans.sort_unstable();
-    let mut merged: Vec<(Ticks, Ticks)> = Vec::new();
-    for (start, end) in spans {
-        if let Some(last) = merged.last_mut()
-            && start <= last.1
-        {
-            last.1 = last.1.max(end);
-        } else {
-            merged.push((start, end));
-        }
-    }
-    merged
-}
-
-/// Clips track-wide pitch runs to the edited clip's occupied note spans.
-///
-/// Interpolating at note boundaries keeps short notes visible and breaks even a rest that falls
-/// between two sampled points.
-fn note_pitch_contour(contour: &PitchContour, spans: &[(Ticks, Ticks)]) -> PitchContour {
-    let mut clipped = Vec::new();
-    for run in contour.iter().filter(|run| run.len() > 1) {
-        for &(from, to) in spans {
-            let from = from.max(run[0].0);
-            let to = to.min(run[run.len() - 1].0);
-            if from >= to {
-                continue;
-            }
-            let boundary = |tick: Ticks| {
-                let next = run.partition_point(|(at, _)| *at <= tick);
-                let (before, pitch) = run[next - 1];
-                if before == tick {
-                    return (tick, pitch);
-                }
-                let (after, next_pitch) = run[next];
-                let fraction = (tick - before).raw() as f32 / (after - before).raw() as f32;
-                (tick, pitch + (next_pitch - pitch) * fraction)
-            };
-            let first = run.partition_point(|(tick, _)| *tick <= from);
-            let end = run.partition_point(|(tick, _)| *tick < to);
-            let mut segment = Vec::with_capacity(end - first + 2);
-            segment.push(boundary(from));
-            segment.extend_from_slice(&run[first..end]);
-            segment.push(boundary(to));
-            clipped.push(segment);
-        }
-    }
-    clipped
-}
-
-/// Draws the sung pitch contour over the notes.
-///
-/// Trimmed to the edited clip's occupied note spans — the frames cover the whole track, and the
-/// neighbouring clips are drawn behind it — with y at the centre of the row a note at that
-/// pitch would occupy, which is where the eye lines a curve up against a note.
-fn paint_f0_curve(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    contour: &PitchContour,
-    spans: &[(Ticks, Ticks)],
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    color: gpui::Hsla,
-) {
-    let centre = |pitch: f32| {
-        (pitch_view.top_pitch as f32 - pitch) * pitch_view.row_height + pitch_view.row_height / 2.0
-    };
-    for run in note_pitch_contour(contour, spans) {
-        let drawn: Vec<gpui::Point<Pixels>> = run
-            .iter()
-            .map(|(tick, pitch)| {
-                point(
-                    bounds.origin.x + view.tick_to_x(*tick),
-                    bounds.origin.y + px(centre(*pitch)),
-                )
-            })
-            .collect();
-        if drawn.len() > 1 {
-            paint::polyline(window, &drawn, px(1.5), color);
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_performed_pitch(
     window: &mut Window,
@@ -625,23 +431,7 @@ impl AurisApp {
         }
         let frames = self.session.singer_frames(track).ok()?;
         let tempo = &self.project().tempo_map;
-        // One curve, the one the voice sings. A backend that predicts pitch sings its own and
-        // takes the host's only as a guide, so drawing the host's beside it showed a line no
-        // one hears; a backend that is fed the host's sings exactly that.
-        let predicts_pitch = self
-            .session
-            .singer_capabilities(track)
-            .is_ok_and(|capabilities| {
-                capabilities.curves.pitch == auris_session::CurveSource::Backend
-            });
-        let contour = match predicts_pitch {
-            true => self
-                .session
-                .singer_backend_pitch(track)
-                .map(|pitch| pitch_contour(pitch.hz.iter().copied(), pitch.hop_seconds, tempo))
-                .unwrap_or_default(),
-            false => f0_contour(&frames, tempo),
-        };
+        let contour = sung_contour(&self.session, track, &frames);
         let geometry = std::sync::Arc::new(SungGeometry {
             contour,
             phonemes: phoneme_spans(&frames, tempo),
@@ -1183,25 +973,14 @@ impl AurisApp {
                                                 // a square left behind would still cover the
                                                 // lyric the curve was put away to show.
                                                 if sung_pitch {
-                                                    paint_f0_curve(
-                                                        window,
-                                                        bounds,
-                                                        &geometry.contour,
-                                                        &pitch_spans,
-                                                        &view,
-                                                        &pitch_view,
-                                                        theme.warning,
-                                                    );
-                                                    paint_ornament_handles(
-                                                        window,
-                                                        bounds,
-                                                        &notes,
-                                                        clip_start,
-                                                        &tempo,
-                                                        &view,
-                                                        &pitch_view,
-                                                        &theme,
-                                                    );
+                                                    let project = |tick, pitch: f32| {
+                                                        point(
+                                                            bounds.origin.x + view.tick_to_x(tick),
+                                                            bounds.origin.y + px((pitch_view.top_pitch as f32 - pitch + 0.5) * pitch_view.row_height),
+                                                        )
+                                                    };
+                                                    paint_sung_curve(window, &geometry.contour, &pitch_spans, project, theme.warning);
+                                                    paint_handles(window, &notes, clip_start, &tempo, project, theme.accent, px(ORNAMENT_GRAB));
                                                 }
                                             }
                                             paint::playhead(

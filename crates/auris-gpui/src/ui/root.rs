@@ -9,9 +9,7 @@ use gpui::{
 };
 
 use crate::actions;
-use crate::app::{
-    AudioExportTarget, AurisApp, Drag, ExportDialog, ExportOutcome, OrnamentHandle, Pane,
-};
+use crate::app::{AudioExportTarget, AurisApp, Drag, ExportDialog, ExportOutcome, Pane};
 use crate::dock::{Dock, Panel, PanelLayout, TimelineLane};
 use crate::gestures::past_drag_threshold;
 use crate::menu::MenuRow;
@@ -2122,49 +2120,19 @@ impl AurisApp {
                 else {
                     return;
                 };
-                let tempo = &self.project().tempo_map;
-                let start = tempo.ticks_to_seconds(clip_start + note.start).0;
-                let end = tempo.ticks_to_seconds(clip_start + note.end()).0;
-                let at = tempo
-                    .ticks_to_seconds(self.roll_timeline.x_to_tick(event.position.x - origin.x))
-                    .0;
-                let centre = (self.pitch.top_pitch as f32 - f32::from(note.pitch))
-                    * self.pitch.row_height
-                    + self.pitch.row_height / 2.0;
-                let below =
-                    (f32::from(event.position.y - origin.y) - centre) / self.pitch.row_height;
-                let _ = match handle {
-                    OrnamentHandle::Scoop => self.session.set_note_scoop(
-                        clip,
-                        index,
-                        Some(Scoop {
-                            depth: below,
-                            seconds: at - start,
-                        }),
-                    ),
-                    OrnamentHandle::Fall => self.session.set_note_fall(
-                        clip,
-                        index,
-                        Some(Fall {
-                            depth: below,
-                            seconds: end - at,
-                        }),
-                    ),
-                    // The crest is above the note and the rate and fade are not on this
-                    // handle, so only the sway's depth and onset move.
-                    OrnamentHandle::Vibrato => {
-                        let worn = note.vibrato.unwrap_or_default();
-                        self.session.set_note_vibrato(
-                            clip,
-                            index,
-                            Some(Vibrato {
-                                depth: -below,
-                                delay: at - start,
-                                ..worn
-                            }),
-                        )
-                    }
-                };
+                let tick = self.roll_timeline.x_to_tick(event.position.x - origin.x);
+                let pitch = self.pitch.top_pitch as f32 + 0.5
+                    - f32::from(event.position.y - origin.y) / self.pitch.row_height;
+                let _ = super::roll_singing::shape_ornament(
+                    &mut self.session,
+                    clip,
+                    index,
+                    &note,
+                    clip_start,
+                    handle,
+                    tick,
+                    pitch,
+                );
             }
             Drag::NoteVelocity {
                 clip,

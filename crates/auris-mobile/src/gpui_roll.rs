@@ -145,6 +145,8 @@ mod roll_glissando;
 mod roll_grid;
 #[path = "../../auris-gpui/src/ui/roll_note.rs"]
 mod roll_note;
+#[path = "../../auris-gpui/src/ui/roll_singing.rs"]
+mod roll_singing;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
 #[path = "../../auris-gpui/src/ui/sfx_designer_ui.rs"]

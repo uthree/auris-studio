@@ -1529,7 +1529,10 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(
+        all(target_os = "android", feature = "gpui-experiment"),
+        all(test, feature = "gpui-desktop-probe")
+    ))]
     pub(super) fn add_singer_track(&mut self, name: &str) -> Result<()> {
         self.add_note_track(name, Edit::AddSingerTrack, |session, name| {
             Ok(session.add_singer_track(name))
@@ -2254,7 +2257,7 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn session(&self) -> &Session {
         &self.session
     }
@@ -2264,12 +2267,12 @@ impl Editor {
         &mut self.session
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn singer_session(&mut self) -> &mut Session {
         &mut self.session
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn is_singer(&self) -> bool {
         self.project()
             .track(self.track())

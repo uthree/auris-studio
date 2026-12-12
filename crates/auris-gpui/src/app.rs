@@ -344,16 +344,7 @@ pub enum ClipEdge {
     End,
 }
 
-/// Which of a sung note's pitch ornaments a handle drag is shaping.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum OrnamentHandle {
-    /// The rise into the note — its handle is the corner of the scoop.
-    Scoop,
-    /// The drop off the note's end — its handle is the corner of the fall.
-    Fall,
-    /// The sway across the note — its handle is the crest of the first full cycle.
-    Vibrato,
-}
+pub use crate::ui::roll_singing::OrnamentHandle;
 
 /// Something the user is currently dragging.
 #[derive(Clone, Debug)]
