@@ -7,9 +7,8 @@ use crate::app::{AurisApp, Pane};
 use atelier::{Badge, Button, IconName, Label, ListItem, SectionHeader, TextColor, TextSize, Tone};
 use auris_agent::workshop::{Command, Snapshot, Workshop};
 use auris_i18n::{Key, messages};
-use auris_session::{SongCandidate, WorkshopDraft};
+use auris_session::SongCandidate;
 use gpui::{AnyElement, Context, FocusHandle, IntoElement, Window, div, prelude::*};
-use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -78,38 +77,7 @@ mod preview;
 mod queue;
 mod threads;
 
-#[derive(Clone)]
-enum CandidateProject {
-    Finished(Arc<SongCandidate>),
-    Checkpoint(PathBuf),
-}
-
-impl CandidateProject {
-    fn matches(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Finished(a), Self::Finished(b)) => Arc::ptr_eq(a, b),
-            (Self::Checkpoint(a), Self::Checkpoint(b)) => a == b,
-            _ => false,
-        }
-    }
-
-    fn draft(&self) -> Result<WorkshopDraft, auris_session::SessionError> {
-        match self {
-            Self::Finished(song) => Ok(song.draft()),
-            Self::Checkpoint(path) => WorkshopDraft::load(path),
-        }
-    }
-
-    fn save_as(
-        &self,
-        path: &Path,
-    ) -> Result<auris_session::SaveReport, auris_session::SessionError> {
-        match self {
-            Self::Finished(song) => song.save_as(path),
-            Self::Checkpoint(checkpoint) => WorkshopDraft::save_checkpoint_as(checkpoint, path),
-        }
-    }
-}
+use super::workshop_ui::CandidateProject;
 
 pub(crate) struct SongWorkshop {
     pub(crate) identity: u64,
@@ -177,22 +145,7 @@ impl SongWorkshop {
             .iter()
             .flat_map(|round| &round.candidates)
             .nth(index)?;
-        if snapshot.progress.contains_key(&entry.id) || self.switching {
-            return None;
-        }
-        if entry.ready {
-            snapshot
-                .candidates
-                .get(&entry.id)
-                .cloned()
-                .map(CandidateProject::Finished)
-        } else {
-            snapshot
-                .checkpoints
-                .get(&entry.id)
-                .cloned()
-                .map(CandidateProject::Checkpoint)
-        }
+        CandidateProject::for_entry(snapshot, entry, self.switching)
     }
 
     /// Release outdated audition snapshots once playback and preparation are idle.

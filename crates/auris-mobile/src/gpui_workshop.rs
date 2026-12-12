@@ -1,4 +1,5 @@
 //! Touch layout for the desktop Workshop worker.
+use super::workshop_ui::CandidateProject;
 use super::{
     PianoRoll, button,
     workshop_ui::{
@@ -19,6 +20,7 @@ pub(super) struct State {
     pub(super) open: bool,
     saved: Option<String>,
     saving: bool,
+    opening: Option<Task<()>>,
     archived: bool,
     menu: Option<String>,
     deleting: Option<String>,
@@ -45,9 +47,12 @@ impl State {
             .err();
     }
     fn pending(&self) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_none_or(|s| self.worker.as_ref().is_none_or(|w| s.handled < w.sent()))
+        self.saving
+            || self.opening.is_some()
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| self.worker.as_ref().is_none_or(|w| s.handled < w.sent()))
     }
 }
 
@@ -116,6 +121,7 @@ impl PianoRoll {
         self.stop_workshop_audio();
         self.workshop.menu = None;
         self.workshop.deleting = None;
+        self.workshop.opening = None;
         self.workshop.open = false;
         // Keep draining snapshots while a composition runs behind another panel.
     }
@@ -556,11 +562,7 @@ impl PianoRoll {
                     ),
                 );
             }
-            if candidate.ready
-                && !pending
-                && !running
-                && let Some(song) = s.candidates.get(&id).cloned()
-            {
+            if candidate.ready && !pending && !running && s.candidates.contains_key(&id) {
                 let message = super::workshop_ui::selection_message(
                     doc,
                     candidate,
@@ -576,23 +578,36 @@ impl PianoRoll {
                         }),
                     ),
                 );
-                if !state.saving {
-                    let source = song.clone();
+            }
+            if let Some(source) = CandidateProject::for_entry(s, candidate, pending) {
+                let thread = doc.thread_id.clone();
+                {
+                    let source = source.clone();
+                    let thread = thread.clone();
                     let initial = candidate.direction.title.clone();
                     buttons = buttons.child(
                         button(("workshop-save", id as usize), t(Key::WorkshopSave)).on_click(
                             cx.listener(move |v, _, _, cx| {
                                 let source = source.clone();
+                                let thread = thread.clone();
                                 v.request_text(
                                     t(Key::WorkshopSave),
                                     &initial,
                                     move |v, name, cx| {
-                                        if !v.workshop.open || v.workshop.saving {
+                                        if !v.workshop.open
+                                            || v.workshop.pending()
+                                            || v.workshop.snapshot.as_ref().is_none_or(|snapshot| {
+                                                !source.is_current(snapshot, &thread, id)
+                                            })
+                                        {
                                             return;
                                         }
                                         v.workshop.saved = None;
                                         let job = v.project_library().and_then(|lib| {
-                                            lib.reserve_workshop_copy(name, source)
+                                            lib.reserve_workshop_copy(name, move |path| {
+                                                source.save_as(path)?;
+                                                Ok(())
+                                            })
                                         });
                                         let job = match job {
                                             Ok(job) => job,
@@ -633,22 +648,32 @@ impl PianoRoll {
                 buttons = buttons.child(
                     button(("workshop-use", id as usize), "Adopt · replaces score").on_click(
                         cx.listener(move |v, _, _, cx| {
+                            if v.workshop.pending(){return;}
                             v.stop_workshop_audio();
-                            let result = v.agent.can_leave_project().and_then(|_| {
-                                let editor = v
-                                    .editor
-                                    .as_mut()
-                                    .map_err(|_| "Open a project first".to_string())?;
-                                editor.adopt_workshop(&song).map_err(|e| e.to_string())
-                            });
-                            match result {
-                                Ok(()) => {
-                                    v.reset_score_views();
-                                    v.close_workshop();
-                                    v.show_panel(super::Panel::Roll, cx);
-                                }
-                                Err(e) => v.workshop.error = Some(e),
-                            }
+                            let Ok(editor)=&v.editor else{return;};
+                            let document=editor.document().to_owned();
+                            let revision=editor.session().revision();
+                            let thread=thread.clone();
+                            let source=source.clone();
+                            v.workshop.opening=Some(cx.spawn(async move|view,cx|{
+                                let load=source.clone();
+                                let draft=cx.background_executor().spawn(async move{load.draft().map_err(|err|err.to_string())}).await;
+                                let _=view.update(cx,|v,cx|{
+                                    if let Some(job)=v.workshop.opening.take(){job.detach();}
+                                    let result=v.agent.can_leave_project().and_then(|_|{
+                                        let editor=v.editor.as_mut().map_err(|_|"Open a project first".to_string())?;
+                                        if !v.workshop.open || editor.document()!=document || editor.session().revision()!=revision || v.workshop.snapshot.as_ref().is_none_or(|snapshot|!source.is_current(snapshot,&thread,id)){
+                                            return Err("The project or candidate changed while loading. Try again.".into());
+                                        }
+                                        editor.adopt_workshop(draft?).map_err(|e|e.to_string())
+                                    });
+                                    match result{
+                                        Ok(())=>{v.reset_score_views();v.close_workshop();v.show_panel(super::Panel::Roll,cx);}
+                                        Err(e)=>v.workshop.error=Some(e)
+                                    }
+                                    cx.notify();
+                                });
+                            }));
                             cx.notify();
                         }),
                     ),

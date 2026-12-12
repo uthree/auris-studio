@@ -424,15 +424,14 @@ impl ProjectLibrary {
     }
 
     /// Save a candidate on the project shelf without changing the active document.
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn reserve_workshop_copy(
+    pub(super) fn reserve_workshop_copy<F: FnOnce(&Path) -> Result<()> + Send + 'static>(
         &self,
         name: &str,
-        draft: std::sync::Arc<auris_session::SongCandidate>,
-    ) -> Result<impl FnOnce() -> Result<()> + Send + use<>> {
+        save: F,
+    ) -> Result<impl FnOnce() -> Result<()> + Send + use<F>> {
         let (slot, path) = self.reserve(name)?;
         Ok(move || {
-            draft.save_as(&path)?;
+            save(&path)?;
             let _ = slot.keep();
             Ok(())
         })
@@ -549,6 +548,45 @@ mod tests {
 
     fn score(editor: &Editor) -> serde_json::Value {
         serde_json::from_slice(&fs::read(editor.document()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn workshop_checkpoint_copy_preserves_active_score_and_cleans_failed_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().to_owned(), SessionOptions::headless());
+        let mut source = library.create("Checkpoint").unwrap();
+        source.toggle(0, 64).unwrap();
+        source.save().unwrap();
+        let expected = score(&source);
+        let active = library.create("Current").unwrap();
+        let path = source.document().to_owned();
+        let job = library
+            .reserve_workshop_copy("Verse", move |target| {
+                auris_session::WorkshopDraft::save_checkpoint_as(&path, target)?;
+                Ok(())
+            })
+            .unwrap();
+        job().unwrap();
+        assert_eq!(library.startup().unwrap().document(), active.document());
+        assert!(library.reserve_workshop_copy("verse", |_| Ok(())).is_err());
+        let failed = library
+            .reserve_workshop_copy("Broken", |path| {
+                fs::write(path, b"partial")?;
+                Err("interrupted".into())
+            })
+            .unwrap();
+        assert!(failed().is_err());
+        assert_eq!(fs::read_dir(root.path().join(PROJECTS)).unwrap().count(), 3);
+        let copy = library
+            .entries(false)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.name() == "Verse")
+            .unwrap();
+        assert_eq!(
+            score(&library.open(copy.id()).unwrap())["tracks"],
+            expected["tracks"]
+        );
     }
 
     #[test]

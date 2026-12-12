@@ -2347,11 +2347,8 @@ impl Editor {
     }
 
     #[cfg(target_os = "android")]
-    pub(super) fn adopt_workshop(
-        &mut self,
-        candidate: &auris_session::SongCandidate,
-    ) -> Result<()> {
-        self.session.adopt_workshop_draft(candidate.draft())?;
+    pub(super) fn adopt_workshop(&mut self, draft: auris_session::WorkshopDraft) -> Result<()> {
+        self.session.adopt_workshop_draft(draft)?;
         self.selected_clip = None;
         self.selected = self.track();
         self.missing_assets.clear();

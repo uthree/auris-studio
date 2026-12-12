@@ -10,6 +10,84 @@ use auris_session::{
 };
 use gpui::{Div, IntoElement, div, prelude::*};
 
+use auris_session::{SongCandidate, WorkshopDraft};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub(super) enum CandidateProject {
+    Finished(Arc<SongCandidate>),
+    Checkpoint(PathBuf),
+}
+
+impl CandidateProject {
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Finished(a), Self::Finished(b)) => Arc::ptr_eq(a, b),
+            (Self::Checkpoint(a), Self::Checkpoint(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub(super) fn draft(&self) -> Result<WorkshopDraft, auris_session::SessionError> {
+        match self {
+            Self::Finished(song) => Ok(song.draft()),
+            Self::Checkpoint(path) => WorkshopDraft::load(path),
+        }
+    }
+
+    pub(super) fn save_as(
+        &self,
+        path: &Path,
+    ) -> Result<auris_session::SaveReport, auris_session::SessionError> {
+        match self {
+            Self::Finished(song) => song.save_as(path),
+            Self::Checkpoint(checkpoint) => WorkshopDraft::save_checkpoint_as(checkpoint, path),
+        }
+    }
+}
+
+impl CandidateProject {
+    /// A running composer still owns its checkpoint. Only expose stable scores.
+    pub(super) fn for_entry(
+        snapshot: &Snapshot,
+        entry: &Candidate,
+        switching: bool,
+    ) -> Option<Self> {
+        if snapshot.progress.contains_key(&entry.id) || switching {
+            return None;
+        }
+        if entry.ready {
+            snapshot
+                .candidates
+                .get(&entry.id)
+                .cloned()
+                .map(CandidateProject::Finished)
+        } else {
+            snapshot
+                .checkpoints
+                .get(&entry.id)
+                .cloned()
+                .map(CandidateProject::Checkpoint)
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn is_current(&self, snapshot: &Snapshot, thread: &str, id: u64) -> bool {
+        snapshot.document.thread_id == thread
+            && snapshot
+                .document
+                .rounds
+                .iter()
+                .flat_map(|r| &r.candidates)
+                .find(|entry| entry.id == id)
+                .and_then(|entry| Self::for_entry(snapshot, entry, false))
+                .is_some_and(|current| self.matches(&current))
+    }
+}
+
 /// Keep the five rating controls together even if the caption must wrap.
 pub(super) fn rating_row<E: IntoElement>(
     feedback: Option<&Feedback>,
