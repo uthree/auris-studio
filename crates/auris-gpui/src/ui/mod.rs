@@ -94,6 +94,7 @@ pub(crate) mod song_workshop;
 mod soundfont_picker;
 pub(crate) mod spectrogram;
 pub mod status_bar;
+mod structure_ui;
 pub(crate) mod strum;
 pub(crate) mod synth_edit;
 pub(crate) mod synth_view;

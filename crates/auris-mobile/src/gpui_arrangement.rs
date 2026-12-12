@@ -23,6 +23,9 @@ use super::{
 
 #[cfg(target_os = "android")]
 use super::transport::RulerAction;
+#[cfg(target_os = "android")]
+#[path = "gpui_structure.rs"]
+mod structure;
 
 const PAGE_BARS: u32 = 4;
 const MIN_OVERVIEW_BARS: u32 = 32;
@@ -50,9 +53,16 @@ pub(super) struct ArrangementState {
     punch_gesture: RulerGesture,
     show_harmony: bool,
     pub(super) automation: AutomationEditor,
+    #[cfg(target_os = "android")]
+    structure: structure::StructureLane,
 }
 
 impl ArrangementState {
+    #[cfg(target_os = "android")]
+    pub(super) fn cancel_structure_interaction(&mut self) {
+        self.structure.cancel_interaction();
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn reveal_bar(&mut self, bar: u32) {
         self.overview = false;
@@ -292,6 +302,10 @@ fn track_lane_bounds(
 
 impl PianoRoll {
     pub(super) fn render_arrangement(&mut self, cx: &Context<Self>) -> Div {
+        #[cfg(target_os = "android")]
+        if let Some(menu) = self.structure_menu(cx) {
+            return menu;
+        }
         let Ok(editor) = &mut self.editor else {
             return div();
         };
@@ -345,6 +359,13 @@ impl PianoRoll {
         let punch_region = punch.flatten();
         let playhead = self.playhead;
         let key_width = px(76.);
+        #[cfg(target_os = "android")]
+        let structure_lane = self
+            .arrangement
+            .structure
+            .visible(&editor.project().sections)
+            .then(|| self.structure_lane(range, key_width, cx))
+            .flatten();
         let controls = div()
             .flex()
             .items_center()
@@ -835,7 +856,14 @@ impl PianoRoll {
                             view.show_panel(Panel::Harmony, cx);
                         },
                     )))
-                    .child(automation_action),
+                    .child(automation_action)
+                    .children({
+                        #[cfg(target_os = "android")]
+                        let toggle = Some(self.structure_toggle(cx));
+                        #[cfg(not(target_os = "android"))]
+                        let toggle = None::<crate::gpui::Stateful<Div>>;
+                        toggle
+                    }),
             )
             .children(audio_actions)
             .children(automation_actions)
@@ -858,6 +886,13 @@ impl PianoRoll {
                 #[cfg(not(target_os = "android"))]
                 let ruler = None::<Div>;
                 ruler
+            })
+            .children({
+                #[cfg(target_os = "android")]
+                let lane = structure_lane;
+                #[cfg(not(target_os = "android"))]
+                let lane = None::<Div>;
+                lane
             })
             .children(
                 (state.show_harmony || !harmony.keys.is_constant() || !harmony.is_empty())

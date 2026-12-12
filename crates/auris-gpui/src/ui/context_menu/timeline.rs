@@ -219,11 +219,7 @@ impl AurisApp {
         let named = sections.label_at(tick).is_some();
         let title = match sections.section_at(tick) {
             Some((label, instance)) => {
-                if sections.repeats(label) > 1 {
-                    format!("{label} {instance}")
-                } else {
-                    label.to_string()
-                }
+                crate::ui::structure_ui::section_label(sections, label, instance)
             }
             None => self.t(Key::SetSectionTitle).to_string(),
         };

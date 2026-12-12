@@ -146,6 +146,9 @@ mod singer_labels;
 mod soundfont_picker;
 #[path = "gpui_soundfonts.rs"]
 mod soundfonts;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/structure_ui.rs"]
+mod structure_ui;
 #[allow(dead_code)]
 #[path = "../../auris-gpui/src/ui/time_axis.rs"]
 mod time_axis;

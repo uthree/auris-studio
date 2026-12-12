@@ -864,6 +864,24 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_section(&mut self, at: Ticks, label: Option<String>) -> Result<()> {
+        self.session.set_section(at, label);
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn remove_section(&mut self, at: Ticks) -> Result<()> {
+        self.session.remove_section(at);
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn move_section(&mut self, from: Ticks, to: Ticks) -> Result<()> {
+        self.session.move_section(from, to);
+        Ok(())
+    }
+
     pub(super) fn toggle(&mut self, step: i32, pitch: i32) -> Result<()> {
         let pitch = u8::try_from(pitch)
             .ok()
