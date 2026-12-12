@@ -70,6 +70,14 @@ pub(super) struct ArrangementState {
 
 impl ArrangementState {
     #[cfg(target_os = "android")]
+    pub(super) fn close_pin_tools(&mut self) {
+        self.more_controls = false;
+        self.comments = false;
+        self.draw_mode = false;
+        self.write_mode = false;
+    }
+
+    #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
         self.clip_drag.is_some() || self.audio_drag.is_some()
     }
@@ -679,6 +687,14 @@ impl PianoRoll {
                     #[cfg(target_os = "android")]
                     rendered,
                 );
+                #[cfg(target_os = "android")]
+                let clips = clips.children(self.pins.tags(
+                    editor.session(),
+                    auris_session::prelude::CommentHost::Track(track.id),
+                    range.start,
+                    range.end - range.start,
+                    &[],
+                ));
                 div().flex().flex_col().gap(LANE_GAP).child(clips).children(
                     plots.get(&track.id).map(|plot| {
                         plot.lane_view(range, track.color, lines.clone(), region, playhead)
@@ -692,6 +708,27 @@ impl PianoRoll {
             let hovered = track_lane_bounds(&lane_rows, area).find(|(_, row)| {
                 position.y >= row.origin.y && position.y < row.origin.y + row.size.height
             });
+            #[cfg(target_os = "android")]
+            if view.pins.active {
+                if let Some((TrackLane::Clips(track, _), row)) = hovered {
+                    view.pin_pointer(
+                        auris_session::prelude::CommentHost::Track(track),
+                        phase,
+                        position,
+                        row,
+                        range.tick(row, position.x),
+                        range.start,
+                        range.end - range.start,
+                        None,
+                        |at| snap_beat(at.max_zero(), &lane_signatures),
+                        cx,
+                    );
+                } else if !matches!(phase, Pointer::Move) {
+                    view.pins.cancel();
+                    cx.notify();
+                }
+                return;
+            }
             if let Some(target) = view.arrangement.automation.dragging() {
                 if let Some((plot, row)) =
                     track_lane_bounds(&lane_rows, area).find_map(|(lane, bounds)| match lane {
@@ -917,10 +954,18 @@ impl PianoRoll {
             })),
         );
         #[cfg(target_os = "android")]
+        let extra = extra.when(!self.pins.active, |row| row.child(self.pin_toggle(cx)));
+        #[cfg(target_os = "android")]
+        let controls = controls.when(self.pins.active, |row| row.child(self.pin_toggle(cx)));
+        #[cfg(target_os = "android")]
         let comments =
             (state.more_controls && state.comments).then(|| self.arrangement_comments(cx));
         #[cfg(not(target_os = "android"))]
         let comments = None::<Div>;
+        #[cfg(target_os = "android")]
+        let placing = self.pins.active;
+        #[cfg(not(target_os = "android"))]
+        let placing = false;
         let content = div()
             .id("arrangement-view")
             .flex()
@@ -930,7 +975,7 @@ impl PianoRoll {
             .gap(LANE_GAP)
             .overflow_y_scroll()
             .child(controls)
-            .child(
+            .children((!placing).then(|| {
                 div()
                     .flex()
                     .flex_wrap()
@@ -976,8 +1021,8 @@ impl PianoRoll {
                                     },
                                 ))
                             }),
-                    ),
-            )
+                    )
+            }))
             .children(state.more_controls.then_some(extra))
             .children(comments)
             .children(audio_actions)

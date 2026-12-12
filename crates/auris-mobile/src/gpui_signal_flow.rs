@@ -19,7 +19,7 @@ mod conversion;
 #[path = "gpui_signal_menu.rs"]
 mod menu;
 #[path = "../../auris-gpui/src/ui/mixer_note_ui.rs"]
-mod mixer_note_ui;
+pub(super) mod mixer_note_ui;
 #[path = "../../auris-gpui/src/ui/mixer_graph_ui.rs"]
 mod shared;
 #[path = "gpui_signal_strip.rs"]

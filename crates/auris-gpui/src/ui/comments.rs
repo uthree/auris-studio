@@ -14,7 +14,7 @@ use auris_session::prelude::*;
 
 use auris_session::mixer_graph::MixerNode;
 use gpui::{
-    AnyElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, div,
+    AnyElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString,
     prelude::*, px,
 };
 
@@ -32,20 +32,10 @@ use crate::ui::prompt::{Prompt, PromptTarget};
 pub(crate) const TAG_HEIGHT: Pixels = px(16.0);
 /// The widest a tag gets before its text is cut; the whole text is in the tooltip.
 const TAG_MAX_WIDTH: Pixels = px(180.0);
-/// How many characters of the first line a tag shows.
-const TAG_CHARS: usize = 28;
-
-/// What a tag says: the first line, cut where it would run long.
-pub(crate) fn tag_text(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default();
-    let mut shown: String = line.chars().take(TAG_CHARS).collect();
-    if shown.len() < text.len() {
-        shown.push('…');
-    }
-    shown
-}
-
+#[cfg(test)]
+use crate::ui::mixer_note_ui::TAG_CHARS;
 pub(crate) use crate::ui::mixer_note_ui::tag_selector;
+pub(crate) use crate::ui::mixer_note_ui::tag_text;
 
 impl AurisApp {
     /// Opens the text sheet for a new comment pinned at `at` (and `pitch`, inside a clip).
@@ -168,52 +158,42 @@ impl AurisApp {
         let id = comment.id;
         let selector = tag_selector(host, id);
         let full = comment.text.clone();
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .absolute()
-            .left(left)
-            .top(top)
-            .h(TAG_HEIGHT)
-            .max_w(TAG_MAX_WIDTH)
-            .flex()
-            .items_center()
-            .gap_1()
-            .pr_1()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .rounded(Metrics::RADIUS_XS)
-            .border_1()
-            .border_color(theme.warning)
-            .bg(theme.surface_raised)
-            .hover(|style| style.bg(theme.surface_hover))
-            .text_xs()
-            .text_color(theme.text)
-            .cursor(gpui::CursorStyle::PointingHand)
-            // The pin itself: a stripe on the tag's left edge, standing exactly on its moment.
-            .child(div().w(px(3.0)).h_full().bg(theme.warning))
-            .child(tag_text(&comment.text))
-            // Where the tag stands, so editing it opens the editor over it.
-            .child(self.canvas.spots.spot(tag_selector(host, id)))
-            .tooltip(crate::ui::tooltip::text_tip(full))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.press_comment(host, id, event);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    let menu = this.comment_menu(event.position, host, id);
-                    this.open_menu(menu);
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
+        crate::ui::mixer_note_ui::pin_tag(
+            &comment.text,
+            theme.warning,
+            theme.surface_raised,
+            theme.text,
+        )
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .left(left)
+        .top(top)
+        .h(TAG_HEIGHT)
+        .max_w(TAG_MAX_WIDTH)
+        .rounded(Metrics::RADIUS_XS)
+        .hover(|style| style.bg(theme.surface_hover))
+        .cursor(gpui::CursorStyle::PointingHand)
+        // Where the tag stands, so editing it opens the editor over it.
+        .child(self.canvas.spots.spot(tag_selector(host, id)))
+        .tooltip(crate::ui::tooltip::text_tip(full))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.press_comment(host, id, event);
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let menu = this.comment_menu(event.position, host, id);
+                this.open_menu(menu);
+                cx.notify();
+            }),
+        )
+        .into_any_element()
     }
 
     /// A press on a tag: a double click opens its text, a single one takes hold of it.

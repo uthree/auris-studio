@@ -566,6 +566,13 @@ impl PianoRoll {
         }
     }
 
+    #[cfg(target_os = "android")]
+    pub(super) fn close_pin_menus(&mut self) {
+        self.grid.menu = None;
+        self.grid.cancel_paste();
+        self.arrangement.close_pin_tools();
+    }
+
     pub(super) fn render_grid(&self, width: Pixels, compact: bool, cx: &Context<Self>) -> Div {
         let Ok(editor) = &self.editor else {
             return div();
@@ -862,6 +869,14 @@ impl PianoRoll {
                 .size_full(),
             );
         #[cfg(target_os = "android")]
+        let grid = grid.children(self.pins.tags(
+            editor.session(),
+            auris_session::prelude::CommentHost::Clip(clip),
+            local_start,
+            view_length,
+            &hit_pitches,
+        ));
+        #[cfg(target_os = "android")]
         let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
         let grid =
             pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
@@ -872,6 +887,26 @@ impl PianoRoll {
                     cell,
                     pitches: &hit_pitches,
                 };
+                #[cfg(target_os = "android")]
+                if view.pins.active {
+                    view.pin_pointer(
+                        auris_session::prelude::CommentHost::Clip(clip),
+                        phase,
+                        position,
+                        area,
+                        grid.tick(position.x),
+                        local_start,
+                        view_length,
+                        grid.pitch(position.y),
+                        |at| {
+                            ((at + clip_start).snap_nearest(cell) - clip_start)
+                                .max_zero()
+                                .min(clip_length)
+                        },
+                        cx,
+                    );
+                    return;
+                }
                 if matches!(phase, Pointer::Start) {
                     view.grid.sung.drag = hit_overlay
                         .as_ref()
@@ -1155,6 +1190,17 @@ impl PianoRoll {
                     cx,
                 )
             }));
+        #[cfg(target_os = "android")]
+        let tools = if self.pins.active {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(self.pin_toggle(cx))
+                .child(super::controls::history_controls(cx))
+        } else {
+            tools
+        };
         let grid = div()
             .flex()
             .flex_col()
@@ -1680,7 +1726,14 @@ impl PianoRoll {
             .child(
                 row()
                     .child(format!("{} {bar}", Key::SnapBar.get(ui_language())))
-                    .children(bar_buttons),
+                    .children(bar_buttons)
+                    .children({
+                        #[cfg(target_os = "android")]
+                        let toggle = Some(self.pin_toggle(cx));
+                        #[cfg(not(target_os = "android"))]
+                        let toggle = None::<crate::gpui::Stateful<Div>>;
+                        toggle
+                    }),
             )
     }
 

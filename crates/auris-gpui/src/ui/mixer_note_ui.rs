@@ -15,6 +15,38 @@ pub(crate) fn tag_selector(host: CommentHost, id: CommentId) -> String {
     }
 }
 
+/// How many characters of the first line a tag shows.
+pub(crate) const TAG_CHARS: usize = 28;
+
+/// What a tag says: the first line, cut where it would run long.
+pub(crate) fn tag_text(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    let mut shown: String = line.chars().take(TAG_CHARS).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// The left stripe marks the exact position even when the label is clipped.
+pub(crate) fn pin_tag(text: &str, accent: Hsla, background: Hsla, foreground: Hsla) -> Div {
+    div()
+        .absolute()
+        .flex()
+        .items_center()
+        .gap_1()
+        .pr_1()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .border_1()
+        .border_color(accent)
+        .bg(background)
+        .text_xs()
+        .text_color(foreground)
+        .child(div().w(px(3.)).flex_none().h_full().bg(accent))
+        .child(tag_text(text))
+}
+
 /// What fits on the node. The comment editor also shows the remaining lines.
 pub(super) fn note_text(text: &str) -> String {
     let mut lines = text.lines();

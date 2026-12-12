@@ -108,6 +108,9 @@ mod mixer;
 #[path = "../../auris-gpui/src/ui/mixer_routing_ui.rs"]
 mod mixer_routing_ui;
 #[cfg(target_os = "android")]
+#[path = "gpui_pins.rs"]
+mod pins;
+#[cfg(target_os = "android")]
 #[path = "gpui_routing.rs"]
 mod routing;
 #[cfg(target_os = "android")]
@@ -315,6 +318,8 @@ pub(super) struct PianoRoll {
     event_list: event_list::EventList,
     #[cfg(target_os = "android")]
     curve_lane: curve_lane::CurveLane,
+    #[cfg(target_os = "android")]
+    pins: pins::Pins,
     arrangement: arrangement::ArrangementState,
     #[cfg(target_os = "android")]
     spectrograms: spectrogram::Spectrograms,
@@ -481,6 +486,8 @@ impl PianoRoll {
             event_list: Default::default(),
             #[cfg(target_os = "android")]
             curve_lane: Default::default(),
+            #[cfg(target_os = "android")]
+            pins: pins::Pins::default(),
             arrangement: arrangement::ArrangementState::default(),
             #[cfg(target_os = "android")]
             signal_flow: None,

@@ -570,6 +570,17 @@ impl PianoRoll {
         at: Ticks,
         cx: &mut Context<Self>,
     ) {
+        self.prompt_pin(host, id, at, None, cx);
+    }
+
+    pub(in crate::gpui_roll) fn prompt_pin(
+        &mut self,
+        host: CommentHost,
+        id: Option<CommentId>,
+        at: Ticks,
+        pitch: Option<u8>,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(editor) = &self.editor else { return };
         let revision = editor.session().revision();
         let document = editor.document().to_owned();
@@ -620,7 +631,7 @@ impl PianoRoll {
                         if let Some(id) = id {
                             session.set_comment_text(host, id, text)?;
                         } else {
-                            session.add_comment(host, at, None, text)?;
+                            session.add_comment(host, at, pitch, text)?;
                         }
                         Ok(())
                     },

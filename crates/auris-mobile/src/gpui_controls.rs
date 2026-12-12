@@ -113,6 +113,10 @@ impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.grid.cancel_paste();
         if self.panel != panel {
+            #[cfg(target_os = "android")]
+            {
+                self.pins = Default::default();
+            }
             self.ignore_menu = None;
             if self.panel == Panel::History
                 && let Ok(editor) = &mut self.editor
