@@ -21,7 +21,7 @@ use crate::{
 mod conversation_ui;
 mod conversations;
 mod queue_ui;
-use conversations::{History, HistoryUpdate, Location, Operation, Prepared, Submission};
+use conversations::{History, HistoryUpdate, Location, Operation, Prepared, Preview, Submission};
 
 pub(super) fn copy_project_conversations(
     editor: &Editor,
@@ -310,6 +310,9 @@ pub(super) struct AgentPanel {
     status: Option<String>,
     scroll: ScrollHandle,
     expanded_message: Option<u64>,
+    preview_scroll: ScrollHandle,
+    preview_expanded: Option<u64>,
+    resume_conversation: Option<String>,
 }
 
 impl AgentPanel {
@@ -333,6 +336,9 @@ impl AgentPanel {
             status: None,
             scroll: ScrollHandle::new(),
             expanded_message: None,
+            preview_scroll: ScrollHandle::new(),
+            preview_expanded: None,
+            resume_conversation: None,
         }
     }
 
@@ -362,8 +368,12 @@ impl AgentPanel {
                 .is_some_and(|active| !active.info.archived)
     }
 
+    fn can_switch_conversation(&self) -> bool {
+        !self.busy && self.can_manage_queue()
+    }
+
     fn open_input(&mut self, input: Input) -> Result<(), String> {
-        let during_turn = matches!(input, Input::Prompt | Input::EditQueued(_));
+        let during_turn = matches!(input, Input::Prompt | Input::EditQueued(_) | Input::Search);
         if (self.busy && !during_turn) || !self.can_manage_queue() {
             return Ok(());
         }
@@ -741,6 +751,7 @@ impl AgentPanel {
     }
 
     fn poll(&mut self, editor: &mut Editor) {
+        self.history.poll_preview();
         if let Some(result) = self.history.poll() {
             match result {
                 Ok(HistoryUpdate::Send(prepared)) => {
@@ -749,6 +760,9 @@ impl AgentPanel {
                     }
                 }
                 Ok(HistoryUpdate::Opened) => {
+                    self.history.preview = None;
+                    self.resume_conversation = None;
+                    self.expanded_message = None;
                     self.queue_paused = !self.history.queued().is_empty();
                     self.scroll.scroll_to_bottom();
                 }
@@ -768,6 +782,7 @@ impl AgentPanel {
                 Ok(HistoryUpdate::ShowLatest) => self.scroll.scroll_to_bottom(),
                 Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
                 Err(error) => {
+                    self.resume_conversation = None;
                     self.queue_paused = true;
                     self.status = Some(error);
                 }
@@ -778,6 +793,16 @@ impl AgentPanel {
         }
         if self.stop_requested {
             self.finish_stop(editor);
+            return;
+        }
+        if let Some(id) = self.resume_conversation.clone() {
+            if self.history.dirty {
+                // A failed stop save must leave the current transcript available for retry.
+                self.resume_conversation = None;
+            } else if let Err(error) = self.history.request(Operation::Open(id)) {
+                self.resume_conversation = None;
+                self.status = Some(error);
+            }
             return;
         }
         if let Some((input, receiver)) = &self.input {
@@ -814,7 +839,6 @@ impl AgentPanel {
         }
         if !self.busy
             && !self.queue_paused
-            && !self.history.browser
             && self.can_compose()
             && let Some(first) = self.history.queued().first()
         {
@@ -834,6 +858,46 @@ impl AgentPanel {
 }
 
 impl PianoRoll {
+    fn show_agent_conversation(&mut self, id: String, cx: &mut Context<Self>) {
+        self.agent.history.browser = false;
+        self.agent.history.confirm_delete = false;
+        if self
+            .agent
+            .history
+            .active
+            .as_ref()
+            .is_some_and(|active| active.info.id == id)
+        {
+            cx.notify();
+        } else if self.agent.can_switch_conversation() {
+            self.agent_operation(Operation::Open(id), cx);
+        } else {
+            self.agent.preview_scroll = ScrollHandle::new();
+            self.agent.preview_expanded = None;
+            if let Err(error) = self.agent.history.request_preview(id) {
+                self.agent.history.preview = Some(Preview::Failed(error));
+            }
+            self.watch_agent_if_needed(cx);
+            cx.notify();
+        }
+    }
+
+    fn resume_agent_preview(&mut self, cx: &mut Context<Self>) {
+        if self.agent.resume_conversation.is_some() || self.agent.stop_requested {
+            return;
+        }
+        if let Some(Preview::Ready(preview)) = &self.agent.history.preview
+            && (self.agent.busy || self.agent.can_switch_conversation())
+            && let Ok(editor) = &mut self.editor
+        {
+            self.agent.resume_conversation = Some(preview.info.id.clone());
+            self.agent.status = None;
+            self.agent.stop(editor);
+            self.watch_agent_if_needed(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn open_agent_history(&mut self, cx: &mut Context<Self>) {
         if self.agent.history.active.is_some() || self.agent.history.pending() {
             return;
@@ -921,6 +985,8 @@ impl PianoRoll {
                         if view.agent.input.is_some()
                             || view.agent.busy
                             || view.agent.history.pending()
+                            || matches!(view.agent.history.preview, Some(Preview::Loading(_)))
+                            || view.agent.resume_conversation.is_some()
                         {
                             return true;
                         }
@@ -949,6 +1015,9 @@ impl PianoRoll {
             .child(header);
         if self.agent.history.browser {
             return frame.child(self.render_conversation_browser(cx));
+        }
+        if let Some(preview) = &self.agent.history.preview {
+            return frame.child(self.render_conversation_preview(preview, cx));
         }
         let history = &self.agent.history;
         let setup = div().flex().flex_wrap().gap(px(6.)).children(
@@ -983,7 +1052,7 @@ impl PianoRoll {
                     .active
                     .iter()
                     .flat_map(|active| &active.transcript.messages)
-                    .map(|message| self.render_agent_message(message, cx)),
+                    .map(|message| self.render_agent_message(message, false, cx)),
             )
             .children(
                 (!self.agent.busy

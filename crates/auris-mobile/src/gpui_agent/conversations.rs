@@ -92,6 +92,12 @@ struct Reply {
     update: HistoryUpdate,
 }
 
+pub(super) enum Preview {
+    Loading(mpsc::Receiver<Result<Conversation, String>>),
+    Ready(Box<Conversation>),
+    Failed(String),
+}
+
 #[derive(Default)]
 pub(super) struct History {
     store: Option<ConversationStore>,
@@ -100,6 +106,7 @@ pub(super) struct History {
     pub(super) rows: Vec<ConversationInfo>,
     pub(super) dirty: bool,
     pub(super) browser: bool,
+    pub(super) preview: Option<Preview>,
     pub(super) archived: bool,
     pub(super) confirm_delete: bool,
     pub(super) confirm_reload: bool,
@@ -110,6 +117,37 @@ pub(super) struct History {
 impl History {
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(super) fn request_preview(&mut self, id: String) -> Result<(), String> {
+        let store = self
+            .store
+            .clone()
+            .ok_or("Open the project's conversations first")?;
+        let (sender, receiver) = mpsc::channel();
+        // Reading another transcript can run alongside snapshots of the live conversation.
+        std::thread::Builder::new()
+            .name("auris-mobile-conversation-preview".into())
+            .spawn(move || {
+                let _ = sender.send(store.load(&id));
+            })
+            .map_err(|error| error.to_string())?;
+        self.preview = Some(Preview::Loading(receiver));
+        Ok(())
+    }
+
+    pub(super) fn poll_preview(&mut self) {
+        let Some(Preview::Loading(receiver)) = &self.preview else {
+            return;
+        };
+        self.preview = match receiver.try_recv() {
+            Ok(Ok(conversation)) => Some(Preview::Ready(Box::new(conversation))),
+            Ok(Err(error)) => Some(Preview::Failed(error)),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Preview::Failed("Conversation storage stopped".into()))
+            }
+        };
     }
 
     pub(super) fn queued(&self) -> &[QueuedMessage] {

@@ -8,13 +8,14 @@ use auris_session::{
 
 use crate::gpui::{Context, Div, div, prelude::*, px, rgb};
 
-use super::{Input, LANGUAGE, Operation, PianoRoll, Submission, button};
+use super::{Input, LANGUAGE, Operation, PianoRoll, Preview, Submission, button};
 
 impl PianoRoll {
     pub(super) fn render_conversation_header(&self, cx: &Context<Self>) -> Div {
         let history = &self.agent.history;
-        let ready =
-            !self.agent.busy && !history.pending() && !history.dirty && self.agent.input.is_none();
+        let previewing = history.preview.is_some();
+        let browsing = previewing || history.browser;
+        let switching = self.agent.resume_conversation.is_some();
         let title = history
             .active
             .as_ref()
@@ -28,10 +29,10 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children((ready && history.active.is_some()).then(|| {
+                    .children((!switching && history.active.is_some()).then(|| {
                         button(
                             "agent-conversations",
-                            if history.browser {
+                            if browsing {
                                 Key::AgentBackToConversation
                             } else {
                                 Key::AgentConversations
@@ -39,25 +40,37 @@ impl PianoRoll {
                             .get(LANGUAGE),
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
-                            view.agent.history.browser = !view.agent.history.browser;
+                            let history = &mut view.agent.history;
+                            history.browser = !history.browser && history.preview.is_none();
+                            history.preview = None;
                             view.agent.history.confirm_delete = false;
-                            if !view.agent.history.browser {
-                                view.watch_agent_if_needed(cx);
-                            }
                             cx.notify();
                         }))
                     }))
-                    .children((ready && history.active.is_some()).then(|| {
-                        button(
-                            "agent-new-conversation",
-                            Key::AgentNewConversation.get(LANGUAGE),
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.agent.history.browser = false;
-                            view.agent.history.confirm_delete = false;
-                            view.agent_operation(Operation::New, cx);
-                        }))
+                    .children((previewing && !switching).then(|| {
+                        button("agent-preview-list", Key::AgentConversations.get(LANGUAGE))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.agent.history.preview = None;
+                                view.agent.history.browser = true;
+                                cx.notify();
+                            }))
                     }))
+                    .children(
+                        (!previewing
+                            && self.agent.can_switch_conversation()
+                            && history.active.is_some())
+                        .then(|| {
+                            button(
+                                "agent-new-conversation",
+                                Key::AgentNewConversation.get(LANGUAGE),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.agent.history.browser = false;
+                                view.agent.history.confirm_delete = false;
+                                view.agent_operation(Operation::New, cx);
+                            }))
+                        }),
+                    )
                     .children((history.active.is_none() && !history.pending()).then(|| {
                         button(
                             "agent-retry-history",
@@ -71,7 +84,22 @@ impl PianoRoll {
                             .then(|| Key::AgentConversationsLoading.get(LANGUAGE)),
                     ),
             )
-            .children(title.map(|title| div().text_ellipsis().child(title)))
+            .children(title.map(|title| {
+                let title = if browsing {
+                    format!("{} · {title}", Key::AgentCurrentConversation.get(LANGUAGE))
+                } else {
+                    title
+                };
+                div().text_ellipsis().child(title)
+            }))
+            .children((browsing && self.agent.busy).then(|| {
+                if self.agent.pending.is_some() {
+                    Key::AgentAwaitingApproval
+                } else {
+                    Key::AgentWorking
+                }
+                .get(LANGUAGE)
+            }))
     }
 
     pub(super) fn render_conversation_browser(&self, cx: &Context<Self>) -> Div {
@@ -247,23 +275,75 @@ impl PianoRoll {
                                 .child(row.preview.clone())
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.agent.history.browser = false;
-                            view.agent.history.confirm_delete = false;
-                            view.agent_operation(Operation::Open(id.clone()), cx);
+                            view.show_agent_conversation(id.clone(), cx);
                         }))
                     })),
             )
-            .children((!history.pending()).then_some(actions).flatten())
+            .children(
+                self.agent
+                    .can_switch_conversation()
+                    .then_some(actions)
+                    .flatten(),
+            )
             .children(self.agent.status.clone())
+    }
+
+    pub(super) fn render_conversation_preview(&self, preview: &Preview, cx: &Context<Self>) -> Div {
+        let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
+        let conversation = match preview {
+            Preview::Loading(_) => {
+                return frame.child(Key::AgentConversationsLoading.get(LANGUAGE));
+            }
+            Preview::Failed(error) => return frame.child(error.clone()),
+            Preview::Ready(conversation) => conversation,
+        };
+        let transcript = div()
+            .id("agent-conversation-preview")
+            .track_scroll(&self.agent.preview_scroll)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(6.))
+            .child(conversation_title(&conversation.info))
+            .children(
+                conversation
+                    .transcript
+                    .messages
+                    .iter()
+                    .map(|message| self.render_agent_message(message, true, cx)),
+            );
+        frame
+            .child(transcript)
+            .children(self.agent.status.clone())
+            .children(
+                (self.agent.resume_conversation.is_none()
+                    && !self.agent.stop_requested
+                    && (self.agent.busy || self.agent.can_switch_conversation()))
+                .then(|| {
+                    button(
+                        "agent-conversation-resume",
+                        Key::AgentStopAndResumeConversation.get(LANGUAGE),
+                    )
+                    .block()
+                    .whitespace_normal()
+                    .h_auto()
+                    .min_h(px(44.))
+                    .py(px(6.))
+                    .on_click(cx.listener(|view, _, _, cx| view.resume_agent_preview(cx)))
+                }),
+            )
     }
 
     pub(super) fn render_agent_message(
         &self,
         message: &ConversationMessage,
+        preview: bool,
         cx: &Context<Self>,
     ) -> Div {
         if let ConversationContent::Choices { card, picked, .. } = &message.content {
-            return self.render_agent_choices(message.id, card, picked, cx);
+            return self.render_agent_choices(message.id, card, picked, preview, cx);
         }
         let (key, text, detail) = match &message.content {
             ConversationContent::User { text, .. } => {
@@ -302,6 +382,11 @@ impl PianoRoll {
             }
         };
         let id = message.id;
+        let expanded = if preview {
+            self.agent.preview_expanded
+        } else {
+            self.agent.expanded_message
+        };
         let entry = div()
             .flex()
             .flex_col()
@@ -315,13 +400,17 @@ impl PianoRoll {
                 .child(
                     button(("agent-message-details", id as usize), text).on_click(cx.listener(
                         move |view, _, _, cx| {
-                            view.agent.expanded_message =
-                                (view.agent.expanded_message != Some(id)).then_some(id);
+                            let expanded = if preview {
+                                &mut view.agent.preview_expanded
+                            } else {
+                                &mut view.agent.expanded_message
+                            };
+                            *expanded = (*expanded != Some(id)).then_some(id);
                             cx.notify();
                         },
                     )),
                 )
-                .children((self.agent.expanded_message == Some(id)).then_some(detail)),
+                .children((expanded == Some(id)).then_some(detail)),
             None => entry.child(text),
         }
     }
@@ -331,6 +420,7 @@ impl PianoRoll {
         id: u64,
         card: &ChoiceCard,
         picked: &[usize],
+        preview: bool,
         cx: &Context<Self>,
     ) -> Div {
         let history = &self.agent.history;
@@ -339,7 +429,7 @@ impl PianoRoll {
             .as_ref()
             .map_or("", |active| &active.info.id)
             .to_owned();
-        let open = history.choice_open(&conversation, id);
+        let open = !preview && history.choice_open(&conversation, id);
         let ready = open && self.agent.can_manage_queue();
         let mut view = div()
             .flex()
