@@ -1743,16 +1743,24 @@ impl Editor {
             }
             TrackEdit::Delete => {
                 self.session.remove_track(id)?;
-                self.session
-                    .project()
-                    .tracks
-                    .first()
-                    .map_or(TrackId(0), |track| track.id)
+                self.select_first_remaining_track();
+                return Ok(());
             }
         };
         self.selected = selected;
         self.selected_clip = None;
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn select_first_remaining_track(&mut self) {
+        self.selected = self
+            .session
+            .project()
+            .tracks
+            .first()
+            .map_or(TrackId(0), |track| track.id);
+        self.selected_clip = None;
     }
 
     // The original Java sketch always displays one active instrument.
@@ -2252,7 +2260,12 @@ impl Editor {
         {
             return Err("The Android agent can select built-in instruments.".into());
         }
-        self.session.agent_command_locked(command, lock, &[])
+        let removing_selection = matches!(&command,auris_session::live_agent::Command::RemoveTrack{track} if TrackId(*track)==self.track());
+        let reply = self.session.agent_command_locked(command, lock, &[])?;
+        if removing_selection {
+            self.select_first_remaining_track();
+        }
+        Ok(reply)
     }
 
     fn set_mixer(&mut self, target: ParamTarget, value: f32) -> Result<()> {
@@ -4640,6 +4653,42 @@ mod tests {
         assert_eq!(editor.session.project(), &before);
         editor.redo();
         assert_eq!(editor.session.project(), &after);
+    }
+
+    #[test]
+    fn agent_track_removal_preserves_other_selections_and_undoes_the_turn() {
+        use auris_session::live_agent::Command;
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::new_document(&temp.path().join("Song.auris"), SessionOptions::headless())
+                .unwrap();
+        let first = editor.track();
+        editor.add_track(false).unwrap();
+        let second = editor.track();
+        editor.add_track(false).unwrap();
+        let third = editor.track();
+        let clip = editor.clip().unwrap().id;
+        let before = editor.session.project().clone();
+        let remove = |editor: &mut Editor, id: TrackId| {
+            editor.agent_command(Command::RemoveTrack { track: id.0 }, None)
+        };
+        editor.begin_agent_request("Remove the tracks");
+        remove(&mut editor, second).unwrap();
+        assert_eq!(editor.track(), third);
+        assert_eq!(editor.clip().unwrap().id, clip);
+        assert!(remove(&mut editor, second).is_err());
+        assert_eq!(editor.track(), third);
+        remove(&mut editor, third).unwrap();
+        assert_eq!(editor.track(), first);
+        assert!(editor.selected_clip.is_none());
+        remove(&mut editor, first).unwrap();
+        assert_eq!(editor.track(), TrackId(0));
+        assert!(editor.clip().is_none());
+        editor.end_agent_request();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        assert!(editor.session.project().tracks.is_empty());
     }
 
     #[test]

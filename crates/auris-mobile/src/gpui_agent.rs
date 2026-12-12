@@ -53,6 +53,7 @@ const TOOLS: &[&str] = &[
     "edit_notes",
     "add_track",
     "rename_track",
+    "remove_track",
     "set_instrument",
     "add_clip",
     "generate_phrase",
@@ -197,6 +198,29 @@ impl Approval {
                     json!(kind).as_str()?
                 ),
             ),
+            Command::RemoveTrack { track } => {
+                let id = TrackId(*track);
+                editor.project().track(id)?;
+                let layers = editor
+                    .project()
+                    .tracks
+                    .iter()
+                    .filter(|t| editor.session().layer_source(t.id) == Some(id))
+                    .count();
+                let mut summary = format!(
+                    "{} · {}",
+                    crate::gpui_roll::track_edits::TrackEdit::Delete
+                        .label()
+                        .get(ui_language()),
+                    track_name(*track)
+                );
+                if layers > 0 {
+                    summary.push_str(&format!(
+                        "\n{layers} linked layer(s) will keep their notes independently."
+                    ));
+                }
+                ("removing a track", summary)
+            }
             Command::RenameTrack { track, name } => (
                 "renaming a track",
                 format!("Rename {} to “{name}”.", track_name(*track)),
