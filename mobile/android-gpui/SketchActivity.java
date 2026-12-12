@@ -108,6 +108,19 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    public boolean copyIssueDraft(String text) {
+        try {
+            ClipData data = ClipData.newPlainText("Auris Studio", text);
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            data.getDescription().setExtras(extras);
+            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(data);
+            return true;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
     public String bundledPluginDirectory() {
         return getApplicationInfo().nativeLibraryDir;
     }

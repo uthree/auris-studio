@@ -84,6 +84,12 @@ mod back;
 #[path = "../../auris-gpui/src/ui/crash_offer.rs"]
 mod crash_offer;
 #[cfg(target_os = "android")]
+#[path = "gpui_issue.rs"]
+mod issue;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/issue_ui.rs"]
+mod issue_ui;
+#[cfg(target_os = "android")]
 #[path = "gpui_recovery.rs"]
 mod recovery;
 
@@ -293,6 +299,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     video_export: video_export::VideoExportState,
     #[cfg(target_os = "android")]
+    issue: Option<issue::Report>,
+    #[cfg(target_os = "android")]
     reviewing_crash: bool,
     #[cfg(target_os = "android")]
     crash: Option<auris_session::diagnostics::CrashReport>,
@@ -443,6 +451,8 @@ impl PianoRoll {
             clip_processor: None,
             #[cfg(target_os = "android")]
             video_export: video_export::VideoExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            issue: None,
             #[cfg(target_os = "android")]
             reviewing_crash: false,
             #[cfg(target_os = "android")]
@@ -656,6 +666,10 @@ impl Render for PianoRoll {
             };
         }
         #[cfg(target_os = "android")]
+        if let Some(report) = &self.issue {
+            return panel.child(report.render(cx));
+        }
+        #[cfg(target_os = "android")]
         if let Some(report) = &self.crash {
             use auris_i18n::Key;
             let lang = ui_language();
@@ -679,6 +693,10 @@ impl Render for PianoRoll {
                                     })
                                     .collect::<Vec<_>>(),
                             ),
+                    )
+                    .child(
+                        button("report-crash", Key::CrashOfferReport.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.start_issue(cx))),
                     )
                     .child(
                         button("close-crash-review", Key::CrashOfferDismiss.get(lang)).on_click(

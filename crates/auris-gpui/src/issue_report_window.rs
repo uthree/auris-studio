@@ -23,8 +23,8 @@ use crate::{
 /// Title, description, and one excerpt per [`ContextKind`].
 const FIELDS: usize = 2 + ContextKind::ALL.len();
 
-/// How much of a crash report is offered; a backtrace through gpui is long but not this long.
-const CRASH_EXCERPT: usize = 60_000;
+#[path = "ui/issue_ui.rs"]
+mod issue_ui;
 
 /// One report window holds consent only for the lifetime of its captured draft.
 pub(crate) struct IssueReportWindow {
@@ -156,7 +156,7 @@ impl AurisApp {
         let logs = redact(&logs, &private_paths);
         let crash_text = crash
             .as_ref()
-            .map(|crash| redact(&bounded(&crash.text, CRASH_EXCERPT), &private_paths));
+            .map(|crash| issue_ui::crash_excerpt(&crash.text, &private_paths));
         let has_crash = crash_text.is_some();
         let environment = redact(&draft.environment, &private_paths);
         draft.environment = environment;
@@ -311,8 +311,11 @@ impl IssueReportWindow {
     }
 
     fn sync_draft(&mut self) {
-        self.draft.title = bounded(self.fields[0].content(), 160).replace(['\r', '\n'], " ");
-        self.draft.description = bounded(self.fields[1].content(), 12_000);
+        issue_ui::fields(
+            &mut self.draft,
+            self.fields[0].content(),
+            self.fields[1].content(),
+        );
     }
 
     fn review_context(&mut self, kind: ContextKind, cx: &mut Context<Self>) {
@@ -686,8 +689,7 @@ impl Render for IssueReportWindow {
             titlebar::controls(window, &theme, |_, window, _| window.remove_window()),
         );
         let ai_available = auris_agent::input_suggestion::supported(&self.prefs);
-        let ready =
-            !self.draft.title.trim().is_empty() && !self.draft.description.trim().is_empty();
+        let ready = issue_ui::ready(&self.draft);
         let body = self.draft.markdown();
         let mut content = div()
             .flex()

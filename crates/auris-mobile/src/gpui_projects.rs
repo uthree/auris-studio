@@ -26,7 +26,7 @@ pub(super) struct ProjectBrowser {
 }
 
 pub(super) struct About {
-    crash: Option<auris_session::diagnostics::CrashReport>,
+    pub(super) crash: Option<auris_session::diagnostics::CrashReport>,
     notices: Vec<String>,
     error: Option<String>,
     pub(super) document: Option<(String, String)>,
@@ -133,6 +133,10 @@ impl PianoRoll {
             ) {
                 list = list.child(div().flex_shrink_0().child(line));
             }
+            list = list.child(
+                button("report-problem", Key::IssueReport.get(lang))
+                    .on_click(cx.listener(|view, _, _, cx| view.start_issue(cx))),
+            );
             if about.crash.is_some() {
                 list = list.child(
                     button("latest-crash", Key::IssueCrashReport.get(lang)).on_click(cx.listener(
