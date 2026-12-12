@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 use auris_i18n::Key;
 use auris_session::lint::{
     AudioLintResult, Diagnostic, Fix, LintReport, LintScope, LintSuppression, Rule, Severity,
-    SilenceCause,
 };
 use gpui::{AnyElement, Context, IntoElement, Pixels, Point, div, prelude::*, px};
 
@@ -91,14 +90,6 @@ pub fn severity_colour(severity: Severity, theme: &Theme) -> gpui::Hsla {
         Severity::Error => theme.danger,
         Severity::Warning => theme.warning,
         Severity::Info => theme.accent,
-    }
-}
-
-fn number(value: f32) -> String {
-    if (value - value.round()).abs() < 0.05 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.1}")
     }
 }
 
@@ -216,132 +207,23 @@ impl AurisApp {
         .detach();
     }
 
-    /// One problem, said in the interface language.
-    pub(crate) fn lint_message(&self, diagnostic: &Diagnostic) -> String {
-        let key = match diagnostic.rule {
-            Rule::CrowdedOnset => Key::LintCrowdedOnset,
-            Rule::DenseNotes => Key::LintDenseNotes,
-            Rule::HarshInterval => Key::LintHarshInterval,
-            Rule::MuddyLowInterval => Key::LintMuddyLowInterval,
-            Rule::OutOfKey => Key::LintOutOfKey,
-            Rule::AvoidNote => Key::LintAvoidNote,
-            Rule::MissingChord => Key::LintMissingChord,
-            Rule::SingerOverlap => Key::LintSingerOverlap,
-            Rule::MissingLyric if diagnostic.pitches.is_empty() => Key::LintMissingLyricClip,
-            Rule::MissingLyric => Key::LintMissingLyric,
-            Rule::LongLyricLine if diagnostic.severity == Severity::Info => {
-                Key::LintLongLyricLinePortrait
-            }
-            Rule::LongLyricLine => Key::LintLongLyricLine,
-            Rule::PitchMismatch => Key::LintPitchMismatch,
-            Rule::SilentNote => Key::LintSilentNote,
-            Rule::Unpitched if diagnostic.pitches.is_empty() => Key::LintUnpitchedTrack,
-            Rule::Unpitched => Key::LintUnpitched,
-            Rule::PhaseCancellation => Key::LintPhaseCancellation,
-            Rule::DuplicateNote => Key::LintDuplicateNote,
-            Rule::OverlappingClips => Key::LintOverlappingClips,
-            Rule::InaudibleVelocity => Key::LintInaudibleVelocity,
-            Rule::ExtremePitch => Key::LintExtremePitch,
-            Rule::TightStrum => Key::LintTightStrum,
-            Rule::ImpossibleDrumHit if diagnostic.value.unwrap_or_default() <= 0.0 => {
-                Key::LintImpossibleHiHat
-            }
-            Rule::ImpossibleDrumHit => Key::LintImpossibleDrumHit,
-            Rule::NoBreath => Key::LintNoBreath,
-            Rule::UnfrettableChord => Key::LintUnfrettableChord,
-            Rule::GuitarPositionJump => Key::LintGuitarPositionJump,
-            Rule::Clipping => Key::LintClipping,
-            Rule::TooLoud => Key::LintTooLoud,
-            Rule::TooQuiet => Key::LintTooQuiet,
-            Rule::OffTargetLoudness
-                if diagnostic.value.unwrap_or_default() < diagnostic.limit.unwrap_or_default() =>
-            {
-                Key::LintOffTargetQuiet
-            }
-            Rule::OffTargetLoudness => Key::LintOffTargetLoud,
-            Rule::SilentTrack => match diagnostic.cause {
-                Some(SilenceCause::MissingSoundfont) => Key::LintSilentTrackNoSoundFont,
-                Some(SilenceCause::MissingSample) => Key::LintSilentTrackNoSample,
-                Some(SilenceCause::MissingInstrument) => Key::LintSilentTrackNoInstrument,
-                None => Key::LintSilentTrack,
-            },
-        };
-        let pitches = diagnostic
-            .pitches
-            .iter()
-            .map(|pitch| crate::ui::timeline::pitch_name(*pitch))
-            .collect::<Vec<_>>()
-            .join("・");
-        let value = match diagnostic.rule {
-            Rule::InaudibleVelocity => format!("{:.2}", diagnostic.value.unwrap_or_default()),
-            Rule::PitchMismatch => format!("{:+.0}", diagnostic.value.unwrap_or_default()),
-            Rule::Unpitched | Rule::PhaseCancellation | Rule::LongLyricLine => {
-                format!("{:.0}", diagnostic.value.unwrap_or_default())
-            }
-            _ => number(diagnostic.value.unwrap_or_default()),
-        };
-        let clips = diagnostic
-            .clips
-            .iter()
-            .map(|clip| self.lint_clip_label(*clip))
-            .collect::<Vec<_>>()
-            .join("・");
-        self.t(key)
-            .replace("{pitches}", &pitches)
-            .replace("{clips}", &clips)
-            .replace("{value}", &value)
-            .replace("{limit}", &number(diagnostic.limit.unwrap_or_default()))
-    }
-
-    /// The fix, said as the button's tooltip and the menu row.
-    pub(crate) fn lint_fix_label(&self, fix: &Fix) -> String {
-        match fix {
-            Fix::RemoveNotes { .. } => self.t(Key::LintFixRemove).into(),
-            Fix::TrimNotes { .. } => self.t(Key::LintFixTrim).into(),
-            Fix::SetPitches { pitches, .. } => self.t(Key::LintFixPitch).replace(
-                "{pitch}",
-                &pitches
-                    .iter()
-                    .map(|(_, pitch)| crate::ui::timeline::pitch_name(*pitch))
-                    .collect::<Vec<_>>()
-                    .join("・"),
-            ),
-            Fix::SetVelocity { .. } => self.t(Key::LintFixVelocity).into(),
-            Fix::ResetFader { .. } => self.t(Key::LintFixFader).into(),
-            Fix::NormalizeMix => self.t(Key::LintFixNormalize).into(),
-            Fix::TrimClip { .. } => self.t(Key::LintFixTrimClip).into(),
-            Fix::Crossfade { .. } => self.t(Key::LintFixCrossfade).into(),
-            Fix::SetChords { chords, .. } => {
-                let harmony = &self.session.project().harmony;
-                let names = chords
-                    .iter()
-                    .map(|(at, numeral)| numeral.name_in(harmony.key_at(*at)))
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                self.t(Key::LintFixChords).replace("{chords}", &names)
-            }
+    fn problems_ui(&self) -> super::problems_ui::Problems<'_> {
+        super::problems_ui::Problems {
+            project: self.project(),
+            language: self.language(),
         }
     }
 
-    /// Where a problem is: its track, or the mix, and its bar.
+    pub(crate) fn lint_message(&self, diagnostic: &Diagnostic) -> String {
+        self.problems_ui().lint_message(diagnostic)
+    }
+
+    pub(crate) fn lint_fix_label(&self, fix: &Fix) -> String {
+        self.problems_ui().lint_fix_label(fix)
+    }
+
     pub(crate) fn lint_location(&self, diagnostic: &Diagnostic) -> String {
-        let project = self.project();
-        let place = diagnostic
-            .track
-            .and_then(|track| project.track(track))
-            .map_or_else(
-                || match diagnostic.rule {
-                    Rule::LongLyricLine => self.t(Key::ProblemsLyrics).to_string(),
-                    _ => self.t(Key::ProblemsMix).to_string(),
-                },
-                |t| t.name.clone(),
-            );
-        let bar = project.signatures.bar_of(diagnostic.start);
-        format!(
-            "{place} · {}",
-            self.t(Key::ProblemsLocation)
-                .replace("{bar}", &bar.to_string())
-        )
+        self.problems_ui().lint_location(diagnostic)
     }
 
     /// Applies one problem's fix, if the problem still stands.
@@ -731,12 +613,7 @@ impl AurisApp {
     /// The Problems tab.
     pub(crate) fn render_problems(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
-        let (errors, warnings, infos) = self.lint.report.counts();
-        let summary = self
-            .t(Key::ProblemsSummary)
-            .replace("{errors}", &errors.to_string())
-            .replace("{warnings}", &warnings.to_string())
-            .replace("{infos}", &infos.to_string());
+        let summary = self.problems_ui().summary(&self.lint.report);
         let running = self.lint.running.is_some();
         let fixable = self
             .lint
@@ -1003,11 +880,6 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = diagnostic.id();
-        let severity = match diagnostic.severity {
-            Severity::Error => Key::LintSeverityError,
-            Severity::Warning => Key::LintSeverityWarning,
-            Severity::Info => Key::LintSeverityInfo,
-        };
         let focused = self.lint.focused.as_deref() == Some(id.as_str());
         let reveal = id.clone();
         let fix_id = id.clone();
@@ -1035,15 +907,13 @@ impl AurisApp {
                     .w(px(56.0))
                     .flex_shrink_0()
                     .text_color(severity_colour(diagnostic.severity, theme))
-                    .child(self.t(severity)),
+                    .child(self.problems_ui().severity(diagnostic)),
             )
             .child(
-                div()
+                self.problems_ui()
+                    .message(diagnostic)
                     .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .text_color(theme.text)
-                    .child(self.lint_message(diagnostic)),
+                    .text_color(theme.text),
             )
             .child(
                 div()

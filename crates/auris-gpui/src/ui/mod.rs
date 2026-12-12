@@ -78,6 +78,7 @@ pub(crate) mod pitch_performance;
 pub mod plugin_editor;
 pub mod plugin_window;
 mod portrait_image;
+mod problems_ui;
 pub(crate) mod project_chooser;
 pub mod prompt;
 pub(crate) mod provider_logo;

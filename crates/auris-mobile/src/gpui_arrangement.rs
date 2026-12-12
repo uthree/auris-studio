@@ -397,6 +397,7 @@ impl PianoRoll {
             )
             .child(history_controls(cx))
             .child(super::history::open_button(cx))
+            .child(super::problems::open_button(cx))
             .child(
                 button("timing", "Timing")
                     .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),

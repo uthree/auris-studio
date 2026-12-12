@@ -179,6 +179,8 @@ pub(super) fn roll_translation(
 
 pub(super) struct Editor {
     session: Session,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    problems: Option<auris_session::lint::LintReport>,
     selected: TrackId,
     selected_clip: Option<ClipId>,
     document: PathBuf,
@@ -291,6 +293,8 @@ impl Editor {
     fn with_document(session: Session, document: PathBuf, selected: TrackId) -> Self {
         Self {
             session,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            problems: None,
             selected,
             selected_clip: None,
             document,
@@ -2406,6 +2410,43 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn score_problems(
+        &mut self,
+    ) -> (
+        &auris_session::prelude::Project,
+        &auris_session::lint::LintReport,
+    ) {
+        if self
+            .problems
+            .as_ref()
+            .is_none_or(|report| report.revision != self.session.revision())
+        {
+            self.problems = Some(self.session.lint_score());
+        }
+        (self.session.project(), self.problems.as_ref().unwrap())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn fix_score(&mut self, revision: u64, id: Option<&str>) -> Result<usize> {
+        let report = self
+            .problems
+            .as_ref()
+            .filter(|r| r.revision == revision && revision == self.session.revision())
+            .ok_or(auris_session::SessionError::LintStale)?;
+        let fixes: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                id.is_none_or(|id| d.id() == id) && d.fix.as_ref().is_some_and(|fix| !fix.renders())
+            })
+            .collect();
+        if fixes.is_empty() {
+            return Err(auris_session::SessionError::LintStale.into());
+        }
+        Ok(self.session.apply_lint_fixes(&fixes, revision)?)
+    }
+
     pub(super) fn undo(&mut self) {
         self.session.undo();
     }
@@ -3963,6 +4004,44 @@ mod tests {
         );
         reopened.undo();
         assert_eq!(reopened.session.track_sample_map(track), map);
+    }
+
+    #[test]
+    fn score_fixes_refresh_reject_stale_taps_and_undo_as_one_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let clip = editor.clip().unwrap().id;
+        let notes = [60, 60, 62, 62]
+            .into_iter()
+            .map(|pitch| Note::new(pitch, Ticks::ZERO, Ticks::QUARTER))
+            .collect();
+        editor.session.replace_notes(clip, notes).unwrap();
+        let before = editor.session.project().clone();
+        let (_, report) = editor.score_problems();
+        let revision = report.revision;
+        let duplicate = report
+            .diagnostics
+            .iter()
+            .find(|d| d.rule == auris_session::lint::Rule::DuplicateNote)
+            .unwrap()
+            .id();
+        assert_eq!(editor.fix_score(revision, Some(&duplicate)).unwrap(), 1);
+        assert!(editor.fix_score(revision, None).is_err());
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        let revision = editor.score_problems().1.revision;
+        assert!(editor.fix_score(revision, None).unwrap() > 0);
+        assert_eq!(editor.clip().unwrap().notes.len(), 2);
+        assert!(
+            editor
+                .score_problems()
+                .1
+                .diagnostics
+                .iter()
+                .all(|d| d.rule != auris_session::lint::Rule::DuplicateNote)
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
     }
 
     #[test]

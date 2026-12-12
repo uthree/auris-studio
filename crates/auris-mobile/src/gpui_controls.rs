@@ -32,6 +32,7 @@ pub(super) enum Panel {
     Part,
     Tracks,
     History,
+    Problems,
     #[cfg(target_os = "android")]
     TrackColor,
     Sound,
@@ -75,6 +76,7 @@ impl Panel {
             Self::Harmony => auris_i18n::Key::MenuHarmony.get(ui_language()),
             Self::Part => auris_i18n::Key::PartHeading.get(ui_language()),
             Self::Tracks => auris_i18n::Key::HistoryTracks.get(ui_language()),
+            Self::Problems => auris_i18n::Key::ProblemsTab.get(ui_language()),
             Self::History => auris_i18n::Key::HistoryPanel.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(ui_language()),
@@ -157,6 +159,9 @@ impl PianoRoll {
     }
 
     pub(super) fn controls(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.panel == Panel::Problems {
+            return self.render_problems(cx).into_any_element();
+        }
         if self.panel == Panel::History {
             return self.render_versions(cx).into_any_element();
         }
@@ -302,7 +307,9 @@ impl PianoRoll {
                     }
                 }))
                 .child(history_controls(cx))
-                .child(super::history::open_button(cx)),
+                .child(super::history::open_button(cx))
+                .child(super::problems::open_button(cx)),
+            Panel::Problems => unreachable!("problems has its own scrolling list"),
             Panel::History => unreachable!("history has its own scrolling version list"),
             #[cfg(target_os = "android")]
             Panel::TrackColor => content

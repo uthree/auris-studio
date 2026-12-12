@@ -143,6 +143,10 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 mod history_ui;
+#[path = "gpui_problems.rs"]
+mod problems;
+#[path = "../../auris-gpui/src/ui/problems_ui.rs"]
+mod problems_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_workshop.rs"]
 mod workshop;
