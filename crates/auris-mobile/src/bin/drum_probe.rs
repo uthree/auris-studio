@@ -1,5 +1,9 @@
 //! APK worker for isolated instrument measurement and plugin discovery.
 
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+#[path = "../android_cpu.rs"]
+mod android_cpu;
+
 #[cfg(target_os = "android")]
 fn main() {
     let status = auris_session::handle_drum_probe_worker()

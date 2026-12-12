@@ -2,6 +2,9 @@
 
 #![warn(missing_docs)]
 
+#[cfg(any(test, all(target_os = "android", target_arch = "aarch64")))]
+mod android_cpu;
+
 #[cfg(any(target_os = "android", test))]
 mod editor;
 
