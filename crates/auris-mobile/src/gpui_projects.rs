@@ -193,6 +193,21 @@ impl PianoRoll {
                                             )
                                         },
                                     )),
+                                    button(
+                                        "export-sections",
+                                        AudioExportTarget::Sections
+                                            .command()
+                                            .get(Language::English),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Sections,
+                                                false,
+                                                cx,
+                                            );
+                                        },
+                                    )),
                                 ]
                             })
                             .into_iter()

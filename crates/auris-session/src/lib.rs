@@ -52,6 +52,7 @@ pub use audio_attachment::{AudioAttachmentCopy, copy_audio_attachment, prepare_a
 pub mod audio_input;
 pub mod conversation_attachments;
 pub mod conversations;
+pub mod delivery;
 pub mod diagnostics;
 pub mod execution_trace;
 mod export_inspection;
@@ -138,6 +139,9 @@ pub use auris_io::IoError;
 pub use error::SessionError;
 mod audition;
 pub use audition::{AuditionNote, AuditionSection, AuditionTimeline, AuditionTrack};
+pub use delivery::{
+    DeliveredFile, DeliveryShaping, Normalize, SectionCut, ShapingReport, intro_loop_possible,
+};
 pub use history::{Edit, History};
 pub use library::{
     DICTIONARY_DIR_VAR, DICTIONARY_FOLDER, GENERAL_MIDI, JAPANESE_DICTIONARY, LIBRARY_DIR_VAR,
@@ -213,9 +217,10 @@ mod sound_character;
 mod sound_icons;
 pub use session::{TrackConversion, TrackConversionJob};
 pub use settings::{
-    AgentEndpoint, AgentPreferences, AudioPreferences, CONFIG_DIR_VAR, ExportPreferences,
-    InputCalibration, MidiPreferences, PianoRollGrid, ReasoningEffort, Settings, ToolbarEntry,
-    ToolbarItem, ToolbarPreferences, TypingCalibration, VelocityCurve, WindowPlacement, config_dir,
+    AgentEndpoint, AgentPreferences, AudioPreferences, CONFIG_DIR_VAR, ExportNormalize,
+    ExportPreferences, InputCalibration, MidiPreferences, PianoRollGrid, ReasoningEffort, Settings,
+    ToolbarEntry, ToolbarItem, ToolbarPreferences, TypingCalibration, VelocityCurve,
+    WindowPlacement, config_dir,
 };
 pub use singer_portrait::{
     SingerPortraitError, SingerPortraitSource, load_singer_icon, load_singer_portrait,

@@ -1,6 +1,6 @@
 use auris_i18n::{Key, Language};
 use auris_session::{
-    ExportPreferences, RenderJob,
+    DeliveryShaping, ExportNormalize, ExportPreferences, RenderJob, intro_loop_possible,
     prelude::{AudioExportFormat, AudioExportSettings, OfflineOptions, SilentTrack},
     settings::{read_config_text, write_config_bytes},
 };
@@ -27,6 +27,7 @@ struct AudioExport {
     target: AudioExportTarget,
     share: bool,
     settings: ExportPreferences,
+    intro_loop: bool,
 }
 
 enum ExportPrompt {
@@ -80,6 +81,7 @@ impl PianoRoll {
             target,
             share,
             settings,
+            intro_loop: false,
         }));
         self.message = None;
         cx.notify();
@@ -138,11 +140,22 @@ impl PianoRoll {
         let settings = request
             .settings
             .audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
-        if request.target == AudioExportTarget::Stems {
-            return self.start_stems_export(title, job, settings, options, cx);
+        let shaping = request.settings.shaping();
+        if matches!(
+            request.target,
+            AudioExportTarget::Stems | AudioExportTarget::Sections
+        ) {
+            return self.start_audio_folder_export(title, job, settings, options, request, cx);
         }
         let format = request.settings.format;
-        let name = request.target.file_name(&title, format);
+        let intro_loop = request.intro_loop
+            && format.carries_loop_points()
+            && intro_loop_possible(job.project());
+        let name = if intro_loop {
+            format!("{title} (intro-loop).{}", format.extension())
+        } else {
+            request.target.file_name(&title, format)
+        };
         let mime_type = match format {
             AudioExportFormat::Wav => "audio/wav",
             AudioExportFormat::Flac => "audio/flac",
@@ -157,8 +170,18 @@ impl PianoRoll {
             request.share,
             move |output| {
                 worker
-                    .render(|progress| job.render_to_audio(output, &settings, &options, progress))
-                    .map(|_| 0)
+                    .render(|progress| {
+                        if intro_loop || shaping != DeliveryShaping::default() {
+                            job.render_delivery(
+                                output, &settings, &options, &shaping, intro_loop, progress,
+                            )
+                            .map(|_| ())
+                        } else {
+                            job.render_to_audio(output, &settings, &options, progress)
+                                .map(|_| ())
+                        }
+                    })
+                    .map(|()| 0)
             },
             cx,
         )?;
@@ -166,34 +189,63 @@ impl PianoRoll {
         Ok(())
     }
 
-    fn start_stems_export(
+    fn start_audio_folder_export(
         &mut self,
         title: String,
         mut job: RenderJob,
         settings: AudioExportSettings,
         options: OfflineOptions,
+        request: AudioExport,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let staging = tempfile::tempdir()?;
-        let folder = staging.path().join(format!("{title} (stems)"));
+        let sections = request.target == AudioExportTarget::Sections;
+        let (suffix, picker, written) = if sections {
+            (
+                "sections",
+                Key::DialogExportSections,
+                Key::SectionsFolderExported,
+            )
+        } else {
+            ("stems", Key::DialogExportStems, Key::StemsFolderExported)
+        };
+        let folder = staging.path().join(format!("{title} ({suffix})"));
         std::fs::create_dir(&folder)?;
-        let progress = ExportProgress::new(Key::CmdExportStems);
+        let shaping = request.settings.shaping();
+        let progress = ExportProgress::new(request.target.command());
         let worker = progress.clone();
         let executor = cx.background_executor().clone();
-        self.document_transfer = Some(Key::DialogExportStems.get(LANGUAGE));
+        self.document_transfer = Some(picker.get(LANGUAGE));
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
                 let render_folder = folder.clone();
                 executor
                     .spawn(async move {
                         worker.render(|progress| {
-                            job.render_audio_stems(&render_folder, &settings, &options, progress)
+                            if sections {
+                                job.render_sections(
+                                    &render_folder,
+                                    &settings,
+                                    &options,
+                                    &shaping,
+                                    progress,
+                                )
+                                .map(|_| ())
+                            } else {
+                                job.render_audio_stems(
+                                    &render_folder,
+                                    &settings,
+                                    &options,
+                                    progress,
+                                )
+                                .map(|_| ())
+                            }
                         })
                     })
                     .await?;
-                let reply = gpui_project_picker::export_stems(&folder)?;
+                let reply = gpui_project_picker::export_audio_folder(&folder)?;
                 let saved = gpui_project_picker::picked_folder(&executor, reply).await?;
-                Ok(saved.then(|| Key::StemsFolderExported.get(LANGUAGE).to_owned()))
+                Ok(saved.then(|| written.get(LANGUAGE).to_owned()))
             }
             .await;
             let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
@@ -207,7 +259,7 @@ impl PianoRoll {
     pub(super) fn render_audio_export(&self, cx: &Context<Self>) -> Option<Div> {
         let (title, confirm, body) = match self.audio_export.prompt.as_ref()? {
             ExportPrompt::Options(request) => {
-                let project_rate = self.editor.as_ref().ok()?.project().sample_rate;
+                let project = self.editor.as_ref().ok()?.project();
                 let (title, confirm) = if request.share {
                     (Key::ShareAudio.get(LANGUAGE), Key::Share.get(LANGUAGE))
                 } else {
@@ -219,7 +271,7 @@ impl PianoRoll {
                 (
                     title,
                     confirm,
-                    self.render_export_options(request.settings, project_rate, cx),
+                    self.render_export_options(*request, project, cx),
                 )
             }
             ExportPrompt::SilentTracks(_, silent) => (
@@ -275,10 +327,12 @@ impl PianoRoll {
 
     fn render_export_options(
         &self,
-        settings: ExportPreferences,
-        project_rate: f64,
+        request: AudioExport,
+        project: &auris_session::prelude::Project,
         cx: &Context<Self>,
     ) -> Div {
+        let settings = request.settings;
+        let project_rate = project.sample_rate;
         let formats = audio_export_ui::FORMATS.map(|format| {
             export_choice(
                 ("export-format", format as usize),
@@ -321,7 +375,7 @@ impl PianoRoll {
                 options.child(export_group(Key::ExportBitDepth, depths))
             })
             .child(export_group(Key::ExportRate, rates));
-        if mp3 {
+        let options = if mp3 {
             let bitrates = audio_export_ui::MP3_BITRATES.map(|bitrate| {
                 export_choice(
                     ("export-bitrate", u64::from(bitrate.kbps())),
@@ -368,7 +422,92 @@ impl PianoRoll {
                         .child(Key::ExportDitherNote.get(LANGUAGE)),
                 ),
             )
+        };
+        if request.target == AudioExportTarget::Stems {
+            return options;
         }
+        let offers_loop = request.target == AudioExportTarget::Mix;
+        let loop_allowed =
+            offers_loop && settings.format.carries_loop_points() && intro_loop_possible(project);
+        let loops = loop_allowed && request.intro_loop;
+        let intro_loop = button("export-intro-loop", Key::ExportIntroLoop.get(LANGUAGE))
+            .when(loops, |button| button.bg(rgb(0x26635f)));
+        let intro_loop = if loop_allowed {
+            intro_loop.on_click(cx.listener(|view, _, _, cx| {
+                if let Some(ExportPrompt::Options(request)) = &mut view.audio_export.prompt {
+                    request.intro_loop = !request.intro_loop;
+                    cx.notify();
+                }
+            }))
+        } else {
+            intro_loop.opacity(0.5)
+        };
+        let trim = if loops {
+            button("export-trim-disabled", Key::ExportTrimSilence.get(LANGUAGE)).opacity(0.5)
+        } else {
+            export_choice(
+                "export-trim",
+                Key::ExportTrimSilence.get(LANGUAGE),
+                settings.trim_silence,
+                |settings| settings.trim_silence = !settings.trim_silence,
+                cx,
+            )
+        };
+        let mono = export_choice(
+            "export-mono",
+            Key::ExportMono.get(LANGUAGE),
+            settings.mono,
+            |settings| settings.mono = !settings.mono,
+            cx,
+        );
+        let normalizations =
+            ExportNormalize::CHOICES
+                .into_iter()
+                .enumerate()
+                .map(|(index, preset)| {
+                    let key = match preset {
+                        ExportNormalize::Off => Key::ValueOff,
+                        ExportNormalize::PeakMinus1 => Key::NormalizePeak1,
+                        ExportNormalize::PeakMinus3 => Key::NormalizePeak3,
+                        ExportNormalize::Lufs16 => Key::NormalizeLufs16,
+                        ExportNormalize::Lufs23 => Key::NormalizeLufs23,
+                    };
+                    export_choice(
+                        ("export-normalize", index),
+                        key.get(LANGUAGE),
+                        settings.normalize == preset,
+                        move |settings| settings.normalize = preset,
+                        cx,
+                    )
+                });
+        options
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(offers_loop.then_some(intro_loop))
+                    .child(trim)
+                    .child(mono),
+            )
+            .children(offers_loop.then(|| {
+                let note = if loop_allowed {
+                    Key::ExportIntroLoopNote
+                } else {
+                    Key::ExportIntroLoopUnavailable
+                };
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xa7b3c6))
+                    .child(note.get(LANGUAGE))
+            }))
+            .child(export_group(Key::ExportNormalize, normalizations))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xa7b3c6))
+                    .child(Key::ExportShapingNote.get(LANGUAGE)),
+            )
     }
 }
 
@@ -402,6 +541,9 @@ fn export_choice(
                 request
                     .settings
                     .normalize_for_project_rate(editor.project().sample_rate);
+                if !request.settings.format.carries_loop_points() {
+                    request.intro_loop = false;
+                }
                 cx.notify();
             }
         }))

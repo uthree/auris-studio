@@ -16,6 +16,9 @@ pub(crate) enum AudioExportTarget {
     Cycle,
     /// Each audible non-bus track as a separate file.
     Stems,
+    /// Each named section of the arrangement as a separate file.
+    #[cfg(target_os = "android")]
+    Sections,
 }
 
 impl AudioExportTarget {
@@ -25,6 +28,8 @@ impl AudioExportTarget {
             Self::Mix => Key::CmdExportWav,
             Self::Cycle => Key::CmdExportCycle,
             Self::Stems => Key::CmdExportStems,
+            #[cfg(target_os = "android")]
+            Self::Sections => Key::CmdExportSections,
         }
     }
 
@@ -39,6 +44,15 @@ impl AudioExportTarget {
                 Some(Key::NoCycleToExport)
             }
             Self::Stems if stem_tracks(project).is_empty() => Some(Key::ErrorNothingToStem),
+            #[cfg(target_os = "android")]
+            Self::Sections
+                if project
+                    .sections
+                    .spans_in(auris_session::prelude::Ticks::ZERO, project.end_tick())
+                    .is_empty() =>
+            {
+                Some(Key::NoSectionsToExport)
+            }
             _ => None,
         }
     }

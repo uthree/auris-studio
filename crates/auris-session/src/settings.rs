@@ -360,6 +360,51 @@ pub struct ExportPreferences {
     pub mp3_bitrate: Mp3Bitrate,
     /// Variable-bitrate quality used for Ogg Vorbis output.
     pub vorbis_quality: VorbisQuality,
+    /// Cut the silence before the first sound and after the last.
+    pub trim_silence: bool,
+    /// Fold the file to one channel.
+    pub mono: bool,
+    /// The level each file is brought to.
+    pub normalize: ExportNormalize,
+}
+
+/// The levels the export dialog offers to normalise a delivery to.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportNormalize {
+    /// Leave the level where the mix put it.
+    #[default]
+    Off,
+    /// Sample peak at -1 dBFS.
+    PeakMinus1,
+    /// Sample peak at -3 dBFS.
+    PeakMinus3,
+    /// Integrated loudness at -16 LUFS.
+    Lufs16,
+    /// Integrated loudness at -23 LUFS (EBU R 128).
+    Lufs23,
+}
+
+impl ExportNormalize {
+    /// Every preset, in the order the dialog shows them.
+    pub const CHOICES: [Self; 5] = [
+        Self::Off,
+        Self::PeakMinus1,
+        Self::PeakMinus3,
+        Self::Lufs16,
+        Self::Lufs23,
+    ];
+
+    /// The normalisation this preset asks for, if any.
+    pub fn normalize(self) -> Option<crate::Normalize> {
+        match self {
+            Self::Off => None,
+            Self::PeakMinus1 => Some(crate::Normalize::Peak { dbfs: -1.0 }),
+            Self::PeakMinus3 => Some(crate::Normalize::Peak { dbfs: -3.0 }),
+            Self::Lufs16 => Some(crate::Normalize::Loudness { lufs: -16.0 }),
+            Self::Lufs23 => Some(crate::Normalize::Loudness { lufs: -23.0 }),
+        }
+    }
 }
 
 impl ExportPreferences {
@@ -390,6 +435,15 @@ impl ExportPreferences {
         }
     }
 
+    /// What the chosen trimming, mono fold and normalisation do to each file.
+    pub fn shaping(&self) -> crate::DeliveryShaping {
+        crate::DeliveryShaping {
+            trim_silence: self.trim_silence,
+            mono: self.mono,
+            normalize: self.normalize.normalize(),
+        }
+    }
+
     /// Settings for the selected encoder, at the rate the render actually ran at.
     pub fn audio_settings(&self, rendered_rate: f64) -> AudioExportSettings {
         AudioExportSettings {
@@ -399,6 +453,7 @@ impl ExportPreferences {
             dither: self.dither && self.dither_applies(),
             mp3_bitrate: self.mp3_bitrate,
             vorbis_quality: self.vorbis_quality,
+            loop_points: None,
         }
     }
 

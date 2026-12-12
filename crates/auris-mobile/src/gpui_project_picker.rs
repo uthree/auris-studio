@@ -58,7 +58,9 @@ pub(super) fn request_voice(directory: &Path) -> Result<mpsc::Receiver<TransferR
     request_folder(directory, 2)
 }
 
-pub(super) fn export_stems(directory: &Path) -> Result<mpsc::Receiver<TransferResult>, String> {
+pub(super) fn export_audio_folder(
+    directory: &Path,
+) -> Result<mpsc::Receiver<TransferResult>, String> {
     request_folder(directory, 3)
 }
 

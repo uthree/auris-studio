@@ -61,7 +61,7 @@ public final class SketchActivity extends NativeActivity {
     private String projectDirectory;
     private static final int EXPORT_PROJECT = 1;
     private static final int IMPORT_VOICE = 2;
-    private static final int EXPORT_STEMS = 3;
+    private static final int EXPORT_AUDIO_FOLDER = 3;
     private int folderMode;
     private AudioFocusRequest outputFocus;
     private long outputFocusId;
@@ -413,7 +413,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static boolean exportsFolder(int mode) {
-        return mode == EXPORT_PROJECT || mode == EXPORT_STEMS;
+        return mode == EXPORT_PROJECT || mode == EXPORT_AUDIO_FOLDER;
     }
 
     private void transferFolder(Uri tree, String directory, int mode) {
@@ -460,8 +460,8 @@ public final class SketchActivity extends NativeActivity {
                 }
             }
             String operation;
-            if (mode == EXPORT_STEMS) {
-                operation = "export stems";
+            if (mode == EXPORT_AUDIO_FOLDER) {
+                operation = "export audio files";
             } else if (mode == EXPORT_PROJECT) {
                 operation = "export project";
             } else if (mode == IMPORT_VOICE) {
