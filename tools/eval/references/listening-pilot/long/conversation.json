@@ -1,0 +1,24 @@
+{
+  "messages": [
+    {
+      "user": true,
+      "text": "Write a complete original instrumental synthwave song, \"Last train past the lighthouse\". 4/4, 100 BPM, exactly 72 bars (2:52.8). Use a single monophonic synth lead track. A lonely station at dusk gives way to a bright night ride; the last refrain should feel like coming home. Exact sections: Intro bars 1-8, Verse 1 9-16, Pre-Chorus 17-20, Chorus 1 21-28, Verse 2 29-36, Pre-Chorus 2 37-40, Chorus 2 41-48, Bridge 49-56, Final Chorus 57-64, Outro 65-72. Give the chorus a distinctive two-bar hook. Repeat its first four notes with the same pitches and onset rhythm at bars 41 and 57, then vary the answer and give the last chorus a lift. No drums in the first or last four bars or in bars 49-52. Add a separate high bell answer track only in the Final Chorus, at bars 60 and 64, as two lighthouse flashes. Let the lead recall the hook quietly in the outro. Resolve to the tonic and allow a full beat for decay. At most six musical tracks including drums, no vocals, no piano, no imported samples or external plugins. Use efficient repeated clips or loops for the backing, with real changes between sections."
+    }
+  ],
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "id": 1,
+          "ready": false,
+          "direction": {
+            "title": "Last train past the lighthouse",
+            "description": "Write a complete original instrumental synthwave song, \"Last train past the lighthouse\". 4/4, 100 BPM, exactly 72 bars (2:52.8). Use a single monophonic synth lead track. A lonely station at dusk gives way to a bright night ride; the last refrain should feel like coming home. Exact sections: Intro bars 1-8, Verse 1 9-16, Pre-Chorus 17-20, Chorus 1 21-28, Verse 2 29-36, Pre-Chorus 2 37-40, Chorus 2 41-48, Bridge 49-56, Final Chorus 57-64, Outro 65-72. Give the chorus a distinctive two-bar hook. Repeat its first four notes with the same pitches and onset rhythm at bars 41 and 57, then vary the answer and give the last chorus a lift. No drums in the first or last four bars or in bars 49-52. Add a separate high bell answer track only in the Final Chorus, at bars 60 and 64, as two lighthouse flashes. Let the lead recall the hook quietly in the outro. Resolve to the tonic and allow a full beat for decay. At most six musical tracks including drums, no vocals, no piano, no imported samples or external plugins. Use efficient repeated clips or loops for the backing, with real changes between sections.",
+            "instructions": "Write a complete original instrumental synthwave song, \"Last train past the lighthouse\". 4/4, 100 BPM, exactly 72 bars (2:52.8). Use a single monophonic synth lead track. A lonely station at dusk gives way to a bright night ride; the last refrain should feel like coming home. Exact sections: Intro bars 1-8, Verse 1 9-16, Pre-Chorus 17-20, Chorus 1 21-28, Verse 2 29-36, Pre-Chorus 2 37-40, Chorus 2 41-48, Bridge 49-56, Final Chorus 57-64, Outro 65-72. Give the chorus a distinctive two-bar hook. Repeat its first four notes with the same pitches and onset rhythm at bars 41 and 57, then vary the answer and give the last chorus a lift. No drums in the first or last four bars or in bars 49-52. Add a separate high bell answer track only in the Final Chorus, at bars 60 and 64, as two lighthouse flashes. Let the lead recall the hook quietly in the outro. Resolve to the tonic and allow a full beat for decay. At most six musical tracks including drums, no vocals, no piano, no imported samples or external plugins. Use efficient repeated clips or loops for the backing, with real changes between sections."
+          }
+        }
+      ]
+    }
+  ]
+}

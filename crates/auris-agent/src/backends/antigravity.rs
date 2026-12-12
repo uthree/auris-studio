@@ -391,6 +391,18 @@ impl Cli {
                         return Err("Antigravity attempted a native tool; only Auris toolbox requests are supported".into());
                     }
                     if let Some(bridge) = bridge {
+                        // The CLI also emits routine checkpoint steps. Their small
+                        // token counts do not describe the composer's context.
+                        if step["state"] == "DONE"
+                            && matches!(step["step_type"].as_str(), Some("agent_response" | "tool"))
+                            && let Some(input) = step["usage"]["input_tokens"].as_u64()
+                        {
+                            // Streamed turns can report cached reads separately.
+                            // Keep the raw counters so a cache hit isn't mistaken for a summary.
+                            bridge.emit(json!({"event":"context_sample","backend":"antigravity",
+                                "step":step["step_index"].as_u64(), "input_tokens":input,
+                                "cache_read_tokens":step["usage"]["cache_read_tokens"].as_u64()}));
+                        }
                         bridge.emit(json!({"event":"phase","phase":"decode"}));
                     }
                 }
@@ -696,6 +708,45 @@ mod tests {
 
     fn result(value: Value) -> Value {
         json!({"event":"result","result":{"status":"SUCCESS","structured_output":value}})
+    }
+
+    #[tokio::test]
+    async fn only_completed_model_steps_sample_context() {
+        let (bridge, _commands, events) = crate::worker::test_bridge();
+        let (client, server) = tokio::io::duplex(32768);
+        let (reader, writer) = tokio::io::split(client);
+        let mut cli = Cli::transport(None, writer, reader, "fixture".into());
+        let (_input, mut output) = tokio::io::split(server);
+        reply(
+            &mut output,
+            json!({"event":"init","init":{"agent":"fixture"}}),
+        )
+        .await;
+        for (kind, state, count) in [
+            ("agent_response", "ACTIVE", 123),
+            ("agent_response", "DONE", 8000),
+            ("checkpoint", "DONE", 116),
+        ] {
+            reply(
+                &mut output,
+                json!({"event":"step_update","step_update":{
+                    "step_type":kind,"state":state,"step_index":7,
+                    "usage":{"input_tokens":count,"cache_read_tokens":12000}
+                }}),
+            )
+            .await;
+        }
+        reply(&mut output, result(json!({"text":"Done","calls":[]}))).await;
+        cli.turn("Test".into(), Some(&bridge)).await.unwrap();
+        let samples: Vec<_> = events
+            .try_iter()
+            .filter(|e| e["event"] != "phase")
+            .collect();
+        assert_eq!(
+            samples,
+            [json!({"event":"context_sample","backend":"antigravity",
+            "input_tokens":8000,"cache_read_tokens":12000,"step":7})]
+        );
     }
 
     #[test]

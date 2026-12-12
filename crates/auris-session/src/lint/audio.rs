@@ -13,8 +13,8 @@ use crate::{RenderJob, Session, SessionError};
 #[cfg(test)]
 mod performance_tests;
 
-/// The rate the lint renders at. Every rule here reads levels, and none of them needs the top
-/// octave of hearing, so half the work buys the same answer.
+/// Rate for isolated track probes. The final mix runs at the project's export rate:
+/// a synthesizer or an effect may produce different audio at a lower rate.
 pub const AUDIO_LINT_RATE: f64 = 24_000.0;
 /// A track whose peak stays below this while its notes play is producing nothing.
 pub const SILENCE_DB: f32 = -70.0;
@@ -77,6 +77,10 @@ const MAX_SPANS: usize = 8;
 pub struct AudioSummary {
     /// The mix's integrated loudness; `None` for a silent mix.
     pub integrated_lufs: Option<f32>,
+    /// Sample rate used for the whole mix, in Hz.
+    pub sample_rate: f64,
+    /// Estimated intersample peak of the whole mix, in dBTP.
+    pub true_peak_db: f32,
     /// The mix's highest sample, in dBFS.
     pub peak_db: f32,
     /// How long the render was.
@@ -136,7 +140,8 @@ struct ProbeLevels {
 /// [`AudioLintResult::revision`] is still the document's revision.
 pub struct AudioLintJob {
     revision: u64,
-    job: RenderJob,
+    mix: RenderJob,
+    track_job: Option<RenderJob>,
     rate: f64,
     /// Each checked track, its fader, and the merged stretches where its notes play.
     tracks: Vec<CheckedTrack>,
@@ -197,7 +202,8 @@ impl Session {
             .collect();
         AudioLintJob {
             revision: self.revision(),
-            job: self.render_job_at(Some(AUDIO_LINT_RATE)),
+            mix: self.render_job(),
+            track_job: (!tracks.is_empty()).then(|| self.render_job_at(Some(AUDIO_LINT_RATE))),
             rate: AUDIO_LINT_RATE,
             tracks,
             has_notes,
@@ -509,9 +515,12 @@ impl AudioLintJob {
 
     /// Renders and measures. Seconds of work; never call it on a UI thread.
     pub fn run(mut self, cancelled: &AtomicBool) -> Result<AudioLintResult, SessionError> {
-        let project = self.job.project().clone();
-        let mut passes = vec![None];
-        passes.extend(self.tracks.iter().map(|(track, _, _)| Some(*track)));
+        let project = self.mix.project().clone();
+        let passes: Vec<_> = self
+            .tracks
+            .iter()
+            .map(|(track, _, _)| Some(*track))
+            .collect();
         let options = OfflineOptions {
             sample_rate: Some(self.rate),
             include_tail: false,
@@ -519,8 +528,28 @@ impl AudioLintJob {
             ..OfflineOptions::whole_project()
         };
         let mut windows: Vec<Windows> = passes.iter().map(|_| Windows::new(self.rate)).collect();
-        // The mix is kept whole for its integrated loudness, which is gated over the song.
-        let mut mix: Vec<Vec<f32>> = vec![Vec::new(), Vec::new()];
+        // Ignore monitoring solos as before. Activate the whole chain at the export
+        // rate and include the release tail, just as normalize_mix does.
+        let rate = project.sample_rate;
+        let mut mix_windows = Windows::new(rate);
+        let mut mix = vec![Vec::new(), Vec::new()];
+        let mut progress = RenderProgress::default().cancelled_by(cancelled);
+        self.mix.render_passes(
+            &[None],
+            &OfflineOptions::whole_project(),
+            &mut progress,
+            |_, block| {
+                mix_windows.feed(block);
+                for (channel, out) in mix.iter_mut().enumerate() {
+                    out.extend_from_slice(block.channel(channel.min(block.channel_count() - 1)));
+                }
+            },
+        )?;
+        if progress.is_cancelled() {
+            return Err(SessionError::Engine(
+                auris_engine::EngineError::RenderCancelled,
+            ));
+        }
         // Each pitched note's samples, mono, captured as its track's pass goes by.
         let mut captured: Vec<Vec<Vec<f32>>> = self
             .pitched
@@ -542,51 +571,42 @@ impl AudioLintJob {
         let pitched = &self.pitched;
         let chords = &self.chords;
         let lint_rate = self.rate;
-        let mut progress = RenderProgress::default().cancelled_by(cancelled);
-        let rate = self
-            .job
-            .render_passes(&passes, &options, &mut progress, |pass, block| {
+        if let Some(job) = &mut self.track_job {
+            job.render_passes(&passes, &options, &mut progress, |pass, block| {
                 windows[pass].feed(block);
                 let at = position[pass];
                 position[pass] += block.frame_count();
-                if pass > 0 {
-                    let channels = block.channel_count().max(1);
-                    for (note, out) in pitched[pass - 1].iter().zip(&mut captured[pass - 1]) {
-                        let from = note.frames.0.max(at);
-                        let to = note.frames.1.min(at + block.frame_count());
-                        for frame in from..to {
-                            let sum: f32 = (0..block.channel_count())
-                                .map(|channel| block.channel(channel)[frame - at])
-                                .sum();
-                            out.push(sum / channels as f32);
-                        }
-                    }
-                    let end = at + block.frame_count();
-                    let probes = chords[pass - 1].iter().zip(&mut chord_samples[pass - 1]);
-                    for ((probe, out), levels) in probes.zip(&mut chord_levels[pass - 1]) {
-                        if levels.is_some() || probe.frames.0 >= end {
-                            continue;
-                        }
-                        let from = probe.frames.0.max(at);
-                        let to = probe.frames.1.min(end);
-                        for frame in from..to {
-                            let sum: f32 = (0..block.channel_count())
-                                .map(|channel| block.channel(channel)[frame - at])
-                                .sum();
-                            out.push(sum / channels as f32);
-                        }
-                        if probe.frames.1 <= end {
-                            *levels = Some(probe_levels(probe, &std::mem::take(out), lint_rate));
-                        }
+                let channels = block.channel_count().max(1);
+                for (note, out) in pitched[pass].iter().zip(&mut captured[pass]) {
+                    let from = note.frames.0.max(at);
+                    let to = note.frames.1.min(at + block.frame_count());
+                    for frame in from..to {
+                        let sum: f32 = (0..block.channel_count())
+                            .map(|channel| block.channel(channel)[frame - at])
+                            .sum();
+                        out.push(sum / channels as f32);
                     }
                 }
-                if pass == 0 {
-                    for (channel, out) in mix.iter_mut().enumerate() {
-                        let source = channel.min(block.channel_count().saturating_sub(1));
-                        out.extend_from_slice(block.channel(source));
+                let end = at + block.frame_count();
+                let probes = chords[pass].iter().zip(&mut chord_samples[pass]);
+                for ((probe, out), levels) in probes.zip(&mut chord_levels[pass]) {
+                    if levels.is_some() || probe.frames.0 >= end {
+                        continue;
+                    }
+                    let from = probe.frames.0.max(at);
+                    let to = probe.frames.1.min(end);
+                    for frame in from..to {
+                        let sum: f32 = (0..block.channel_count())
+                            .map(|channel| block.channel(channel)[frame - at])
+                            .sum();
+                        out.push(sum / channels as f32);
+                    }
+                    if probe.frames.1 <= end {
+                        *levels = Some(probe_levels(probe, &std::mem::take(out), lint_rate));
                     }
                 }
             })?;
+        }
         if progress.is_cancelled() {
             return Err(SessionError::Engine(
                 auris_engine::EngineError::RenderCancelled,
@@ -594,8 +614,9 @@ impl AudioLintJob {
         }
         let mix = AudioBuffer::from_planar(mix, rate).map_err(auris_engine::EngineError::from)?;
         let seconds = mix.frame_count() as f64 / rate;
-        let peak = windows[0].peaks.iter().fold(0.0f32, |a, b| a.max(*b));
+        let peak = mix_windows.peaks.iter().fold(0.0f32, |a, b| a.max(*b));
         let integrated_lufs = auris_dsp::integrated_lufs(&mix);
+        let true_peak_db = auris_gpu::analysis::analyze_loudness_cpu(&mix).true_peak_db();
         let tempo = &project.tempo_map;
         let to_ticks = |seconds: f64| tempo.seconds_to_ticks(Seconds(seconds));
 
@@ -603,7 +624,7 @@ impl AudioLintJob {
 
         // Clipping: merge clipped windows closer than half a second into one stretch.
         let mut clipped: Vec<(usize, usize)> = Vec::new();
-        for (index, window) in windows[0].peaks.iter().enumerate() {
+        for (index, window) in mix_windows.peaks.iter().enumerate() {
             if *window < CLIP_LEVEL {
                 continue;
             }
@@ -613,7 +634,7 @@ impl AudioLintJob {
             }
         }
         for (first, last) in clipped.into_iter().take(MAX_SPANS) {
-            let local = windows[0].peaks[first..=last]
+            let local = mix_windows.peaks[first..=last]
                 .iter()
                 .fold(0.0f32, |a, b| a.max(*b));
             let mut diagnostic = Diagnostic::new(
@@ -667,7 +688,7 @@ impl AudioLintJob {
         // Tracks that play but make no sound.
         let silent = silent_gain();
         for (pass, (track, fader, spans)) in self.tracks.iter().enumerate() {
-            let windows = &windows[pass + 1];
+            let windows = &windows[pass];
             let mut quiet = Vec::new();
             let mut heard = false;
             for (start, end) in spans {
@@ -717,7 +738,7 @@ impl AudioLintJob {
             // A stretch the render ended inside is measured on what it got.
             for ((probe, level), samples) in probes.iter().zip(levels.iter_mut()).zip(samples) {
                 if level.is_none() {
-                    *level = Some(probe_levels(probe, samples, rate));
+                    *level = Some(probe_levels(probe, samples, lint_rate));
                 }
             }
             let levels: Vec<ProbeLevels> = levels
@@ -729,7 +750,13 @@ impl AudioLintJob {
         for ((track, _, _), (notes, samples)) in
             self.tracks.iter().zip(self.pitched.iter().zip(&captured))
         {
-            diagnostics.extend(pitch_problems(*track, notes, samples, rate, silent_gain()));
+            diagnostics.extend(pitch_problems(
+                *track,
+                notes,
+                samples,
+                lint_rate,
+                silent_gain(),
+            ));
         }
         sort(&mut diagnostics);
         Ok(AudioLintResult {
@@ -737,6 +764,8 @@ impl AudioLintJob {
             diagnostics,
             summary: AudioSummary {
                 integrated_lufs,
+                sample_rate: rate,
+                true_peak_db,
                 peak_db: gain_to_db(peak),
                 seconds,
                 tracks_checked: self.tracks.len(),
@@ -746,8 +775,7 @@ impl AudioLintJob {
 }
 
 /// The edge of `range` a mix at `lufs` falls past, or `None` inside it. Half a unit either side
-/// is allowed: integrated loudness moves that much between two renders of one mix at the lint's
-/// rate and at the delivery rate.
+/// is allowed so small differences around a boundary do not trigger repeated corrections.
 pub(crate) fn off_target(lufs: f32, (low, high): (f32, f32)) -> Option<f32> {
     const SLACK: f32 = 0.5;
     if lufs < low - SLACK {
@@ -997,6 +1025,31 @@ mod tests {
             .audio_lint_job()
             .run(&AtomicBool::new(false))
             .unwrap()
+    }
+
+    #[test]
+    fn mix_matches_whole_export_including_tail_at_project_rate() {
+        let (mut session, track) = session_with_a_phrase();
+        session
+            .set_track_instrument(track, "auris.physical.tin_whistle")
+            .unwrap();
+        let mix = session
+            .render_job()
+            .render(
+                &OfflineOptions::whole_project(),
+                &mut RenderProgress::default(),
+            )
+            .unwrap();
+        let lint = run(&mut session).summary;
+        assert_ne!(mix.sample_rate(), AUDIO_LINT_RATE);
+        assert_eq!(lint.sample_rate, mix.sample_rate());
+        assert_eq!(lint.seconds, mix.frame_count() as f64 / mix.sample_rate());
+        let expected = auris_gpu::analysis::analyze_loudness_cpu(&mix);
+        assert!((lint.true_peak_db - expected.true_peak_db()).abs() < 0.01);
+        assert!(
+            (lint.integrated_lufs.unwrap() - auris_dsp::integrated_lufs(&mix).unwrap()).abs()
+                < 0.01
+        );
     }
 
     #[test]

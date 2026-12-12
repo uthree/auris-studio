@@ -1,0 +1,24 @@
+{
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "direction": {
+            "instructions": "Original 16-bar J-pop at 120 BPM about the last train home as summer ends. Verse 4 bars, pre-chorus 4 bars, chorus 8 bars. A memorable bittersweet hook, clean ending. Japanese singing if a voice is installed, otherwise a clear instrumental lead. Use usage cue for a video, exact duration, no extra intro/outro. Use built-in sounds except for piano. For piano use a SoundFont or omit the part.",
+            "title": "pop",
+            "description": "Bittersweet last train home"
+          },
+          "id": 1,
+          "ready": false
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "user": true,
+      "text": "Original 16-bar J-pop at 120 BPM about the last train home as summer ends. Verse 4 bars, pre-chorus 4 bars, chorus 8 bars. A memorable bittersweet hook, clean ending. Japanese singing if a voice is installed, otherwise a clear instrumental lead. Use usage cue for a video, exact duration, no extra intro/outro. Use built-in sounds except for piano. For piano use a SoundFont or omit the part."
+    }
+  ]
+}

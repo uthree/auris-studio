@@ -44,6 +44,44 @@ pub fn is_chorus(label: &str) -> bool {
 struct Section {
     label: String,
     pitches: Vec<i32>,
+    opening_return: Option<Value>,
+}
+
+// Find a short restatement even when the answer changes the rest of the line.
+// Compare written intervals and onset spacing, ignoring release and transposition.
+fn opening_return(project: &Project, notes: &[(Ticks, i32)]) -> Option<Value> {
+    const MOTIF: usize = 4;
+    let head = notes.get(..MOTIF)?;
+    let mut contour = None;
+    for answer in notes[MOTIF..].windows(MOTIF) {
+        if !(1..MOTIF).all(|i| head[i].0 - head[0].0 == answer[i].0 - answer[0].0) {
+            continue;
+        }
+        let shift = answer[0].1 - head[0].1;
+        if (1..MOTIF).all(|i| answer[i].1 - head[i].1 == shift) {
+            return Some(json!({
+                "from_bar": project.signatures.bar_beat_at(head[0].0).0,
+                "returns_at_bar": project.signatures.bar_beat_at(answer[0].0).0,
+                "match": "intervals", "transpose_semitones": shift,
+            }));
+        }
+        // A chord change can turn a major third into a minor one. Compare
+        // every pair so the relative heights and repeated pitches survive,
+        // then keep looking for a stronger, interval-for-interval return.
+        if contour.is_none()
+            && (1..MOTIF)
+                .all(|i| (0..i).all(|j| head[i].1.cmp(&head[j].1) == answer[i].1.cmp(&answer[j].1)))
+        {
+            contour = Some(answer[0].0);
+        }
+    }
+    contour.map(|at| {
+        json!({
+            "from_bar": project.signatures.bar_beat_at(head[0].0).0,
+            "returns_at_bar": project.signatures.bar_beat_at(at).0,
+            "match": "contour",
+        })
+    })
 }
 
 impl Section {
@@ -101,15 +139,14 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
     let end = notes.last().map_or(Ticks::ZERO, |note| note.0) + Ticks(1);
     let mut sections: Vec<Section> = Vec::new();
     for span in project.sections.spans_in(Ticks::ZERO, end) {
-        let pitches: Vec<i32> = notes
-            .iter()
-            .filter(|(at, _)| *at >= span.start && *at < span.end)
-            .map(|(_, pitch)| *pitch)
-            .collect();
-        if !pitches.is_empty() {
+        let start = notes.partition_point(|(at, _)| *at < span.start);
+        let stop = notes.partition_point(|(at, _)| *at < span.end);
+        let part = &notes[start..stop];
+        if !part.is_empty() {
             sections.push(Section {
                 label: span.label,
-                pitches,
+                pitches: part.iter().map(|&(_, pitch)| pitch).collect(),
+                opening_return: opening_return(project, part),
             });
         }
     }
@@ -213,6 +250,7 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
         .map(|section| {
             json!({
                 "section": section.label, "notes": section.pitches.len(),
+                "opening_return": section.opening_return,
                 "low": midi_name(section.low()), "high": midi_name(section.high()),
                 "range_semitones": section.high() - section.low(),
                 "mean_pitch": (section.mean() * 10.0).round() / 10.0,
@@ -225,7 +263,7 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
         "track": track.0, "sections": report, "chorus_lifts": lifts, "lines": lines, "warnings": warnings,
         "intro_bars": (intro_bars * 10.0).round() / 10.0,
         "outro_bars": (outro_bars * 10.0).round() / 10.0,
-        "note": "Measured on written notes, highest note where several sound together. A lift is judged against the section just before each chorus.",
+        "note": "Top written notes. Lift compares to the preceding section. opening_return finds the first four notes again in the same section with identical onset spacing. It prefers matching intervals, then the same pitch ordering (contour). Null is not a fault.",
     }))
 }
 
@@ -267,6 +305,47 @@ mod tests {
 
     fn song(verse: &[u8], chorus: &[u8]) -> (Project, TrackId) {
         framed(verse, chorus, 8, 8)
+    }
+
+    #[test]
+    fn opening_returns_allow_transposition_but_require_the_same_rhythm() {
+        let project = Project::new("Hook", 48_000.0);
+        let mut notes: Vec<_> = [60, 67, 65, 62, 62, 69, 67, 64]
+            .into_iter()
+            .enumerate()
+            .map(|(i, pitch)| (Ticks::QUARTER * i as i64, pitch))
+            .collect();
+        assert_eq!(
+            opening_return(&project, &notes),
+            Some(json!({
+                "from_bar":1, "returns_at_bar":2, "match":"intervals", "transpose_semitones":2
+            }))
+        );
+        notes[6].0 += Ticks(120);
+        assert!(opening_return(&project, &notes).is_none());
+        let (project, track) = song(&[60, 67, 65, 62], &[62, 69, 67, 64]);
+        let report = melody_shape(&project, track).unwrap();
+        assert!(report["sections"][0]["opening_return"].is_null());
+    }
+
+    #[test]
+    fn a_varied_return_keeps_pitch_order_but_a_later_exact_return_wins() {
+        let project = Project::new("Drop", 48_000.0);
+        let mut notes: Vec<_> = [76, 71, 68, 71, 74, 70, 65, 70, 76, 71, 68, 71]
+            .into_iter()
+            .enumerate()
+            .map(|(i, pitch)| (Ticks::QUARTER * i as i64, pitch))
+            .collect();
+        let varied = opening_return(&project, &notes[..8]).unwrap();
+        assert_eq!(varied["match"], "contour");
+        assert_eq!(varied["returns_at_bar"], 2);
+        assert!(varied.get("transpose_semitones").is_none());
+        assert_eq!(
+            opening_return(&project, &notes).unwrap()["returns_at_bar"],
+            3
+        );
+        notes[7].1 = 72;
+        assert!(opening_return(&project, &notes[..8]).is_none());
     }
 
     #[test]

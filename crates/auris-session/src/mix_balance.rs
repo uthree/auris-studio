@@ -27,7 +27,7 @@ pub const MAX_TRACKS: usize = 16;
 /// What one `mix_balance` call inspects.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MixBalanceRequest {
-    /// Primary section label (omit to auto-select a chorus or main section).
+    /// Primary section label (omit to auto-select a chorus, drop or main section).
     pub section: Option<String>,
     /// Occurrence of `section`, from 1.
     pub instance: Option<usize>,
@@ -167,6 +167,14 @@ pub struct MixBalanceReport {
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+// A drop is a mix target, but does not need the melodic lift of a sung chorus.
+fn is_mix_peak(label: &str) -> bool {
+    let name = label.trim_end_matches(|c: char| {
+        c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '_')
+    });
+    is_chorus(label) || name.eq_ignore_ascii_case("drop") || name == "ドロップ"
 }
 
 fn is_verse_like(label: &str) -> bool {
@@ -322,7 +330,7 @@ impl Session {
         let (primary_start, primary_end, primary) = if auto_mode {
             let chosen = spans
                 .iter()
-                .find(|s| is_chorus(&s.label))
+                .find(|s| is_mix_peak(&s.label))
                 .or_else(|| spans.iter().find(|s| !is_frame_label(&s.label)))
                 .or_else(|| spans.first());
             match chosen {
@@ -379,7 +387,7 @@ impl Session {
                 region.start,
                 region.end,
             )?)
-        } else if auto_mode && primary.label.as_deref().is_some_and(is_chorus) {
+        } else if auto_mode && primary.label.as_deref().is_some_and(is_mix_peak) {
             spans
                 .iter()
                 .find(|s| is_verse_like(&s.label))
@@ -526,7 +534,12 @@ impl MixBalanceJob {
             None
         };
 
-        let warnings = collect_warnings(&mix_metrics, &track_rows, comparison.as_ref());
+        // An explicit comparison can run in either direction. Only recommend a lift
+        // when the measured peak is being compared with a quieter part of the form.
+        let contrast = comparison.as_ref().filter(|other| {
+            self.primary.label.as_deref().is_some_and(is_mix_peak) && is_verse_like(&other.section)
+        });
+        let warnings = collect_warnings(&mix_metrics, &track_rows, contrast);
 
         Ok(MixBalanceReport {
             warnings,
@@ -713,7 +726,7 @@ fn collect_warnings(
         && delta < 0.8
     {
         warnings.push(format!(
-            "Flat section dynamics: primary section is only {:+.1} dB vs {}; widen verse-to-chorus lift with section_gain, automation or arrangement dynamics",
+            "Flat section dynamics: primary section is {:+.1} dB vs {}; if the arrival needs more impact, thin the backing before it or automate section gain",
             delta, comp.section
         ));
     }
@@ -811,6 +824,18 @@ mod tests {
 
     #[test]
     fn auto_selects_chorus_and_verse_and_flags_flat_dynamics() {
+        check_contrast("Chorus");
+    }
+
+    #[test]
+    fn a_drop_is_a_mix_target_but_a_pre_drop_is_not() {
+        assert!(!is_mix_peak("Pre-Drop"));
+        assert!(!is_mix_peak("Backdrop"));
+        assert!(is_mix_peak("ドロップ2"));
+        check_contrast("Drop 1");
+    }
+
+    fn check_contrast(peak: &str) {
         let mut session = Session::new(SessionOptions::headless()).unwrap();
         session
             .agent_command(crate::live_agent::Command::EditHarmony {
@@ -832,7 +857,7 @@ mod tests {
                 clear_key: false,
                 chords: None,
                 clear_chords: false,
-                section: Some("Chorus".into()),
+                section: Some(peak.into()),
                 clear_section: false,
             })
             .unwrap();
@@ -856,7 +881,7 @@ mod tests {
             .unwrap()
             .run(&AtomicBool::new(false))
             .unwrap();
-        assert_eq!(report.mix.section.as_deref(), Some("Chorus"));
+        assert_eq!(report.mix.section.as_deref(), Some(peak));
         let comp = report
             .comparison
             .as_ref()
@@ -869,6 +894,22 @@ mod tests {
                 .any(|w| w.starts_with("Flat section dynamics:")),
             "expected flat dynamics warning: {:?}",
             report.warnings
+        );
+        let reverse = session
+            .mix_balance_job(&MixBalanceRequest {
+                section: Some("Verse".into()),
+                compare_section: Some(peak.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .run(&AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(reverse.comparison.unwrap().section, peak);
+        assert!(
+            !reverse
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("Flat section dynamics:"))
         );
     }
 }

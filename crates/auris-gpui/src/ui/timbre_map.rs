@@ -256,7 +256,9 @@ impl AurisApp {
             return *icon;
         }
         match &sound.source {
-            auris_session::TimbreSource::Builtin(_) | auris_session::TimbreSource::Font(_) => {
+            auris_session::TimbreSource::Builtin(_)
+            | auris_session::TimbreSource::BuiltinChoice { .. }
+            | auris_session::TimbreSource::Font(_) => {
                 self.library_sound_icon(&sound.instrument_id(), sound.preset(), &sound.name)
             }
             _ => SoundIcon::infer(&sound.name),

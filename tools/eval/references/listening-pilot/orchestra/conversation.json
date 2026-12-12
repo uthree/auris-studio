@@ -1,0 +1,24 @@
+{
+  "messages": [
+    {
+      "user": true,
+      "text": "Orchestral instrumental. A castle gate slowly opens at dawn on bar 7 to reveal a vast sunlit valley. Give a solo violin a memorable lyrical theme, a sense of anticipation and a majestic, warm reveal. Original 12-bar 4/4 cue at 120 BPM. Use exact section names Verse (bars 1-4), Pre-Chorus (5-6), Chorus (7-12). The reveal is at 12 seconds. Resolve gracefully by 24 seconds. Use one monophonic melodic lead on its own track in all three sections, at most five musical tracks total. No piano, vocals, imported samples or external plugins."
+    }
+  ],
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "id": 1,
+          "direction": {
+            "title": "orchestra",
+            "description": "Orchestral instrumental. A castle gate slowly opens at dawn on bar 7 to reveal a vast sunlit valley. Give a solo violin a memorable lyrical theme, a sense of anticipation and a majestic, warm reveal. Original 12-bar 4/4 cue at 120 BPM. Use exact section names Verse (bars 1-4), Pre-Chorus (5-6), Chorus (7-12). The reveal is at 12 seconds. Resolve gracefully by 24 seconds. Use one monophonic melodic lead on its own track in all three sections, at most five musical tracks total. No piano, vocals, imported samples or external plugins.",
+            "instructions": "Orchestral instrumental. A castle gate slowly opens at dawn on bar 7 to reveal a vast sunlit valley. Give a solo violin a memorable lyrical theme, a sense of anticipation and a majestic, warm reveal. Original 12-bar 4/4 cue at 120 BPM. Use exact section names Verse (bars 1-4), Pre-Chorus (5-6), Chorus (7-12). The reveal is at 12 seconds. Resolve gracefully by 24 seconds. Use one monophonic melodic lead on its own track in all three sections, at most five musical tracks total. No piano, vocals, imported samples or external plugins."
+          },
+          "ready": false
+        }
+      ]
+    }
+  ]
+}

@@ -805,7 +805,25 @@ async fn receive_turn_tracked(
         }
         match message["type"].as_str().unwrap_or_default() {
             "system" if message["subtype"] == "init" => validate_tools(&message)?,
+            "system" if message["subtype"] == "compact_boundary" => {
+                let meta = &message["compact_metadata"];
+                // Keep only counters and the trigger, never the summary or message IDs.
+                bridge.emit(json!({"event":"context_compaction","backend":"claude",
+                    "trigger":meta["trigger"].as_str(), "pre_tokens":meta["pre_tokens"].as_u64(),
+                    "post_tokens":meta["post_tokens"].as_u64(), "duration_ms":meta["duration_ms"].as_u64()}));
+            }
             "stream_event" => {
+                // Result usage sums many requests. Only a single model call describes
+                // the input on either side of an automatic compaction.
+                if message["event"]["type"] == "message_start" {
+                    let usage = &message["event"]["message"]["usage"];
+                    if let Some(input) = usage["input_tokens"].as_u64() {
+                        let read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                        let write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                        bridge.emit(json!({"event":"context_sample","backend":"claude",
+                            "input_tokens":input.saturating_add(read).saturating_add(write)}));
+                    }
+                }
                 let delta = &message["event"]["delta"];
                 match delta["type"].as_str().unwrap_or_default() {
                     "text_delta" => {
@@ -1260,6 +1278,8 @@ mod tests {
                 json!({"type":"system","subtype":"init","tools":["mcp__auris_live__add_track"]}),
             )
             .await;
+            reply(&mut writer, json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":65000,"post_tokens":1900,"duration_ms":3000},"content":"private summary"})).await;
+            reply(&mut writer, json!({"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_read_input_tokens":2000,"cache_creation_input_tokens":300}}}})).await;
             reply(&mut writer, json!({"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"Planning"}}})).await;
             reply(&mut writer, json!({"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Added."}}})).await;
             reply(&mut writer, json!({"type":"assistant","message":{"content":[{"type":"text","text":"Added."},{"type":"tool_use","id":"call","name":"mcp__auris_live__add_track","input":{"name":"Lead"}}]}})).await;
@@ -1274,6 +1294,12 @@ mod tests {
         let (answer, ()) = tokio::join!(drive, peer);
         assert_eq!(answer, "Added.");
         let events: Vec<_> = events.try_iter().collect();
+        assert!(events.iter().any(|e| e
+            == &json!({"event":"context_compaction",
+            "backend":"claude","trigger":"auto","pre_tokens":65000,"post_tokens":1900,"duration_ms":3000})));
+        assert!(events.iter().any(|e| e
+            == &json!({"event":"context_sample",
+            "backend":"claude","input_tokens":2350})));
         assert_eq!(
             events
                 .iter()

@@ -1,0 +1,24 @@
+{
+  "messages": [
+    {
+      "user": true,
+      "text": "Original 12-bar 4/4 acoustic folk instrumental cue at 96 BPM. A handmade toy is repaired and starts walking again. Use Verse (bars 1-4), Pre-Chorus (5-6), Chorus (7-12). Start tentative, then a warm lilting memorable theme should take its first steps at bar 7. A gentle resolved ending at 30 seconds. Use usage cue, acoustic guitar, a clear melodic lead and at most five musical tracks. No piano, vocals, samples or external plugins."
+    }
+  ],
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "id": 1,
+          "direction": {
+            "title": "folk",
+            "description": "Original 12-bar 4/4 acoustic folk instrumental cue at 96 BPM. A handmade toy is repaired and starts walking again. Use Verse (bars 1-4), Pre-Chorus (5-6), Chorus (7-12). Start tentative, then a warm lilting memorable theme should take its first steps at bar 7. A gentle resolved ending at 30 seconds. Use usage cue, acoustic guitar, a clear melodic lead and at most five musical tracks. No piano, vocals, samples or external plugins.",
+            "instructions": "Original 12-bar 4/4 acoustic folk instrumental cue at 96 BPM. A handmade toy is repaired and starts walking again. Use Verse (bars 1-4), Pre-Chorus (5-6), Chorus (7-12). Start tentative, then a warm lilting memorable theme should take its first steps at bar 7. A gentle resolved ending at 30 seconds. Use usage cue, acoustic guitar, a clear melodic lead and at most five musical tracks. No piano, vocals, samples or external plugins."
+          },
+          "ready": false
+        }
+      ]
+    }
+  ]
+}

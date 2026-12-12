@@ -232,7 +232,7 @@ pub struct BalanceReport {
     pub now_lufs: Option<f32>,
 }
 
-/// Measured result of moving every source fader by one common offset.
+/// Measured result of applying one common gain to the mix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NormalizeMixReport {
     /// Requested integrated loudness in LUFS.
@@ -243,7 +243,9 @@ pub struct NormalizeMixReport {
     pub before: super::MixAnalysis,
     /// Measured whole-mix loudness and peak after the change.
     pub after: super::MixAnalysis,
-    /// Shared change applied to every source fader in dB.
+    /// Master gain insert used when the source faders carry automation.
+    pub trim_slot: Option<EffectSlotId>,
+    /// Shared change applied to the mix in dB.
     pub offset_db: f32,
     /// Whether the master limiter held the ceiling, its own ceiling set to the requested one.
     ///
@@ -278,8 +280,8 @@ impl Session {
     /// Adjusts overall loudness while preserving source-fader differences.
     ///
     /// The target is approached without exceeding the measured true-peak ceiling or the
-    /// faders' travel. Master gain and any authored automation remain untouched. Refuses
-    /// automated source gain, which would make the common offset ineffective.
+    /// gain control's travel. With automated source faders, adjust a dedicated gain insert
+    /// before the final limiter. Leave the master fader and authored automation untouched.
     ///
     /// One render where it can: the signal arriving at a master limiter, which the limiter is
     /// then run over here for the mix before and, where everything after the source faders
@@ -311,14 +313,9 @@ impl Session {
         if faders.is_empty() {
             return Err(SessionError::MixNormalization("no source tracks".into()));
         }
-        if faders
+        let automated = faders
             .iter()
-            .any(|(id, _)| self.is_automated(ParamTarget::TrackGain(*id)))
-        {
-            return Err(SessionError::MixNormalization(
-                "a source gain is automated; clear its gain lane before normalizing".into(),
-            ));
-        }
+            .any(|(id, _)| self.is_automated(ParamTarget::TrackGain(*id)));
         // One render serves every measurement where it can: the signal arriving at the master
         // limiter, the limiter then run over it here. Without that signal, each measurement is
         // a render of its own.
@@ -363,28 +360,70 @@ impl Session {
             _ => ceiling_db - before.true_peak_db,
         };
         let desired = (target_lufs - lufs).min(peak_room);
-        let lower = faders
+        let stop = limiter.as_ref().map(|l| l.slot);
+        let insert_at = self
+            .project
+            .master
+            .effects
             .iter()
-            .map(|(_, gain)| FADER_RANGE_DB.0 - gain)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let upper = faders
-            .iter()
-            .map(|(_, gain)| FADER_RANGE_DB.1 - gain)
-            .fold(f32::INFINITY, f32::min);
-        let offset_db = desired.clamp(lower, upper);
+            .position(|slot| Some(slot.id) == stop)
+            .unwrap_or(self.project.master.effects.len());
+        let trim = self.normalization_trim(insert_at);
+        let use_trim = automated || trim.is_some();
+        let current = trim.map_or(0.0, |(_, gain)| gain);
+        let offset_db = if use_trim {
+            (current + desired).clamp(FADER_RANGE_DB.0, FADER_RANGE_DB.1) - current
+        } else {
+            let lower = faders
+                .iter()
+                .map(|(_, gain)| FADER_RANGE_DB.0 - gain)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let upper = faders
+                .iter()
+                .map(|(_, gain)| FADER_RANGE_DB.1 - gain)
+                .fold(f32::INFINITY, f32::min);
+            desired.clamp(lower, upper)
+        };
         self.begin_transaction(Edit::BalanceLevels);
         if let Some(limiter) = &limiter {
             let held = (ceiling_db - self.project.master.gain_db).clamp(-24.0, 0.0);
             self.set_param(limiter.ceiling, held);
         }
-        for (id, gain) in faders {
-            self.set_param(ParamTarget::TrackGain(id), gain + offset_db);
+        let mut trim_slot = trim.map(|(id, _)| id);
+        if use_trim {
+            if offset_db != 0.0 {
+                self.record(Edit::BalanceLevels);
+                let id = *trim_slot.get_or_insert_with(|| {
+                    let id = self.project.next_effect_slot_id();
+                    self.project
+                        .master
+                        .effects
+                        .insert(insert_at, EffectSlot::new(id, "auris.fx.gain"));
+                    self.project.normalization_slot = Some(id);
+                    id
+                });
+                let slot = self
+                    .project
+                    .master
+                    .effects
+                    .iter_mut()
+                    .find(|s| s.id == id)
+                    .expect("normalization insert is present");
+                slot.state
+                    .params
+                    .insert("gain_db".into(), current + offset_db);
+                self.invalidate_graph();
+            }
+        } else {
+            for (id, gain) in faders {
+                self.set_param(ParamTarget::TrackGain(id), gain + offset_db);
+            }
         }
         // Moving every source fader by one offset scales everything up to the first stage that
         // is not proportional by the same factor. Where nothing before the limiter (or, without
         // one, before the output) is such a stage, the new mix is the old signal scaled and run
         // through the limiter's new ceiling, and needs no render of its own.
-        let linear = self.scales_with_a_common_fader_offset(limiter.as_ref().map(|l| l.slot));
+        let linear = use_trim || self.scales_with_a_common_fader_offset(stop);
         let offset = db_to_gain(offset_db);
         let measured = match (&limiter, &arriving, plain) {
             (Some(limiter), Some(arriving), _) if linear => self
@@ -410,8 +449,32 @@ impl Session {
             before,
             after,
             offset_db,
+            trim_slot,
             limited: limiter.is_some(),
         })
+    }
+
+    /// Reuse only our own last active gain before the limiter or output. If the user
+    /// bypassed, moved or automated that insert, its new role belongs to the user.
+    fn normalization_trim(&self, insert_at: usize) -> Option<(EffectSlotId, f32)> {
+        let id = self.project.normalization_slot?;
+        let slot = self.project.master.effects[..insert_at]
+            .iter()
+            .rev()
+            .find(|s| s.enabled)?;
+        if slot.id != id
+            || slot.effect_id != "auris.fx.gain"
+            || slot.file.is_some()
+            || self
+                .project
+                .automation
+                .lanes()
+                .iter()
+                .any(|lane| matches!(lane.target, ParamTarget::Effect { slot, .. } if slot == id))
+        {
+            return None;
+        }
+        Some((id, slot.state.params.get("gain_db").copied().unwrap_or(0.0)))
     }
 
     /// What arrives at the master limiter, rendered once: the limiter left out and the master
@@ -701,6 +764,43 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalization_keeps_automated_faders_and_reuses_only_its_own_trim() {
+        use auris_core::time::Ticks;
+        for strip_master in [true, false] {
+            let mut session = written_by_hand(strip_master);
+            let user_gain = session.add_effect(None, "auris.fx.gain").unwrap();
+            session.move_effect(None, user_gain, -1);
+            let target = ParamTarget::TrackGain(session.project.tracks[0].id);
+            assert!(session.set_automation_point(target, Ticks::ZERO, -6.0));
+            assert!(session.set_automation_point(target, Ticks::QUARTER, -2.0));
+            let before = session.project.clone();
+            let report = session.normalize_mix(-24.0, -1.0).unwrap();
+            let trim = report.trim_slot.unwrap();
+            assert_ne!(trim, user_gain);
+            assert_eq!(report.limited, !strip_master);
+            assert_eq!(session.project.master.effects[1].id, trim);
+            assert_eq!(session.project.master.effects[0], before.master.effects[0]);
+            assert_eq!(session.project.automation, before.automation);
+            assert_eq!(session.project.tracks, before.tracks);
+            assert_eq!(session.project.master.gain_db, before.master.gain_db);
+            assert!(report.after.true_peak_db <= -0.9);
+            assert_measures_alike(&report.after, &session.analyze(false).unwrap());
+            let saved = serde_json::to_vec(&session.project).unwrap();
+            session.project = serde_json::from_slice(&saved).unwrap();
+            let again = session.normalize_mix(-27.0, -1.0).unwrap();
+            assert_eq!(again.trim_slot, Some(trim));
+            assert_eq!(
+                session.project.master.effects.len(),
+                before.master.effects.len() + 1
+            );
+            assert_measures_alike(&again.after, &session.analyze(false).unwrap());
+            assert_eq!(session.undo(), Some(Edit::BalanceLevels));
+            assert_eq!(session.undo(), Some(Edit::BalanceLevels));
+            assert_eq!(session.project, before);
+        }
+    }
 
     #[test]
     fn normalization_preserves_fader_difference_and_undoes_together() {

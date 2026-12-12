@@ -290,6 +290,9 @@ impl Project {
             removed |= strip.effects.len() != before;
         }
         if removed {
+            if self.normalization_slot == Some(slot_id) {
+                self.normalization_slot = None;
+            }
             // Same reason a deleted track drops its lanes: the slot id outlives nothing, and a
             // curve addressed to a chain position that no longer exists is a curve that will
             // eventually be applied to whatever lands there.

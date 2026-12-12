@@ -162,6 +162,27 @@ pub struct LiveDrumAssignment {
     pub note: u8,
 }
 
+// Both workshop composers supplied a role-to-key map when setting up a noise
+// drum. Keep the list as the canonical wire format and validate both through
+// the same atomic setup command.
+fn drum_assignments_input<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<LiveDrumAssignment>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        List(Vec<LiveDrumAssignment>),
+        ByRole(std::collections::BTreeMap<String, u8>),
+    }
+    match <Input as serde::Deserialize>::deserialize(deserializer)? {
+        Input::List(items) => Ok(items),
+        Input::ByRole(map) => Ok(map
+            .into_iter()
+            .map(|(role, note)| LiveDrumAssignment { role, note })
+            .collect()),
+    }
+}
+
 /// One track created by [`Command::SetupTracks`].
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -174,9 +195,9 @@ pub struct LiveSetupTrack {
     /// Optional exact sound_id from search_instruments (instrument or drum tracks only).
     #[serde(default)]
     pub sound_id: Option<String>,
-    /// Optional drum-role assignments (drum tracks only).
-    #[serde(default)]
-    #[schemars(length(max = 12))]
+    /// Drum tracks only. Supply a list of role and note pairs, e.g. [{"role":"kick","note":36}].
+    #[serde(default, deserialize_with = "drum_assignments_input")]
+    #[schemars(with = "Vec<LiveDrumAssignment>", length(max = 12))]
     pub drum_assignments: Vec<LiveDrumAssignment>,
     /// Optional initial empty MIDI clips on this track (instrument, drum or singer tracks only).
     #[serde(default)]
@@ -823,7 +844,7 @@ pub enum Command {
         #[schemars(range(min = 100.0, max = 20_000.0))]
         high_hz: Option<f64>,
     },
-    /// Measure per-track balance, 6-band spectral profile, stereo width/panning and vocal/foreground masking in one read-only call. Renders the mix and active tracks (at 24 kHz, up to 30 seconds) through their inserts, faders, pans and bus sends, reporting warnings first: 1–4 kHz presence masking against the foreground, buried/detached foreground, 2–5 kHz upper-mid harshness, 150–400 Hz low-mid buildup, centered backing crowding, mono collapse and flat chorus-vs-verse dynamics. Omit section and start_bar/bars to automatically analyze a chorus (or main section) and compare against a verse. Measurement, not listening; changes nothing.
+    /// Measure per-track balance, 6-band spectral profile, stereo width/panning and vocal/foreground masking in one read-only call. Renders the mix and active tracks (at 24 kHz, up to 30 seconds) through their inserts, faders, pans and bus sends, reporting warnings first: 1–4 kHz presence masking against the foreground, buried/detached foreground, 2–5 kHz upper-mid harshness, 150–400 Hz low-mid buildup, centered backing crowding, mono collapse and flat chorus-vs-verse dynamics. Omit section and start_bar/bars to automatically analyze the first chorus or drop against a verse, falling back to the first non-frame section. Measurement, not listening; changes nothing.
     MixBalance {
         /// Primary section label as inspect_project lists it (e.g. サビ or Chorus); omit for auto-selection.
         section: Option<String>,
@@ -947,7 +968,7 @@ pub enum Command {
         instrument: String,
     },
 
-    /// Measure the whole mix, move every source fader by the same amount toward target_lufs under a true-peak ceiling, and measure again. Finish every song with this after the last sound, note or fader change. Keeps relative balance and master gain; refuses automated source gain. When the master chain ends in auris.fx.limiter (new projects have one), its ceiling is set to ceiling_db and peaks may be pushed up to 6 dB into it; without one the loudest moment alone limits the result, which leaves drum-heavy mixes several dB short. The measured result may fall short at fader or peak limits. Persistence follows the host.
+    /// Measure the whole mix, apply a common gain toward target_lufs under a true-peak ceiling, and measure again. Finish every song with this after the last sound, note or fader change. Keeps relative balance and the master fader. With source gain automation, uses a dedicated master gain insert before the final limiter and preserves all lanes. When the master chain ends in auris.fx.limiter (new projects have one), its ceiling is set to ceiling_db and peaks may be pushed up to 6 dB into it; without one the loudest moment alone limits the result, which leaves drum-heavy mixes several dB short. The measured result may fall short at fader or peak limits. Persistence follows the host.
     NormalizeMix {
         /// Desired integrated loudness, -60 to -6 LUFS; defaults to the middle of the range the song's style asks for (a loop -17, dance -10), or -14, the streaming level, when the style names none.
         #[schemars(range(min = -60, max = -6))]
@@ -1990,8 +2011,12 @@ impl Session {
                 } else {
                     ""
                 };
+                let control = report.trim_slot.map_or_else(
+                    || "source faders".to_owned(),
+                    |slot| format!("master normalization gain (slot {})", slot.0),
+                );
                 Ok(format!(
-                    "Moved source faders {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{guidance}{off_style} Inspect_audio again before judging the sound.",
+                    "Moved {control} {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{guidance}{off_style} Inspect_audio again before judging the sound.",
                     report.offset_db,
                     report.before.lufs.unwrap_or(f32::NEG_INFINITY),
                     reached,
@@ -3571,6 +3596,40 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(session.path(), Some(path.as_path()));
         assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn setup_tracks_accepts_drum_roles_by_name_without_losing_batch_validation() {
+        let setup = |assignments: serde_json::Value| {
+            serde_json::from_value::<Command>(serde_json::json!({
+                "action":"setup_tracks", "tracks":[
+                    {"kind":"instrument", "name":"Lead"},
+                    {"kind":"drum", "name":"Noise", "drum_assignments":assignments}
+                ]
+            }))
+            .unwrap()
+        };
+        let mut session = session();
+        let before = session.project().tracks.len();
+        for bad in [
+            serde_json::json!({"kick":36,"snare":128}),
+            serde_json::json!({"kick":36,"typo":60}),
+        ] {
+            assert!(session.agent_command(setup(bad)).is_err());
+            assert_eq!(session.project().tracks.len(), before);
+        }
+        for assignments in [
+            serde_json::json!({"kick":36,"snare":60,"closed_hat":96}),
+            serde_json::json!([{"role":"kick","note":36},{"role":"snare","note":60},{"role":"closed_hat","note":96}]),
+        ] {
+            session.agent_command(setup(assignments)).unwrap();
+            let id = session.project().tracks.last().unwrap().id;
+            let map = session.drum_assignments(id).unwrap();
+            use auris_core::project::DrumRole;
+            assert_eq!(map.voices[&DrumRole::Kick], 36);
+            assert_eq!(map.voices[&DrumRole::Snare], 60);
+            assert_eq!(map.voices[&DrumRole::ClosedHat], 96);
+        }
     }
 
     #[test]

@@ -810,6 +810,113 @@ lyrics found the direction they were written for among sixty-seven in three song
 within the first five in more than half. The requests include several that say only "leave it to
 you" and several near copies of each other, so no model could have reached the top of this table.
 
+## Blind listening with short cues
+
+The [night race](../tools/eval/references/listening-pilot/edm/conversation.json)
+and [last train](../tools/eval/references/listening-pilot/pop/conversation.json)
+are development briefs for `workshop_trial`. Each uses candidate 1. Run from the
+repository root with a signed-in composer and a fresh output directory per take.
+
+```sh
+cargo run --release -p auris-agent --example workshop_trial -- tools/eval/references/listening-pilot/edm 1 target/listening/edm-1
+```
+
+Set `AURIS_TRIAL_BACKEND` and `AURIS_TRIAL_MODEL` to pin the composer. Keep the
+voice, sound library and duration fixed across a pair. A sung take and an
+instrumental fallback are different tasks. Check the 16 bars (30 s for EDM,
+32 s for pop), the final decay and the score lint before judging.
+
+1. Check the listening path with two copies of a render and a third with its
+   lead and doubles attenuated. Ask which sound alike and what changed. Verify
+   timings and stereo claims independently. Record whether audio reached the
+   composer separately from whether it reached the judge.
+2. Compare a saved take with a local revision. Match integrated loudness with
+   gain alone, lowering the common target if either would clip. Give each
+   judge the brief and anonymous audio in a fresh conversation. Reverse the
+   order for the second judge. Ask for a choice or tie, the audible difference,
+   and where it occurs. Keep the scores and edit history hidden until then.
+3. For EDM, check the build into bar 9 and whether the hook leaves space for
+   the bass. For pop, check what the listener recalls and whether the third
+   line of the chorus advances the lyric. In `melody_shape`, `opening_return`
+   looks for the first four notes again within each section. The onset
+   spacing must match. An interval match allows transposition. If none
+   exists, a contour match preserves the relative order of all four pitches,
+   including ties. Treat this as a location to inspect, never a score.
+4. Keep disagreements and failed takes. A preferred edit to one song is a
+   hypothesis for a workflow change. Test that change on fresh briefs against
+   same-day controls from each composer, tracking completion and cost.
+
+Two further briefs cover [chiptune](../tools/eval/references/listening-pilot/chip/conversation.json)
+and [acoustic folk](../tools/eval/references/listening-pilot/folk/conversation.json).
+Their scene changes fall at 12 and 15 seconds respectively. Both were used
+to develop the checks, so reserve fresh material for an independent test.
+
+The [rock](../tools/eval/references/listening-pilot/rock/conversation.json)
+and [orchestral](../tools/eval/references/listening-pilot/orchestra/conversation.json)
+cues share a 12-second reveal and a 24-second deadline. To isolate register,
+move only the lead in bars 1–4 by an octave, keeping both versions in range.
+For a separate test of composer audio input, give two fresh sessions the same
+original score and measurements, and only one the original WAV. Limit edits
+to the same lead notes in bars 7–10. Include the unedited version in the
+comparison. Reverse the listening order in a fresh session. If a listener
+switches choices with order, record that separately from a tie.
+
+Prepare two or more equal-length PCM WAVs with ffmpeg on PATH. Check tails
+before cutting to a deadline. The command writes a new directory of anonymous
+16-bit WAVs and prints the private key, gains and measured levels separately.
+Give listeners only the audio and the brief.
+
+```sh
+uv run tools/eval/blind_listening.py clips take.wav edit.wav > key.json
+```
+
+The default target is −21 LUFS. A high true peak lowers the target for the
+whole set. Only gain changes. The tool checks the output loudness and peak
+before publishing the set.
+
+## Long songs and context compaction
+
+`tools/eval/references/listening-pilot/long` is a 72-bar synthwave brief.
+Run it through `workshop_trial` in a new output folder for each take. The
+score lasts 172.8 seconds at 100 BPM. Keep the render tail. Compare the
+first four lead pitches and relative onsets at bars 21, 41 and 57, listen
+for a different answer each time, and check the bell track at bars 60 and
+64. Check for drum attacks in bars 1–4, 49–52 and 69–72 and listen through
+the final decay. A clean score lint alone cannot answer these questions.
+
+Read `composer-log.jsonl` by phase. A `phase_split` starts a fresh working
+context with a project handoff. Count Claude's `context_compaction` only
+when the CLI reports a compact boundary. Keep the trigger and any reported
+before and after counts and elapsed time. A `context_sample` records one
+request, separate from cumulative usage. Claude input includes cache reads
+and writes. Antigravity reports input and cached reads separately on
+completed model steps. Neither a smaller sample nor a routine checkpoint
+proves that a summary was made.
+
+For a controlled comparison, start both arrangements from the same saved
+score. Vary the compaction threshold only for the trial process, verify the
+events and repeat both conditions. Compare anonymous, level-matched renders
+in both orders. Record order-sensitive choices separately. The arrangement
+phase protects the melody, so test recall separately: omit bars 57–64 of
+the lead, supply the brief and remaining melody first, then the identical
+backing, and request the missing phrase. Check hook timing, durations and
+space for both bells before listening with the backing held fixed.
+
+For a mix-only comparison, use `tools/eval/references/listening-pilot/waltz`.
+The 96 bars in 3/4 at 96 BPM take three minutes before the tail. Save the
+arrangement checkpoint and its production record at the handoff to Mix.
+Start both mix workers from copies of that checkpoint with the same model
+and assignment. Verify the meter, tempo, harmony, sections, instrument
+states, clips and performance transforms against the checkpoint before
+attributing any differences to the mix. Count compactions inside Mix only.
+Listen to both original compositions separately from these mix comparisons.
+
+Check the four-note return at bars 9, 41 and 65. The violin takes over
+from the flute at 105 seconds, the flute comes back at 120, the ensemble
+builds to a crest at 135–150, and the coda begins at 150. Check the last
+beat and the decay beyond 180 seconds. A shared instrument family can offer
+several voices, so verify the selected voice as well as the track name.
+
 ## How far takes of one direction wander
 
 ```sh

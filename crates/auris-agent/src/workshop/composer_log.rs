@@ -75,11 +75,11 @@ impl Log {
                     self.write(json!({"kind":"result","id":id,"tool":event["tool"],"ok":event["ok"],"text":cut(event["text"].as_str().unwrap_or_default())}));
                 }
             }
-            "usage" => {
+            kind @ ("usage" | "context_sample" | "context_compaction") => {
                 let mut entry = event.clone();
                 if let Some(entry) = entry.as_object_mut() {
                     entry.remove("event");
-                    entry.insert("kind".into(), json!("usage"));
+                    entry.insert("kind".into(), json!(kind));
                 }
                 self.write(entry);
             }
@@ -188,6 +188,20 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn context_samples_and_compactions_stay_separate_from_billed_usage() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = Log::open(folder.path());
+        log.observe(&json!({"event":"context_compaction","backend":"claude","pre_tokens":72000,"trigger":"auto"}));
+        log.observe(&json!({"event":"context_sample","backend":"claude","input_tokens":25000}));
+        drop(log);
+        let rows = lines(folder.path());
+        assert_eq!(rows[0]["kind"], "context_compaction");
+        assert_eq!(rows[0]["pre_tokens"], 72000);
+        assert_eq!(rows[1]["kind"], "context_sample");
+        assert_eq!(rows[1]["input_tokens"], 25000);
     }
 
     #[test]

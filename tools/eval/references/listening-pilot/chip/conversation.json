@@ -1,0 +1,24 @@
+{
+  "messages": [
+    {
+      "user": true,
+      "text": "Original 16-bar 4/4 chiptune instrumental cue at 160 BPM for a game trailer: a tiny airship dodges storm clouds and breaks into sunshine. Use the exact section names Verse (bars 1-4), Build (5-8), Drop (9-16). A playful, instantly recognizable hook, a tense climb and a joyful release on bar 9. Crisp finish at 24 seconds. Use usage cue and at most five musical tracks, with chip lead, bass and drums. No piano, vocals, samples or external plugins."
+    }
+  ],
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "id": 1,
+          "direction": {
+            "title": "chip",
+            "description": "Original 16-bar 4/4 chiptune instrumental cue at 160 BPM for a game trailer: a tiny airship dodges storm clouds and breaks into sunshine. Use the exact section names Verse (bars 1-4), Build (5-8), Drop (9-16). A playful, instantly recognizable hook, a tense climb and a joyful release on bar 9. Crisp finish at 24 seconds. Use usage cue and at most five musical tracks, with chip lead, bass and drums. No piano, vocals, samples or external plugins.",
+            "instructions": "Original 16-bar 4/4 chiptune instrumental cue at 160 BPM for a game trailer: a tiny airship dodges storm clouds and breaks into sunshine. Use the exact section names Verse (bars 1-4), Build (5-8), Drop (9-16). A playful, instantly recognizable hook, a tense climb and a joyful release on bar 9. Crisp finish at 24 seconds. Use usage cue and at most five musical tracks, with chip lead, bass and drums. No piano, vocals, samples or external plugins."
+          },
+          "ready": false
+        }
+      ]
+    }
+  ]
+}
