@@ -131,6 +131,7 @@ impl PianoRoll {
             }
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
+            self.sample_layers = None;
             self.parameter_preview = None;
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
@@ -298,7 +299,11 @@ impl PianoRoll {
             Panel::Sound => {
                 let current = editor.current_instrument();
                 #[cfg(target_os = "android")]
-                let content = content.child(super::media::clap_import_button(cx));
+                let content = content
+                    .child(super::media::clap_import_button(cx))
+                    .when(!editor.is_drum(), |content| {
+                        content.child(super::sampler::load_button(false, cx))
+                    });
                 let content = content
                     .child(
                         button("show-soundfonts", "SoundFonts")
@@ -353,6 +358,7 @@ impl PianoRoll {
                 } else {
                     content
                 };
+                let content = content.children(super::sampler::map(editor, self.sample_layers, cx));
                 let parameters = editor.instrument_parameters();
                 if parameters.is_empty() {
                     content.child("This instrument has no parameters")

@@ -322,6 +322,56 @@ impl Editor {
         Ok(report.uncollected.len())
     }
 
+    /// SAF provides a temporary copy. Keep the edit only when the session collected it.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn place_recording(
+        &mut self,
+        track: TrackId,
+        source: &Path,
+        audio: auris_session::prelude::AudioBuffer,
+        replace: bool,
+    ) -> Result<()> {
+        if self.track() != track || self.is_drum() || self.current_instrument().is_none() {
+            return Err("Select a melodic instrument track first".into());
+        }
+        self.session.begin_transaction(Edit::LoadSample);
+        let result = self
+            .session
+            .place_samples(track, vec![(source.to_owned(), audio)], replace)
+            .map_err(Box::<dyn Error>::from)
+            .and_then(|sources| {
+                if sources.iter().all(|id| {
+                    self.session
+                        .project()
+                        .audio_sources
+                        .get(id)
+                        .is_some_and(|source| source.path.is_inside())
+                }) {
+                    Ok(())
+                } else {
+                    Err("Could not copy the recording into the project folder".into())
+                }
+            });
+        if result.is_ok() {
+            self.session.end_transaction();
+        } else {
+            self.session.revert_transaction();
+        }
+        result
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn sample_session(&mut self, track: TrackId, revision: u64) -> Result<&mut Session> {
+        if self.track() != track
+            || self.session.revision() != revision
+            || self.current_instrument() != Some(auris_session::prelude::SAMPLER_ID)
+            || !self.session.track_plays_recordings(track)
+        {
+            return Err("The sample map changed".into());
+        }
+        Ok(&mut self.session)
+    }
+
     #[cfg(any(test, feature = "gpui-experiment"))]
     pub(super) fn place_imported_audio(
         &mut self,
@@ -1683,7 +1733,7 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn instrument_parameters(&mut self) -> Vec<(ParamDescriptor, f32)> {
         let track = self.track();
-        let descriptors = self.session.instrument_descriptors(track);
+        let descriptors = self.session.instrument_controls(track);
         self.parameter_values(&descriptors, |param| ParamTarget::Instrument {
             track,
             param,
@@ -3549,6 +3599,70 @@ mod tests {
         let output = temp.path().join("Sketch.wav");
         reopened.export_wave(&output).unwrap();
         assert_eq!(hound::WavReader::open(output).unwrap().duration(), 192_000);
+    }
+
+    #[test]
+    fn sampler_import_preserves_the_clip_collects_files_and_undoes_a_replacement() {
+        use auris_session::prelude::{SAMPLER_ID, VelocityRange};
+        let root = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let track = editor.track();
+        let clip = editor.clip().unwrap().id;
+        let rate = editor.session.project().sample_rate;
+        let file = |name: &str| {
+            let path = staging.path().join(name);
+            let mut wav = hound::WavWriter::create(
+                &path,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 48000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for i in 0..4800 {
+                wav.write_sample((12000. * (i as f32 * 0.056).sin()) as i16)
+                    .unwrap();
+            }
+            wav.finalize().unwrap();
+            let audio = auris_session::decode_audio(&path, rate).unwrap();
+            (path, audio)
+        };
+        let (one, a) = file("Tone_C3.wav");
+        let (two, b) = file("Tone_C5.wav");
+        editor.place_recording(track, &one, a, false).unwrap();
+        editor.place_recording(track, &two, b, false).unwrap();
+        assert_eq!(editor.current_instrument(), Some(SAMPLER_ID));
+        assert_eq!(editor.clip().unwrap().id, clip);
+        assert_eq!(editor.roll_notes().count(), 1);
+        let zones = editor.session.track_sample_zones(track);
+        assert_eq!(zones.len(), 2);
+        assert_eq!(zones[1].root - zones[0].root, 24);
+        let mut low = zones[0];
+        low.velocity = VelocityRange::new(0., 0.5);
+        editor.session.set_sample_zone(track, 0, low).unwrap();
+        let (three, c) = file("Tone_A4.wav");
+        editor.place_recording(track, &three, c, true).unwrap();
+        assert_eq!(editor.session.track_sample_zones(track).len(), 1);
+        editor.undo();
+        assert_eq!(
+            editor.session.track_sample_zones(track),
+            vec![low, zones[1]]
+        );
+        let keys = editor.instrument_parameters();
+        assert!(keys.iter().any(|(d, _)| d.key == "attack"));
+        assert!(!keys.iter().any(|(d, _)| d.key == "envelope"));
+        editor.save().unwrap();
+        drop(editor);
+        drop(staging);
+        let reopened = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let map = reopened.session.track_sample_map(track);
+        assert_eq!(map.len(), 2);
+        assert!(map.iter().all(|entry| entry.loaded));
+        assert_eq!(map[0].zone, low);
     }
 
     #[test]

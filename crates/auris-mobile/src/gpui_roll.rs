@@ -147,6 +147,10 @@ mod roll_grid;
 mod roll_note;
 #[path = "../../auris-gpui/src/ui/roll_singing.rs"]
 mod roll_singing;
+#[path = "../../auris-gpui/src/ui/sample_map_ui.rs"]
+mod sample_map_ui;
+#[path = "gpui_sampler.rs"]
+mod sampler;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
 #[path = "../../auris-gpui/src/ui/sfx_designer_ui.rs"]
@@ -261,6 +265,7 @@ pub(super) struct PianoRoll {
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
+    sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
     part: part::PartState,
@@ -391,6 +396,7 @@ impl PianoRoll {
             signal_flow: None,
             master_mixer: false,
             effect_in_editor: None,
+            sample_layers: None,
             parameter_preview: None,
             parameter_choice: None,
             part: part::PartState::default(),

@@ -26,13 +26,14 @@ pub(super) fn clap_import_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
 #[derive(Clone, Copy)]
 pub(super) enum ImportMedia {
     Audio,
+    Sample { replace: bool },
     Midi,
 }
 
 impl ImportMedia {
     fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Audio => auris_session::supported_audio_extensions(),
+            Self::Audio | Self::Sample { .. } => auris_session::supported_audio_extensions(),
             Self::Midi => auris_session::midi_extensions(),
         }
     }
@@ -40,6 +41,7 @@ impl ImportMedia {
     fn status(self) -> &'static str {
         match self {
             Self::Audio => "Importing audio…",
+            Self::Sample { .. } => "Loading sample…",
             Self::Midi => "Importing MIDI…",
         }
     }
@@ -102,11 +104,14 @@ impl PianoRoll {
     fn start_media_import(&mut self, kind: ImportMedia, cx: &mut Context<Self>) -> Result<()> {
         let staging = tempfile::tempdir()?;
         let placement = match kind {
-            ImportMedia::Audio => {
+            ImportMedia::Audio | ImportMedia::Sample { .. } => {
                 let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
                 Some((
                     self.playhead.unwrap_or(Ticks::ZERO),
                     editor.project().sample_rate,
+                    editor.track(),
+                    editor.session().revision(),
+                    editor.document().to_path_buf(),
                 ))
             }
             ImportMedia::Midi => None,
@@ -119,7 +124,7 @@ impl PianoRoll {
                 let Some(path) = picked_file(&executor, reply).await? else {
                     return Ok(None);
                 };
-                let notice = if let Some((at, sample_rate)) = placement {
+                let notice = if let Some((at, sample_rate, track, revision, document)) = placement {
                     let source = path.clone();
                     let audio = executor
                         .spawn(async move {
@@ -129,6 +134,19 @@ impl PianoRoll {
                         .await?;
                     view.update(cx, |view, cx| {
                         let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                        if let ImportMedia::Sample { replace } = kind {
+                            if editor.document() != document
+                                || editor.session().revision() != revision
+                                || editor.track() != track
+                            {
+                                return Err(
+                                    "The project changed while loading the recording".into()
+                                );
+                            }
+                            editor.place_recording(track, &path, audio, replace)?;
+                            view.show_panel(Panel::Parameters, cx);
+                            return Ok(format!("Loaded {}", display_name(&path)));
+                        }
                         editor.place_imported_audio(&path, audio, at)?;
                         let bar = editor.signatures().bar_of(at);
                         view.show_panel(Panel::Arrangement, cx);

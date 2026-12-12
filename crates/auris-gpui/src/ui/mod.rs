@@ -85,6 +85,7 @@ mod roll_glissando;
 mod roll_grid;
 mod roll_note;
 pub(crate) mod roll_singing;
+mod sample_map_ui;
 mod sfx_designer;
 mod sfx_designer_ui;
 pub(crate) use roll_note::AUDITION_VELOCITY;
