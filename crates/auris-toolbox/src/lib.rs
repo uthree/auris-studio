@@ -786,7 +786,8 @@ pub mod accompany {
         /// The parts to write: lead, chords, pad, arp, bass, drums, kick, snare or hat.
         /// Bass, chords and drums when left out.
         pub parts: Option<Vec<String>>,
-        /// The first part's seed; the rest count up from it. 0 when left out.
+        /// The first part's seed; the rest count up from it. Drawn at random when left out,
+        /// and reported.
         pub seed: Option<u64>,
     }
 
@@ -810,8 +811,9 @@ pub mod accompany {
         };
         let mut session = opened(&args.project)?;
         let id = ClipId(args.clip);
+        let seed = args.seed.unwrap_or_else(|| session.fresh_seed());
         let report = session
-            .accompany(id, &parts, args.seed.unwrap_or(0))
+            .accompany(id, &parts, seed)
             .map_err(|error| error.to_string())?;
         save_from_tool(&mut session)?;
 
@@ -827,13 +829,14 @@ pub mod accompany {
             .collect();
         let mut text = format!(
             "Read the melody in {} — {} bars — and wrote {} chords under it. Key: {}. \
-             Band: {} ({} notes between them). Saved.",
+             Band: {} ({} notes between them), seed {} counting up part by part. Saved.",
             args.clip,
             report.bars,
             report.chords,
             report.key.to_text(),
             band.join(", "),
             report.notes,
+            seed,
         );
         if report.substituted {
             text.push_str(

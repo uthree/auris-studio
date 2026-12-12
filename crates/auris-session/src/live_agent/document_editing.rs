@@ -803,7 +803,7 @@ mod tests {
                     part: "lead".into(),
                     start_bar: 1,
                     bars: 4,
-                    seed: 42,
+                    seed: Some(42),
                 })
                 .unwrap(),
         )

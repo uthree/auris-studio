@@ -269,7 +269,8 @@ Use `generate_phrase` to add a generated MIDI clip to an existing instrument or 
 or a lead to a singer track.
 For example, `{"track":1,"part":"lead","start_bar":5,"bars":4,"seed":42}` writes four bars
 starting at bar 5. Parts are `lead`, `chords`, `pad`, `arp`, `bass`, `drums`, `kick`, `snare`
-and `hat`. `start_bar` is 1-based; `bars` is 1..1024; `seed` defaults to zero.
+and `hat`. `start_bar` is 1-based; `bars` is 1..1024; an omitted `seed` is drawn at random
+and returned, so the take can be asked for again.
 The optional `settings` object starts the take from `density` (0..1), a pitch `range`
 (`{"low":48,"high":64}`, MIDI notes at least an octave apart) and a grid `rhythm`
 (`x..x..x.`). A drum or bass part takes the `rhythm` as its basic figure and varies it the way
