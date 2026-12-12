@@ -57,10 +57,14 @@ jobs:
           echo "RUSTFLAGS=${RUSTFLAGS:-} -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
 
       # No line tables in CI builds: see the file for why. Before the cache step, because the
-      # profile is part of what the cached dependencies were built with.
+      # profile is part of what the cached dependencies were built with. The macOS image has no
+      # Cargo home until something creates it.
       - name: Drop debug information
         shell: bash
-        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
 
       # Keep dependency artifacts, pruning workspace binaries and incremental state. The action
       # keys by rustc, manifests, Cargo configuration and compiler environment automatically; the
@@ -153,10 +157,14 @@ jobs:
         run: rustup toolchain install
 
       # No line tables in CI builds: see the file for why. Before the cache step, because the
-      # profile is part of what the cached dependencies were built with.
+      # profile is part of what the cached dependencies were built with. The macOS image has no
+      # Cargo home until something creates it.
       - name: Drop debug information
         shell: bash
-        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
 
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -219,10 +227,14 @@ jobs:
         run: rustup toolchain install
 
       # No line tables in CI builds: see the file for why. Before the cache step, because the
-      # profile is part of what the cached dependencies were built with.
+      # profile is part of what the cached dependencies were built with. The macOS image has no
+      # Cargo home until something creates it.
       - name: Drop debug information
         shell: bash
-        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
 
       # Restore the default Windows job's cache rather than keep one of its own: rust-cache
       # keys by job, and a key of this job's own started cold every time until main had saved it
@@ -279,10 +291,14 @@ jobs:
           sudo apt-get install --no-install-recommends -y libasound2-dev libxcb1-dev
 
       # No line tables in CI builds: see the file for why. Before the cache step, because the
-      # profile is part of what the cached dependencies were built with.
+      # profile is part of what the cached dependencies were built with. The macOS image has no
+      # Cargo home until something creates it.
       - name: Drop debug information
         shell: bash
-        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
 
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
