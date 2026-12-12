@@ -421,13 +421,17 @@ impl Session {
             }
         }
         let plugin_id = self.plugin_id_for(target)?;
-        let index = match target {
-            ParamTarget::Instrument { param, .. } | ParamTarget::Effect { param, .. } => {
-                param.index()
-            }
+        let id = match target {
+            ParamTarget::Instrument { param, .. } | ParamTarget::Effect { param, .. } => param,
             _ => return None,
         };
-        self.param_descriptors(&plugin_id).get(index).cloned()
+        // Built-ins can omit controls while keeping stable IDs (e.g. drum key tracking).
+        let descriptors = self.param_descriptors(&plugin_id);
+        descriptors
+            .get(id.index())
+            .filter(|d| d.id == id)
+            .or_else(|| descriptors.iter().find(|d| d.id == id))
+            .cloned()
     }
 
     /// The synthesised descriptor for a mixer control, or `None` for a plugin parameter.
