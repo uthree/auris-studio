@@ -290,8 +290,8 @@ time to hear what each adds.
 
 Keep chord voicings out of the octave the melody is singing in, or thin them while the voice
 is there: below it for warmth, above it for air. Piano and guitar voicings written by
-`accompaniment` or `generate_phrase` can be moved with `edit_notes` or `set_performance`
-(`octave_above`, `octave_below`). Try a thinner voicing, shorter notes, another octave or a gap
+`accompaniment` or `generate_phrase` can be moved with `edit_notes` or doubled on a layer track.
+Try a thinner voicing, shorter notes, another octave or a gap
 before reaching for EQ, and keep low chord stacks out of the bass's octave.
 
 ### Bass and inner voices
@@ -362,18 +362,18 @@ a pattern rewritten from scratch each time loses its identity.
 
 ### Performance controls
 
-`set_performance` changes how notes are played without rewriting them: `octave_above` to
-double a chorus line, ghost notes and `humanize` on hats, `strum` on guitar chords, `swell`
-for phrase dynamics, `gate` for detached playing. Swing is the song's feel, not seasoning: a
+`set_performance` changes how notes are played without rewriting them: ghost notes and
+`expression` on hats, `strum` on guitar chords, `swell` and `contour` for phrase dynamics,
+`pedal` on keys, `gate` for detached playing. Swing is the song's feel, not seasoning: a
 straight song stays at 50, and a swung song swings every part, vocal included, at the same
 amount.
 
-Typed notes play exactly on the grid until a performance stage moves them. List
-`performance_presets` with the clip, start from its `suggested_preset` or a preset that suits
-the genre better, read `inspect_performance`, then tune with `set_performance` and read back
-what took effect. Leave a part machine-tight only where the style wants it (chiptune, a drum
-machine). An instrument's controls are its own: do not assume a tutorial's CC1, CC11 or
-keyswitch maps onto an Auris parameter of a similar name.
+Typed notes play exactly on the grid until a performance stage moves them. Apply a starting
+preset across tracks in one `set_performance` batch (`edits: [{track, preset, settings?}, ...]`),
+read `inspect_performance` when fine-tuning an existing stack, then tune with `set_performance`
+and read back what took effect. Leave a part machine-tight only where the style wants it
+(chiptune, a drum machine). An instrument's controls are its own: do not assume a tutorial's CC1,
+CC11 or keyswitch maps onto an Auris parameter of a similar name.
 
 ### Sounds for the part's job
 
@@ -409,8 +409,8 @@ Compare with the insert bypassed at a matched level (`enable_effect`) before kee
 ### Strummed chords
 
 A hand sweeping a pick across strings never strikes them at once. Apply a guitar performance
-preset (`rock_rhythm_guitar`, `acoustic_strum`, `funk_cutting_guitar`) from
-`performance_presets`, then tune its `strum`. Keep `spread_ms`, the time from the first string
+preset (`rock_rhythm_guitar`, `acoustic_strum`, `funk_cutting_guitar`) via
+`set_performance`, then tune its `strum`. Keep `spread_ms`, the time from the first string
 to the last, at the preset's value or wider: listeners need about 15 to 20 ms to tell which of
 two sounds came first, so a chord spread over 7 ms is heard as one hit. `string_ms` sets the
 time per string instead, so a six-string chord takes longer than a three-string power chord.

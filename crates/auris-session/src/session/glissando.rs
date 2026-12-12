@@ -267,10 +267,7 @@ mod tests {
             )
             .unwrap();
         session
-            .set_clip_transforms(
-                clip,
-                vec![auris_core::NoteTransform::Transpose { semitones: 2 }],
-            )
+            .set_clip_transforms(clip, vec![auris_core::NoteTransform::Gate { amount: 0.5 }])
             .unwrap();
         let mut heard: Vec<_> = session
             .project()

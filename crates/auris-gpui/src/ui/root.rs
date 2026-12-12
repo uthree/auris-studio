@@ -2337,13 +2337,6 @@ impl AurisApp {
                 let delta = f32::from(event.position.x - start_x);
                 self.drag_layer_dial(track, dial, start_fraction, delta);
             }
-            Drag::VolumeContourPoint {
-                clip,
-                index,
-                bounds,
-            } => {
-                self.drag_volume_contour_point(clip, index, bounds, event.position);
-            }
             Drag::TimeZoom {
                 surface,
                 start_fraction,

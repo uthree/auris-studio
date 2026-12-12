@@ -611,10 +611,15 @@ mod tests {
             .note_clips_mut()
             .unwrap()[0];
         clip.loop_end = Ticks(5000);
-        clip.transforms.push(super::super::NoteTransform::Humanize {
-            amount: 0.4,
-            seed: 13,
-        });
+        clip.transforms
+            .push(super::super::NoteTransform::Expression {
+                settings: super::super::Expression {
+                    timing: 0.4,
+                    velocity: 0.4,
+                    seed: 13,
+                    ..super::super::Expression::default()
+                },
+            });
         clip.recipe = Some(super::super::ClipRecipe::new(
             super::super::ClipPreset::Lead,
             3,
@@ -648,11 +653,7 @@ mod tests {
             clip.notes[0].phoneme_seconds = vec![0.05, 0.2];
             clip.recipe = Some(ClipRecipe::new(ClipPreset::Lead, 42));
             clip.transforms = vec![
-                NoteTransform::Transpose { semitones: 12 },
-                NoteTransform::Humanize {
-                    amount: 0.7,
-                    seed: 19,
-                },
+                NoteTransform::Gate { amount: 0.8 },
                 NoteTransform::Expression {
                     settings: super::super::Expression {
                         timing: 0.2,
@@ -665,8 +666,7 @@ mod tests {
                 NoteTransform::Pitch {
                     settings: PitchPerformance {
                         vibrato: 0.2,
-                        modulation: 0.3,
-                        volume_swell: 0.4,
+                        brightness: 0.4,
                         ..PitchPerformance::default()
                     },
                 },
@@ -690,7 +690,7 @@ mod tests {
                 .layer_mut()
                 .unwrap()
                 .shape;
-            shape.lowest = 72;
+            shape.lowest = 60;
             shape.highest = 84;
             shape.velocity = 0.7;
             shape.length = if looped { 2.0 } else { 0.7 };

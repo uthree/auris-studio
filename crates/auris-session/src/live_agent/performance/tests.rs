@@ -26,7 +26,13 @@ fn sparse_long_ghost_clips_do_not_trigger_unbounded_grid_scans_during_inspection
 fn arpeggio_reports_ineffective_strum_and_effective_expression_without_changing_the_score() {
     let (mut session, clip) = fixture();
     let before = session.project().midi_clip(clip).unwrap().1.notes.clone();
-    let result = edit(&mut session, clip, json!({"strum":{"spread_ms":24,"direction":"low_to_high","clock":"attacks"},"expression":{"timing":0.1,"velocity":0.08,"seed":73}}), None).unwrap();
+    let result = edit(
+        &mut session,
+        clip,
+        json!({"strum":{"spread_ms":24,"direction":"low_to_high","clock":"attacks"},"expression":{"timing":0.1,"velocity":0.08,"seed":73}}),
+        None,
+    )
+    .unwrap();
     let stages = &result["note_effects"]["stages"];
     assert_eq!(result["note_effects"]["complete"], true);
     assert_eq!(stages[0]["eligible_chord_groups"], 0);
@@ -94,7 +100,7 @@ fn performance_measurements_are_bounded_and_pitch_curves_are_not_called_inaudibl
 }
 
 #[test]
-fn slide_and_glide_report_effective_performed_changes_separately() {
+fn glide_reports_effective_and_gapped_ineligible_transitions() {
     let (mut session, clip) = fixture();
     session
         .replace_notes(
@@ -105,18 +111,10 @@ fn slide_and_glide_report_effective_performed_changes_separately() {
             ],
         )
         .unwrap();
-    let result = edit(&mut session, clip, json!({"slide":1.0}), None).unwrap();
-    let stages = result["note_effects"]["stages"].as_array().unwrap();
-    let slide = stages
-        .iter()
-        .find(|stage| stage["stage"] == "slide")
-        .unwrap();
-    assert_eq!(slide["slide"]["added_notes"], 1);
-    assert_eq!(slide["slide"]["effective"], true);
     let result = edit(
         &mut session,
         clip,
-        json!({"reset":["slide"],"pitch":{"glide_ms":100.0}}),
+        json!({"pitch":{"glide_ms":100.0}}),
         None,
     )
     .unwrap();
@@ -128,29 +126,6 @@ fn slide_and_glide_report_effective_performed_changes_separately() {
         .unwrap();
     assert_eq!(pitch["pitch"]["effective"], true);
     assert!(pitch["pitch"]["max_semitone_delta"].as_f64().unwrap() > 0.0);
-}
-
-#[test]
-fn repeated_slide_and_gapped_glide_report_why_they_did_nothing() {
-    let (mut session, clip) = fixture();
-    session
-        .replace_notes(
-            clip,
-            vec![
-                Note::new(60, Ticks::ZERO, Ticks::QUARTER),
-                Note::new(60, Ticks::QUARTER, Ticks::QUARTER),
-            ],
-        )
-        .unwrap();
-    let repeated = edit(&mut session, clip, json!({"slide":1.0}), None).unwrap();
-    let slide = repeated["note_effects"]["stages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|stage| stage["stage"] == "slide")
-        .unwrap();
-    assert_eq!(slide["slide"]["added_notes"], 0);
-    assert_eq!(slide["slide"]["ineligible_reasons"]["same_or_semitone"], 1);
 
     session
         .replace_notes(
@@ -164,7 +139,7 @@ fn repeated_slide_and_gapped_glide_report_why_they_did_nothing() {
     let gapped = edit(
         &mut session,
         clip,
-        json!({"reset":["slide"],"pitch":{"glide_ms":100.0}}),
+        json!({"pitch":{"glide_ms":100.0}}),
         None,
     )
     .unwrap();
@@ -331,50 +306,6 @@ fn whole_drum_scope_does_not_claim_to_measure_nested_writer_stages() {
 }
 
 #[test]
-fn modulation_reports_an_effect_even_when_glide_is_zero() {
-    let mut clip = MidiClip::new(ClipId(13), "Modulation", Ticks::ZERO, Ticks::QUARTER * 4);
-    clip.notes
-        .push(Note::new(60, Ticks::ZERO, Ticks::QUARTER * 2));
-    let project = Project::new("Probe", 48_000.0);
-    let result = effects::measure(
-        &clip,
-        &[NoteTransform::Pitch {
-            settings: PitchPerformance {
-                modulation: 0.5,
-                ..Default::default()
-            },
-        }],
-        None,
-        &project,
-    );
-    let report = &result["pitch_effects"][0]["report"];
-    assert_eq!(report["effective"], false);
-    assert_eq!(report["generated_curves"]["modulation"]["effective"], true);
-}
-
-#[test]
-fn short_notes_do_not_report_a_volume_swell_from_the_default_full_volume() {
-    let mut clip = MidiClip::new(ClipId(16), "Short volume", Ticks::ZERO, Ticks::QUARTER * 4);
-    clip.notes.push(Note::new(60, Ticks::ZERO, Ticks(480)));
-    let project = Project::new("Probe", 48_000.0);
-    let result = effects::measure(
-        &clip,
-        &[NoteTransform::Pitch {
-            settings: PitchPerformance {
-                volume_swell: 0.8,
-                ..Default::default()
-            },
-        }],
-        None,
-        &project,
-    );
-    assert_eq!(
-        result["pitch_effects"][0]["report"]["generated_curves"]["volume_swell"]["effective"],
-        false
-    );
-}
-
-#[test]
 fn pitch_time_and_generated_sample_bounds_remain_unknown() {
     for (beats, bpm) in [(64, 60.0), (32, 120.0)] {
         let length = Ticks::QUARTER * beats;
@@ -509,10 +440,6 @@ fn edit(
 fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately() {
     let (mut session, clip) = fixture();
     session.set_curve_point(clip, auris_core::project::ClipCurve::Bend, Ticks(200), 0.7);
-    let contour = VolumeContour::new(vec![auris_core::project::CurvePoint {
-        at: Ticks(2300),
-        value: 0.22,
-    }]);
     session
         .set_clip_transforms(
             clip,
@@ -520,7 +447,6 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
                 NoteTransform::Pitch {
                     settings: PitchPerformance {
                         vibrato: 0.4,
-                        volume_contour: contour.clone(),
                         ..Default::default()
                     },
                 },
@@ -535,7 +461,8 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
         )
         .unwrap();
     let before = session.project().clone();
-    let patch = json!({"gate":0.5,"transpose":12,"lean_ticks":24,"expression":{"velocity":0.4},"pitch":{"scoop":1.5}});
+    let patch =
+        json!({"gate":0.5,"expression":{"velocity":0.4,"delay_ms":12.5},"pitch":{"scoop":1.5}});
     let result = edit(&mut session, clip, patch.clone(), None).unwrap();
     assert_eq!(result["settings"]["expression"]["group"], 99);
     assert_eq!(result["settings"]["expression"]["seed"], 777);
@@ -554,7 +481,6 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
             _ => None,
         })
         .unwrap();
-    assert_eq!(held_pitch.volume_contour, contour);
     assert_eq!(held_pitch.vibrato, 0.4);
     let performed = auris_core::performed_notes(
         actual.playable_notes().collect(),
@@ -567,7 +493,7 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
             signatures: &session.project().signatures,
         },
     );
-    assert_eq!(performed[0].pitch, 72);
+    assert_eq!(performed[0].pitch, 60);
     assert_eq!(performed[0].length, Ticks(480));
     assert_eq!(performed[0].start, Ticks(24));
     let after_first = session.project().clone();
@@ -590,55 +516,13 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
 }
 
 #[test]
-fn partial_edits_upgrade_legacy_stages_without_losing_their_controls_or_order() {
-    let (mut session, clip) = fixture();
-    let before = vec![
-        NoteTransform::Humanize {
-            amount: 0.2,
-            seed: 9,
-        },
-        NoteTransform::Transpose { semitones: 7 },
-        NoteTransform::Stroke {
-            spread_ms: 23.0,
-            direction: StrokeDirection::HighToLow,
-        },
-        NoteTransform::Brush { amount: 0.3 },
-        NoteTransform::Gate { amount: 0.8 },
-    ];
-    session.set_clip_transforms(clip, before.clone()).unwrap();
-    let result = edit(
-        &mut session,
-        clip,
-        json!({"expression":{"timing":0.4},"strum":{"up_velocity":0.6},"ghost":{"length_ms":30.0}}),
-        None,
-    )
-    .unwrap();
-    assert_eq!(result["settings"]["expression"]["velocity"], json!(0.2));
-    assert_eq!(result["settings"]["expression"]["seed"], 9);
-    assert_eq!(result["settings"]["strum"]["spread_ms"], 23.0);
-    assert_eq!(result["settings"]["strum"]["direction"], "high_to_low");
-    assert_eq!(result["settings"]["strum"]["clock"], "attacks");
-    assert_eq!(result["settings"]["ghost"]["density"], 1.0);
-    assert_eq!(result["settings"]["ghost"]["pattern"], "sixteenths");
-    assert_eq!(result["settings"]["ghost"]["preserve_rests"], false);
-    assert!((result["settings"]["ghost"]["velocity"].as_f64().unwrap() - 0.09).abs() < 1e-6);
-    let actual = session.clip_transforms(clip).unwrap();
-    assert_eq!(actual[1], before[1]);
-    assert_eq!(actual[4], before[4]);
-    assert_eq!(
-        actual.iter().filter_map(family).collect::<Vec<_>>(),
-        before.iter().filter_map(family).collect::<Vec<_>>()
-    );
-}
-
-#[test]
 fn invalid_batches_and_unknown_fields_leave_document_and_history_untouched() {
     let (mut session, clip) = fixture();
     let before = session.project().clone();
     for settings in [
         json!({}),
         json!({"gate":0.5,"strum":{}}),
-        json!({"reset":vec!["gate";18]}),
+        json!({"reset":vec!["gate";9]}),
         json!({"gate":0.5,"reset":["expression"],"ghost":{"length_ms":500}}),
         json!({"swing_percent":49}),
         json!({"pitch":{"vibrato_hz":12}}),
@@ -646,8 +530,6 @@ fn invalid_batches_and_unknown_fields_leave_document_and_history_untouched() {
         json!({"strum":{"direction":"sideways"}}),
         json!({"ghost":{"target_pitch":128}}),
         json!({"ghost":{"target_pitch":42,"clear_target_pitch":true}}),
-        json!({"groove":{"reference_clip":u64::MAX}}),
-        json!({"groove":{"timing":0.5}}),
     ] {
         assert!(
             edit(&mut session, clip, settings.clone(), None).is_err(),
@@ -659,7 +541,15 @@ fn invalid_batches_and_unknown_fields_leave_document_and_history_untouched() {
         gate: Some(f32::NAN),
         ..Default::default()
     };
-    assert!(session.agent_set_performance(clip, None, patch).is_err());
+    assert!(
+        session
+            .agent_set_performance_edits(vec![PerformanceEdit {
+                clip: Some(clip.0),
+                settings: Some(patch),
+                ..Default::default()
+            }])
+            .is_err()
+    );
     assert_eq!(session.project(), &before);
     session.undo();
     assert_ne!(
@@ -685,7 +575,12 @@ fn scoped_drum_edits_preserve_other_writers_global_stages_and_stored_notes() {
         voice: "kick".into(),
         transforms: vec![NoteTransform::Gate { amount: 0.9 }],
     };
-    let global = NoteTransform::Lean { ticks: 7 };
+    let global = NoteTransform::Expression {
+        settings: Expression {
+            delay_ms: 4.0,
+            ..Default::default()
+        },
+    };
     session
         .set_clip_transforms(
             clip,
@@ -694,9 +589,13 @@ fn scoped_drum_edits_preserve_other_writers_global_stages_and_stored_notes() {
                 global.clone(),
                 NoteTransform::ForDrumVoice {
                     voice: "hat".into(),
-                    transforms: vec![NoteTransform::Humanize {
-                        amount: 0.1,
-                        seed: 33,
+                    transforms: vec![NoteTransform::Expression {
+                        settings: Expression {
+                            timing: 0.1,
+                            velocity: 0.1,
+                            seed: 33,
+                            ..Default::default()
+                        },
                     }],
                 },
             ],
@@ -742,59 +641,6 @@ fn scoped_drum_edits_preserve_other_writers_global_stages_and_stored_notes() {
     assert_eq!(session.clip_transforms(clip).unwrap()[0], kick_stage);
     session.undo();
     assert_eq!(session.project(), &after);
-}
-
-#[test]
-fn groove_capture_uses_the_performed_reference_and_partial_edits_keep_the_snapshot() {
-    let (mut session, target) = fixture();
-    let track = session.project().midi_clip(target).unwrap().0;
-    let source = session
-        .add_midi_clip(track, "Reference", Ticks::QUARTER * 16, Ticks::QUARTER * 4)
-        .unwrap();
-    session
-        .add_note(source, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
-        .unwrap();
-    session
-        .set_clip_transforms(source, vec![NoteTransform::Lean { ticks: 60 }])
-        .unwrap();
-    edit(
-        &mut session,
-        target,
-        json!({"groove":{"reference_clip":source.0,"timing":0.8}}),
-        None,
-    )
-    .unwrap();
-    let held = session
-        .clip_transforms(target)
-        .unwrap()
-        .iter()
-        .find_map(|s| match s {
-            NoteTransform::Groove { template, .. } => Some(template.clone()),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(held.points[0].offset, Ticks(60));
-    session
-        .replace_notes(source, vec![Note::new(72, Ticks(200), Ticks::QUARTER)])
-        .unwrap();
-    let result = edit(
-        &mut session,
-        target,
-        json!({"groove":{"velocity":0.2}}),
-        None,
-    )
-    .unwrap();
-    assert_eq!(result["settings"]["groove"]["timing"], json!(0.8));
-    let actual = session
-        .clip_transforms(target)
-        .unwrap()
-        .iter()
-        .find_map(|s| match s {
-            NoteTransform::Groove { template, .. } => Some(template),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(actual, &held);
 }
 
 #[test]
@@ -845,60 +691,17 @@ fn swinging_one_part_alone_is_reported_and_swinging_every_part_is_not() {
     )
     .unwrap();
     assert!(together.get("swing_warning").is_none(), "{together}");
-    // A setting that leaves swing alone says nothing about it.
     let gate = edit(&mut session, lead, json!({"gate":0.8}), None).unwrap();
     assert!(gate.get("swing_warning").is_none());
 }
 
 #[test]
-fn sustain_holds_releases_reads_back_and_resets_to_nothing() {
-    let (mut session, clip) = fixture();
-    let result = edit(&mut session, clip, json!({"sustain_ticks":960}), None).unwrap();
-    assert_eq!(result["settings"]["sustain_ticks"], 960);
-    let target = session.project().midi_clip(clip).unwrap().1.clone();
-    assert_eq!(
-        target.transforms,
-        vec![NoteTransform::Sustain { ticks: 960 }]
-    );
-    let heard: Vec<_> = target.sounding_notes(120.0).collect();
-    assert_eq!(heard[0].length, Ticks(1920));
-    assert_eq!(heard[1].length, Ticks(1920));
-    assert_eq!(
-        target.notes[0].length,
-        Ticks::QUARTER,
-        "the score is untouched"
-    );
-    assert!(edit(&mut session, clip, json!({"sustain_ticks":4000}), None).is_err());
-    edit(&mut session, clip, json!({"reset":["sustain"]}), None).unwrap();
-    assert!(
-        session
-            .project()
-            .midi_clip(clip)
-            .unwrap()
-            .1
-            .transforms
-            .is_empty()
-    );
-    edit(&mut session, clip, json!({"sustain_ticks":480}), None).unwrap();
-    edit(&mut session, clip, json!({"sustain_ticks":0}), None).unwrap();
-    assert!(
-        session
-            .project()
-            .midi_clip(clip)
-            .unwrap()
-            .1
-            .transforms
-            .is_empty()
-    );
-}
-
-#[test]
-fn score_reading_stages_read_back_in_canonical_order_and_reset_alone() {
+fn interpretation_reads_back_in_canonical_order_and_resets_cleanly() {
     let (mut session, clip) = fixture();
     let result = edit(
         &mut session,
         clip,
-        json!({"voicing":0.5,"humanize":0.2,"contour":0.75,"articulation":0.25,"gate":0.9}),
+        json!({"voicing":0.5,"expression":{"timing":0.2,"velocity":0.2},"contour":0.75,"articulation":0.25,"gate":0.9}),
         None,
     )
     .unwrap();
@@ -916,38 +719,35 @@ fn score_reading_stages_read_back_in_canonical_order_and_reset_alone() {
         .iter()
         .map(|stage| serde_json::to_value(stage).unwrap()["kind"].clone())
         .collect();
-    // Gate, then the score readers with voicing last of them, then the wander.
     assert_eq!(
         kinds,
-        vec![
-            json!("gate"),
-            json!("contour"),
-            json!("articulate"),
-            json!("voicing"),
-            json!("humanize")
-        ],
+        vec![json!("gate"), json!("interpretation"), json!("expression")],
         "{stack:?}"
     );
     assert!(edit(&mut session, clip, json!({"voicing":1.5}), None).is_err());
+    edit(&mut session, clip, json!({"voicing":0,"contour":0}), None).unwrap();
+    let stack = &session.project().midi_clip(clip).unwrap().1.transforms;
+    assert!(stack.iter().any(|stage| matches!(
+        stage,
+        NoteTransform::Interpretation { settings }
+            if settings.contour == 0.0 && settings.voicing == 0.0 && settings.articulate == 0.25
+    )));
     edit(
         &mut session,
         clip,
-        json!({"reset":["voicing"],"contour":0}),
+        json!({"reset":["interpretation"]}),
         None,
     )
     .unwrap();
-    let stack = &session.project().midi_clip(clip).unwrap().1.transforms;
     assert!(
-        stack.iter().all(|stage| !matches!(
-            stage,
-            NoteTransform::Voicing { .. } | NoteTransform::Contour { .. }
-        )),
-        "{stack:?}"
-    );
-    assert!(
-        stack
+        !session
+            .project()
+            .midi_clip(clip)
+            .unwrap()
+            .1
+            .transforms
             .iter()
-            .any(|stage| matches!(stage, NoteTransform::Articulate { .. }))
+            .any(|stage| matches!(stage, NoteTransform::Interpretation { .. }))
     );
 }
 
@@ -1026,7 +826,6 @@ fn a_tight_strum_reports_its_measured_spread_and_says_it_is_heard_as_one_hit() {
     .unwrap();
     let stage = &tight["note_effects"]["stages"][0];
     assert_eq!(stage["strum_spread"]["chords"], 4, "{stage}");
-    // Seven milliseconds at 120 bpm rounds to 13 ticks, 6.8 ms.
     assert_eq!(stage["strum_spread"]["median_ms"], 6.8, "{stage}");
     assert!(heard_as_one(stage), "{stage}");
     let wide = edit(&mut session, clip, json!({"strum":{"spread_ms":24}}), None).unwrap();
@@ -1055,17 +854,16 @@ fn an_unsuited_technique_is_applied_with_a_warning_and_inspection_lists_what_sui
     assert_eq!(inspected["instrument_family"], "keys");
     let suited = inspected["suited_stages"].as_array().unwrap();
     assert!(suited.contains(&json!("pedal")));
-    assert!(!suited.contains(&json!("mute")));
+    assert!(!suited.contains(&json!("pitch")));
 
-    let muted = edit(&mut session, clip, json!({"mute":0.5}), None).unwrap();
+    let pitched = edit(&mut session, clip, json!({"pitch":{"vibrato":0.3}}), None).unwrap();
     assert!(
-        muted["instrument_warning"]
+        pitched["instrument_warning"]
             .as_str()
-            .is_some_and(|text| text.contains("mute")),
-        "{muted}"
+            .is_some_and(|text| text.contains("pitch")),
+        "{pitched}"
     );
-    // Editing a stage that is already there does not warn again.
-    let again = edit(&mut session, clip, json!({"mute":0.4}), None).unwrap();
+    let again = edit(&mut session, clip, json!({"pitch":{"vibrato":0.4}}), None).unwrap();
     assert!(again.get("instrument_warning").is_none(), "{again}");
     let pedalled = edit(&mut session, clip, json!({"pedal":0.5}), None).unwrap();
     assert!(pedalled.get("instrument_warning").is_none(), "{pedalled}");
@@ -1085,6 +883,61 @@ fn shape_scales_contour_swell_and_accent_together() {
     assert_eq!(shaped["settings"]["shape"], 0.8);
     let parts = ShapeParts::of(session.clip_transforms(clip).unwrap());
     assert_eq!((parts.contour, parts.swell, parts.accent), (0.8, 0.4, -0.4));
-    // One door, one meaning: shape and the fields it moves are not set in the same call.
     assert!(edit(&mut session, clip, json!({"shape":0.5,"contour":0.1}), None).is_err());
+}
+
+#[test]
+fn set_performance_batches_presets_and_overrides_across_tracks_in_one_undo_step() {
+    let (mut session, lead_clip) = fixture();
+    let lead_track = session.project().midi_clip(lead_clip).unwrap().0;
+    let piano_track = session.add_default_instrument_track("Piano").unwrap();
+    let piano_a = session
+        .add_midi_clip(piano_track, "Verse", Ticks::ZERO, Ticks::QUARTER * 4)
+        .unwrap();
+    let piano_b = session
+        .add_midi_clip(
+            piano_track,
+            "Chorus",
+            Ticks::QUARTER * 4,
+            Ticks::QUARTER * 4,
+        )
+        .unwrap();
+    let before = session.project().clone();
+
+    let command: Command = serde_json::from_value(json!({
+        "action": "set_performance",
+        "edits": [
+            {"track": piano_track.0, "preset": "piano_pop_comp", "settings": {"pedal": 0.4}},
+            {"track": lead_track.0, "preset": "lead_guitar"}
+        ]
+    }))
+    .unwrap();
+    let text = session.agent_command(command).unwrap();
+    let result: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["clips_updated"].as_array().unwrap().len(), 3);
+    assert_eq!(result["count"], 3);
+    assert!(
+        session
+            .clip_transforms(piano_a)
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, NoteTransform::Pedal { amount } if (*amount - 0.4).abs() < 1e-6))
+    );
+    assert!(
+        session
+            .clip_transforms(piano_b)
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, NoteTransform::Pedal { amount } if (*amount - 0.4).abs() < 1e-6))
+    );
+    assert!(
+        session
+            .clip_transforms(lead_clip)
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, NoteTransform::Pitch { .. }))
+    );
+
+    session.undo().unwrap();
+    assert_eq!(session.project(), &before);
 }

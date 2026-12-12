@@ -7,7 +7,7 @@ use crate::{Seconds, SignatureMap, TempoMap, Ticks};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Automatic pitch and controller gestures for monophonic instrument phrases.
+/// Automatic pitch and timbre gestures for monophonic instrument phrases.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PitchPerformance {
@@ -21,12 +21,6 @@ pub struct PitchPerformance {
     pub vibrato_hz: f32,
     /// Delay before vibrato, in 0..=1000 milliseconds.
     pub vibrato_delay_ms: f32,
-    /// Modulation-wheel depth in 0..=1, sharing vibrato's eligibility and onset envelope.
-    pub modulation: f32,
-    /// Long-note volume contour strength in 0..=1; zero leaves channel volume untouched.
-    pub volume_swell: f32,
-    /// Editable shape stretched over each long note; defaults to the bowed envelope.
-    pub volume_contour: super::VolumeContour,
     /// Fall depth below the release, in 0..=12 semitones.
     pub fall: f32,
     /// Fall duration in 10..=500 milliseconds, capped at half the note.
@@ -37,23 +31,11 @@ pub struct PitchPerformance {
     /// How far soft playing darkens the sound, in 0..=1, through the brightness controller.
     ///
     /// A real instrument is not a recording turned down: struck or blown softly it loses its
-    /// upper partials. At 1 a note at velocity 0.5 sits a quarter of the controller's travel
-    /// under its resting middle, and a long note's volume contour moves it with the swell. Read
-    /// on every note, chords included, since brightness is not a pitch gesture.
+    /// upper partials. Read on every note, chords included, since brightness is not a pitch gesture.
     pub brightness: f32,
     /// How unevenly the vibrato is played, in 0..=1.
-    ///
-    /// A player's vibrato is never a sine: each note's rate and depth differ a little, the depth
-    /// grows into a held note, and the rate drifts. At 1 a note's rate varies by up to ±8% and
-    /// its depth by ±25%, the depth opens from 65% to full across the note, and the rate drifts
-    /// ±4% at 0.7 Hz. Drawn from where the note is, so the same text plays the same vibrato.
     pub vibrato_variation: f32,
     /// How much a player's intonation moves each note off equal temperament, in 0..=1.
-    ///
-    /// At 1 every note is up to ±6 cents off, drawn from where it is, and a note approached by
-    /// a rising semitone is played 5 cents sharp and by a falling one 4 cents flat — the
-    /// leading-tone pull string and wind players lean into. Monophonic notes only, as every
-    /// bend gesture is.
     pub intonation: f32,
 }
 
@@ -65,9 +47,6 @@ impl Default for PitchPerformance {
             vibrato: 0.0,
             vibrato_hz: 5.8,
             vibrato_delay_ms: 300.0,
-            modulation: 0.0,
-            volume_swell: 0.0,
-            volume_contour: super::VolumeContour::default(),
             fall: 0.0,
             fall_ms: 150.0,
             glide_ms: 0.0,
@@ -85,8 +64,6 @@ impl PitchPerformance {
             || self.vibrato > 0.0
             || self.fall > 0.0
             || self.glide_ms > 0.0
-            || self.modulation > 0.0
-            || self.volume_swell > 0.0
             || self.brightness > 0.0
             || self.intonation > 0.0
     }
@@ -123,14 +100,9 @@ impl MidiClip {
             .then_some(ClipCurve::Bend)
             .into_iter()
             .chain(
-                [
-                    ClipCurve::MODULATION,
-                    ClipCurve::Controller(7),
-                    ClipCurve::SUSTAIN,
-                    ClipCurve::BRIGHTNESS,
-                ]
-                .into_iter()
-                .filter(|which| self.has_generated_curve(*which)),
+                [ClipCurve::SUSTAIN, ClipCurve::BRIGHTNESS]
+                    .into_iter()
+                    .filter(|which| self.has_generated_curve(*which)),
             )
             .chain(
                 self.curves()
@@ -153,8 +125,6 @@ impl MidiClip {
                     || s.glide_ms > 0.0
                     || s.intonation > 0.0
             }
-            ClipCurve::Controller(1) => s.modulation > 0.0,
-            ClipCurve::Controller(7) => s.volume_swell > 0.0,
             ClipCurve::BRIGHTNESS => s.brightness > 0.0,
             _ => false,
         })
@@ -214,16 +184,6 @@ impl MidiClip {
         })
         .collect();
         notes.sort_by_key(|n| (n.start, n.pitch));
-        // Exact octave layers share one channel gesture. Other chords and overlapping
-        // voices remain in the eligibility scan, where they suppress unsafe channel motion.
-        if has_octaves(&self.transforms) {
-            notes.dedup_by(|b, a| {
-                a.start == b.start
-                    && a.end() == b.end()
-                    && a.pitch % 12 == b.pitch % 12
-                    && a.drum_voice == b.drum_voice
-            });
-        }
         let seconds = |at| tempo.ticks_to_seconds(base + at).0;
         let starts: Vec<_> = notes.iter().map(|n| seconds(n.start)).collect();
         let ends: Vec<_> = notes.iter().map(|n| seconds(n.end())).collect();
@@ -259,18 +219,6 @@ impl MidiClip {
                 note.end() - Ticks(1),
                 note.end(),
             ]);
-            if matches!(which, ClipCurve::Controller(7) | ClipCurve::BRIGHTNESS) {
-                for (style, _) in &stages {
-                    ticks.extend(style.volume_contour.points().iter().map(|point| {
-                        let fraction =
-                            point.at.raw() as f64 / super::VolumeContour::END.raw() as f64;
-                        (tempo.seconds_to_ticks(Seconds(
-                            starts[i] + (ends[i] - starts[i]) * fraction,
-                        )) - base)
-                            .clamp(note.start, note.end())
-                    }));
-                }
-            }
             let mut time = starts[i] + 0.005;
             while time < ends[i] {
                 ticks.insert(
@@ -290,9 +238,10 @@ impl MidiClip {
                     super::curve_at(self.curve(which), at)
                 };
                 if which == ClipCurve::BRIGHTNESS {
-                    value -= darkening(&stages, &notes, &eligible, &starts, &ends, at, seconds(at));
+                    value -= darkening(&stages, &notes, at);
                 }
-                if let Some(i) = notes.iter().position(|n| n.start <= at && at < n.end())
+                if which == ClipCurve::Bend
+                    && let Some(i) = notes.iter().position(|n| n.start <= at && at < n.end())
                     && eligible[i]
                 {
                     let time = seconds(at);
@@ -317,22 +266,8 @@ impl MidiClip {
                                 .then(|| f32::from(notes[i + 1].pitch) - f32::from(notes[i].pitch));
                         let elapsed = time - starts[i];
                         let length = ends[i] - starts[i];
-                        match which {
-                            ClipCurve::Bend => {
-                                let shape = Shape::of(style, &notes, &eligible, &starts, &ends, i);
-                                value += gesture(style, &shape, elapsed, length, previous, next)
-                            }
-                            ClipCurve::Controller(1) => {
-                                value += style.modulation.clamp(0.0, 1.0)
-                                    * vibrato_envelope(style, elapsed, length)
-                            }
-                            ClipCurve::Controller(7) if length >= 0.6 => {
-                                value *= 1.0
-                                    + style.volume_swell.clamp(0.0, 1.0)
-                                        * (style.volume_contour.level_at(elapsed / length) - 1.0)
-                            }
-                            _ => {}
-                        }
+                        let shape = Shape::of(style, &notes, &eligible, &starts, &ends, i);
+                        value += gesture(style, &shape, elapsed, length, previous, next);
                     }
                 }
                 CurvePoint {
@@ -452,14 +387,6 @@ fn smooth(x: f64) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-fn has_octaves(stack: &[NoteTransform]) -> bool {
-    stack.iter().any(|stage| match stage {
-        NoteTransform::Octaves { above, below } => *above > 0.0 || *below > 0.0,
-        NoteTransform::ForDrumVoice { transforms, .. } => has_octaves(transforms),
-        _ => false,
-    })
-}
-
 fn vibrato_envelope(s: &PitchPerformance, at: f64, length: f64) -> f32 {
     let after_delay = (at - f64::from(s.vibrato_delay_ms.clamp(0.0, 1000.0)) / 1000.0).max(0.0);
     smooth(after_delay / 0.1) * smooth((length - at) / 0.08)
@@ -468,17 +395,8 @@ fn vibrato_envelope(s: &PitchPerformance, at: f64, length: f64) -> f32 {
 /// How far below its resting value the brightness controller sits at `at`.
 ///
 /// Read from the most recent attack still sounding — or, between notes, the last one struck,
-/// so the controller holds through a release rather than opening on its tail — and, on a long
-/// monophonic note, moved by the volume contour the way the swell moves the level.
-fn darkening(
-    stages: &[(&PitchPerformance, Option<&str>)],
-    notes: &[Note],
-    eligible: &[bool],
-    starts: &[f64],
-    ends: &[f64],
-    at: Ticks,
-    time: f64,
-) -> f32 {
+/// so the controller holds through a release rather than opening on its tail.
+fn darkening(stages: &[(&PitchPerformance, Option<&str>)], notes: &[Note], at: Ticks) -> f32 {
     let Some(latest) = notes.iter().rposition(|n| n.start <= at) else {
         return 0.0;
     };
@@ -489,26 +407,15 @@ fn darkening(
         if amount <= 0.0 {
             continue;
         }
-        let chord = notes
+        let Some(velocity) = notes
             .iter()
-            .enumerate()
-            .filter(|(_, n)| n.start == attack && voice.is_none_or(|v| n.drum_voice == v));
-        let Some((index, velocity)) = chord
-            .map(|(i, n)| (i, n.velocity))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|n| n.start == attack && voice.is_none_or(|v| n.drum_voice == v))
+            .map(|n| n.velocity)
+            .max_by(f32::total_cmp)
         else {
             continue;
         };
-        let mut level = velocity.clamp(0.0, 1.0);
-        let length = ends[index] - starts[index];
-        let sounding = notes[index].start <= at && at < notes[index].end();
-        if sounding && eligible[index] && length >= 0.6 && style.volume_swell > 0.0 {
-            let elapsed = time - starts[index];
-            level *= 1.0
-                + style.volume_swell.clamp(0.0, 1.0)
-                    * (style.volume_contour.level_at(elapsed / length) - 1.0);
-        }
-        total += amount * 0.5 * (1.0 - level.clamp(0.0, 1.0));
+        total += amount * 0.5 * (1.0 - velocity.clamp(0.0, 1.0));
     }
     total
 }
@@ -603,226 +510,12 @@ mod tests {
     use crate::ClipId;
     use crate::project::curve_at;
     #[test]
-    fn custom_volume_knots_follow_note_length_and_are_sampled_exactly() {
-        let clip = clip(
-            vec![Note::new(60, Ticks::ZERO, Ticks(3840))],
-            PitchPerformance {
-                volume_swell: 1.0,
-                volume_contour: super::super::VolumeContour::new(vec![
-                    CurvePoint {
-                        at: Ticks::ZERO,
-                        value: 0.4,
-                    },
-                    CurvePoint {
-                        at: Ticks(2500),
-                        value: 0.9,
-                    },
-                    CurvePoint {
-                        at: Ticks(5000),
-                        value: 0.2,
-                    },
-                    CurvePoint {
-                        at: Ticks(10_000),
-                        value: 0.7,
-                    },
-                ]),
-                ..PitchPerformance::default()
-            },
-        );
-        let points = clip.performed_curve_points(
-            ClipCurve::Controller(7),
-            &TempoMap::constant(120.0),
-            &SignatureMap::default(),
-            0,
-            Ticks::ZERO,
-            clip.length,
-        );
-        assert!((curve_at(&points, Ticks(960)) - 0.9).abs() < 0.0001);
-        assert!((curve_at(&points, Ticks(1920)) - 0.2).abs() < 0.0001);
-        assert!(clip.controllers.is_empty());
-    }
-    #[test]
-    fn new_controls_default_off_in_old_settings_and_round_trip_when_enabled() {
-        let old: PitchPerformance = serde_json::from_str(r#"{"vibrato":0.2}"#).unwrap();
-        assert_eq!(old.modulation, 0.0);
-        assert_eq!(old.volume_swell, 0.0);
-        let mut clip = clip(
-            vec![Note::new(60, Ticks::ZERO, Ticks(1920))],
-            PitchPerformance {
-                modulation: 0.7,
-                volume_swell: 0.8,
-                ..old
-            },
-        );
-        clip.transforms.push(NoteTransform::Octaves {
-            above: 0.6,
-            below: 0.4,
-        });
-        let saved = serde_json::to_string(&clip).unwrap();
-        let restored: MidiClip = serde_json::from_str(&saved).unwrap();
-        assert_eq!(restored.transforms, clip.transforms);
-        assert_eq!(restored.notes, clip.notes);
-    }
-    #[test]
-    fn delayed_modulation_is_independent_of_pitch_and_resets_between_notes() {
-        let clip = clip(
-            vec![Note::new(60, Ticks(960), Ticks(1920))],
-            PitchPerformance {
-                modulation: 0.7,
-                ..PitchPerformance::default()
-            },
-        );
-        let points = clip.performed_curve_points(
-            ClipCurve::MODULATION,
-            &TempoMap::constant(120.0),
-            &SignatureMap::default(),
-            0,
-            Ticks::ZERO,
-            clip.length,
-        );
-        assert!(!clip.has_pitch_performance());
-        assert_eq!(curve_at(&points, Ticks(1200)), 0.0);
-        assert!((curve_at(&points, Ticks(1920)) - 0.7).abs() < 0.001);
-        assert_eq!(curve_at(&points, Ticks(2880)), 0.0);
-        assert!(clip.controllers.is_empty());
-    }
-
-    #[test]
-    fn exact_octave_layers_share_the_melodys_controller_gestures() {
-        let mut clip = clip(
-            vec![Note::new(60, Ticks::ZERO, Ticks(3840))],
-            PitchPerformance {
-                modulation: 0.8,
-                volume_swell: 1.0,
-                ..PitchPerformance::default()
-            },
-        );
-        let generate = |clip: &MidiClip, which| {
-            clip.performed_curve_points(
-                which,
-                &TempoMap::constant(120.0),
-                &SignatureMap::default(),
-                0,
-                Ticks::ZERO,
-                clip.length,
-            )
-        };
-        let expected = generate(&clip, ClipCurve::MODULATION);
-        clip.transforms.push(NoteTransform::Octaves {
-            above: 0.5,
-            below: 0.5,
-        });
-        assert_eq!(generate(&clip, ClipCurve::MODULATION), expected);
-        assert!(
-            generate(&clip, ClipCurve::Controller(7))
-                .iter()
-                .any(|p| p.value < 0.4)
-        );
-    }
-
-    #[test]
-    fn volume_dips_swells_and_resets_without_changing_authored_volume() {
-        let mut clip = clip(
-            vec![Note::new(60, Ticks::ZERO, Ticks(3840))],
-            PitchPerformance {
-                volume_swell: 1.0,
-                ..PitchPerformance::default()
-            },
-        );
-        let which = ClipCurve::Controller(7);
-        clip.controllers.insert(
-            7,
-            vec![CurvePoint {
-                at: Ticks::ZERO,
-                value: 0.8,
-            }],
-        );
-        let points = clip.performed_curve_points(
-            which,
-            &TempoMap::constant(120.0),
-            &SignatureMap::default(),
-            0,
-            Ticks::ZERO,
-            clip.length,
-        );
-        assert!((curve_at(&points, Ticks::ZERO) - 0.64).abs() < 0.001);
-        assert!(curve_at(&points, Ticks(1500)) < 0.25);
-        assert!(curve_at(&points, Ticks(3400)) > 0.75);
-        assert!(curve_at(&points, Ticks(3800)) < 0.6);
-        assert_eq!(curve_at(&points, Ticks(4000)), 0.8);
-        let events = clip.sounding_performance_curve_events(
-            which,
-            Ticks(20),
-            &TempoMap::constant(120.0),
-            &SignatureMap::default(),
-        );
-        assert_eq!(events.last(), Some(&(clip.length, 1.0)));
-        assert_eq!(clip.controllers[&7][0].value, 0.8);
-    }
-
-    #[test]
-    fn short_notes_and_overlapping_voices_receive_no_controller_gestures() {
-        let clip = clip(
-            vec![
-                Note::new(60, Ticks::ZERO, Ticks(100)),
-                Note::new(62, Ticks(960), Ticks(1920)),
-                Note::new(67, Ticks(960), Ticks(1920)),
-            ],
-            PitchPerformance {
-                modulation: 1.0,
-                volume_swell: 1.0,
-                ..PitchPerformance::default()
-            },
-        );
-        for (which, expected) in [
-            (ClipCurve::MODULATION, 0.0),
-            (ClipCurve::Controller(7), 1.0),
-        ] {
-            let points = clip.performed_curve_points(
-                which,
-                &TempoMap::constant(120.0),
-                &SignatureMap::default(),
-                0,
-                Ticks::ZERO,
-                clip.length,
-            );
-            assert!(points.iter().all(|p| p.value == expected));
-        }
-    }
-
-    #[test]
-    fn octave_copies_preserve_source_and_respect_pitch_bounds_and_existing_voices() {
-        let mut clip = clip(
-            vec![
-                Note::new(60, Ticks::ZERO, Ticks(960)),
-                Note::new(72, Ticks::ZERO, Ticks(960)),
-                Note::new(5, Ticks(960), Ticks(960)),
-            ],
-            PitchPerformance::default(),
-        );
-        clip.transforms = vec![NoteTransform::Octaves {
-            above: 0.5,
-            below: 1.0,
-        }];
-        let source = clip.notes.clone();
-        let notes = performed_notes(
-            source.clone(),
-            &clip.transforms,
-            PerformanceContext {
-                bpm: 120.0,
-                pass: 0,
-                start: Ticks::ZERO,
-                length: clip.length,
-                signatures: &SignatureMap::default(),
-            },
-        );
-        assert_eq!(clip.notes, source);
-        assert_eq!(notes.len(), 6);
-        assert_eq!(notes.iter().filter(|n| n.pitch == 60).count(), 1);
-        assert_eq!(notes.iter().filter(|n| n.pitch == 72).count(), 1);
-        let upper = notes.iter().find(|n| n.pitch == 84).unwrap();
-        assert_eq!(upper.velocity, source[1].velocity * 0.5);
-        assert_eq!(upper.length, source[1].length);
+    fn old_pitch_json_with_removed_fields_deserializes_cleanly() {
+        let old: PitchPerformance = serde_json::from_str(
+            r#"{"vibrato":0.2,"modulation":0.7,"volume_swell":0.8,"volume_contour":[]}"#,
+        )
+        .unwrap();
+        assert!((old.vibrato - 0.2).abs() < 1e-6);
     }
     fn clip(notes: Vec<Note>, style: PitchPerformance) -> MidiClip {
         MidiClip {
@@ -1021,9 +714,13 @@ mod tests {
                 ..PitchPerformance::default()
             },
         );
-        clip.transforms.push(NoteTransform::Humanize {
-            amount: 1.0,
-            seed: 41,
+        clip.transforms.push(NoteTransform::Expression {
+            settings: super::super::Expression {
+                timing: 1.0,
+                velocity: 1.0,
+                seed: 41,
+                ..super::super::Expression::default()
+            },
         });
         let note = clip.sounding_notes(120.0).next().unwrap();
         assert_eq!(curve_at(&points(&clip), note.start), -1.0);

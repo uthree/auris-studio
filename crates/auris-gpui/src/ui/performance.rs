@@ -61,10 +61,6 @@ pub enum PerformDial {
     EnsembleShared,
     /// Deliberate timing push or delay.
     PerformanceDelay,
-    /// Reference groove timing strength.
-    GrooveTiming,
-    /// Reference groove dynamic strength.
-    GrooveVelocity,
     /// Time between the first and last notes in a chord stroke.
     Stroke,
     /// Velocity scale of upstrokes.
@@ -75,18 +71,14 @@ pub enum PerformDial {
     StrumStringTime,
     /// How far each stroke's speed and string spacing wander.
     StrumVariation,
-    /// Strength of short retriggers replacing the tail of notes held for at least an eighth note.
-    Mute,
-    /// Strength of quiet chords inserted on silent sixteenth-note grid positions.
-    Brush,
+    /// Loudness of quiet ghost notes inserted on silent grid positions.
+    GhostLevel,
     /// Probability of adding a ghost at an eligible grid position.
     GhostDensity,
     /// Length of each inserted ghost note.
     GhostLength,
     /// Variation between repetitions of a ghost pattern.
     GhostVariation,
-    /// Strength of intermediate notes connecting a single-note line.
-    Slide,
     /// How far timing and velocity wander. Zero is the text as written, and is stored as no
     /// transform at all.
     Humanize,
@@ -95,9 +87,6 @@ pub enum PerformDial {
     /// How much of each note's length is held. Whole is as written, and is stored as no
     /// transform at all.
     Gate,
-    /// How long every release is held on, like a sustain pedal, in sixteenth-note steps up to
-    /// a whole note. None is as written, and is stored as no transform at all.
-    Sustain,
     /// How strongly the melodic line shapes dynamics and each phrase's ending.
     Contour,
     /// How much the playing is shaped at all: the melodic contour, the phrase swell and the beat
@@ -112,13 +101,9 @@ pub enum PerformDial {
     Pedal,
 }
 
-/// The sustain dial's steps: sixteenth notes, up to [`SUSTAIN_MAX_TICKS`].
-const SUSTAIN_STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
-
 fn perform_keyboard_step(dial: PerformDial) -> f32 {
     match dial {
         PerformDial::Swing => 1.0 / f32::from(SWING_MAX - SWING_MIN),
-        PerformDial::Sustain => SUSTAIN_STEP_TICKS as f32 / SUSTAIN_MAX_TICKS as f32,
         _ => SLIDER_PERCENT_STEP,
     }
 }
@@ -138,14 +123,8 @@ pub const PERFORM_DIALS: &[PerformDial] = &[
 /// What the instrument is offered is [`stage_suits`]'s answer, shared with the agent's
 /// `inspect_performance`. A stage already on the clip is drawn whatever the instrument, so a
 /// technique that arrived some other way — a preset, an agent, a file — can still be seen and
-/// turned off. The brush is a strumming hand's quiet chord, so it needs both a ghost and a strum.
+/// turned off.
 pub fn offers_dial(family: PresetFamily, stack: &[NoteTransform], dial: PerformDial) -> bool {
-    if dial == PerformDial::Brush {
-        return stack
-            .iter()
-            .any(|stage| matches!(stage, NoteTransform::Brush { .. }))
-            || (stage_suits(family, ResetStage::Ghost) && stage_suits(family, ResetStage::Strum));
-    }
     dial_stage(dial).is_none_or(|stage| offers_stage(family, stack, stage))
 }
 
@@ -159,18 +138,15 @@ fn dial_stage(dial: PerformDial) -> Option<ResetStage> {
     Some(match dial {
         PerformDial::Swing => ResetStage::Swing,
         PerformDial::Gate => ResetStage::Gate,
-        PerformDial::Sustain => ResetStage::Sustain,
         PerformDial::Pedal => ResetStage::Pedal,
-        PerformDial::Articulate => ResetStage::Articulation,
-        PerformDial::Contour => ResetStage::Contour,
+        PerformDial::Articulate | PerformDial::Contour | PerformDial::Voicing => {
+            ResetStage::Interpretation
+        }
         PerformDial::Shape => ResetStage::Expression,
-        PerformDial::Voicing => ResetStage::Voicing,
-        PerformDial::Brush
+        PerformDial::GhostLevel
         | PerformDial::GhostDensity
         | PerformDial::GhostLength
         | PerformDial::GhostVariation => ResetStage::Ghost,
-        PerformDial::Slide => ResetStage::Slide,
-        PerformDial::Mute => ResetStage::Mute,
         PerformDial::Stroke
         | PerformDial::StrumUpVelocity
         | PerformDial::StrumLowAccent
@@ -182,11 +158,6 @@ fn dial_stage(dial: PerformDial) -> Option<ResetStage> {
         | PerformDial::BeatAccent
         | PerformDial::EnsembleShared
         | PerformDial::PerformanceDelay => ResetStage::Expression,
-        PerformDial::GrooveTiming | PerformDial::GrooveVelocity => ResetStage::Groove,
-        PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::OctaveAbove)
-        | PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::OctaveBelow) => {
-            ResetStage::Octaves
-        }
         PerformDial::Pitch(_) => ResetStage::Pitch,
     })
 }
@@ -251,8 +222,6 @@ impl PerformDial {
             PerformDial::BeatAccent => Key::PerformAccent,
             PerformDial::EnsembleShared => Key::PerformShared,
             PerformDial::PerformanceDelay => Key::PerformDelay,
-            PerformDial::GrooveTiming => Key::PerformGrooveTiming,
-            PerformDial::GrooveVelocity => Key::PerformGrooveVelocity,
             PerformDial::StrumUpVelocity => Key::PerformStrumUpVelocity,
             PerformDial::StrumLowAccent => Key::PerformStrumLowAccent,
             PerformDial::StrumStringTime => Key::PerformStrumStringTime,
@@ -261,13 +230,10 @@ impl PerformDial {
             PerformDial::GhostLength => Key::PerformGhostLength,
             PerformDial::GhostVariation => Key::PerformGhostVariation,
             PerformDial::Stroke => Key::PerformStroke,
-            PerformDial::Mute => Key::PerformMute,
-            PerformDial::Brush => Key::PerformBrush,
-            PerformDial::Slide => Key::PerformSlide,
+            PerformDial::GhostLevel => Key::PerformBrush,
             PerformDial::Humanize => Key::PartHumanize,
             PerformDial::Swing => Key::PartSwing,
             PerformDial::Gate => Key::PartGate,
-            PerformDial::Sustain => Key::PerformSustain,
             PerformDial::Contour => Key::PerformContour,
             PerformDial::Shape => Key::PerformShape,
             PerformDial::Voicing => Key::PerformVoicing,
@@ -279,55 +245,77 @@ impl PerformDial {
 
 /// Where each transform stands in the panel's canonical order.
 ///
-/// Swing before humanise is the audible one — the swing must find its offbeats before the
+/// Swing before expression is the audible one — the swing must find its offbeats before the
 /// wander moves them — and the rest simply keeps insertion deterministic. A stack somebody
 /// arranged another way is honoured as it stands; the rank only places a transform that is
 /// *joining* the stack.
 pub(super) fn rank(transform: &NoteTransform) -> usize {
     match transform {
-        NoteTransform::Pitch { .. } => 12,
-        NoteTransform::Octaves { .. } => 13,
-        NoteTransform::ForDrumVoice { .. } => 9,
         NoteTransform::Swing { .. } => 0,
-        // The lean sits between: deterministic feel before random feel, and after the swing for
-        // the same reason the humanise is — a leaned note is off the grid the swing reads.
-        NoteTransform::Lean { .. } => 9,
-        // The pedal is the last note stage: it holds what the timing stages left, and stops
-        // where the moved strike of the same key lands.
-        NoteTransform::Humanize { .. } | NoteTransform::Expression { .. } => 10,
-        NoteTransform::Sustain { .. } | NoteTransform::Pedal { .. } => 11,
-        NoteTransform::Groove { .. } => 0,
-        NoteTransform::Transpose { .. } => 1,
-        NoteTransform::Gate { .. } => 2,
-        // The score-reading stages read the written line, before anything adds or moves notes;
-        // voicing last of them, since its melody lead splits the chord the others read.
-        NoteTransform::Articulate { .. } | NoteTransform::Contour { .. } => 3,
-        NoteTransform::Voicing { .. } => 4,
-        NoteTransform::Brush { .. } | NoteTransform::Ghost { .. } => 5,
-        NoteTransform::Slide { .. } => 6,
-        NoteTransform::Mute { .. } => 7,
-        NoteTransform::Stroke { .. } | NoteTransform::Strum { .. } => 8,
+        NoteTransform::Gate { .. } => 1,
+        NoteTransform::Interpretation { .. } => 2,
+        NoteTransform::Ghost { .. } => 3,
+        NoteTransform::Strum { .. } => 4,
+        NoteTransform::ForDrumVoice { .. } => 5,
+        NoteTransform::Expression { .. } => 6,
+        NoteTransform::Pedal { .. } => 7,
+        NoteTransform::Pitch { .. } => 8,
     }
+}
+
+fn interpretation_settings(stack: &[NoteTransform]) -> Interpretation {
+    stack
+        .iter()
+        .find_map(|stage| match stage {
+            NoteTransform::Interpretation { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn with_interpretation_settings(
+    stack: &[NoteTransform],
+    settings: Interpretation,
+) -> Vec<NoteTransform> {
+    let mut out = stack.to_vec();
+    let held = out
+        .iter()
+        .position(|t| matches!(t, NoteTransform::Interpretation { .. }));
+    let replacement = settings
+        .is_active()
+        .then_some(NoteTransform::Interpretation { settings });
+    match (held, replacement) {
+        (Some(at), Some(stage)) => out[at] = stage,
+        (Some(at), None) => {
+            out.remove(at);
+        }
+        (None, Some(stage)) => {
+            let at = out
+                .iter()
+                .position(|other| rank(other) > rank(&stage))
+                .unwrap_or(out.len());
+            out.insert(at, stage);
+        }
+        (None, None) => {}
+    }
+    out
 }
 
 /// `true` when `transform` is the one `dial` reads and writes.
 fn answers_to(transform: &NoteTransform, dial: PerformDial) -> bool {
     matches!(
         (transform, dial),
-        (NoteTransform::Humanize { .. }, PerformDial::Humanize)
-            | (NoteTransform::Expression { .. }, PerformDial::Humanize)
-            | (NoteTransform::Stroke { .. }, PerformDial::Stroke)
+        (NoteTransform::Expression { .. }, PerformDial::Humanize)
             | (NoteTransform::Strum { .. }, PerformDial::Stroke)
-            | (NoteTransform::Mute { .. }, PerformDial::Mute)
-            | (NoteTransform::Brush { .. }, PerformDial::Brush)
-            | (NoteTransform::Ghost { .. }, PerformDial::Brush)
-            | (NoteTransform::Slide { .. }, PerformDial::Slide)
+            | (NoteTransform::Ghost { .. }, PerformDial::GhostLevel)
             | (NoteTransform::Swing { .. }, PerformDial::Swing)
             | (NoteTransform::Gate { .. }, PerformDial::Gate)
-            | (NoteTransform::Sustain { .. }, PerformDial::Sustain)
-            | (NoteTransform::Contour { .. }, PerformDial::Contour)
-            | (NoteTransform::Voicing { .. }, PerformDial::Voicing)
-            | (NoteTransform::Articulate { .. }, PerformDial::Articulate)
+            | (NoteTransform::Interpretation { .. }, PerformDial::Contour)
+            | (NoteTransform::Interpretation { .. }, PerformDial::Voicing)
+            | (
+                NoteTransform::Interpretation { .. },
+                PerformDial::Articulate
+            )
             | (NoteTransform::Pedal { .. }, PerformDial::Pedal)
     )
 }
@@ -353,22 +341,6 @@ pub fn dial_fraction(stack: &[NoteTransform], dial: PerformDial) -> f32 {
         PerformDial::PerformanceDelay => {
             (expression_settings(stack, 0).delay_ms.clamp(-50.0, 50.0) + 50.0) / 100.0
         }
-        PerformDial::GrooveTiming | PerformDial::GrooveVelocity => stack
-            .iter()
-            .find_map(|t| match t {
-                NoteTransform::Groove {
-                    timing, velocity, ..
-                } => Some(
-                    if dial == PerformDial::GrooveTiming {
-                        *timing
-                    } else {
-                        *velocity
-                    }
-                    .clamp(0.0, 1.0),
-                ),
-                _ => None,
-            })
-            .unwrap_or(0.0),
         PerformDial::StrumUpVelocity => strum_settings(stack).up_velocity.clamp(0.0, 1.0),
         PerformDial::StrumLowAccent => strum_settings(stack).low_accent.clamp(0.0, 1.0),
         PerformDial::StrumStringTime => {
@@ -380,34 +352,22 @@ pub fn dial_fraction(stack: &[NoteTransform], dial: PerformDial) -> f32 {
             (ghost_settings(stack, 0).length_ms.clamp(1.0, 100.0) - 1.0) / 99.0
         }
         PerformDial::GhostVariation => ghost_settings(stack, 0).variation.clamp(0.0, 1.0),
-        PerformDial::Stroke
-        | PerformDial::Mute
-        | PerformDial::Brush
-        | PerformDial::Slide
-        | PerformDial::Contour
-        | PerformDial::Voicing
-        | PerformDial::Articulate
-        | PerformDial::Pedal => stack
+        PerformDial::Contour => interpretation_settings(stack).contour.clamp(0.0, 1.0),
+        PerformDial::Voicing => interpretation_settings(stack).voicing.clamp(0.0, 1.0),
+        PerformDial::Articulate => interpretation_settings(stack).articulate.clamp(0.0, 1.0),
+        PerformDial::Stroke | PerformDial::GhostLevel | PerformDial::Pedal => stack
             .iter()
             .find(|transform| answers_to(transform, dial))
             .map(|transform| match transform {
-                NoteTransform::Stroke { spread_ms, .. } => spread_ms.clamp(0.0, 100.0) / 100.0,
                 NoteTransform::Strum { settings } => settings.spread_ms.clamp(0.0, 100.0) / 100.0,
                 NoteTransform::Ghost { settings } => (settings.velocity / 0.3).clamp(0.0, 1.0),
-                NoteTransform::Mute { amount }
-                | NoteTransform::Brush { amount }
-                | NoteTransform::Slide { amount }
-                | NoteTransform::Contour { amount }
-                | NoteTransform::Voicing { amount }
-                | NoteTransform::Articulate { amount }
-                | NoteTransform::Pedal { amount } => amount.clamp(0.0, 1.0),
+                NoteTransform::Pedal { amount } => amount.clamp(0.0, 1.0),
                 _ => 0.0,
             })
             .unwrap_or(0.0),
         PerformDial::Humanize => stack
             .iter()
             .find_map(|transform| match transform {
-                NoteTransform::Humanize { amount, .. } => Some(amount.clamp(0.0, 1.0)),
                 NoteTransform::Expression { settings } => {
                     Some(settings.timing.max(settings.velocity).clamp(0.0, 1.0))
                 }
@@ -425,19 +385,7 @@ pub fn dial_fraction(stack: &[NoteTransform], dial: PerformDial) -> f32 {
                 _ => None,
             })
             .unwrap_or(1.0),
-        PerformDial::Sustain => sustain_ticks(stack) as f32 / SUSTAIN_MAX_TICKS as f32,
     }
-}
-
-/// The ticks the stack's sustain holds every release on for; none when it holds no sustain.
-pub fn sustain_ticks(stack: &[NoteTransform]) -> i64 {
-    stack
-        .iter()
-        .find_map(|transform| match transform {
-            NoteTransform::Sustain { ticks } => Some((*ticks).clamp(0, SUSTAIN_MAX_TICKS)),
-            _ => None,
-        })
-        .unwrap_or(0)
 }
 
 /// The swing the stack plays, as a whole percent; straight when it holds none.
@@ -485,35 +433,26 @@ pub fn with_dial(
     }
     if matches!(
         dial,
-        PerformDial::GrooveTiming | PerformDial::GrooveVelocity
+        PerformDial::Contour | PerformDial::Voicing | PerformDial::Articulate
     ) {
-        let mut out = stack.to_vec();
-        if let Some(NoteTransform::Groove {
-            timing, velocity, ..
-        }) = out
-            .iter_mut()
-            .find(|t| matches!(t, NoteTransform::Groove { .. }))
-        {
-            if dial == PerformDial::GrooveTiming {
-                *timing = fraction;
-            } else {
-                *velocity = fraction;
-            }
+        let mut settings = interpretation_settings(stack);
+        match dial {
+            PerformDial::Contour => settings.contour = fraction,
+            PerformDial::Voicing => settings.voicing = fraction,
+            PerformDial::Articulate => settings.articulate = fraction,
+            _ => unreachable!(),
         }
-        return out;
+        return with_interpretation_settings(stack, settings);
     }
     if matches!(
         dial,
-        PerformDial::ExpressionBalance
+        PerformDial::Humanize
+            | PerformDial::ExpressionBalance
             | PerformDial::PhraseSwell
             | PerformDial::BeatAccent
             | PerformDial::EnsembleShared
             | PerformDial::PerformanceDelay
-    ) || (dial == PerformDial::Humanize
-        && stack
-            .iter()
-            .any(|t| matches!(t, NoteTransform::Expression { .. })))
-    {
+    ) {
         let mut settings = expression_settings(stack, seed);
         match dial {
             PerformDial::ExpressionBalance => {
@@ -535,6 +474,16 @@ pub fn with_dial(
                 }
             }
             _ => unreachable!(),
+        }
+        if settings
+            == (Expression {
+                seed: settings.seed,
+                ..Expression::default()
+            })
+        {
+            let mut out = stack.to_vec();
+            out.retain(|t| !matches!(t, NoteTransform::Expression { .. }));
+            return out;
         }
         return with_expression_settings(stack, settings);
     }
@@ -561,14 +510,14 @@ pub fn with_dial(
     }
     if matches!(
         dial,
-        PerformDial::Brush
+        PerformDial::GhostLevel
             | PerformDial::GhostDensity
             | PerformDial::GhostLength
             | PerformDial::GhostVariation
     ) {
         let mut settings = ghost_settings(stack, seed);
         match dial {
-            PerformDial::Brush => settings.velocity = 0.3 * fraction,
+            PerformDial::GhostLevel => settings.velocity = 0.3 * fraction,
             PerformDial::GhostDensity => settings.density = fraction,
             PerformDial::GhostLength => settings.length_ms = (1.0 + 99.0 * fraction).round(),
             PerformDial::GhostVariation => settings.variation = fraction,
@@ -577,58 +526,27 @@ pub fn with_dial(
         return with_ghost_settings(stack, settings);
     }
     let replacement = match dial {
-        PerformDial::Pitch(_) | PerformDial::Shape => unreachable!(),
-        PerformDial::ExpressionBalance
+        PerformDial::Pitch(_)
+        | PerformDial::Shape
+        | PerformDial::Contour
+        | PerformDial::Voicing
+        | PerformDial::Articulate
+        | PerformDial::Humanize
+        | PerformDial::ExpressionBalance
         | PerformDial::PhraseSwell
         | PerformDial::BeatAccent
         | PerformDial::EnsembleShared
         | PerformDial::PerformanceDelay
-        | PerformDial::GrooveTiming
-        | PerformDial::GrooveVelocity => unreachable!(),
-        PerformDial::Stroke
+        | PerformDial::Stroke
         | PerformDial::StrumUpVelocity
         | PerformDial::StrumLowAccent
         | PerformDial::StrumStringTime
-        | PerformDial::StrumVariation => {
-            unreachable!()
-        }
-        PerformDial::Brush
+        | PerformDial::StrumVariation
+        | PerformDial::GhostLevel
         | PerformDial::GhostDensity
         | PerformDial::GhostLength
-        | PerformDial::GhostVariation => {
-            unreachable!()
-        }
-        PerformDial::Mute => (fraction > 0.0).then_some(NoteTransform::Mute {
-            amount: (fraction * 100.0).round() / 100.0,
-        }),
-        PerformDial::Slide => (fraction > 0.0).then_some(NoteTransform::Slide {
-            amount: (fraction * 100.0).round() / 100.0,
-        }),
-        PerformDial::Contour => (fraction > 0.0).then_some(NoteTransform::Contour {
-            amount: (fraction * 100.0).round() / 100.0,
-        }),
-        PerformDial::Voicing => (fraction > 0.0).then_some(NoteTransform::Voicing {
-            amount: (fraction * 100.0).round() / 100.0,
-        }),
-        PerformDial::Articulate => (fraction > 0.0).then_some(NoteTransform::Articulate {
-            amount: (fraction * 100.0).round() / 100.0,
-        }),
-        PerformDial::Pedal => (fraction > 0.0).then_some(NoteTransform::Pedal {
-            amount: (fraction * 100.0).round() / 100.0,
-        }),
-        PerformDial::Humanize => {
-            let amount = (fraction * 100.0).round() / 100.0;
-            (amount > 0.0).then(|| NoteTransform::Humanize {
-                amount,
-                seed: stack
-                    .iter()
-                    .find_map(|transform| match transform {
-                        NoteTransform::Humanize { seed, .. } => Some(*seed),
-                        _ => None,
-                    })
-                    .unwrap_or(seed),
-            })
-        }
+        | PerformDial::GhostVariation => unreachable!(),
+        PerformDial::Pedal => (fraction > 0.0).then_some(NoteTransform::Pedal { amount: fraction }),
         PerformDial::Swing => {
             let range = f32::from(SWING_MAX - SWING_MIN);
             let percent = SWING_MIN + (fraction * range).round() as u8;
@@ -640,11 +558,6 @@ pub fn with_dial(
         PerformDial::Gate => {
             let amount = ((fraction.max(GATE_MIN)) * 100.0).round() / 100.0;
             (amount < 1.0).then_some(NoteTransform::Gate { amount })
-        }
-        PerformDial::Sustain => {
-            let steps = SUSTAIN_MAX_TICKS / SUSTAIN_STEP_TICKS;
-            let ticks = (fraction * steps as f32).round() as i64 * SUSTAIN_STEP_TICKS;
-            (ticks > 0).then_some(NoteTransform::Sustain { ticks })
         }
     };
 
@@ -713,10 +626,9 @@ pub fn dial_text(stack: &[NoteTransform], dial: PerformDial, straight: &str) -> 
                 settings.velocity * 100.0
             )
         }
-        PerformDial::PhraseSwell
-        | PerformDial::EnsembleShared
-        | PerformDial::GrooveTiming
-        | PerformDial::GrooveVelocity => format!("{:.0}%", dial_fraction(stack, dial) * 100.0),
+        PerformDial::PhraseSwell | PerformDial::EnsembleShared => {
+            format!("{:.0}%", dial_fraction(stack, dial) * 100.0)
+        }
         PerformDial::StrumUpVelocity
         | PerformDial::StrumLowAccent
         | PerformDial::StrumVariation => {
@@ -728,9 +640,7 @@ pub fn dial_text(stack: &[NoteTransform], dial: PerformDial, straight: &str) -> 
             format!("{:.0}%", dial_fraction(stack, dial) * 100.0)
         }
         PerformDial::Stroke => format!("{:.0} ms", dial_fraction(stack, dial) * 100.0),
-        PerformDial::Mute
-        | PerformDial::Brush
-        | PerformDial::Slide
+        PerformDial::GhostLevel
         | PerformDial::Contour
         | PerformDial::Shape
         | PerformDial::Voicing
@@ -742,19 +652,7 @@ pub fn dial_text(stack: &[NoteTransform], dial: PerformDial, straight: &str) -> 
             percent => format!("{percent}%"),
         },
         PerformDial::Gate => format!("{:.0}%", dial_fraction(stack, dial) * 100.0),
-        PerformDial::Sustain => sustain_text(sustain_ticks(stack)),
     }
-}
-
-/// A hold in quarter-note beats, the unit a pedal is felt in: `+1.5 ♩`, and `0` for none.
-fn sustain_text(ticks: i64) -> String {
-    if ticks <= 0 {
-        return "0".to_string();
-    }
-    let beats = ticks as f64 / Ticks::QUARTER.raw() as f64;
-    let text = format!("{beats:.2}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    format!("+{text} ♩")
 }
 
 /// A stable element key per dial, so gpui tells the sliders apart.
@@ -766,8 +664,6 @@ fn dial_element_key(dial: PerformDial) -> usize {
         PerformDial::BeatAccent => 15,
         PerformDial::EnsembleShared => 16,
         PerformDial::PerformanceDelay => 17,
-        PerformDial::GrooveTiming => 18,
-        PerformDial::GrooveVelocity => 19,
         PerformDial::StrumUpVelocity => 10,
         PerformDial::StrumLowAccent => 11,
         PerformDial::StrumStringTime => 41,
@@ -776,13 +672,10 @@ fn dial_element_key(dial: PerformDial) -> usize {
         PerformDial::GhostLength => 8,
         PerformDial::GhostVariation => 9,
         PerformDial::Stroke => 3,
-        PerformDial::Mute => 4,
-        PerformDial::Brush => 5,
-        PerformDial::Slide => 6,
+        PerformDial::GhostLevel => 5,
         PerformDial::Swing => 0,
         PerformDial::Humanize => 1,
         PerformDial::Gate => 2,
-        PerformDial::Sustain => 40,
         PerformDial::Contour => 43,
         PerformDial::Shape => 47,
         PerformDial::Voicing => 44,
@@ -1144,7 +1037,7 @@ impl AurisApp {
         };
         let next = if dial == PerformDial::Shape {
             // A kit has no line for the contour to read, so its shape starts from the swell.
-            let line = stage_suits(self.clip_preset_family(clip), ResetStage::Contour);
+            let line = stage_suits(self.clip_preset_family(clip), ResetStage::Interpretation);
             with_shape(stack, fraction, clip.0, line)
         } else {
             with_dial(stack, dial, fraction, clip.0)
@@ -1222,20 +1115,12 @@ fn ghost_pattern_key(pattern: GhostPattern) -> Key {
     }
 }
 
-/// Reads configurable ghosts or the equivalent settings of an older brush.
+/// Reads configurable ghost notes.
 pub fn ghost_settings(stack: &[NoteTransform], seed: u64) -> GhostNotes {
     stack
         .iter()
         .find_map(|transform| match transform {
             NoteTransform::Ghost { settings } => Some(settings.clone()),
-            NoteTransform::Brush { amount } => Some(GhostNotes {
-                density: 1.0,
-                velocity: 0.3 * amount,
-                pattern: GhostPattern::Sixteenths,
-                preserve_rests: false,
-                seed,
-                ..GhostNotes::default()
-            }),
             _ => None,
         })
         .unwrap_or(GhostNotes {
@@ -1250,7 +1135,7 @@ pub fn with_ghost_settings(stack: &[NoteTransform], settings: GhostNotes) -> Vec
     let stage = NoteTransform::Ghost { settings };
     if let Some(at) = out
         .iter()
-        .position(|t| matches!(t, NoteTransform::Ghost { .. } | NoteTransform::Brush { .. }))
+        .position(|t| matches!(t, NoteTransform::Ghost { .. }))
     {
         out[at] = stage;
     } else {
@@ -1270,16 +1155,22 @@ mod tests {
     #[test]
     fn an_instrument_is_offered_its_own_techniques_and_keeps_any_already_on_it() {
         let empty: &[NoteTransform] = &[];
-        assert!(!offers_dial(PresetFamily::Keys, empty, PerformDial::Mute));
-        assert!(!offers_dial(PresetFamily::Keys, empty, PerformDial::Slide));
+        assert!(!offers_dial(
+            PresetFamily::Keys,
+            empty,
+            PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::Vibrato)
+        ));
         assert!(offers_dial(PresetFamily::Keys, empty, PerformDial::Pedal));
         assert!(!offers_dial(
             PresetFamily::Guitar,
             empty,
             PerformDial::Pedal
         ));
-        assert!(offers_dial(PresetFamily::Guitar, empty, PerformDial::Brush));
-        assert!(!offers_dial(PresetFamily::Bass, empty, PerformDial::Brush));
+        assert!(offers_dial(
+            PresetFamily::Guitar,
+            empty,
+            PerformDial::GhostLevel
+        ));
         assert!(!offers_dial(PresetFamily::Drums, empty, PerformDial::Gate));
         // Swing and the wander are every part's.
         for family in PresetFamily::ALL {
@@ -1287,15 +1178,32 @@ mod tests {
             assert!(offers_dial(family, empty, PerformDial::Humanize));
         }
         // A stage that got there some other way stays in reach, so it can be turned off.
-        let muted = [NoteTransform::Mute { amount: 0.5 }];
-        assert!(offers_dial(PresetFamily::Keys, &muted, PerformDial::Mute));
+        let pitched = [NoteTransform::Pitch {
+            settings: PitchPerformance {
+                vibrato: 0.4,
+                ..Default::default()
+            },
+        }];
+        assert!(offers_dial(
+            PresetFamily::Keys,
+            &pitched,
+            PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::Vibrato)
+        ));
     }
 
     #[test]
     fn the_shape_dial_scales_what_is_there_and_starts_from_the_line() {
         // Nothing yet: the contour, which reads the written line.
         let started = with_shape(&[], 0.6, 3, true);
-        assert_eq!(started, vec![NoteTransform::Contour { amount: 0.6 }]);
+        assert_eq!(
+            started,
+            vec![NoteTransform::Interpretation {
+                settings: Interpretation {
+                    contour: 0.6,
+                    ..Interpretation::default()
+                },
+            }]
+        );
         // A kit has no line, so its shape starts from the swell.
         let kit = with_shape(&[], 0.6, 3, false);
         assert_eq!(ShapeParts::of(&kit).swell, 0.6);
@@ -1337,16 +1245,33 @@ mod tests {
             .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::QUARTER * 4)
             .unwrap();
         let stack = vec![
-            NoteTransform::Humanize {
-                amount: 0.2,
-                seed: 9,
-            },
-            NoteTransform::Stroke {
-                spread_ms: 23.0,
-                direction: StrokeDirection::HighToLow,
-            },
-            NoteTransform::Brush { amount: 0.3 },
             NoteTransform::Gate { amount: 0.8 },
+            NoteTransform::Ghost {
+                settings: GhostNotes {
+                    density: 1.0,
+                    velocity: 0.09,
+                    pattern: GhostPattern::Sixteenths,
+                    preserve_rests: false,
+                    seed: 7,
+                    ..GhostNotes::default()
+                },
+            },
+            NoteTransform::Strum {
+                settings: Strum {
+                    spread_ms: 23.0,
+                    direction: StrokeDirection::HighToLow,
+                    clock: StrumClock::Attacks,
+                    ..Strum::default()
+                },
+            },
+            NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.2,
+                    velocity: 0.2,
+                    seed: 9,
+                    ..Expression::default()
+                },
+            },
         ];
         for (dial, fraction, settings) in [
             (
@@ -1356,14 +1281,9 @@ mod tests {
             ),
             (PerformDial::Gate, 0.5, serde_json::json!({"gate":0.5})),
             (
-                PerformDial::Sustain,
-                0.25,
-                serde_json::json!({"sustain_ticks":960}),
-            ),
-            (
                 PerformDial::Humanize,
                 0.4,
-                serde_json::json!({"humanize":0.4}),
+                serde_json::json!({"expression":{"timing":0.4,"velocity":0.4}}),
             ),
             (
                 PerformDial::ExpressionBalance,
@@ -1375,7 +1295,6 @@ mod tests {
                 0.6,
                 serde_json::json!({"strum":{"up_velocity":0.6}}),
             ),
-            (PerformDial::Brush, 0.4, serde_json::json!({"brush":0.4})),
             (PerformDial::Shape, 0.5, serde_json::json!({"shape":0.5})),
             (
                 PerformDial::Contour,
@@ -1413,11 +1332,6 @@ mod tests {
                 0.2,
                 serde_json::json!({"pitch":{"vibrato":0.2}}),
             ),
-            (
-                PerformDial::Pitch(PitchDial::OctaveAbove),
-                0.5,
-                serde_json::json!({"octave_above":0.5}),
-            ),
         ] {
             session.set_clip_transforms(clip, stack.clone()).unwrap();
             let expected = with_dial(&stack, dial, fraction, clip.0);
@@ -1434,7 +1348,7 @@ mod tests {
 
     #[gpui::test]
     fn performance_detail_sections_show_their_disclosure_state(cx: &mut TestAppContext) {
-        let (app, cx, _, clip) = with_a_clip(cx);
+        let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
         app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.open_clip_in_editor(clip);
@@ -1494,7 +1408,7 @@ mod tests {
                     .unwrap();
             }
             this.open_clip_in_editor(clip);
-            this.set_perform_dial(clip, PerformDial::Brush, 0.5);
+            this.set_perform_dial(clip, PerformDial::GhostLevel, 0.5);
         });
         crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(1800.0)));
         click("score-performed", cx);
@@ -1535,15 +1449,15 @@ mod tests {
             ..GhostNotes::default()
         };
         let stack = vec![
-            NoteTransform::Lean { ticks: 10 },
+            NoteTransform::Gate { amount: 0.7 },
             NoteTransform::Ghost {
                 settings: settings.clone(),
             },
         ];
-        let silent = with_dial(&stack, PerformDial::Brush, 0.0, 456);
-        let restored = with_dial(&silent, PerformDial::Brush, 1.0, 456);
+        let silent = with_dial(&stack, PerformDial::GhostLevel, 0.0, 456);
+        let restored = with_dial(&silent, PerformDial::GhostLevel, 1.0, 456);
         assert_eq!(ghost_settings(&restored, 0), settings);
-        assert!(matches!(restored[0], NoteTransform::Lean { ticks: 10 }));
+        assert!(matches!(restored[0], NoteTransform::Gate { .. }));
     }
 
     #[gpui::test]
@@ -1551,10 +1465,12 @@ mod tests {
         let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
         let original = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
-            for pitch in [60, 64, 67] {
-                this.session
-                    .add_note(clip, Note::new(pitch, Ticks::ZERO, Ticks::QUARTER))
-                    .unwrap();
+            for start in [0, 480, 960, 1440, 1920, 2400, 2880, 3360] {
+                for pitch in [60, 64, 67] {
+                    this.session
+                        .add_note(clip, Note::new(pitch, Ticks(start), Ticks(120)))
+                        .unwrap();
+                }
             }
             this.select_track(track);
             this.select_clip(Some(clip));
@@ -1562,9 +1478,7 @@ mod tests {
                 clip,
                 &[
                     crate::ui::techniques::Technique::Strum,
-                    crate::ui::techniques::Technique::Mute,
                     crate::ui::techniques::Technique::Ghost,
-                    crate::ui::techniques::Technique::Slide,
                 ],
             );
             this.session.midi_clip(clip).unwrap().notes.clone()
@@ -1572,9 +1486,7 @@ mod tests {
         paint(&app, cx);
         for (selector, dial) in [
             ("perform-dial-3", PerformDial::Stroke),
-            ("perform-dial-4", PerformDial::Mute),
-            ("perform-dial-5", PerformDial::Brush),
-            ("perform-dial-6", PerformDial::Slide),
+            ("perform-dial-5", PerformDial::GhostLevel),
         ] {
             let center = cx
                 .debug_bounds(selector)
@@ -1637,27 +1549,7 @@ mod tests {
         assert!(with_dial(&stack, PerformDial::Humanize, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Swing, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Gate, 1.0, 7).is_empty());
-        assert!(with_dial(&[], PerformDial::Sustain, 0.0, 7).is_empty());
-    }
-
-    #[test]
-    fn the_sustain_dial_steps_in_sixteenths_and_reads_in_beats() {
-        // A quarter of the way is a quarter note: four sixteenth steps of a whole-note range.
-        let stack = with_dial(&[], PerformDial::Sustain, 0.25, 7);
-        assert_eq!(stack, vec![NoteTransform::Sustain { ticks: 960 }]);
-        assert_eq!(dial_text(&stack, PerformDial::Sustain, ""), "+1 ♩");
-        // Between steps snaps to the nearer sixteenth, and reads back where it snapped.
-        let stack = with_dial(&[], PerformDial::Sustain, 0.4, 7);
-        assert_eq!(sustain_ticks(&stack), 1440);
-        assert_eq!(dial_text(&stack, PerformDial::Sustain, ""), "+1.5 ♩");
-        assert_eq!(dial_fraction(&stack, PerformDial::Sustain), 0.375);
-        assert_eq!(dial_text(&[], PerformDial::Sustain, ""), "0");
-        // The pedal joins after the wander, so it holds to the moved strike.
-        let stack = with_dial(&stack, PerformDial::Humanize, 0.3, 7);
-        assert!(
-            matches!(stack[1], NoteTransform::Sustain { .. }),
-            "{stack:?}"
-        );
+        assert!(with_dial(&[], PerformDial::Pedal, 0.0, 7).is_empty());
     }
 
     #[test]
@@ -1667,7 +1559,7 @@ mod tests {
         let stack = with_dial(&[], PerformDial::Humanize, 0.3, 7);
         let stack = with_dial(&stack, PerformDial::Swing, 1.0, 7);
         assert!(matches!(stack[0], NoteTransform::Swing { .. }), "{stack:?}");
-        assert!(matches!(stack[1], NoteTransform::Humanize { .. }));
+        assert!(matches!(stack[1], NoteTransform::Expression { .. }));
     }
 
     #[test]
@@ -1677,13 +1569,20 @@ mod tests {
                 percent: 60,
                 subdivision: Subdivision::Eighth,
             },
-            NoteTransform::Humanize {
-                amount: 0.2,
-                seed: 99,
+            NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.2,
+                    velocity: 0.2,
+                    seed: 99,
+                    ..Expression::default()
+                },
             },
         ];
         let moved = with_dial(&stack, PerformDial::Humanize, 0.7, 1);
-        assert!(matches!(moved[1], NoteTransform::Humanize { seed: 99, .. }));
+        assert!(matches!(
+            &moved[1],
+            NoteTransform::Expression { settings } if settings.seed == 99
+        ));
         let moved = with_dial(&moved, PerformDial::Swing, 1.0, 1);
         assert!(matches!(
             moved[0],
@@ -1695,15 +1594,18 @@ mod tests {
     }
 
     #[test]
-    fn a_transform_the_panel_does_not_know_survives_every_dial() {
-        let stack = vec![NoteTransform::Transpose { semitones: -12 }];
+    fn an_unrelated_stage_survives_every_dial() {
+        let stack = vec![NoteTransform::ForDrumVoice {
+            voice: "hat".into(),
+            transforms: vec![NoteTransform::Gate { amount: 0.5 }],
+        }];
         let stack = with_dial(&stack, PerformDial::Swing, 0.6, 7);
         let stack = with_dial(&stack, PerformDial::Gate, 0.4, 7);
         let stack = with_dial(&stack, PerformDial::Swing, 0.0, 7);
         assert!(
             stack
                 .iter()
-                .any(|transform| matches!(transform, NoteTransform::Transpose { semitones: -12 })),
+                .any(|transform| matches!(transform, NoteTransform::ForDrumVoice { voice, .. } if voice == "hat")),
             "{stack:?}"
         );
     }

@@ -121,17 +121,10 @@ pub enum MenuCommand {
     },
     /// Independent note expression, without rewriting the score.
     SetExpressionSettings { clip: ClipId, settings: Expression },
-    /// Snapshot a reference MIDI clip's groove.
-    CaptureGroove { target: ClipId, source: ClipId },
     /// Updates right-hand clock, pitch coverage and stroke dynamics.
     SetStrumSettings { clip: ClipId, settings: Strum },
     /// Updates one clip's non-destructive ghost-note settings.
     SetGhostSettings { clip: ClipId, settings: GhostNotes },
-    /// Copies an editable long-note volume preset into the clip's performance settings.
-    SetVolumeContour {
-        clip: ClipId,
-        preset: VolumeContourPreset,
-    },
     /// Recognize written chords on one track, or across all pitched tracks.
     AnalyzeChords(Option<TrackId>),
     /// Write the notes a hummed or sung audio clip holds onto a track of their own.
@@ -1025,11 +1018,6 @@ impl AurisApp {
                     self.session.end_transaction();
                 }
             }
-            MenuCommand::CaptureGroove { target, source } => {
-                if let Err(error) = self.session.capture_clip_groove(target, source) {
-                    self.set_status(crate::i18n::error_text(&error, self.language()));
-                }
-            }
             MenuCommand::SetStrumSettings { clip, settings } => {
                 if let Ok(stack) = self.session.clip_transforms(clip) {
                     let next = crate::ui::strum::with_strum_settings(stack, settings);
@@ -1047,12 +1035,6 @@ impl AurisApp {
                     let _ = self.session.set_clip_transforms(clip, next);
                     self.session.end_transaction();
                 }
-            }
-            MenuCommand::SetVolumeContour { clip, preset } => {
-                self.session
-                    .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
-                self.set_volume_contour(clip, preset.contour());
-                self.session.end_transaction();
             }
             MenuCommand::AnalyzeChords(track) => self.begin_chord_analysis(track, cx),
             MenuCommand::HumToNotes(clip) => self.begin_hum_transcription(clip, cx),

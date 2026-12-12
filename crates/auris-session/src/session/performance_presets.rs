@@ -13,17 +13,13 @@ use crate::performance_presets::{KeepRefusal, ListedPreset, kept_stack};
 
 use super::Session;
 
-/// Whether a whole-clip stage is applied after the drum-writer scopes: the ones the agent's and
-/// the panel's rank place after `Lean`.
+/// Whether a whole-clip stage is applied after the drum-writer scopes.
 fn after_scopes(stage: &NoteTransform) -> bool {
     matches!(
         stage,
-        NoteTransform::Humanize { .. }
-            | NoteTransform::Expression { .. }
-            | NoteTransform::Sustain { .. }
+        NoteTransform::Expression { .. }
             | NoteTransform::Pedal { .. }
             | NoteTransform::Pitch { .. }
-            | NoteTransform::Octaves { .. }
     )
 }
 
@@ -207,7 +203,12 @@ mod tests {
             .unwrap();
         let scope = NoteTransform::ForDrumVoice {
             voice: "hat".into(),
-            transforms: vec![NoteTransform::Lean { ticks: -8 }],
+            transforms: vec![NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    delay_ms: -4.0,
+                    ..Default::default()
+                },
+            }],
         };
         session
             .set_clip_transforms(clip, vec![scope.clone()])
@@ -233,9 +234,13 @@ mod tests {
         session
             .set_clip_transforms(
                 clip,
-                vec![NoteTransform::Humanize {
-                    amount: 0.4,
-                    seed: 99,
+                vec![NoteTransform::Expression {
+                    settings: auris_core::Expression {
+                        timing: 0.4,
+                        velocity: 0.4,
+                        seed: 99,
+                        ..Default::default()
+                    },
                 }],
             )
             .unwrap();
@@ -244,9 +249,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             kept.transforms,
-            [NoteTransform::Humanize {
-                amount: 0.4,
-                seed: 0
+            [NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    timing: 0.4,
+                    velocity: 0.4,
+                    seed: 0,
+                    ..Default::default()
+                },
             }]
         );
         assert!(

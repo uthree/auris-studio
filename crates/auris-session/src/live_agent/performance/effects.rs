@@ -11,71 +11,6 @@ const STAGE_LIMIT: usize = 32;
 const CURVE_BEAT_LIMIT: i64 = 64;
 const CURVE_SAMPLE_LIMIT: usize = 2048;
 
-fn slide_transition_report(notes: &[Note], context: PerformanceContext<'_>) -> Value {
-    let groups = {
-        let mut indices: Vec<_> = (0..notes.len()).collect();
-        indices.sort_by_key(|&i| (notes[i].start, notes[i].pitch));
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        for index in indices {
-            if let Some(last) = groups.last_mut()
-                && notes[last[0]].start == notes[index].start
-            {
-                last.push(index);
-            } else {
-                groups.push(vec![index]);
-            }
-        }
-        groups
-    };
-    let mut eligible = 0;
-    let mut reasons = BTreeMap::<&str, usize>::new();
-    for pair in groups.windows(2) {
-        let reason = if pair[0].len() != 1 || pair[1].len() != 1 {
-            "polyphonic"
-        } else {
-            let source = &notes[pair[0][0]];
-            let target = &notes[pair[1][0]];
-            let interval = i16::from(target.pitch) - i16::from(source.pitch);
-            if interval.abs() < 2 {
-                "same_or_semitone"
-            } else if source.end() > target.start {
-                "overlap"
-            } else if target.start - source.end() > auris_core::Ticks::QUARTER {
-                "long_gap"
-            } else if source.length.raw() < 4 {
-                "source_too_short"
-            } else if target.start >= context.length {
-                "outside_clip"
-            } else {
-                let length = auris_core::Ticks(
-                    (auris_core::Ticks::QUARTER.raw() as f64 * context.bpm.max(0.0) / 1000.0)
-                        .round()
-                        .max(1.0) as i64,
-                )
-                .min(auris_core::Ticks(source.length.raw() / 4));
-                let start = target.start - length;
-                if notes.iter().enumerate().any(|(i, note)| {
-                    i != pair[0][0]
-                        && i != pair[1][0]
-                        && note.start < target.start
-                        && note.end() > start
-                }) {
-                    "overlap_with_other_note"
-                } else {
-                    eligible += 1;
-                    continue;
-                }
-            }
-        };
-        *reasons.entry(reason).or_default() += 1;
-    }
-    json!({
-        "candidate_transitions": groups.len().saturating_sub(1),
-        "eligible_transitions": eligible,
-        "ineligible_reasons": reasons,
-    })
-}
-
 fn glide_transition_report(
     notes: &[Note],
     context: PerformanceContext<'_>,
@@ -143,19 +78,6 @@ fn disable_glide(stage: &NoteTransform) -> Option<NoteTransform> {
     }
 }
 
-fn disable_controller(stage: &NoteTransform, which: ClipCurve) -> Option<NoteTransform> {
-    let NoteTransform::Pitch { settings } = stage else {
-        return None;
-    };
-    let mut disabled = settings.clone();
-    match which {
-        ClipCurve::Controller(1) => disabled.modulation = 0.0,
-        ClipCurve::Controller(7) => disabled.volume_swell = 0.0,
-        _ => return None,
-    }
-    Some(NoteTransform::Pitch { settings: disabled })
-}
-
 fn compare_curve(
     with_curve: &[CurvePoint],
     without_curve: &[CurvePoint],
@@ -199,7 +121,7 @@ fn pitch_report(
             .any(|stage| matches!(stage, NoteTransform::ForDrumVoice { .. }))
     {
         return json!({"measured": false, "effective": Value::Null,
-            "warnings": ["Pitch measurement is unavailable for nested/scoped drum writers or stacks exceeding 32 stages; an inner stack cannot describe the whole clip's channel curves."],
+            "warnings": ["Pitch measurement is unavailable for nested/scoped drum writers or stacks exceeding 32 stages."],
             "instrument_response": "unknown"});
     }
     let Some(NoteTransform::Pitch { settings }) = stack.get(stage_index) else {
@@ -211,7 +133,7 @@ fn pitch_report(
         .min(auris_core::Ticks::QUARTER * CURVE_BEAT_LIMIT);
     if clip.length > auris_core::Ticks::QUARTER * CURVE_BEAT_LIMIT {
         return json!({"measured": false, "glide_ms": settings.glide_ms,
-            "effective": Value::Null, "warnings": ["The clip exceeds the 64-beat diagnostic bound; shorten the scope before claiming a complete pitch/controller measurement."],
+            "effective": Value::Null, "warnings": ["The clip exceeds the 64-beat diagnostic bound."],
             "instrument_response": "unknown"});
     }
     let seconds = project.tempo_map.ticks_to_seconds(clip.start + span).0
@@ -222,15 +144,8 @@ fn pitch_report(
             "instrument_response": "unknown"});
     }
     let source_notes = clip.playable_notes().take(NOTE_LIMIT + 1).count();
-    let source_curve_points = clip.bend.len()
-        + clip.controllers.values().map(Vec::len).sum::<usize>()
-        + stack
-            .iter()
-            .map(|stage| match stage {
-                NoteTransform::Pitch { settings } => settings.volume_contour.points().len(),
-                _ => 0,
-            })
-            .sum::<usize>();
+    let source_curve_points =
+        clip.bend.len() + clip.controllers.values().map(Vec::len).sum::<usize>();
     if source_notes > NOTE_LIMIT || source_curve_points > CURVE_SAMPLE_LIMIT {
         return json!({
             "measured": false,
@@ -251,7 +166,7 @@ fn pitch_report(
             "changed_samples": 0,
             "sample_count": 0,
             "max_semitone_delta": 0.0,
-            "warnings": ["Pitch-curve measurement stops before 30 seconds of performed time to bound the generated 5 ms sample grid; inspect a shorter clip or faster passage."],
+            "warnings": ["Pitch-curve measurement stops before 30 seconds of performed time to bound the generated 5 ms sample grid."],
             "instrument_response": "unknown",
         });
     }
@@ -262,8 +177,6 @@ fn pitch_report(
         length: clip.length,
         signatures: &project.signatures,
     };
-    // Bound expansion before asking the curve performer to run the complete stack.
-    // In particular, repeated Slide/Octaves stages can multiply a small source.
     let mut final_notes: Vec<_> = clip.playable_notes().collect();
     for stage in stack {
         final_notes = performed_notes(final_notes, std::slice::from_ref(stage), context);
@@ -273,7 +186,6 @@ fn pitch_report(
                 "instrument_response": "unknown"});
         }
     }
-    // Copy only playback data: a recipe and hidden metadata are irrelevant to this probe.
     let mut with_glide = MidiClip::new(clip.id, "Performance measurement", clip.start, clip.length);
     with_glide.notes = clip.playable_notes().collect();
     with_glide.loop_end = clip.loop_end;
@@ -284,22 +196,11 @@ fn pitch_report(
     if glide_requested {
         without_glide.transforms[stage_index] = disable_glide(&stack[stage_index]).unwrap();
     }
-    // Curve playback clips notes at the first pass boundary and coalesces exact octave layers.
     final_notes.retain(|note| note.start < span);
     for note in &mut final_notes {
         note.length = note.length.min(span - note.start);
     }
     final_notes.sort_by_key(|note| (note.start, note.pitch));
-    if stack.iter().any(
-        |s| matches!(s, NoteTransform::Octaves { above, below } if *above > 0.0 || *below > 0.0),
-    ) {
-        final_notes.dedup_by(|b, a| {
-            a.start == b.start
-                && a.end() == b.end()
-                && a.pitch % 12 == b.pitch % 12
-                && a.drum_voice == b.drum_voice
-        });
-    }
     let eligibility = if glide_requested {
         glide_transition_report(&final_notes, context, &project.tempo_map)
     } else {
@@ -329,13 +230,13 @@ fn pitch_report(
     };
     let mut generated_curves = serde_json::Map::new();
     generated_curves.insert("bend".into(), glide.clone());
-    // Also distinguish the complete pitch stage from glide's isolated contribution.
     let mut without_bend = with_glide.clone();
     if let NoteTransform::Pitch { settings } = &mut without_bend.transforms[stage_index] {
         settings.scoop = 0.0;
         settings.vibrato = 0.0;
         settings.fall = 0.0;
         settings.glide_ms = 0.0;
+        settings.intonation = 0.0;
     }
     let stage_bend = without_bend.performed_curve_points(
         ClipCurve::Bend,
@@ -349,57 +250,11 @@ fn pitch_report(
         "all_bend_gestures".into(),
         compare_curve(&a, &stage_bend, span),
     );
-    for (which, name, active) in [
-        (
-            ClipCurve::Controller(1),
-            "modulation",
-            settings.modulation > 0.0,
-        ),
-        (
-            ClipCurve::Controller(7),
-            "volume_swell",
-            settings.volume_swell > 0.0,
-        ),
-    ] {
-        if !active {
-            continue;
-        }
-        let mut without = with_glide.clone();
-        without.transforms[stage_index] = disable_controller(&stack[stage_index], which).unwrap();
-        let with_points = with_glide.performed_curve_points(
-            which,
-            &project.tempo_map,
-            &project.signatures,
-            0,
-            auris_core::Ticks::ZERO,
-            span,
-        );
-        let mut without_points = without.performed_curve_points(
-            which,
-            &project.tempo_map,
-            &project.signatures,
-            0,
-            auris_core::Ticks::ZERO,
-            span,
-        );
-        // An absent CC7 lane means full channel volume in playback, whereas the generic
-        // curve interpolator's empty-lane value is zero (appropriate for bend and CC1).
-        if which == ClipCurve::Controller(7) && without_points.is_empty() {
-            without_points.push(CurvePoint {
-                at: Ticks::ZERO,
-                value: 1.0,
-            });
-        }
-        generated_curves.insert(
-            name.into(),
-            compare_curve(&with_points, &without_points, span),
-        );
-    }
     let effective = glide["effective"].as_bool();
     let mut warnings = Vec::new();
     match effective {
-        Some(false) if glide_requested => warnings.push("glide_ms did not change the performed bend curve. Check the eligibility counts: connections must be monophonic, at most 60 ms apart, within two octaves, and notes must be at least 80 ms long. Repeated pitches have no pitch movement.".to_string()),
-        Some(false) => {},
+        Some(false) if glide_requested => warnings.push("glide_ms did not change the performed bend curve. Check the eligibility counts: connections must be monophonic, at most 60 ms apart, within two octaves, and notes must be at least 80 ms long.".to_string()),
+        Some(false) => {}
         Some(true) => warnings.push("The project bend curve changed. A hosted instrument may ignore or reinterpret pitch bend, so audible response is not measured here.".to_string()),
         None => warnings.push("Pitch-curve ablation was incomplete, so glide effectiveness is unknown.".to_string()),
     }
@@ -442,14 +297,9 @@ pub(super) fn measure(
     let mut stages = Vec::new();
     let mut pitch_effects = Vec::new();
     for (stage_index, stage) in stack.iter().take(STAGE_LIMIT).enumerate() {
-        // Ghost generation scans the time grid, so a note-count cap alone cannot bound it.
-        if matches!(
-            stage,
-            NoteTransform::Ghost { .. } | NoteTransform::Brush { .. }
-        ) && clip.length > Ticks::QUARTER * 64
-        {
+        if matches!(stage, NoteTransform::Ghost { .. }) && clip.length > Ticks::QUARTER * 64 {
             complete = false;
-            stages.push(json!({"stage":family(stage),"measured":false,"warnings":["This generative stage spans more than 64 quarter notes. Measurement stops here to bound time-grid work; inspect a shorter clip to measure its effect."]}));
+            stages.push(json!({"stage":family(stage),"measured":false,"warnings":["This generative stage spans more than 64 quarter notes. Measurement stops here to bound time-grid work."]}));
             break;
         }
         if matches!(stage, NoteTransform::ForDrumVoice { .. }) {
@@ -480,16 +330,13 @@ pub(super) fn measure(
             .count();
         let added = slots.len().saturating_sub(notes.len());
         let unchanged = onsets + durations + velocities + pitches + removed + added == 0;
-        let strum = matches!(
-            stage,
-            NoteTransform::Strum { .. } | NoteTransform::Stroke { .. }
-        );
+        let strum = matches!(stage, NoteTransform::Strum { .. });
         let mut warnings: Vec<String> = Vec::new();
         if strum && chord_groups == 0 {
-            warnings.push("Strum spreads simultaneous pitches; no simultaneous chord groups were found in the inspected notes. It cannot turn an arpeggio into chord strokes while preserving the score.".into());
+            warnings.push("Strum spreads simultaneous pitches; no simultaneous chord groups were found in the inspected notes.".into());
         }
         if strum && unchanged && complete {
-            warnings.push("This strum stage changes zero performed note events. Do not claim an effective stroke from the stored setting.".into());
+            warnings.push("This strum stage changes zero performed note events.".into());
         }
         let spread = strum
             .then(|| stroke_spreads(paired(), context.bpm))
@@ -505,23 +352,6 @@ pub(super) fn measure(
             complete &= report["measured"] == true;
             pitch_effects.push(json!({"stage_index": stage_index, "report": report}));
         }
-        let slide = matches!(stage, NoteTransform::Slide { .. }).then(|| {
-            let mut report = slide_transition_report(&notes, context);
-            report["added_notes"] = json!(added);
-            report["measured"] = json!(complete);
-            report["effective"] = if complete {
-                json!(added > 0)
-            } else {
-                Value::Null
-            };
-            report
-        });
-        if let Some(report) = &slide {
-            let eligible = report["eligible_transitions"].as_u64().unwrap_or(0);
-            if eligible == 0 {
-                warnings.push("No eligible melodic transition was found for slide; see ineligible_reasons for the bounded candidates inspected.".into());
-            }
-        }
         let stage_measured = pitch
             .as_ref()
             .is_none_or(|report| report["measured"] == true);
@@ -531,22 +361,17 @@ pub(super) fn measure(
             "changed_pitches":pitches,"added_notes":added,"removed_notes":removed,
             "note_events_unchanged":unchanged,"warnings":warnings,
             "strum_spread":spread,
-            "slide":slide,
             "pitch":pitch}));
         notes = slots.into_iter().flatten().take(NOTE_LIMIT + 1).collect();
         complete &= notes.len() <= NOTE_LIMIT;
         notes.truncate(NOTE_LIMIT);
     }
-    json!({"representation":"First loop pass, selected scope, stages in order using the playback performer. Note stages report performed note deltas. Pitch stages compare the final performed bend curve with that stage's glide disabled, preserving authored bends and other pitch gestures. Curve changes prove a project-level performance change; hosted-instrument audibility remains unknown.",
+    json!({"representation":"First loop pass, selected scope, stages in order using the playback performer.",
         "sampled_authored_notes":sampled,"note_limit":NOTE_LIMIT,"stage_limit":STAGE_LIMIT,
         "complete":complete,"truncated":!complete,"stages":stages,
         "pitch_effects":pitch_effects})
 }
 
-/// How long each performed chord takes from its first sounding note to its last, in ms.
-///
-/// Chords are the authored attacks shared by more than one note; a stroke's skipped strings
-/// are absent from `paired` and do not count. `None` when no chord sounds.
 fn stroke_spreads<'a>(
     paired: impl Iterator<Item = (&'a Note, &'a Note)>,
     bpm: f64,

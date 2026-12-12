@@ -828,7 +828,6 @@ fn tight_strums(project: &Project) -> Vec<Diagnostic> {
                                 * (strings - 1) as f32,
                         ),
                         NoteTransform::Strum { settings } => Some(settings.spread_ms),
-                        NoteTransform::Stroke { spread_ms, .. } => Some(*spread_ms),
                         _ => None,
                     })
                     .unwrap_or(0.0)
@@ -2005,7 +2004,7 @@ mod tests {
         held.notes = vec![Note::new(60, Ticks(0), Ticks(960))];
         assert!(overlaps(&project)[0].fix.is_some());
         project.midi_clip_mut(first).unwrap().transforms =
-            vec![auris_core::project::NoteTransform::Sustain { ticks: 960 }];
+            vec![auris_core::project::NoteTransform::Pedal { amount: 1.0 }];
         assert!(overlaps(&project)[0].fix.is_none());
         project.midi_clip_mut(first).unwrap().transforms.clear();
 

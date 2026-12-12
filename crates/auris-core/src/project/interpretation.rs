@@ -25,6 +25,44 @@
 use super::performance::{chords, milliseconds};
 use super::{CurvePoint, Note, PerformanceContext};
 use crate::Ticks;
+use serde::{Deserialize, Serialize};
+
+/// Longest time the harmonic pedal holds past a written release: one whole note.
+const PEDAL_MAX_TICKS: i64 = 4 * crate::time::TICKS_PER_QUARTER;
+
+/// Deterministic score-reading performance: melodic contour, chord voicing and contextual
+/// articulation, evaluated in that order (articulation -> contour -> voicing).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Interpretation {
+    /// Melodic contour strength, in 0..=1: higher and longer notes carry more weight, and each
+    /// phrase's last attack arrives a little late and softer.
+    pub contour: f32,
+    /// Chord voicing strength, in 0..=1: the top voice leads slightly and inner/bass voices recede.
+    pub voicing: f32,
+    /// Contextual articulation strength, in 0..=1: steps overlap, leaps breathe, repeated keys lift.
+    pub articulate: f32,
+}
+
+impl Interpretation {
+    /// Whether any score-reading stage is active.
+    pub fn is_active(&self) -> bool {
+        self.contour > 0.0 || self.voicing > 0.0 || self.articulate > 0.0
+    }
+
+    /// Applies articulation, contour and voicing in canonical order.
+    pub(super) fn apply(&self, notes: &mut [Note], context: PerformanceContext<'_>) {
+        if self.articulate > 0.0 {
+            articulate(notes, self.articulate, context);
+        }
+        if self.contour > 0.0 {
+            contour(notes, self.contour, context);
+        }
+        if self.voicing > 0.0 {
+            voicing(notes, self.voicing, context);
+        }
+    }
+}
 
 /// Velocity gained per octave above the phrase's mean top pitch, at full contour.
 ///
@@ -491,7 +529,7 @@ pub(super) fn pedal(notes: &mut [Note], amount: f32, context: PerformanceContext
             for &i in group {
                 let end = notes[i].end();
                 let mut target = release
-                    .min(end + Ticks(super::SUSTAIN_MAX_TICKS))
+                    .min(end + Ticks(PEDAL_MAX_TICKS))
                     .min(context.length);
                 if let Some(strike) = next_strike[i] {
                     target = target.min(strike);
@@ -537,7 +575,7 @@ pub(super) fn pedal_points(notes: &[Note], amount: f32, bpm: f64, span: Ticks) -
     }
     // And up for good where `pedal` lets the last notes go: a whole note past the last release.
     if let Some(last) = notes.iter().map(Note::end).max() {
-        let up = last + Ticks(super::SUSTAIN_MAX_TICKS);
+        let up = last + Ticks(PEDAL_MAX_TICKS);
         if steps.last().is_some_and(|(at, _)| *at < up) {
             steps.push((up, 0.0));
         }

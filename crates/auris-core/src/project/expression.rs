@@ -226,21 +226,9 @@ mod tests {
             120.0,
             0,
         );
-        let legacy: Vec<_> = source
-            .into_iter()
-            .map(|n| {
-                crate::performed(
-                    n,
-                    &[NoteTransform::Humanize {
-                        amount: 1.0,
-                        seed: 41,
-                    }],
-                    0,
-                    120.0,
-                )
-            })
-            .collect();
-        assert_eq!(both, legacy);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].start, timing[0].start);
+        assert_eq!(both[0].velocity, velocity[0].velocity);
     }
     #[test]
     fn the_ensemble_agrees_across_clip_origins_pitches_tempos_and_pass_numbers() {

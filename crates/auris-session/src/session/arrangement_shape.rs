@@ -232,7 +232,7 @@ pub const SHARED_GROOVE_SECTIONS: usize = 3;
 /// shading, in genres that are not deliberately machine-tight (chiptune/electronic/dance).
 ///
 /// Skipping performance stages entirely leaves piano, guitar and string tracks sounding
-/// mechanically quantized; applying a preset per track via `performance_presets` fixes it in one
+/// mechanically quantized; applying a preset per track via `set_performance` fixes it in one
 /// call.
 fn robotic_backing(project: &Project) -> Vec<String> {
     if matches!(
@@ -278,7 +278,7 @@ fn robotic_backing(project: &Project) -> Vec<String> {
         Vec::new()
     } else {
         vec![format!(
-            "Unperformed flat-velocity backing: {} have no performance stages and uniform velocity; apply a preset per track with performance_presets apply (track) or shade note velocities",
+            "Unperformed flat-velocity backing: {} have no performance stages and uniform velocity; apply presets in one batch with set_performance (edits) or shade note velocities",
             flat_tracks.join(", ")
         )]
     }
@@ -1064,7 +1064,7 @@ mod tests {
         assert!(
             rock_warnings.iter().any(|w| {
                 let s = w.as_str().unwrap_or_default();
-                s.contains("Guitar") && s.contains("performance_presets")
+                s.contains("Guitar") && s.contains("set_performance")
             }),
             "{rock_warnings:?}"
         );
@@ -1074,10 +1074,9 @@ mod tests {
         let chip = arrangement_shape(&project);
         let chip_warnings = chip["warnings"].as_array().unwrap();
         assert!(
-            !chip_warnings.iter().any(|w| w
-                .as_str()
-                .unwrap_or_default()
-                .contains("performance_presets")),
+            !chip_warnings
+                .iter()
+                .any(|w| w.as_str().unwrap_or_default().contains("set_performance")),
             "{chip_warnings:?}"
         );
     }

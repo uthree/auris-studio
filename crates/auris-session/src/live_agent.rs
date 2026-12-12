@@ -607,26 +607,36 @@ pub enum Command {
         /// Read, or write a replacement.
         operation: crate::session::plugin_state::PluginStateOperation,
     },
-    /// Read a MIDI clip's non-destructive settings and measured note/pitch effects, including whether slide/glide actually contributes. Optional drum_voice addresses one named writer in a drum kit; omit it for the whole clip. Read completeness and warnings: stored settings alone are not verification. Notes, curves and generation recipes are unchanged. Use this before set_performance and independently read back afterward.
+    /// Read a MIDI clip's non-destructive settings, suggested_preset and measured note/pitch effects. Optional drum_voice addresses one named writer in a drum kit; omit it for the whole clip. Notes, curves and recipes are unchanged.
     InspectPerformance {
         /// Stable MIDI clip ID from inspect_project or read_notes.
         clip: u64,
         /// Exact drum writer name from the clip's notes or recipe; omit for the whole clip.
         drum_voice: Option<String>,
     },
-    /// Adjust only supplied non-destructive playing controls and return measured note/pitch effects. Read inspect_performance first and independently afterward. shape scales contour, expression.swell and expression.accent together; humanize sets the wander. Ratios use 0..1, swing 50..75 percent, times milliseconds and pitch semitones. slide inserts a discrete intermediate note; pitch.glide_ms creates a continuous pitch connection. Strum spreads simultaneous pitches, not single-note arpeggios. Check note_effects, pitch_effects, completeness and warnings before claiming an effective change. Omitted fields, stored notes, curves and recipes are preserved. settings.reset removes selected stages. Optional drum_voice scopes edits to one writer. More specific expression/ghost fields override humanize/brush. Use the stages inspect_performance lists in suited_stages for the clip's instrument_family; another is applied with an instrument_warning. Edits validate atomically; identical retries are no-ops.
+    /// Apply performance presets and/or tune non-destructive playing controls across one or many tracks/clips in one atomic Undo step.
+    /// Single-target mode: supply one of clip/track/clips with preset and/or settings.
+    /// Batch mode: supply `edits` (1..64 items) to set multiple tracks/clips in one call.
+    /// Built-in presets (none swings): piano_ballad, piano_pop_comp, electric_piano_soul, acoustic_strum, rock_rhythm_guitar, funk_cutting_guitar, lead_guitar, finger_bass, funk_bass, synth_bass_tight, pop_drums, funk_drums, machine_drums, string_legato, brass_section, woodwind_solo, synth_lead, synth_pad, chiptune.
     SetPerformance {
-        /// Stable MIDI clip ID.
-        clip: u64,
+        /// Stable MIDI clip ID (single-target mode; omit when using track, clips or edits).
+        clip: Option<u64>,
+        /// Stable track ID: updates every MIDI clip on that track (single-target mode).
+        track: Option<u64>,
+        /// 1..64 MIDI clip IDs to update together (single-target mode).
+        #[serde(default)]
+        #[schemars(length(max = 64))]
+        clips: Vec<u64>,
         /// Exact drum writer name; omit to edit the whole clip's performance.
         drum_voice: Option<String>,
-        /// Partial settings; omit every field that should stay unchanged.
-        settings: Box<performance::PerformancePatch>,
-    },
-    /// Named performance presets by instrument family: list, apply one to a clip as a starting feel (replaces its stages, own random take, one Undo; tune after with set_performance), save one from a clip or settings, or delete a kept one. Built-ins never swing. Kept presets are shared across projects and the user's picker.
-    PerformancePresets {
-        /// list, apply, save or delete.
-        operation: performance::presets::PresetOperation,
+        /// Optional preset name to install before applying any `settings` overrides.
+        preset: Option<String>,
+        /// Partial settings applied on top of existing stages (or `preset`); omit unchanged fields.
+        settings: Option<Box<performance::PerformancePatch>>,
+        /// Batch mode: 1..64 target edits applied together in one Undo step.
+        #[serde(default)]
+        #[schemars(length(max = 64))]
+        edits: Vec<performance::PerformanceEdit>,
     },
     /// Write or clear the document's key, Roman-numeral chord progression and/or section label across a bounded bar range. For a new song, write its harmony and named form (intro, verse, chorus, bridge, outro as appropriate) before adding notes. Changes metadata only; existing notes and mix are preserved. One Undo reverts the edit; persistence follows the host.
     EditHarmony {
@@ -1114,7 +1124,7 @@ impl Command {
             Self::EditGlissando { operation, .. } => operation.is_mutating(),
             Self::EditTimeline { operation } => !operation.is_read_only(),
             Self::Layer { operation } => !operation.is_read_only(),
-            Self::PerformancePresets { operation } => operation.is_mutating(),
+            Self::SetPerformance { .. } => true,
             Self::PluginState { operation, .. } => operation.is_mutating(),
             Self::Inspect {}
             | Self::ReportStatus { .. }
@@ -1607,10 +1617,39 @@ impl Session {
             }
             Command::SetPerformance {
                 clip,
+                track,
+                clips,
                 drum_voice,
+                preset,
                 settings,
-            } => self.agent_set_performance(ClipId(clip), drum_voice.as_deref(), *settings),
-            Command::PerformancePresets { operation } => self.agent_performance_presets(operation),
+                edits,
+            } => {
+                let single_given = clip.is_some()
+                    || track.is_some()
+                    || !clips.is_empty()
+                    || preset.is_some()
+                    || settings.is_some()
+                    || drum_voice.is_some();
+                let batch = if !edits.is_empty() {
+                    if single_given {
+                        return Err(
+                            "Use either `edits` or top-level clip/track/clips/preset/settings, not both"
+                                .into(),
+                        );
+                    }
+                    edits
+                } else {
+                    vec![performance::PerformanceEdit {
+                        clip,
+                        track,
+                        clips,
+                        drum_voice,
+                        preset,
+                        settings: settings.map(|b| *b),
+                    }]
+                };
+                self.agent_set_performance_edits(batch)
+            }
             Command::EditHarmony {
                 start_bar,
                 bars,
