@@ -4589,3 +4589,82 @@ fn a_grands_upper_partials_ring_open_without_muffling() {
         "C6 fortissimo 0–50 ms metallic attack energy relative to body RMS: {metallic_db:.1} dB"
     );
 }
+
+#[test]
+fn a_grands_keybed_pulse_crosses_tick_boundaries_without_a_click() {
+    // Regression guard: a keybed impact pulse begins at 2.5 ms and crosses the 32-sample tick
+    // boundary (sample 128 at 44.1/48 kHz, 256 at 96 kHz). Truncating the pulse mid-flight for
+    // `Bloom` / `SOUNDBOARD_KNOCK` created a sharp single-sample click at 4.6–4.9 ms (especially
+    // audible at 44.1 kHz, where sample 128 fell right on the pulse peak).
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        let mut piano = Rig::new(Box::new(Physical::new(Model::Piano)), rate, 256, 2);
+        let frames = (rate * 0.25) as usize;
+        let atk_end = (rate * 0.015) as usize;
+        for (pitch, velocity, max_d2_db) in [(60, 0.35, -18.0), (60, 0.65, -16.0), (84, 0.65, -8.0)]
+        {
+            piano.instrument.reset();
+            let audio = piano.render(frames, &[on(pitch, velocity)]);
+            let level = f64::from(rms(&audio)).max(1.0e-12);
+            let max_d2 = audio[..atk_end]
+                .windows(3)
+                .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs()))
+                .fold(0.0_f64, f64::max);
+            let d2_db = 20.0 * (max_d2 / level).max(1.0e-12).log10();
+            assert!(
+                d2_db < max_d2_db,
+                "rate {rate} pitch {pitch} vel {velocity} had a sharp attack click: \
+                 max second-difference {d2_db:.1} dB rel RMS (limit {max_d2_db:.1} dB)"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_grands_live_polyphonic_playing_stays_smooth_and_allocation_free() {
+    let rate = 44_100.0;
+    let mut piano = Rig::new(Box::new(Physical::new(Model::Piano)), rate, 256, 2);
+    // Live-style arpeggio with sustain pedal down, repeated notes, and a pedal release.
+    let mut events = vec![controller(0, 64, 1.0)];
+    let pitches = [
+        48, 55, 60, 64, 67, 72, 76, 79, 60, 60, 64, 67, 71, 74, 79, 84, 53, 60, 65, 69,
+    ];
+    for (i, &pitch) in pitches.iter().enumerate() {
+        let start = (i as u32) * 3_200;
+        events.push(NoteEvent::note_on(start, pitch, 0.55 + 0.015 * (i as f32)));
+        events.push(off(start + 2_400, pitch));
+    }
+    events.push(controller(68_000, 64, 0.0));
+    let audio = piano.render(88_200, &events);
+    assert!(audio.iter().all(|s| s.is_finite()));
+    let level = f64::from(rms(&audio)).max(1.0e-12);
+    let max_d2 = audio
+        .windows(3)
+        .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs()))
+        .fold(0.0_f64, f64::max);
+    let d2_db = 20.0 * (max_d2 / level).max(1.0e-12).log10();
+    assert!(
+        d2_db < -6.0,
+        "live polyphonic piano pass produced a sharp click: max d2 {d2_db:.1} dB rel RMS"
+    );
+
+    // Direct `process` call with chords + sustain pedal must not allocate on the audio thread.
+    let mut direct = Physical::new(Model::Piano);
+    direct.prepare(&PrepareContext::new(rate, 256, 2));
+    let mut out = AudioBuffer::stereo(256, rate);
+    let ctx = ProcessContext::realtime(rate, 256, 0, 120.0, true);
+    let chord = [
+        controller(0, 64, 1.0),
+        on(48, 0.7),
+        on(60, 0.7),
+        on(64, 0.7),
+        on(67, 0.7),
+        on(72, 0.7),
+    ];
+    let allocs = count_allocations(|| {
+        direct.process(&chord, &mut out, &ctx);
+        for _ in 0..8 {
+            direct.process(&[], &mut out, &ctx);
+        }
+    });
+    assert_eq!(allocs, 0, "live polyphonic piano process allocated");
+}

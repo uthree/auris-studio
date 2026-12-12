@@ -1206,7 +1206,7 @@ struct Case {
     modes: Rotors,
     ringing: bool,
     keybed: Keybed,
-    from_key: bool,
+    pedal: Keybed,
     #[cfg(feature = "physical-calibration")]
     keybed_override: Option<f32>,
     #[cfg(feature = "physical-calibration")]
@@ -1233,6 +1233,7 @@ impl Case {
         #[cfg(not(feature = "physical-calibration"))]
         let delay_ms = KEYBED_DELAY_MS;
         self.keybed.prepare(rate, delay_ms);
+        self.pedal.prepare(rate, delay_ms);
         self.modes.prepare(CASE_MODES);
         // Normalise modal amplitude so increasing mode density keeps overall thud energy steady.
         let density_scale = (32.0 / CASE_MODES as f32).sqrt();
@@ -1268,8 +1269,8 @@ impl Case {
     fn reset(&mut self) {
         self.modes.rest();
         self.ringing = false;
-        self.from_key = false;
         self.keybed.reset();
+        self.pedal.reset();
     }
 
     /// Schedules the keybed's share of the knock, then returns the gain for the hammer's share.
@@ -1287,23 +1288,21 @@ impl Case {
         #[cfg(feature = "physical-calibration")]
         let impulse = impulse * self.keybed_gain;
         self.keybed.strike_soft(impulse, velocity);
-        self.from_key = true;
         scaled * (1.0 - blend)
     }
 
     /// Knocks the case with `impulse`, as the keybed does, from something other than a key.
     fn knock(&mut self, impulse: f32) {
-        self.keybed.strike_soft(impulse, 0.15);
+        self.pedal.strike_soft(impulse, 0.15);
     }
 
-    /// Drains any pending keybed impact into `force`, returning `(landed, from_key)`.
-    fn drain(&mut self, force: &mut [f32]) -> (bool, bool) {
-        let landed = self.keybed.drain(force);
-        let from_key = landed && self.from_key;
-        if landed {
-            self.from_key = false;
-        }
-        (landed, from_key)
+    /// Drains pending keybed and pedal impacts into separate buffers so a key pulse spanning a
+    /// tick boundary is never truncated for `Bloom` or `SOUNDBOARD_KNOCK`, and pedal knocks stay
+    /// isolated to `Case`.
+    fn drain(&mut self, key_knocks: &mut [f32], pedal_knocks: &mut [f32]) -> (bool, bool) {
+        let from_key = self.keybed.drain(key_knocks);
+        let from_pedal = self.pedal.drain(pedal_knocks);
+        (from_key, from_pedal)
     }
 
     /// Adds both kinds of knock to `out`. The caller has already drained `keybed` into `force`.
@@ -2163,9 +2162,12 @@ impl Struck {
         let base_q = dial(dials::STRETCH_Q, STRETCH_Q);
         let quality = base_q + (PLAIN_STRETCH_Q - base_q) * plain;
         // Keep pairwise sum frequencies of transverse partials below Nyquist (`2 * 0.22 < 0.45`)
-        // so extending phantom partials into the middle and upper registers never aliases.
+        // so extending phantom partials into the middle and upper registers never aliases. On
+        // plain steel strings (C4+), the first 24 partials already span past 7 kHz (pairwise sums
+        // past 14 kHz), keeping polyphonic realtime CPU bounded.
         let mut stretch_partials = 0;
-        let max_stretch = partials.min(stretch::PARTIALS);
+        let cap = if key >= 60.0 { 24 } else { stretch::PARTIALS };
+        let max_stretch = partials.min(cap);
         while stretch_partials < max_stretch {
             let hz = fundamental * partial_ratio((stretch_partials + 1) as f32, stiffness);
             if hz >= rate * 0.22 {
@@ -2755,6 +2757,7 @@ impl Engine for Struck {
                     continue;
                 }
                 voice.moving = voice.rotors.settle(FLOOR);
+                voice.stretch.settle(voice.moving, FLOOR);
                 voice.loudest = voice.loudest.max(voice.moving);
                 if voice.moving == 0.0 || voice.mute.is_closed() {
                     self.finish(index);
@@ -2893,9 +2896,11 @@ impl Engine for Struck {
         let mut bloom_drive = [0.0_f32; TICK];
         let mut bloomed = false;
         if self.is_piano() {
-            let (landed, from_key) = self.case.drain(&mut knocks[..frames]);
+            let mut pedal_knocks = [0.0_f32; TICK];
+            let (from_key, from_pedal) = self
+                .case
+                .drain(&mut knocks[..frames], &mut pedal_knocks[..frames]);
             let board_knock = knocked || from_key;
-            knocked |= landed;
             if board_knock {
                 bloom_drive[..frames].copy_from_slice(&knocks[..frames]);
                 bloomed = true;
@@ -2905,6 +2910,15 @@ impl Engine for Struck {
                     *sample += k * SOUNDBOARD_KNOCK;
                 }
             }
+            if from_pedal {
+                for (dst, &src) in knocks[..frames]
+                    .iter_mut()
+                    .zip(pedal_knocks[..frames].iter())
+                {
+                    *dst += src;
+                }
+            }
+            knocked = board_knock || from_pedal;
             // Bridge vibration continuously excites both the wooden rim/damped-string bloom cloud
             // (0.05–3.6 kHz) and the undamped duplex/treble wires (1.4–9.5 kHz) at a faint level
             // so inter-partial acoustic warmth sustains naturally with the note (scaled by body).
