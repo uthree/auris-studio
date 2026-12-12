@@ -3966,6 +3966,43 @@ mod tests {
     }
 
     #[test]
+    fn agent_analyzes_a_lead_and_protects_hand_edits() {
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track().0;
+        let call = |editor: &mut Editor, args: Value| -> std::result::Result<Value, String> {
+            let result = editor.agent_command(serde_json::from_value(args).unwrap(), None)?;
+            Ok(serde_json::from_str(&result).unwrap())
+        };
+        call(&mut editor,json!({"action":"edit_harmony","start_bar":3,"bars":4,"key":"C major","chords":["I","IV","V","I"],"section":"Verse"})).unwrap();
+        let result = call(&mut editor,json!({"action":"generate_phrase","track":track,"part":"lead","start_bar":3,"bars":4,"seed":42})).unwrap();
+        let clip = result["clip"].as_u64().unwrap();
+        let before = editor.session.project().clone();
+        let melody = call(&mut editor, json!({"action":"melody_shape","track":track})).unwrap();
+        assert_eq!(melody["track"], track);
+        assert!(!melody["sections"].as_array().unwrap().is_empty());
+        let arrangement = call(&mut editor, json!({"action":"arrangement_shape"})).unwrap();
+        assert!(!arrangement["parts"].as_array().unwrap().is_empty());
+        assert_eq!(editor.session.project(), &before);
+        editor
+            .session
+            .add_note(
+                ClipId(clip),
+                auris_session::prelude::Note::new(92, Ticks::ZERO, Ticks::QUARTER),
+            )
+            .unwrap();
+        let changed = editor.session.project().clone();
+        let regenerate = json!({"action":"edit_recipe","clips":[clip],"operation":{"kind":"regenerate","take":{"kind":"next"}}});
+        assert!(
+            call(&mut editor, regenerate)
+                .unwrap_err()
+                .contains("hand edits")
+        );
+        assert_eq!(editor.session.project(), &changed);
+    }
+
+    #[test]
     fn agent_generates_and_remaps_a_drum_take_in_one_undo() {
         use serde_json::{Value, json};
         let temp = tempfile::tempdir().unwrap();

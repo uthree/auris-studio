@@ -29,6 +29,9 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         _ => false,
     };
     match operation.name.as_str() {
+        "edit_project.edit_recipe" if replaces && edit["replace_hand_edits"] == true => {
+            Some(Key::AgentApprovalHandEdits)
+        }
         "cli_command" => Some(Key::AgentApprovalRunCommand),
         "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
         "cli_file_read" => Some(Key::AgentApprovalReadOutside),
@@ -72,6 +75,16 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recipe_override_calls_out_hand_edits_on_both_platforms() {
+        let command = json!({"action":"edit_recipe","clips":[4],"operation":{"kind":"regenerate","take":{"kind":"next"},"replace_hand_edits":true}});
+        let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+        assert_eq!(
+            approval_summary(&op, &command),
+            Some(Key::AgentApprovalHandEdits)
+        );
+    }
 
     #[test]
     fn generated_music_warns_before_rewriting_existing_notes() {

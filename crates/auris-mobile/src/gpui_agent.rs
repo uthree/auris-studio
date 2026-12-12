@@ -53,6 +53,8 @@ const TOOLS: &[&str] = &[
     "set_instrument",
     "add_clip",
     "generate_phrase",
+    "melody_shape",
+    "arrangement_shape",
     "edit_recipe",
     "set_drum_assignment",
     "inspect_instrument",
@@ -324,6 +326,21 @@ impl Approval {
                     ),
                 )
             }
+            Command::MelodyShape { track } => (
+                "analyzing the melody",
+                format!(
+                    "{} · {} · melody_shape",
+                    Key::WorkshopMelody.get(ui_language()),
+                    track_name(*track)
+                ),
+            ),
+            Command::ArrangementShape {} => (
+                "analyzing the arrangement",
+                format!(
+                    "{} · arrangement_shape",
+                    Key::MenuArrangement.get(ui_language())
+                ),
+            ),
             Command::GeneratePhrase {
                 track,
                 part,
@@ -349,15 +366,10 @@ impl Approval {
                 } else {
                     "rewriting generated clips"
                 };
-                let warning = if command["operation"]["replace_hand_edits"] == true {
-                    "Replace hand edits · "
-                } else {
-                    ""
-                };
                 (
                     action,
                     format!(
-                        "{warning}{clips:?} · {}{}",
+                        "{clips:?} · {}{}",
                         drum_voice
                             .as_ref()
                             .map_or_else(String::new, |voice| format!("{voice} · ")),
@@ -904,6 +916,7 @@ impl AgentPanel {
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
                     "Put each bar of chords in one array entry and inspect the song after writing. ",
                     "Use generate_phrase for new parts, then read_notes to check the result. Read edit_recipe before regenerating. ",
+                    "Use melody_shape to check a lead and arrangement_shape to check the whole score. Both analyze written notes, not rendered audio. ",
                     "Only replace hand edits or remap existing drum clips with set_drum_assignment when explicitly requested. ",
                     "Use offer_choices when you need a selection, then end your turn. ",
                     "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
