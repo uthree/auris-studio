@@ -456,7 +456,7 @@ pub enum Command {
         /// generate {category, seed} or mutate {seed, amount}.
         design: crate::session::sfx_design::SfxDesign,
     },
-    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. One Undo step.
+    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. An omitted seed is drawn at random and returned. One Undo step.
     ComposeCue {
         /// kind, optional bars or seconds, optional at_bar, the tracks, and a seed.
         cue: crate::session::cue::CueRequest,
@@ -831,9 +831,10 @@ pub enum Command {
         /// Duration in bars, 1 through 1024.
         #[schemars(range(min = 1, max = 1024))]
         bars: u32,
-        /// Deterministic take seed; defaults to zero. A different seed selects a different take.
+        /// Deterministic take seed; a different seed selects a different take. Omitted, an
+        /// unused one is drawn at random and returned, so the take can be asked for again.
         #[serde(default)]
-        seed: u64,
+        seed: Option<u64>,
         /// Optional starting controls: density, pitch range, a grid rhythm, groove, intensity,
         /// dynamics, syncopation, fill, voices and strum. The phrase is
         /// written straight; swing it with set_performance swing_percent.
@@ -1774,6 +1775,7 @@ impl Session {
                 if range.is_some() && preset.is_drums() {
                     return Err("range is for melodic parts; a drum part has no register".into());
                 }
+                let seed = seed.unwrap_or_else(|| self.fresh_seed());
                 let mut recipe = ClipRecipe::new(preset, seed);
                 let heard = settings.apply(&mut recipe)?;
                 if preset.is_drums() {
@@ -2394,7 +2396,7 @@ mod tests {
                 part: preset.name().into(),
                 start_bar: 3,
                 bars: 2,
-                seed: 42,
+                seed: Some(42),
             };
             let result: serde_json::Value =
                 serde_json::from_str(&session.agent_command(command()).unwrap()).unwrap();
@@ -2457,7 +2459,7 @@ mod tests {
                         part: part.into(),
                         start_bar,
                         bars,
-                        seed: 0
+                        seed: Some(0)
                     })
                     .is_err()
             );
@@ -2468,7 +2470,7 @@ mod tests {
     }
 
     #[test]
-    fn drum_phrase_generation_needs_no_harmony_and_defaults_its_seed() {
+    fn drum_phrase_generation_needs_no_harmony_and_draws_and_reports_its_seed() {
         let mut session = session();
         let track = session.add_default_drum_track("Beat").unwrap();
         let command = serde_json::from_value(serde_json::json!({"action":"generate_phrase",
@@ -2476,7 +2478,18 @@ mod tests {
         .unwrap();
         let result: serde_json::Value =
             serde_json::from_str(&session.agent_command(command).unwrap()).unwrap();
-        assert_eq!(result["seed"], 0);
+        let seed = result["seed"].as_u64().unwrap();
+        let clip = ClipId(result["clip"].as_u64().unwrap());
+        assert_eq!(
+            session
+                .midi_clip(clip)
+                .unwrap()
+                .recipe
+                .as_ref()
+                .unwrap()
+                .seed,
+            seed
+        );
         assert!(result["notes"].as_u64().unwrap() > 0);
         assert!(session.project().harmony.is_empty());
     }
@@ -2504,7 +2517,7 @@ mod tests {
                     part: "drums".into(),
                     start_bar: index * 8 + 1,
                     bars: 8,
-                    seed: take * 31 + u64::from(index) * 7,
+                    seed: Some(take * 31 + u64::from(index) * 7),
                 };
                 let result: serde_json::Value =
                     serde_json::from_str(&session.agent_command(command).unwrap()).unwrap();
@@ -2582,7 +2595,7 @@ mod tests {
                         part: part.into(),
                         start_bar: 1,
                         bars: 4,
-                        seed: 0
+                        seed: Some(0)
                     })
                     .is_err()
             );

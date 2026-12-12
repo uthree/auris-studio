@@ -689,7 +689,7 @@ mod tests {
             part: "lead".into(),
             start_bar: 1,
             bars: 2,
-            seed: 42,
+            seed: Some(42),
         };
         let error = session
             .agent_locked(Some(&lock), |session| session.agent_command(phrase()))
