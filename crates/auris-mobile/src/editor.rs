@@ -3969,6 +3969,62 @@ mod tests {
     }
 
     #[test]
+    fn agent_arrangement_and_lanes_require_fresh_reads_and_undo_together() {
+        use auris_session::live_agent::Command;
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.clip().unwrap().id.0;
+        let before = editor.session.project().clone();
+        let apply = |editor: &mut Editor, args: Value| {
+            let command: Command = serde_json::from_value(args).unwrap();
+            editor.agent_command(command, None)
+        };
+        let read = |editor: &mut Editor, args| {
+            serde_json::from_str::<Value>(&apply(editor, args).unwrap()).unwrap()
+        };
+        let curve = json!({"action":"edit_clip_curve","clip":clip,"curve":{"kind":"controller","number":1},"operation":{"kind":"read"}});
+        let runs = json!({"action":"edit_glissando","clip":clip,"operation":{"kind":"read"}});
+        editor.begin_agent_request("Arrange the opening bar");
+        let old = read(&mut editor, curve.clone());
+        apply(&mut editor,json!({"action":"edit_timeline","operation":{"kind":"set_tempo","at_tick":0,"bpm":104.0}})).unwrap();
+        apply(&mut editor,json!({"action":"edit_timeline","operation":{"kind":"set_meter","at_tick":0,"numerator":3,"denominator":4}})).unwrap();
+        apply(&mut editor,json!({"action":"edit_clip","clip":clip,"operation":{"kind":"rename","name":"Opening"}})).unwrap();
+        assert_eq!(editor.clip().unwrap().name, "Opening");
+        let write = |revision: &Value| {
+            json!({"action":"edit_clip_curve","clip":clip,"curve":curve["curve"],"expected_revision":revision,
+            "operation":{"kind":"merge","points":[{"at_tick":120,"value":0.5}]}})
+        };
+        let arranged = editor.session.project().clone();
+        assert!(apply(&mut editor, write(&old["revision"])).is_err());
+        assert_eq!(editor.session.project(), &arranged);
+        let fresh = read(&mut editor, curve.clone());
+        apply(&mut editor, write(&fresh["revision"])).unwrap();
+        assert_eq!(read(&mut editor, curve)["points"][0]["at_tick"], 120);
+        let draw = |revision: &Value| {
+            json!({"action":"edit_glissando","clip":clip,"expected_revision":revision,
+            "operation":{"kind":"write","path":[{"bar":1,"beat":1.0,"pitch":60},{"bar":1,"beat":2.0,"pitch":72}],"steps":"white"}})
+        };
+        assert!(apply(&mut editor, draw(&fresh["revision"])).is_err());
+        let empty = read(&mut editor, runs.clone());
+        apply(&mut editor, draw(&empty["revision"])).unwrap();
+        assert_eq!(
+            read(&mut editor, runs)["glissandi"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        editor.end_agent_request();
+        let after = editor.session.project().clone();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        assert_eq!(editor.session.project(), &after);
+    }
+
+    #[test]
     fn agent_mixer_uses_live_ids_rejects_cycles_and_undoes_the_turn() {
         use auris_session::live_agent::Command;
         use serde_json::{Value, json};

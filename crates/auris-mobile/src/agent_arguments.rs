@@ -44,6 +44,31 @@ pub(super) fn mixer(operation: &Value) -> Option<String> {
     Some(parts.join(" · "))
 }
 
+/// Keep explicit clears visible, and summarize long point lists without
+/// changing the complete arguments available in the details view.
+pub(super) fn arrangement(operation: &Value) -> Option<String> {
+    let kind = operation["kind"].as_str()?;
+    let mut parts = vec![kind.to_owned()];
+    for (key, value) in operation.as_object()? {
+        if key == "kind" || (value.is_null() && kind != "set_style") {
+            continue;
+        }
+        if let Some(items) = value.as_array()
+            && items.len() > 4
+        {
+            parts.push(format!(
+                "{key}[{}]={} … {}",
+                items.len(),
+                items.first()?,
+                items.last()?
+            ));
+        } else {
+            parts.push(format!("{key}={value}"));
+        }
+    }
+    Some(parts.join(" · "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +91,17 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn arrangement_approval_preserves_clears_and_bounds_long_paths() {
+        let style = arrangement(&json!({"kind":"set_style","genre":null,"usage":null})).unwrap();
+        assert!(style.contains("genre=null") && style.contains("usage=null"));
+        let replace = arrangement(&json!({"kind":"replace","points":[]})).unwrap();
+        assert!(replace.contains("points=[]"));
+        let path = json!({"kind":"write","path":[1,2,3,4,5],"velocity":null});
+        assert_eq!(arrangement(&path).unwrap(), "write · path[5]=1 … 5");
+        assert_eq!(path["path"].as_array().unwrap().len(), 5);
     }
 
     #[test]
