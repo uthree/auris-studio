@@ -57,8 +57,8 @@ Some of what these do is worth knowing before you hear it.
   plate, a violin's body — and the notes those favour are plucked or bowed a little more
   gently, as a player learns to.
 - **A blow knocks the case.** Under every piano note is a third of a second of pitchless knock
-  from the keybed and the case, the same whichever key it is: nothing beside a bass note, and
-  a good part of what is heard of the top octave.
+  from the keybed and the case, louder under the top two octaves as it is on the recorded
+  grand: nothing beside a bass note, and a good part of what is heard of the top octave.
 - **A guitar's open strings answer.** Play A3 and let it go: the open fifth string, whose
   second harmonic it is, goes on ringing about thirty-five decibels down. B♭3, which falls
   between every open string's partials, leaves nothing. A string being fretted is the note's
@@ -447,6 +447,20 @@ and 9.6 dB over.
 
 Key to key, a piano's notes are within 0.8 dB rms of the keys around them, and a guitar's and
 the strings' within 1.5 dB.
+
+The piano's registers were levelled again on 2026-12-12, against all eighty-three notes of
+the same Steinway at *mezzo forte* and *fortissimo* and read against the notes from C3 to B4
+rather than against C4 alone, which is one of the dullest keys of its octave. The fifth
+octave had stood six to nine decibels under the recording and the fourth three over, so
+that a melody an octave above middle C came out five decibels quieter than the same melody
+at middle C. The knock under the top two octaves, which stood ten decibels under the
+recording's, was raised with them. The register level reads 2.0 dB again (it had drifted to
+3.8 dB) and the knock 3.4 dB; nothing else moved.
+
+The piano and the brass are levelled with the other instruments at *mezzo forte* (velocity
+0.65) rather than at 0.8, because their touch is the recorded instruments': a step from one
+to the other raises them five decibels where it raises the rest two. Played *mezzo forte*
+they are as loud as anything else; played harder they rise past it.
 
 The piano's bass was voiced again on 2026-11-24, against the same Steinway's G1, C2 and G2 as
 well as its Cs. The blow of a low note had 6 to 20 dB less than the recording's between one

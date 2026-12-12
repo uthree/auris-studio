@@ -99,6 +99,10 @@ const TOUCH: f32 = 32.0;
 const DRIVE: f32 = 60.0;
 /// How hard a blow knocks the case, against how hard it drives a string.
 const KNOCK: f32 = 0.022;
+/// Decibels added to the knock at each C. The treble's strings were brought up to the
+/// recorded grand's level with [`REGISTER`], and the knock beneath them, which had already
+/// stood ten decibels under the recording's from C6 to C7, with them.
+const KNOCK_REGISTER: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 5.0, 9.0, 9.0, 0.0];
 /// Time from note-on to keyframe impact, and half the impact pulse's duration at full velocity.
 const KEYBED_DELAY_MS: f32 = 2.5;
 const KEYBED_HALF_SECONDS: f32 = 0.000_35;
@@ -232,13 +236,15 @@ const FELT_SHAPE: f32 = 0.4;
 const FELT_PIVOT: f32 = 5.0e-4;
 /// What each register is brought up by against the same recorded grand, in decibels: how far
 /// the bridge moves follows from how fast the strings decay, but not all of how well the
-/// soundboard then turns the treble's short strokes into sound. A harder hammer gives the
-/// strings more, and the middle was brought down again by what its revoicing added at
-/// mezzo-forte, so that its registers stand where they were fitted. C3 to C5 are brought down
-/// once more, by most of what their stronger [`BRIDGE`] takes from the strings, which would
-/// otherwise move the bridge as much further: a note that falls faster must start louder to
-/// stand as loud over its first half second, which is where its level was fitted.
-const REGISTER: [f32; 8] = [3.0, 1.0, -2.82, -3.78, -0.7, 0.8, 6.2, 10.5];
+/// soundboard then turns the treble's short strokes into sound.
+///
+/// Fitted to the level of the recording's first half second over the eighty-three notes of
+/// `piano-character-captures.json` at *mezzo forte* and *fortissimo*, each C taking the median
+/// of the notes within six semitones of it, and every note read against the notes from C3 to
+/// B4 rather than against one key: the recorded C4 is among the dullest of its octave, and a
+/// scale anchored to it alone had left the fifth octave six to nine decibels under the
+/// recording while the fourth stood three over.
+const REGISTER: [f32; 8] = [4.0, -0.4, -1.82, -5.58, 9.7, 5.9, 13.5, 14.5];
 /// Damper time relative to the release control: bass dampers take longer to stop their strings.
 const DAMPER: [f32; 8] = [2.5, 2.0, 1.4, 1.0, 0.8, 0.7, 0.6, 0.6];
 /// Unison mistuning the hertz bound below applies to, in cents: a freshly tuned piano.
@@ -2445,7 +2451,8 @@ impl Engine for Struck {
         let middle = across_keys(grand::MASS, 60.0) * 3.0;
         let heavier = across_keys(grand::MASS, key) * struck / middle;
         voice.knock = if piano {
-            KNOCK / heavier * 10.0_f32.powf(dial_across(dials::KNOCK, key, 0.0) / 20.0)
+            let voiced = between(&KNOCK_REGISTER, key) + dial_across(dials::KNOCK, key, 0.0);
+            KNOCK / heavier * 10.0_f32.powf(voiced / 20.0)
         } else {
             0.0
         };

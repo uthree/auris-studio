@@ -64,7 +64,7 @@ fn family(instrument: impl Instrument, patches: &[Patch<'_>]) -> SoundFamily {
 /// Each family's first patch uses the instrument's existing defaults. Other patches override
 /// ordinary exposed controls, and use the same application and saving path as user sounds.
 /// A patch that changes how loud the instrument comes out carries its own `level` as well, set
-/// so that it plays at [`auris_synth::level_reference::REFERENCE_LUFS`] like its family's first.
+/// so that it plays at its [`auris_synth::level_reference::target`] like its family's first.
 pub fn factory_sound_families() -> &'static [SoundFamily] {
     static FAMILIES: OnceLock<Vec<SoundFamily>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
@@ -158,16 +158,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.15),
                             ("damping", 0.2),
                             ("sympathetic", 0.4),
-                            ("level", -12.1),
+                            ("level", -11.2),
                         ],
                     ),
                     (
                         "Bright piano",
-                        &[("hardness", 0.9), ("position", 0.1), ("level", -13.2)],
+                        &[("hardness", 0.9), ("position", 0.1), ("level", -12.2)],
                     ),
                     (
                         "Honky-tonk piano",
-                        &[("detune", 7.0), ("hardness", 0.6), ("level", -10.9)],
+                        &[("detune", 7.0), ("hardness", 0.6), ("level", -10.6)],
                     ),
                 ],
             ),
@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn every_factory_patch_plays_at_the_built_in_reference_loudness() {
-        use auris_synth::level_reference::{REFERENCE_LUFS, beat, melody, phrase_loudness};
+        use auris_synth::level_reference::{beat, melody, phrase_loudness, target, velocity};
         // The same band as the instruments' own: a patch that changes the sound sets its own
         // `level` to make up what the change costs or adds, so that picking one never needs the
         // fader. The soft clarinet is the one whose breath was raised instead, from just under
@@ -633,15 +633,19 @@ mod tests {
             let events = if auris_synth::is_drum_kit(&sound.instrument_id) {
                 beat(&sound.instrument_id)
             } else {
-                melody(patch_register(&sound.name, &sound.instrument_id))
+                melody(
+                    patch_register(&sound.name, &sound.instrument_id),
+                    velocity(&sound.instrument_id),
+                )
             };
+            let target = target(&sound.instrument_id);
             let lufs = phrase_loudness(instrument.as_mut(), &events).unwrap_or(f32::NEG_INFINITY);
             table.push_str(&format!(
                 "{:24} {lufs:7.2} LUFS ({:+.2})\n",
                 sound.name,
-                lufs - REFERENCE_LUFS
+                lufs - target
             ));
-            if (lufs - REFERENCE_LUFS).abs() > TOLERANCE_DB {
+            if (lufs - target).abs() > TOLERANCE_DB {
                 outliers.push(sound.name);
             }
         }
