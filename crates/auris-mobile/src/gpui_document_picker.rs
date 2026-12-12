@@ -25,6 +25,7 @@ enum Selection<'a> {
     Import {
         extensions: &'a [&'a str],
         limit: i64,
+        max_files: i32,
         large_files: Option<(&'a [&'a str], u64)>,
     },
     Export {
@@ -86,7 +87,23 @@ pub(super) fn pick_import(
         Selection::Import {
             extensions,
             limit: byte_limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX)),
+            max_files: 1,
             large_files: None,
+        },
+    )
+}
+
+pub(super) fn pick_samples(
+    directory: &Path,
+    extensions: &[&str],
+) -> Result<mpsc::Receiver<PickResult>, String> {
+    request(
+        directory,
+        Selection::Import {
+            extensions,
+            limit: -1,
+            large_files: None,
+            max_files: auris_session::prelude::MAX_SAMPLE_ZONES as i32,
         },
     )
 }
@@ -103,6 +120,7 @@ pub(super) fn pick_import_with_larger_files(
         Selection::Import {
             extensions,
             limit: i64::try_from(byte_limit).unwrap_or(i64::MAX),
+            max_files: 1,
             large_files: Some((larger_extensions, larger_limit)),
         },
     )
@@ -143,6 +161,7 @@ fn request(
                     extensions,
                     limit,
                     large_files,
+                    max_files,
                 } => {
                     let (larger_extensions, larger_limit) = large_files.unwrap_or((&[], 0));
                     let extensions = env.new_string(extensions.join(","))?;
@@ -150,13 +169,14 @@ fn request(
                     env.call_method(
                         &activity,
                         jni_str!("requestDocumentImport"),
-                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;J)V"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;JI)V"),
                         &[
                             JValue::Object(&path),
                             JValue::Object(&extensions),
                             JValue::Long(limit),
                             JValue::Object(&larger_extensions),
                             JValue::Long(i64::try_from(larger_limit).unwrap_or(i64::MAX)),
+                            JValue::Int(max_files),
                         ],
                     )?;
                 }

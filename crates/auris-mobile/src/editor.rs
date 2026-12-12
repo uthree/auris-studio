@@ -330,11 +330,10 @@ impl Editor {
 
     /// SAF provides a temporary copy. Keep the edit only when the session collected it.
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
-    pub(super) fn place_recording(
+    pub(super) fn place_recordings(
         &mut self,
         track: TrackId,
-        source: &Path,
-        audio: auris_session::prelude::AudioBuffer,
+        samples: Vec<(std::path::PathBuf, auris_session::prelude::AudioBuffer)>,
         replace: bool,
     ) -> Result<()> {
         if self.track() != track || self.is_drum() || self.current_instrument().is_none() {
@@ -343,7 +342,7 @@ impl Editor {
         self.session.begin_transaction(Edit::LoadSample);
         let result = self
             .session
-            .place_samples(track, vec![(source.to_owned(), audio)], replace)
+            .place_samples(track, samples, replace)
             .map_err(Box::<dyn Error>::from)
             .and_then(|sources| {
                 if sources.iter().all(|id| {
@@ -2906,6 +2905,42 @@ fn role_name(role: DrumRole) -> &'static str {
 #[path = "../../auris-session/src/session/test_soundfont.rs"]
 mod test_soundfont;
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+pub(super) fn sample_paths(batch: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || Error::new(ErrorKind::InvalidData, "Incomplete sample selection");
+    let count = std::fs::read_dir(batch)?.count();
+    if !(1..=auris_session::prelude::MAX_SAMPLE_ZONES).contains(&count) {
+        return Err(invalid());
+    }
+    (0..count)
+        .map(|index| {
+            let mut files = std::fs::read_dir(batch.join(index.to_string()))?;
+            let entry = files.next().ok_or_else(invalid)??;
+            if !entry.file_type()?.is_file() || files.next().is_some() {
+                return Err(invalid());
+            }
+            Ok(entry.path())
+        })
+        .collect()
+}
+
+#[test]
+fn sample_paths_preserve_order_and_duplicate_names() {
+    let root = tempfile::tempdir().unwrap();
+    let mut expected = Vec::new();
+    for i in 0..12 {
+        let folder = root.path().join(i.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("Tone_C4.wav");
+        std::fs::write(&file, []).unwrap();
+        expected.push(file);
+    }
+    assert_eq!(sample_paths(root.path()).unwrap(), expected);
+    std::fs::create_dir(root.path().join("12")).unwrap();
+    assert!(sample_paths(root.path()).is_err());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3751,10 +3786,22 @@ mod tests {
         assert!(!editor.session.track_plays_recordings(track));
         let (one, a) = file("Tone_C3.wav");
         let (two, b) = file("Tone_C5.wav");
-        editor.place_recording(track, &one, a, false).unwrap();
+        editor
+            .place_recordings(track, vec![(one, a), (two, b)], false)
+            .unwrap();
+        let batch = editor.session.track_sample_zones(track);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[1].root - batch[0].root, 24);
+        editor.undo();
+        assert_eq!(editor.selected_preset(), Some(preset));
+        editor
+            .place_recordings(track, vec![file("First_C3.wav")], false)
+            .unwrap();
         assert!(editor.session.track_plays_recordings(track));
         assert!(editor.selected_preset().is_none());
-        editor.place_recording(track, &two, b, false).unwrap();
+        editor
+            .place_recordings(track, vec![file("Second_C5.wav")], false)
+            .unwrap();
         assert_eq!(editor.current_instrument(), Some(SAMPLER_ID));
         assert_eq!(editor.clip().unwrap().id, clip);
         assert_eq!(editor.roll_notes().count(), 1);
@@ -3765,7 +3812,9 @@ mod tests {
         low.velocity = VelocityRange::new(0., 0.5);
         editor.session.set_sample_zone(track, 0, low).unwrap();
         let (three, c) = file("Tone_A4.wav");
-        editor.place_recording(track, &three, c, true).unwrap();
+        editor
+            .place_recordings(track, vec![(three, c)], true)
+            .unwrap();
         assert_eq!(editor.session.track_sample_zones(track).len(), 1);
         editor.undo();
         assert_eq!(

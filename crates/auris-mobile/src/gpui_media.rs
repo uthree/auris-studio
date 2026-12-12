@@ -116,7 +116,11 @@ impl PianoRoll {
             }
             ImportMedia::Midi => None,
         };
-        let reply = gpui_document_picker::pick_import(staging.path(), kind.extensions(), None)?;
+        let reply = if matches!(kind, ImportMedia::Sample { .. }) {
+            gpui_document_picker::pick_samples(staging.path(), kind.extensions())?
+        } else {
+            gpui_document_picker::pick_import(staging.path(), kind.extensions(), None)?
+        };
         self.document_transfer = Some(kind.status());
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -126,10 +130,23 @@ impl PianoRoll {
                 };
                 let notice = if let Some((at, sample_rate, track, revision, document)) = placement {
                     let source = path.clone();
-                    let audio = executor
+                    let mut decoded = executor
                         .spawn(async move {
-                            auris_session::decode_audio(&source, sample_rate)
-                                .map_err(|error| error.to_string())
+                            let paths = if matches!(kind, ImportMedia::Sample { .. })
+                                && source.is_dir()
+                            {
+                                crate::editor::sample_paths(&source).map_err(|e| e.to_string())?
+                            } else {
+                                vec![source]
+                            };
+                            paths
+                                .into_iter()
+                                .map(|file| {
+                                    auris_session::decode_audio(&file, sample_rate)
+                                        .map(|audio| (file, audio))
+                                        .map_err(|e| e.to_string())
+                                })
+                                .collect::<std::result::Result<Vec<_>, String>>()
                         })
                         .await?;
                     view.update(cx, |view, cx| {
@@ -143,10 +160,17 @@ impl PianoRoll {
                                     "The project changed while loading the recording".into()
                                 );
                             }
-                            editor.place_recording(track, &path, audio, replace)?;
+                            let count = decoded.len();
+                            let label = if count == 1 {
+                                display_name(&decoded[0].0).into_owned()
+                            } else {
+                                format!("{count} samples")
+                            };
+                            editor.place_recordings(track, decoded, replace)?;
                             view.show_panel(Panel::Parameters, cx);
-                            return Ok(format!("Loaded {}", display_name(&path)));
+                            return Ok(format!("Loaded {label}"));
                         }
+                        let (_, audio) = decoded.pop().ok_or("Missing audio file")?;
                         editor.place_imported_audio(&path, audio, at)?;
                         let bar = editor.signatures().bar_of(at);
                         view.show_panel(Panel::Arrangement, cx);

@@ -230,6 +230,7 @@ public final class SketchActivity extends NativeActivity {
         final long limit;
         final String largerExtensions;
         final long largerLimit;
+        int maxFiles = 1;
 
         DocumentRequest(String location, String extensions, long limit) {
             this(location, extensions, limit, "", 0);
@@ -246,12 +247,17 @@ public final class SketchActivity extends NativeActivity {
     }
 
     public void requestDocumentImport(String directory, String extensions, long limit,
-                                      String largerExtensions, long largerLimit) {
+                                      String largerExtensions, long largerLimit, int maxFiles) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         // Document providers sometimes report valid audio, MIDI and SoundFonts as binary files.
         intent.setType("*/*");
-        requestDocument(intent, new DocumentRequest(directory, extensions, limit,
-            largerExtensions, largerLimit));
+        DocumentRequest request = new DocumentRequest(directory, extensions, limit,
+            largerExtensions, largerLimit);
+        request.maxFiles = maxFiles;
+        if (maxFiles > 1) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        requestDocument(intent, request);
     }
 
     public void requestDocumentExport(String path, String suggestedName, String mimeType) {
@@ -295,11 +301,37 @@ public final class SketchActivity extends NativeActivity {
         DocumentRequest pending = documentRequest;
         documentRequest = null;
         Uri uri = data == null ? null : data.getData();
+        ClipData files = data == null ? null : data.getClipData();
+        if (result == RESULT_OK && pending.maxFiles > 1 && files != null && files.getItemCount() > 0) {
+            new Thread(() -> transferSamples(files, pending), "Auris sample transfer").start();
+            return;
+        }
         if (result != RESULT_OK || uri == null) {
             finishDocumentPick(pending.location, "", "");
             return;
         }
         new Thread(() -> transferDocument(uri, pending), "Auris file transfer").start();
+    }
+
+    private void transferSamples(ClipData files, DocumentRequest request) {
+        try {
+            if (files.getItemCount() > request.maxFiles) {
+                throw new IOException("Choose at most " + request.maxFiles + " samples");
+            }
+            // Keep duplicate display names and the selection order without changing root notes.
+            Path batch = Files.createDirectory(Paths.get(request.location, "samples"));
+            for (int i = 0; i < files.getItemCount(); i++) {
+                Uri uri = files.getItemAt(i).getUri();
+                if (uri == null) {
+                    throw new IOException("Missing sample URI");
+                }
+                Path folder = Files.createDirectory(batch.resolve(Integer.toString(i)));
+                copyDocumentImport(uri, new DocumentRequest(folder.toString(), request.extensions, request.limit));
+            }
+            finishDocumentPick(request.location, "samples", "");
+        } catch (IOException | RuntimeException error) {
+            finishDocumentPick(request.location, "", "Could not import samples: " + error.getMessage());
+        }
     }
 
     private void transferDocument(Uri uri, DocumentRequest request) {
