@@ -1921,6 +1921,21 @@ impl Editor {
         command: auris_session::live_agent::Command,
         lock: Option<&auris_session::phase::Lock>,
     ) -> std::result::Result<String, String> {
+        use auris_session::live_agent::{Command, TrackKind};
+        match &command {
+            Command::AddTrack {
+                kind: TrackKind::Instrument | TrackKind::Drum | TrackKind::Singer,
+                ..
+            } if self.session.project().tracks.len() >= MAX_TRACKS => {
+                return Err(format!("The sketch already has {MAX_TRACKS} tracks"));
+            }
+            Command::SetInstrument { instrument, .. }
+                if !self.session.registry().has_instrument(instrument) =>
+            {
+                return Err("The Android agent can select built-in instruments.".into());
+            }
+            _ => {}
+        }
         self.session.agent_command_locked(command, lock, &[])
     }
 

@@ -1,10 +1,11 @@
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use auris_agent::Worker;
+use auris_i18n::{Key, Language};
 use auris_session::{
-    AgentPreferences,
+    AgentPreferences, SfxDesign,
     live_agent::{Command, note_editing::NoteEdit},
-    prelude::midi_name,
+    prelude::{TrackId, midi_name},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,11 +13,23 @@ use serde_json::{Value, json};
 use crate::{
     editor::Editor,
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
-    gpui_roll::{PianoRoll, button},
+    gpui_roll::{PianoRoll, button, sfx_designer_ui::category_label},
     gpui_text_input::request_text,
 };
 
-const TOOLS: &[&str] = &["inspect_project", "read_notes", "edit_notes"];
+const TOOLS: &[&str] = &[
+    "inspect_project",
+    "read_notes",
+    "edit_notes",
+    "add_track",
+    "rename_track",
+    "set_instrument",
+    "add_clip",
+    "inspect_instrument",
+    "design_sfx",
+];
+
+const LANGUAGE: Language = Language::English;
 #[derive(Clone, Serialize, Deserialize)]
 struct Connection {
     server: String,
@@ -44,17 +57,25 @@ struct Approval {
     label: &'static str,
     summary: String,
     command: Value,
+    revision: Option<u64>,
     details: bool,
 }
 
 impl Approval {
-    fn from_event(event: &Value) -> Option<Self> {
+    fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
         let args = event["args"].as_object()?;
         if event["tool"] != "edit_project" || args.len() != 1 {
             return None;
         }
         let command = args.get("command")?.clone();
-        let (label, summary) = match serde_json::from_value(command.clone()).ok()? {
+        let parsed: Command = serde_json::from_value(command.clone()).ok()?;
+        let track_name = |id: u64| {
+            editor.project().track(TrackId(id)).map_or_else(
+                || format!("track #{id}"),
+                |track| format!("“{}” (#{id})", track.name),
+            )
+        };
+        let (label, summary) = match &parsed {
             Command::Inspect { .. } => (
                 "project inspection",
                 "Read the sketch structure and clip IDs.".into(),
@@ -63,7 +84,74 @@ impl Approval {
                 "reading notes",
                 format!("Read notes from {} clip(s).", clips.len()),
             ),
-            Command::EditNotes { edits, .. } => ("editing notes", note_edit_summary(&edits)),
+            Command::EditNotes { edits, .. } => ("editing notes", note_edit_summary(edits)),
+            Command::AddTrack { name, kind } => (
+                "adding a track",
+                format!(
+                    "Add an empty {} track named “{name}”.",
+                    json!(kind).as_str()?
+                ),
+            ),
+            Command::RenameTrack { track, name } => (
+                "renaming a track",
+                format!("Rename {} to “{name}”.", track_name(*track)),
+            ),
+            Command::SetInstrument { track, instrument } => {
+                let instrument = editor
+                    .session()
+                    .registry()
+                    .instruments()
+                    .find(|descriptor| descriptor.id.as_ref() == instrument)?;
+                (
+                    "changing an instrument",
+                    format!(
+                        "Set {} to {}. This replaces its patch and instrument automation.",
+                        track_name(*track),
+                        instrument.name
+                    ),
+                )
+            }
+            Command::AddClip {
+                track,
+                name,
+                start_bar,
+                bars,
+                pickup_beats,
+            } => {
+                let pickup = pickup_beats
+                    .map_or_else(String::new, |beats| format!(" with a {beats}-beat pickup"));
+                (
+                    "adding a MIDI clip",
+                    format!(
+                        "Add “{name}” to {} at bar {start_bar} for {bars} bar(s){pickup}.",
+                        track_name(*track),
+                    ),
+                )
+            }
+            Command::InspectInstrument { track, .. } => (
+                "reading instrument parameters",
+                format!("Read the current patch on {}.", track_name(*track)),
+            ),
+            Command::DesignSfx { track, design } => {
+                let name = track_name(*track);
+                match design {
+                    SfxDesign::Generate { category, seed } => (
+                        "generating a sound effect",
+                        format!(
+                            "Replace {name}'s patch with {} (seed {seed}).",
+                            category_label(category)
+                                .map_or(category.as_str(), |key| key.get(LANGUAGE))
+                        ),
+                    ),
+                    SfxDesign::Mutate { seed, amount } => (
+                        "varying a sound effect",
+                        format!(
+                            "Vary {name}'s current patch by up to {:.0}% of each control's range (seed {seed}).",
+                            amount.unwrap_or(0.1).clamp(0.0, 1.0) * 100.0
+                        ),
+                    ),
+                }
+            }
             _ => return None,
         };
         Some(Self {
@@ -71,6 +159,7 @@ impl Approval {
             label,
             summary,
             command,
+            revision: parsed.is_mutating().then(|| editor.session().revision()),
             details: false,
         })
     }
@@ -128,7 +217,7 @@ pub(super) struct AgentPanel {
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
     worker: Option<Worker>,
     pending: Option<Approval>,
-    approved: Option<Value>,
+    approved: Option<(Value, Option<u64>)>,
     busy: bool,
     messages: Vec<(&'static str, String)>,
     status: Option<String>,
@@ -198,7 +287,7 @@ impl AgentPanel {
                         url: self.settings.server.clone(),
                         model: self.settings.model.clone(),
                         withheld_tools,
-                        system_prompt: "Help the user edit the open Auris sketch. Inspect the project and read its notes before editing. Use inline edit_notes for note changes, taking the revision from read_notes. The host asks the user to approve each project operation. Reply in the user's language.".into(),
+                        system_prompt: "Help the user edit the open Auris sketch. Inspect the project before editing. Use inline edit_notes with its expected revision. For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. Use existing tracks if the user asks to change their sound. The host asks for approval for each project operation. Reply in the user's language.".into(),
                         ..Default::default()
                     },
                     None,
@@ -265,7 +354,7 @@ impl AgentPanel {
         };
         if allow {
             self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
-            self.approved = Some(approval.command);
+            self.approved = Some((approval.command, approval.revision));
         } else {
             self.reject(&json!(approval.id), "The user declined this operation.")?;
         }
@@ -289,7 +378,7 @@ impl AgentPanel {
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
-                if let Some(approval) = Approval::from_event(&event) {
+                if let Some(approval) = Approval::from_event(&event, editor) {
                     self.pending = Some(approval);
                     self.scroll.scroll_to_bottom();
                 } else {
@@ -301,19 +390,22 @@ impl AgentPanel {
             }
             "edit" => {
                 let command = event["command"].clone();
-                let result = if self.approved.take().as_ref() != Some(&command) {
-                    Err("This operation has no matching approval.".into())
-                } else {
-                    let command: Result<Command, _> = serde_json::from_value(command);
-                    let lock = event
-                        .get("lock")
-                        .cloned()
-                        .map(serde_json::from_value)
-                        .transpose();
-                    match (command, lock) {
-                        (Ok(command), Ok(lock)) => editor.agent_command(command, lock.as_ref()),
-                        (Err(error), _) | (_, Err(error)) => Err(error.to_string()),
+                let result = match self.approved.take() {
+                    Some((approved, _)) if approved != command => {
+                        Err("This operation has no matching approval.".into())
                     }
+                    Some((_, Some(revision))) if revision != editor.session().revision() => {
+                        Err("The project changed while this operation was awaiting approval. Inspect it again before editing.".into())
+                    }
+                    Some(_) => {
+                        let command: Result<Command, _> = serde_json::from_value(command);
+                        let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
+                        match (command, lock) {
+                            (Ok(command), Ok(lock)) => editor.agent_command(command, lock.as_ref()),
+                            (Err(error), _) | (_, Err(error)) => Err(error.to_string()),
+                        }
+                    }
+                    None => Err("This operation has no matching approval.".into()),
                 };
                 self.send(json!({"event":"edit_result", "ok":result.is_ok(), "text":result.unwrap_or_else(|error| error)}))?;
             }
@@ -470,19 +562,22 @@ impl PianoRoll {
                         .flex()
                         .gap(px(6.))
                         .children(
-                            [("Allow once", true), ("Deny", false)].map(|(label, allow)| {
-                                button(label, label)
-                                    .bg(rgb(if allow { 0x26635f } else { 0x553942 }))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Err(error) = view.agent.decide(allow) {
-                                            if let Ok(editor) = &mut view.editor {
-                                                view.agent.stop(editor);
+                            [(Key::AgentAllowOnce, true), (Key::AgentDenyOnce, false)].map(
+                                |(key, allow)| {
+                                    let label = key.get(LANGUAGE);
+                                    button(label, label)
+                                        .bg(rgb(if allow { 0x26635f } else { 0x553942 }))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if let Err(error) = view.agent.decide(allow) {
+                                                if let Ok(editor) = &mut view.editor {
+                                                    view.agent.stop(editor);
+                                                }
+                                                view.agent.status = Some(error);
                                             }
-                                            view.agent.status = Some(error);
-                                        }
-                                        cx.notify();
-                                    }))
-                            }),
+                                            cx.notify();
+                                        }))
+                                },
+                            ),
                         )
                         .child(
                             button(

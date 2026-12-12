@@ -428,6 +428,13 @@ pub enum Command {
         #[schemars(length(min = 1, max = 256))]
         edits: Vec<InstrumentControl>,
     },
+    /// Write a whole game sound-effect patch into a track playing auris.synth.sfx (add or set_instrument it first). generate replaces every control with a draw for a category (pickup, laser, explosion, powerup, hit, jump, blip) from a seed; play the result from middle C (60), since the category's pitch goes into transpose. mutate nudges about half the continuous controls of the current patch by up to amount of their range, keeping waveform, one_shot, seed and level. The values are stored like any knob turn, so the effect survives builds whose recipes change; keep the seed to ask for the same draw again. Returns every control's previous and new value. One Undo step.
+    DesignSfx {
+        /// Stable track ID of an auris.synth.sfx track.
+        track: u64,
+        /// generate {category, seed} or mutate {seed, amount}.
+        design: crate::session::sfx_design::SfxDesign,
+    },
     /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
     PluginState {
         /// Stable instrument or drum track ID.
@@ -717,11 +724,11 @@ pub enum Command {
         /// Stable track ID.
         track: u64,
     },
-    /// Replace the sound of an instrument or drum track using an exact id from search_instruments. Keeps notes, clips, mixer and effects. Remeasure with inspect_audio and normalize_mix because the new sound can be much louder or quieter. Replacing the instrument clears its old parameter automation. SoundFonts must already be loaded; search IDs expire on refresh, library changes, bounded handle eviction, or restart.
+    /// Replace the sound of an instrument or drum track using a built-in plugin ID or an exact ID from search_instruments. The built-in game sound-effect instrument is auris.synth.sfx. Keeps notes, clips, mixer and effects. Replacing the instrument clears its old parameter automation. SoundFonts must already be loaded; search IDs expire on refresh, library changes, bounded handle eviction, or restart.
     SetInstrument {
         /// Stable track ID.
         track: u64,
-        /// Exact id returned by search_instruments.
+        /// Built-in plugin ID, or an exact ID returned by search_instruments.
         #[serde(rename = "sound_id")]
         instrument: String,
     },
@@ -1277,6 +1284,10 @@ impl Session {
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
                     .map_err(|e| e.to_string())
             }
+            Command::DesignSfx { track, design } => {
+                serde_json::to_string(&self.design_sfx(TrackId(track), &design)?)
+                    .map_err(|e| e.to_string())
+            }
             Command::PluginState { track, operation } => {
                 use crate::session::plugin_state::{PluginStateOperation, decode_state};
                 let track = TrackId(track);
@@ -1610,7 +1621,12 @@ impl Session {
                 Ok("Removed track".into())
             }
             Command::SetInstrument { track, instrument } => {
-                self.use_library_sound(TrackId(track), &instrument, plugin_paths)?;
+                if self.registry().has_instrument(&instrument) {
+                    self.set_track_instrument(TrackId(track), &instrument)
+                        .map_err(error)?;
+                } else {
+                    self.use_library_sound(TrackId(track), &instrument, plugin_paths)?;
+                }
                 Ok("Changed instrument. Mixer settings stayed the same; inspect_audio again because the new sound may be much louder or quieter.".into())
             }
             Command::NormalizeMix {
@@ -2515,6 +2531,31 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(session.path(), Some(path.as_path()));
         assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn agent_can_select_the_built_in_sfx_instrument_and_undo_its_patch() {
+        let mut session = session();
+        let track = session.add_default_instrument_track("Laser").unwrap();
+        session
+            .agent_command(Command::SetInstrument {
+                track: track.0,
+                instrument: auris_synth::Sfx::ID.into(),
+            })
+            .unwrap();
+        let before = session.project().clone();
+        let command = serde_json::from_value(serde_json::json!({
+            "action": "design_sfx",
+            "track": track.0,
+            "design": {"kind": "generate", "category": "laser", "seed": 4},
+        }))
+        .unwrap();
+        let changes: Vec<serde_json::Value> =
+            serde_json::from_str(&session.agent_command(command).unwrap()).unwrap();
+        assert!(changes.iter().any(|change| change["param"] == "slide"
+            && change["value"].as_f64().is_some_and(|value| value < 0.0)));
+        assert!(session.undo().is_some());
+        assert_eq!(session.project(), &before);
     }
 
     #[test]

@@ -38,7 +38,7 @@ impl SfxAction {
     }
 }
 
-fn category_label(category: &str) -> Option<Key> {
+pub(crate) fn category_label(category: &str) -> Option<Key> {
     Some(match category {
         "pickup" => Key::SfxPickup,
         "laser" => Key::SfxLaser,

@@ -103,6 +103,7 @@ pub fn tool_group(name: &str) -> &'static str {
         | "phrase_variation"
         | "create_project"
         | "audio_assets"
+        | "design_sfx"
         | "import_audio"
         | "load_sample"
         | "edit_sample_map"

@@ -141,7 +141,7 @@ mod roll_note;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
 #[path = "../../auris-gpui/src/ui/sfx_designer_ui.rs"]
-mod sfx_designer_ui;
+pub(super) mod sfx_designer_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_singer.rs"]
 mod singer;
