@@ -2328,9 +2328,21 @@ fn compose_guided(
                 .into();
                 opening["current_project"] = inspect_doc;
                 opening["phase_scope"] = match phase {
-                    Phase::Arrangement => json!(
-                        "ARRANGEMENT PHASE ONLY. The score is complete and locked, and production_record is already in the arrangement phase (no need to call inspect_project or enter_phase again). Complete ONLY the arrangement phase (delete the guide track, choose instruments, write section-by-section backing and drums, apply performance presets, add sound-completing inserts like guitar_amp, check arrangement_shape and lint_project). Do NOT mix or call normalize_mix; finish with a short summary once the arrangement is complete so the host can hand off immediately to a fresh Mix worker."
-                    ),
+                    Phase::Arrangement => {
+                        let mut by_family = serde_json::Map::new();
+                        for listed in session.performance_presets() {
+                            by_family
+                                .entry(listed.preset.family.name().to_owned())
+                                .or_insert_with(|| json!([]))
+                                .as_array_mut()
+                                .unwrap()
+                                .push(json!(listed.preset.name));
+                        }
+                        opening["performance_presets"] = serde_json::Value::Object(by_family);
+                        json!(
+                            "ARRANGEMENT PHASE ONLY. The score is complete and locked, and production_record is already in the arrangement phase (current_project and performance_presets are supplied above; no need to call inspect_project or enter_phase again). Complete ONLY the arrangement phase (delete the guide track, choose instruments, write section-by-section backing and drums, apply performance presets across tracks in ONE set_performance batch with edits:[{track,preset,...}], add sound-completing inserts like guitar_amp, check arrangement_shape and lint_project). Do NOT mix or call normalize_mix; finish with a short summary once the arrangement is complete so the host can hand off immediately to a fresh Mix worker."
+                        )
+                    }
                     Phase::Mix => {
                         if let Ok(mixer) = live_mixer_snapshot(&mut session) {
                             opening["current_mixer_graph"] = mixer;
@@ -2950,7 +2962,6 @@ const PHASE_ARRANGEMENT_TOOLS: &[&str] = &[
     "edit_glissando",
     "generate_phrase",
     "generate_phrases",
-    "performance_presets",
     "inspect_performance",
     "set_performance",
     "arrangement_shape",

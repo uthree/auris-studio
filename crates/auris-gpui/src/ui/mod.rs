@@ -96,5 +96,4 @@ pub(crate) mod updates;
 pub(crate) mod video_export;
 pub(crate) mod visualizer;
 pub(crate) mod voice_shelf;
-pub(crate) mod volume_contour;
 pub mod widgets;

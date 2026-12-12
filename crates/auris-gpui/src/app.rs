@@ -787,15 +787,6 @@ pub enum Drag {
         /// Pointer x when the drag began.
         start_x: Pixels,
     },
-    /// Moving one point of a normalized long-note volume contour.
-    VolumeContourPoint {
-        /// Clip whose performance curve is edited.
-        clip: ClipId,
-        /// Index in the ordered point list.
-        index: usize,
-        /// Drawable graph bounds captured when the drag begins.
-        bounds: Bounds<Pixels>,
-    },
     /// Dragging the time-zoom slider.
     TimeZoom {
         /// Which time axis the slider zooms.
@@ -932,9 +923,7 @@ impl Drag {
                 Some(Edit::GenerateClip)
             }
             // One step for the sweep, named for the clip whose performance it shapes.
-            Drag::PerformDial { clip, .. } | Drag::VolumeContourPoint { clip, .. } => {
-                Some(Edit::SetClipTransforms(*clip))
-            }
+            Drag::PerformDial { clip, .. } => Some(Edit::SetClipTransforms(*clip)),
             // One step for the sweep, as every other slider is.
             Drag::LayerDial { .. } => Some(Edit::SetLayerShape),
             // undo stack until Write is pressed.

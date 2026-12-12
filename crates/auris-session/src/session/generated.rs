@@ -718,9 +718,6 @@ pub(super) fn retake_performance(
 ) {
     for transform in transforms {
         match transform {
-            auris_core::NoteTransform::Humanize { seed, .. } if *seed == previous.seed => {
-                *seed = next.seed
-            }
             auris_core::NoteTransform::Expression { settings }
                 if settings.seed == previous.seed =>
             {
@@ -1467,7 +1464,15 @@ mod tests {
                 fixed_notes: Vec::new(),
             });
         }
-        (recipe, vec![NoteTransform::Lean { ticks: 6 }])
+        (
+            recipe,
+            vec![NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    delay_ms: 3.0,
+                    ..Default::default()
+                },
+            }],
+        )
     }
 
     #[test]
@@ -1656,9 +1661,10 @@ mod tests {
         // The feel the recipe used to bake: a lead leans and wanders, and the wander is seeded
         // by the take so the two are named by one number.
         assert!(
-            slow.transforms
-                .iter()
-                .any(|transform| matches!(transform, NoteTransform::Humanize { seed: 7, .. })),
+            slow.transforms.iter().any(|transform| matches!(
+                transform,
+                NoteTransform::Expression { settings } if settings.seed == 7
+            )),
             "a lead arrived unperformed: {:?}",
             slow.transforms
         );
@@ -1919,9 +1925,9 @@ mod tests {
             );
             // The wobble follows the take: one number names both.
             for transform in &after.transforms {
-                if let NoteTransform::Humanize { seed, .. } = transform {
+                if let NoteTransform::Expression { settings } = transform {
                     assert_eq!(
-                        *seed,
+                        settings.seed,
                         2,
                         "{}'s wander kept the old take's seed",
                         preset.name()

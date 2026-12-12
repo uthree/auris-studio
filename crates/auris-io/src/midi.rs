@@ -39,8 +39,7 @@ use std::path::{Path, PathBuf};
 
 use auris_core::plugin::CONTROLLER_MAX;
 use auris_core::project::{
-    CURVE_STEP, ClipCurve, CurvePoint, MidiClip, Note, NoteTransform, Project,
-    validated_loop_pass_count,
+    CURVE_STEP, ClipCurve, CurvePoint, MidiClip, Note, Project, validated_loop_pass_count,
 };
 use auris_core::time::{
     SignatureMap, SignaturePoint, TICKS_PER_QUARTER, TempoMap, Ticks, TimeSignature,
@@ -701,21 +700,10 @@ fn reserve_export<T>(values: &mut Vec<T>, additional: usize, purpose: &str) -> R
     })
 }
 
-fn pitch_contour_points(transforms: &[NoteTransform]) -> u128 {
-    transforms
-        .iter()
-        .map(|transform| match transform {
-            NoteTransform::Pitch { settings } => settings.volume_contour.points().len() as u128,
-            NoteTransform::ForDrumVoice { transforms, .. } => pitch_contour_points(transforms),
-            _ => 0,
-        })
-        .fold(0, u128::saturating_add)
-}
-
 /// Conservative ceiling for the vector built by `sounding_performance_curve_events`.
 ///
 /// Keep this in step with the render scheduler's corresponding bound. The regular sampling grid,
-/// authored corners, per-pass resets, generated note edges/contours and the five-millisecond
+/// authored corners, per-pass resets, generated note edges and the five-millisecond
 /// generated-performance grid are all charged before the curve builder is allowed to allocate.
 fn curve_event_upper_bound(
     clip: &MidiClip,
@@ -732,9 +720,7 @@ fn curve_event_upper_bound(
         .saturating_add((clip.curve(which).len() as u128).saturating_mul(passes));
 
     if clip.has_generated_curve(which) {
-        events = events
-            .saturating_add(note_instances.saturating_mul(4))
-            .saturating_add(note_instances.saturating_mul(pitch_contour_points(&clip.transforms)));
+        events = events.saturating_add(note_instances.saturating_mul(4));
         let start = tempo_map.ticks_to_seconds(clip.start).0;
         let end = tempo_map
             .ticks_to_seconds(clip.start + clip.sounding_length())
@@ -2817,16 +2803,31 @@ mod tests {
         clip.start = Ticks(240);
         clip.loop_end = Ticks(4500);
         clip.transforms = vec![
-            auris_core::NoteTransform::Brush { amount: 0.5 },
-            auris_core::NoteTransform::Slide { amount: 0.5 },
-            auris_core::NoteTransform::Mute { amount: 0.5 },
-            auris_core::NoteTransform::Stroke {
-                spread_ms: 40.0,
-                direction: auris_core::StrokeDirection::LowToHigh,
+            auris_core::NoteTransform::Ghost {
+                settings: auris_core::GhostNotes {
+                    density: 1.0,
+                    velocity: 0.15,
+                    pattern: auris_core::GhostPattern::Sixteenths,
+                    preserve_rests: false,
+                    ..auris_core::GhostNotes::default()
+                },
             },
-            auris_core::NoteTransform::Humanize {
-                amount: 0.5,
-                seed: 23,
+            auris_core::NoteTransform::Strum {
+                settings: auris_core::Strum {
+                    spread_ms: 40.0,
+                    direction: auris_core::StrokeDirection::LowToHigh,
+                    clock: auris_core::StrumClock::Attacks,
+                    variation: 0.0,
+                    ..auris_core::Strum::default()
+                },
+            },
+            auris_core::NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    timing: 0.5,
+                    velocity: 0.5,
+                    seed: 23,
+                    ..auris_core::Expression::default()
+                },
             },
         ];
         let mut expected: Vec<_> = clip
@@ -3068,32 +3069,29 @@ mod tests {
     }
 
     #[test]
-    fn generated_controllers_and_octave_layers_survive_midi_export() {
-        let mut project = project_with(vec![Note::new(60, Ticks::ZERO, Ticks(3840))], Ticks(3840));
+    fn generated_brightness_and_pedal_survive_midi_export() {
+        let mut project = project_with(
+            vec![
+                Note::new(60, Ticks::ZERO, Ticks(960)),
+                Note::new(64, Ticks(1920), Ticks(960)),
+            ],
+            Ticks(3840),
+        );
         let clip = project.tracks[0].kind.as_instrument().unwrap().clips[0].id;
         project.midi_clip_mut(clip).unwrap().transforms = vec![
+            auris_core::NoteTransform::Pedal { amount: 1.0 },
             auris_core::NoteTransform::Pitch {
                 settings: auris_core::PitchPerformance {
-                    modulation: 0.7,
-                    volume_swell: 1.0,
+                    brightness: 0.8,
                     ..auris_core::PitchPerformance::default()
                 },
-            },
-            auris_core::NoteTransform::Octaves {
-                above: 0.5,
-                below: 0.5,
             },
         ];
         let imported = round_trip(&project);
         let track = &imported.tracks[0];
-        let mut pitches: Vec<_> = track.notes.iter().map(|n| n.pitch).collect();
-        pitches.sort();
-        assert_eq!(pitches, [48, 60, 72]);
-        assert!(track.controllers[&1].iter().any(|p| p.value > 0.6));
-        assert_eq!(track.controllers[&1].last().unwrap().value, 0.0);
-        assert!(track.controllers[&7].iter().any(|p| p.value < 0.4));
-        assert_eq!(track.controllers[&7].last().unwrap().value, 1.0);
-        assert_eq!(project.midi_clip(clip).unwrap().1.notes.len(), 1);
+        assert!(track.controllers[&64].iter().any(|p| p.value > 0.9));
+        assert!(track.controllers[&74].iter().any(|p| p.value < 0.5));
+        assert_eq!(project.midi_clip(clip).unwrap().1.notes.len(), 2);
     }
 
     #[test]

@@ -26,14 +26,6 @@ pub enum PitchDial {
     FallTime,
     /// Connection duration on each side of the note boundary.
     Glide,
-    /// Delayed modulation wheel depth.
-    Modulation,
-    /// Long-note volume contour depth.
-    VolumeSwell,
-    /// Upper octave relative velocity.
-    OctaveAbove,
-    /// Lower octave relative velocity.
-    OctaveBelow,
     /// How far soft playing darkens the sound.
     Brightness,
     /// How unevenly the vibrato is played.
@@ -53,10 +45,6 @@ impl PitchDial {
             Self::Fall => Key::PerformPitchFall,
             Self::FallTime => Key::PerformPitchFallTime,
             Self::Glide => Key::PerformPitchGlide,
-            Self::Modulation => Key::PerformModulation,
-            Self::VolumeSwell => Key::PerformVolumeSwell,
-            Self::OctaveAbove => Key::PerformOctaveAbove,
-            Self::OctaveBelow => Key::PerformOctaveBelow,
             Self::Brightness => Key::PerformBrightness,
             Self::VibratoVariation => Key::PerformVibratoVariation,
             Self::Intonation => Key::PerformIntonation,
@@ -72,13 +60,7 @@ impl PitchDial {
             Self::Fall => (0.0, 12.0),
             Self::FallTime => (10.0, 500.0),
             Self::Glide => (0.0, 250.0),
-            Self::Modulation
-            | Self::VolumeSwell
-            | Self::OctaveAbove
-            | Self::OctaveBelow
-            | Self::Brightness
-            | Self::VibratoVariation
-            | Self::Intonation => (0.0, 1.0),
+            Self::Brightness | Self::VibratoVariation | Self::Intonation => (0.0, 1.0),
         }
     }
     fn value(self, settings: &PitchPerformance) -> f32 {
@@ -91,42 +73,19 @@ impl PitchDial {
             Self::Fall => settings.fall,
             Self::FallTime => settings.fall_ms,
             Self::Glide => settings.glide_ms,
-            Self::Modulation => settings.modulation,
-            Self::VolumeSwell => settings.volume_swell,
             Self::Brightness => settings.brightness,
             Self::VibratoVariation => settings.vibrato_variation,
             Self::Intonation => settings.intonation,
-            Self::OctaveAbove | Self::OctaveBelow => 0.0,
         }
     }
     pub(crate) fn fraction(self, stack: &[NoteTransform]) -> f32 {
-        if matches!(self, Self::OctaveAbove | Self::OctaveBelow) {
-            return stack
-                .iter()
-                .find_map(|stage| match stage {
-                    NoteTransform::Octaves { above, below } => Some(if self == Self::OctaveAbove {
-                        *above
-                    } else {
-                        *below
-                    }),
-                    _ => None,
-                })
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
-        }
         let (min, max) = self.range();
         (self.value(&pitch_settings(stack)).clamp(min, max) - min) / (max - min)
     }
     pub(crate) fn text(self, stack: &[NoteTransform]) -> String {
         if matches!(
             self,
-            Self::Modulation
-                | Self::VolumeSwell
-                | Self::OctaveAbove
-                | Self::OctaveBelow
-                | Self::Brightness
-                | Self::VibratoVariation
-                | Self::Intonation
+            Self::Brightness | Self::VibratoVariation | Self::Intonation
         ) {
             return format!("{:.0}%", self.fraction(stack) * 100.0);
         }
@@ -138,27 +97,6 @@ impl PitchDial {
         }
     }
     pub(crate) fn change(self, stack: &[NoteTransform], fraction: f32) -> Vec<NoteTransform> {
-        if matches!(self, Self::OctaveAbove | Self::OctaveBelow) {
-            let mut out = stack.to_vec();
-            let index = out
-                .iter()
-                .position(|t| matches!(t, NoteTransform::Octaves { .. }));
-            let index = index.unwrap_or_else(|| {
-                out.push(NoteTransform::Octaves {
-                    above: 0.0,
-                    below: 0.0,
-                });
-                out.len() - 1
-            });
-            if let NoteTransform::Octaves { above, below } = &mut out[index] {
-                *if self == Self::OctaveAbove {
-                    above
-                } else {
-                    below
-                } = fraction.clamp(0.0, 1.0);
-            }
-            return out;
-        }
         let mut settings = pitch_settings(stack);
         let (min, max) = self.range();
         let value = min + (max - min) * fraction.clamp(0.0, 1.0);
@@ -171,12 +109,9 @@ impl PitchDial {
             Self::Fall => settings.fall = value,
             Self::FallTime => settings.fall_ms = value,
             Self::Glide => settings.glide_ms = value,
-            Self::Modulation => settings.modulation = value,
-            Self::VolumeSwell => settings.volume_swell = value,
             Self::Brightness => settings.brightness = value,
             Self::VibratoVariation => settings.vibrato_variation = value,
             Self::Intonation => settings.intonation = value,
-            Self::OctaveAbove | Self::OctaveBelow => unreachable!(),
         }
         with_pitch_settings(stack, settings)
     }
@@ -232,7 +167,7 @@ impl AurisApp {
         let offered = |dial: PitchDial| {
             crate::ui::performance::offers_dial(family, stack, PerformDial::Pitch(dial))
         };
-        if !offered(PitchDial::Scoop) && !offered(PitchDial::OctaveAbove) {
+        if !offered(PitchDial::Scoop) {
             return Vec::new();
         }
         let mut rows = vec![
@@ -262,19 +197,12 @@ impl AurisApp {
                 PitchDial::Fall,
                 PitchDial::FallTime,
                 PitchDial::Glide,
-                PitchDial::Modulation,
-                PitchDial::VolumeSwell,
                 PitchDial::Brightness,
-                PitchDial::OctaveAbove,
-                PitchDial::OctaveBelow,
             ] {
                 if !offered(dial) {
                     continue;
                 }
                 rows.push(self.performance_slider(clip, PerformDial::Pitch(dial), stack, cx));
-                if dial == PitchDial::VolumeSwell {
-                    rows.extend(self.volume_contour_rows(clip, stack, cx));
-                }
             }
         }
         rows
@@ -288,7 +216,7 @@ mod tests {
     use gpui::{TestAppContext, point, px, size};
 
     #[gpui::test]
-    fn controller_and_octave_dials_edit_performance_and_undo_without_changing_source(
+    fn brightness_dial_edits_performance_and_undoes_without_changing_source(
         cx: &mut TestAppContext,
     ) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
@@ -303,43 +231,27 @@ mod tests {
         resize(&app, cx, size(px(1920.0), px(3000.0)));
         click("score-performed", cx);
         click("perform-pitch-details", cx);
-        for (dial, selector) in [
-            (PitchDial::Modulation, "perform-dial-28"),
-            (PitchDial::VolumeSwell, "perform-dial-29"),
-            (PitchDial::OctaveAbove, "perform-dial-30"),
-            (PitchDial::OctaveBelow, "perform-dial-31"),
-        ] {
-            paint(&app, cx);
-            let at = cx.debug_bounds(selector).unwrap().center();
-            let end = point(at.x + px(60.0), at.y);
-            press(cx, at);
-            drag_to(cx, end);
-            release(cx, end);
-            paint(&app, cx);
-            app.read_with(cx, |this, _| {
-                let source = this.session.midi_clip(clip).unwrap();
-                assert!(dial.fraction(&source.transforms) > 0.0);
-                assert!(source.controllers.is_empty());
-                assert_eq!(source.notes.len(), 1);
-                if matches!(dial, PitchDial::OctaveAbove | PitchDial::OctaveBelow) {
-                    assert_eq!(this.score_preview_notes().unwrap().len(), 2);
-                } else {
-                    let which = if dial == PitchDial::Modulation {
-                        ClipCurve::MODULATION
-                    } else {
-                        ClipCurve::Controller(7)
-                    };
-                    assert!(source.has_generated_curve(which));
-                }
-            });
-            app.update(cx, |this, _| this.undo());
-            app.read_with(cx, |this, _| {
-                assert_eq!(
-                    dial.fraction(this.session.clip_transforms(clip).unwrap()),
-                    0.0
-                )
-            });
-        }
+        paint(&app, cx);
+        let at = cx.debug_bounds("perform-dial-28").unwrap().center();
+        let end = point(at.x + px(60.0), at.y);
+        press(cx, at);
+        drag_to(cx, end);
+        release(cx, end);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let source = this.session.midi_clip(clip).unwrap();
+            assert!(PitchDial::Brightness.fraction(&source.transforms) > 0.0);
+            assert!(source.controllers.is_empty());
+            assert_eq!(source.notes.len(), 1);
+            assert!(source.has_generated_curve(ClipCurve::BRIGHTNESS));
+        });
+        app.update(cx, |this, _| this.undo());
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                PitchDial::Brightness.fraction(this.session.clip_transforms(clip).unwrap()),
+                0.0
+            )
+        });
     }
 
     #[gpui::test]

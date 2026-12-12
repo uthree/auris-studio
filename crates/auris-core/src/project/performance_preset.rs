@@ -1,36 +1,20 @@
 //! Named performance stacks: a starting feel for a kind of instrument.
 //!
-//! A clip's performance is a [`NoteTransform`] stack with a dozen controls, and most of them are
-//! answered the same way for every part of one kind: a strummed acoustic guitar strums, a finger
-//! bass leaves quiet pickups and mutes its long notes, a piano ballad holds the pedal down. A
-//! preset is that answer written down once, under a name and an instrument family, so a clip can
-//! start from it instead of from twelve neutral dials.
-//!
 //! **Applying a preset copies its stack into the clip.** The clip never refers to the preset by
-//! name afterwards, for the reason a kept chord progression is copied rather than quoted: a
-//! document sent to somebody who has never seen your presets still plays the performance you
-//! chose, and editing a preset later never rewrites a clip behind your back — the score does not
-//! change, and neither does a take that has already been chosen.
+//! name afterwards: a document sent to somebody who has never seen your presets still plays the
+//! performance you chose, and editing a preset later never rewrites a clip behind your back.
 //!
-//! The built-in catalogue lives here, beside the transforms it is made of; presets a person or an
-//! agent keeps are a file on a disk and live in `auris-session`. Both are the same
-//! [`PerformancePreset`], so the one picker and the one agent tool offer them side by side.
-//!
-//! None of the built-ins swings. Swing is the song's feel, decided once for the whole band, and a
-//! preset installed on one part would put that part's offbeats late against all the others.
+//! None of the built-ins swings. Swing is the song's feel, decided once for the whole band.
 
 use serde::{Deserialize, Serialize};
 
 use super::transform::NoteTransform;
 use super::{
-    Expression, GhostNotes, GhostPattern, PitchPerformance, StrokeDirection, Strum, StrumClock,
+    Expression, GhostNotes, GhostPattern, Interpretation, PitchPerformance, StrokeDirection, Strum,
+    StrumClock,
 };
 
 /// The kind of instrument a preset was written for.
-///
-/// A filing label for the picker and the agent's list, not a restriction: any preset can go on
-/// any clip, with the one exception that pitch gestures and octave doubling are left off a clip
-/// whose instrument has no pitch to bend.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PresetFamily {
@@ -92,8 +76,7 @@ impl PresetFamily {
 /// A named performance stack for one kind of instrument.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PerformancePreset {
-    /// What the preset is called. A built-in's name is a stable identifier in `snake_case`,
-    /// which the window translates; a kept preset's name is whatever its author typed.
+    /// Stable `snake_case` identifier for built-ins, or a user-chosen name for kept presets.
     pub name: String,
     /// The kind of instrument it was written for.
     pub family: PresetFamily,
@@ -109,8 +92,7 @@ impl PerformancePreset {
     /// The stack one clip receives: the preset's stages with every random take reseeded from
     /// `seed`, so two clips given one preset do not repeat each other's accidents.
     ///
-    /// `pitched` false leaves out the pitch gestures and the octave copies, which mean nothing
-    /// on a drum kit; their names are returned so a caller can say what was skipped.
+    /// `pitched` false leaves out pitch gestures, which mean nothing on a drum kit.
     pub fn stack_for(&self, seed: u64, pitched: bool) -> (Vec<NoteTransform>, Vec<&'static str>) {
         let mut skipped = Vec::new();
         let stack = self
@@ -130,15 +112,10 @@ fn reseeded(
 ) -> Option<NoteTransform> {
     let mut stage = stage.clone();
     match &mut stage {
-        NoteTransform::Humanize { seed: held, .. } => *held = seed,
         NoteTransform::Expression { settings } => settings.seed = seed,
         NoteTransform::Ghost { settings } => settings.seed = seed,
         NoteTransform::Pitch { .. } if !pitched => {
             skipped.push("pitch");
-            return None;
-        }
-        NoteTransform::Octaves { .. } if !pitched => {
-            skipped.push("octaves");
             return None;
         }
         NoteTransform::ForDrumVoice { transforms, .. } => {
@@ -167,6 +144,22 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
                 ..Expression::default()
             },
         };
+    let interp = |contour: f32, voicing: f32, articulate: f32| T::Interpretation {
+        settings: Interpretation {
+            contour,
+            voicing,
+            articulate,
+        },
+    };
+    let roll = |spread_ms: f32, direction: StrokeDirection| T::Strum {
+        settings: Strum {
+            spread_ms,
+            direction,
+            clock: StrumClock::Attacks,
+            variation: 0.0,
+            ..Strum::default()
+        },
+    };
     let ghost = |density, velocity, pattern, length_ms, target_pitch| T::Ghost {
         settings: GhostNotes {
             density,
@@ -190,8 +183,6 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
             ..PitchPerformance::default()
         },
     };
-    // A player's own touch on top of the gestures: uneven vibrato, leaning intonation and a
-    // sound that darkens as it is played softer.
     let played = |stage: T, vibrato_variation: f32, intonation: f32, brightness: f32| match stage {
         T::Pitch { settings } => T::Pitch {
             settings: PitchPerformance {
@@ -219,21 +210,15 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         description: description.into(),
         transforms,
     };
-    // Snare on a General MIDI kit, which is what the shipped kits and the composer's drum
-    // writers both use; a kit mapped elsewhere simply gets no ghosts from these.
     let snare = Some(38);
     vec![
         preset(
             "piano_ballad",
             Keys,
-            "Pedalled piano: the melody sings over its chords, the pedal changes with the harmony, a slight rolled attack and a gently breathing phrase.",
+            "Pedalled piano: singing top voice, harmonic pedal changes, slight chord roll and breathing phrase.",
             vec![
-                T::Contour { amount: 0.5 },
-                T::Voicing { amount: 0.6 },
-                T::Stroke {
-                    spread_ms: 6.0,
-                    direction: StrokeDirection::Alternate,
-                },
+                interp(0.5, 0.6, 0.0),
+                roll(6.0, StrokeDirection::Alternate),
                 expression(0.25, 0.30, 0.14, 0.04, 0.5),
                 T::Pedal { amount: 0.9 },
             ],
@@ -241,60 +226,30 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "piano_pop_comp",
             Keys,
-            "Tight pop piano comping: a quick rolled chord with its top voice brought out, slightly detached, firm on the beat.",
+            "Tight pop piano comping: quick rolled chords with top voice brought out, slightly detached, firm on the beat.",
             vec![
                 T::Gate { amount: 0.9 },
-                T::Voicing { amount: 0.4 },
-                T::Stroke {
-                    spread_ms: 5.0,
-                    direction: StrokeDirection::Alternate,
-                },
+                interp(0.0, 0.4, 0.0),
+                roll(5.0, StrokeDirection::Alternate),
                 expression(0.20, 0.25, 0.06, 0.06, 0.45),
-            ],
-        ),
-        preset(
-            "jazz_piano_comp",
-            Keys,
-            "Jazz comping: wider roll, short stabs with the top voice on top, and the offbeats leaned on rather than the beat.",
-            vec![
-                T::Gate { amount: 0.75 },
-                T::Voicing { amount: 0.4 },
-                T::Stroke {
-                    spread_ms: 9.0,
-                    direction: StrokeDirection::Alternate,
-                },
-                expression(0.30, 0.35, 0.06, -0.08, 0.6),
             ],
         ),
         preset(
             "electric_piano_soul",
             Keys,
-            "Soul or city-pop electric piano: a soft roll, an eighth-note pedal and a laid-back offbeat lilt.",
+            "Soul or city-pop electric piano: soft roll, gentle harmonic pedal and laid-back offbeat lilt.",
             vec![
-                T::Stroke {
-                    spread_ms: 7.0,
-                    direction: StrokeDirection::LowToHigh,
-                },
+                roll(7.0, StrokeDirection::LowToHigh),
                 expression(0.25, 0.30, 0.08, -0.08, 0.55),
-                T::Sustain { ticks: 480 },
-            ],
-        ),
-        preset(
-            "organ_sustain",
-            Keys,
-            "Organ: chords held smoothly into each other with almost no change in loudness.",
-            vec![
-                expression(0.15, 0.05, 0.0, 0.0, 0.5),
-                T::Sustain { ticks: 120 },
+                T::Pedal { amount: 0.5 },
             ],
         ),
         preset(
             "acoustic_strum",
             Guitar,
-            "Strummed acoustic guitar: continuous eighth-note hand, lighter upstrokes on the top strings, sparse brushes and muted chord tails.",
+            "Strummed acoustic guitar: continuous eighth-note hand, lighter upstrokes on top strings and sparse brushes.",
             vec![
                 ghost(0.10, 0.10, GhostPattern::Sixteenths, 12.0, None),
-                T::Mute { amount: 0.18 },
                 strum(22.0, StrumClock::Eighths, 3, 0.85, 0.06),
                 expression(0.30, 0.30, 0.06, 0.06, 0.45),
             ],
@@ -302,10 +257,9 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "rock_rhythm_guitar",
             Guitar,
-            "Driving rock rhythm guitar: fast downstroke-led strums, palm-muted tails and slightly clipped chords.",
+            "Driving rock rhythm guitar: fast downstroke-led strums and slightly clipped chords.",
             vec![
                 T::Gate { amount: 0.9 },
-                T::Mute { amount: 0.25 },
                 strum(14.0, StrumClock::Eighths, 2, 0.8, 0.12),
                 expression(0.25, 0.25, 0.04, 0.08, 0.35),
             ],
@@ -317,7 +271,6 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
             vec![
                 T::Gate { amount: 0.45 },
                 ghost(0.35, 0.12, GhostPattern::Sixteenths, 10.0, None),
-                T::Mute { amount: 0.30 },
                 strum(10.0, StrumClock::Sixteenths, 3, 0.75, 0.05),
                 expression(0.20, 0.30, 0.0, -0.06, 0.5),
             ],
@@ -325,9 +278,8 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "lead_guitar",
             Guitar,
-            "Singing lead guitar: scoops into notes, wide vibrato, falls at phrase ends and slides between distant notes.",
+            "Singing lead guitar: scoops into notes, wide vibrato, falls at phrase ends and melodic glides.",
             vec![
-                T::Slide { amount: 0.30 },
                 expression(0.30, 0.30, 0.08, 0.06, 0.35),
                 pitch(0.45, 0.23, 0.40, 45.0),
             ],
@@ -335,29 +287,26 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "finger_bass",
             Bass,
-            "Fingered electric bass: quiet pickups before the next note and lightly muted long notes.",
+            "Fingered electric bass: quiet pickups before the next note and natural pocket wander.",
             vec![
                 ghost(0.10, 0.14, GhostPattern::Pickup, 16.0, None),
-                T::Mute { amount: 0.10 },
                 expression(0.30, 0.30, 0.04, 0.06, 0.45),
             ],
         ),
         preset(
             "funk_bass",
             Bass,
-            "Funk or city-pop bass: offbeat ghost notes, slides between registers and short, punchy notes.",
+            "Funk or city-pop bass: offbeat ghost notes, short punchy notes and offbeat lilt.",
             vec![
                 T::Gate { amount: 0.7 },
                 ghost(0.18, 0.18, GhostPattern::Offbeats, 18.0, None),
-                T::Slide { amount: 0.20 },
-                T::Mute { amount: 0.10 },
                 expression(0.30, 0.35, 0.04, -0.08, 0.55),
             ],
         ),
         preset(
             "synth_bass_tight",
             Bass,
-            "Sequenced synth bass: on the grid, even in level and a little detached.",
+            "Sequenced synth bass: on the grid, even in level and slightly detached.",
             vec![
                 T::Gate { amount: 0.8 },
                 expression(0.0, 0.08, 0.0, 0.04, 0.2),
@@ -366,7 +315,7 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "pop_drums",
             Drums,
-            "Pop band drums: the kit on the grid with gentle level variation and a few soft snare ghosts.",
+            "Pop band drums: kit on the grid with gentle level variation and soft snare pickups.",
             vec![
                 ghost(0.10, 0.16, GhostPattern::Pickup, 16.0, snare),
                 expression(0.0, 0.09, 0.0, 0.06, 0.45),
@@ -375,20 +324,10 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "funk_drums",
             Drums,
-            "Funk drums: busy snare ghost notes between the backbeats and accents on the offbeats.",
+            "Funk drums: busy snare ghost notes between backbeats and offbeat accents.",
             vec![
                 ghost(0.30, 0.16, GhostPattern::Sixteenths, 14.0, snare),
                 expression(0.0, 0.12, 0.0, -0.06, 0.5),
-            ],
-        ),
-        preset(
-            "jazz_drums",
-            Drums,
-            "Jazz drums: laid back behind the beat, soft snare chatter and a light, varied touch.",
-            vec![
-                ghost(0.20, 0.16, GhostPattern::Pickup, 16.0, snare),
-                T::Lean { ticks: 12 },
-                expression(0.15, 0.15, 0.0, -0.08, 0.6),
             ],
         ),
         preset(
@@ -400,31 +339,21 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "string_legato",
             Strings,
-            "Legato strings: steps overlap into each other, leaps take a breath, phrases follow the line and long notes take a delayed, unevenly sung vibrato.",
+            "Legato strings: overlapping steps, breathing leaps, melodic contour and uneven vibrato.",
             vec![
-                T::Articulate { amount: 0.7 },
-                T::Contour { amount: 0.6 },
+                interp(0.6, 0.0, 0.7),
                 expression(0.20, 0.20, 0.18, 0.0, 0.8),
-                T::Sustain { ticks: 120 },
+                T::Pedal { amount: 0.25 },
                 played(pitch(0.03, 0.08, 0.0, 0.0), 0.6, 0.5, 0.5),
-            ],
-        ),
-        preset(
-            "string_pizzicato",
-            Strings,
-            "Pizzicato strings: short plucked notes with a lively, uneven touch.",
-            vec![
-                T::Gate { amount: 0.35 },
-                expression(0.20, 0.25, 0.06, 0.04, 0.7),
             ],
         ),
         preset(
             "brass_section",
             Brass,
-            "Brass section: punchy, slightly detached hits that follow the line, with small scoops and falls, darker when played softly.",
+            "Brass section: punchy, slightly detached hits with small scoops, falls and softer-note darkening.",
             vec![
                 T::Gate { amount: 0.9 },
-                T::Contour { amount: 0.4 },
+                interp(0.4, 0.0, 0.0),
                 expression(0.20, 0.25, 0.10, 0.08, 0.6),
                 played(pitch(0.20, 0.06, 0.30, 0.0), 0.4, 0.3, 0.6),
             ],
@@ -432,10 +361,9 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "woodwind_solo",
             Woodwinds,
-            "Solo flute, clarinet or saxophone: connected phrases that breathe before leaps and ease into their endings, with a delayed, uneven vibrato, a leaning intonation and a breathing swell.",
+            "Solo flute, clarinet or saxophone: connected phrases, uneven vibrato, leaning intonation and swell.",
             vec![
-                T::Articulate { amount: 0.6 },
-                T::Contour { amount: 0.6 },
+                interp(0.6, 0.0, 0.6),
                 expression(0.25, 0.25, 0.16, 0.04, 0.4),
                 played(pitch(0.10, 0.12, 0.08, 30.0), 0.6, 0.5, 0.5),
             ],
@@ -443,7 +371,7 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "synth_lead",
             Synth,
-            "Synthwave-style lead: gliding between notes with a light vibrato, scoop and fall.",
+            "Synth lead: gliding between notes with light vibrato, scoop and fall.",
             vec![
                 expression(0.15, 0.10, 0.08, 0.04, 0.2),
                 pitch(0.18, 0.10, 0.20, 55.0),
@@ -452,25 +380,16 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "synth_pad",
             Synth,
-            "Synth pad: chords bleed a half note into the next and swell across the phrase.",
+            "Synth pad: chords blend across harmony changes and swell gently across phrases.",
             vec![
                 expression(0.0, 0.05, 0.18, 0.0, 0.65),
-                T::Sustain { ticks: 1920 },
-            ],
-        ),
-        preset(
-            "synth_arp_tight",
-            Synth,
-            "Sequenced arpeggio: on the grid, short and even.",
-            vec![
-                T::Gate { amount: 0.6 },
-                expression(0.0, 0.06, 0.0, 0.04, 0.2),
+                T::Pedal { amount: 0.75 },
             ],
         ),
         preset(
             "chiptune",
             Synth,
-            "Chiptune voice: machine-tight timing, slightly detached notes and a tiny vibrato and glide.",
+            "Chiptune voice: machine-tight timing, slightly detached notes and tiny vibrato and glide.",
             vec![
                 T::Gate { amount: 0.9 },
                 expression(0.05, 0.05, 0.0, 0.0, 0.1),

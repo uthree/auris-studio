@@ -1,89 +1,60 @@
 //! The performance a written part starts with.
 //!
-//! The composer used to bake its feel into the notes: a random wander over timing and velocity,
-//! and a constant per-role lean, both applied as the parts were written. Both are *performance*
-//! rather than score — they are how the text is played, not what it says — so they now arrive as
-//! [`NoteTransform`]s installed on the finished clip, where the piano roll shows the text on the
-//! grid, a person turns the feel without a rewrite, and a looped clip is loose differently on
-//! every pass. This module is what is left for the composer to decide: *which* transforms a part
-//! begins with, which is a table of who pushes, who drags, and who may not wander at all.
+//! The composer installs [`NoteTransform::Expression`] on finished clips rather than baking feel
+//! into the written notes, so the piano roll stays on the grid, a person can adjust feel without
+//! rewriting, and looped clips vary across passes.
 //!
-//! Two rules carried over from when the feel was baked, because they are about the band and not
-//! about the mechanism:
+//! Two rules hold:
 //!
 //! * **A drum does not wander.** Everything else is loose *against* somebody keeping the time,
-//!   and if the kit moves too there is nothing to be loose against. A drum part therefore gets a
-//!   lean and never a humanise.
-//! * **A lean is not a wobble.** The hat a little early, the snare a little late, by the same
-//!   amount in every bar — a thing a drummer does on purpose that reads as a feel. It is
-//!   deterministic, so it is its own transform and survives at `looseness` settings where the
-//!   wander would be inaudible.
-//!
-//! The swing is *not* here: which pairs it delays is the groove's own answer, so it stays
-//! written into the text by the one pass `crate::parts` still runs over the timing.
+//!   so a drum part gets a deliberate push/lay-back (`delay_ms`) and zero wander.
+//! * **A lean is not a wobble.** Hat slightly early, snare slightly late, expressed via
+//!   `Expression::delay_ms`.
 
-use auris_core::{ClipPreset, NoteTransform};
+use auris_core::{ClipPreset, Expression, NoteTransform};
 
 use crate::phrase::roles_of;
 use crate::spec::Role;
 
-/// How loose a part written without a whole song around it is played.
-///
-/// The value [`ClipRecipe`](auris_core::ClipRecipe) used to carry as its `humanize` dial's
-/// default, kept so that *Write a Part Here* sounds as it always did.
+/// Default looseness for standalone generated clips.
 const DEFAULT_LOOSENESS: f32 = 0.25;
 
-/// How far a role sits against the beat at full looseness, in ticks.
+/// Deliberate push (negative) or lay-back (positive) at full looseness, in milliseconds.
 ///
-/// The lean the humanisation pass used to add: a hat pushes, a bass drags, the snare lays back.
-/// Ticks rather than milliseconds because a lean is part of how the part sits in the bar — the
-/// same fraction of a beat at any tempo.
-fn lean_ticks(role: Role) -> f32 {
+/// Equivalent to the historical 120 BPM ticks (-8, -4, +6, +10 ticks).
+fn lean_ms(role: Role) -> f32 {
     match role {
-        Role::Hat => -8.0,
-        Role::Melody | Role::Arp => -4.0,
-        Role::Bass => 6.0,
-        Role::Snare => 10.0,
+        Role::Hat => -4.2,
+        Role::Melody | Role::Arp => -2.1,
+        Role::Bass => 3.1,
+        Role::Snare => 5.2,
         _ => 0.0,
     }
 }
 
 /// The transforms one part starts with.
-///
-/// `looseness` runs from 0 to 1 and `seed` is the clip's own — the same number its recipe
-/// carries, so a take and its feel are named by one number. The stack comes
-/// back in the canonical order the panel keeps: lean before wander, both after the swing the
-/// text already carries.
-///
-/// A part at `looseness` 0 starts with nothing at all, which is the machine the dial has always
-/// promised; a drum gets its lean and no wander, for the module's first rule.
 pub fn part_performance(role: Role, looseness: f32, seed: u64) -> Vec<NoteTransform> {
     let looseness = looseness.clamp(0.0, 1.0);
-    let mut stack = Vec::new();
     if looseness <= 0.0 {
-        return stack;
+        return Vec::new();
     }
-    let lean = (lean_ticks(role) * looseness).round() as i64;
-    if lean != 0 {
-        stack.push(NoteTransform::Lean { ticks: lean });
+    let delay_ms = (lean_ms(role) * looseness * 10.0).round() / 10.0;
+    let wander = if role.is_drum() { 0.0 } else { looseness };
+    if delay_ms == 0.0 && wander == 0.0 {
+        return Vec::new();
     }
-    if !role.is_drum() {
-        stack.push(NoteTransform::Humanize {
-            amount: looseness,
+    vec![NoteTransform::Expression {
+        settings: Expression {
+            timing: wander,
+            velocity: wander,
+            delay_ms,
             seed,
-        });
-    }
-    stack
+            ..Expression::default()
+        },
+    }]
 }
 
 /// The transforms a clip generated from a recipe starts with.
-///
-/// The preset's own looseness, because a recipe no longer carries a `humanize` dial: the feel is
-/// the clip's performance stack from the moment it is written, and the panel that edits the
-/// stack is the panel that edits it thereafter. Writing the clip again touches the text alone.
-///
-/// [`ClipPreset::Drums`] is the one preset holding several roles in one clip, and their leans
-/// disagree — the hat pushes while the snare lays back — so a merged kit starts with nothing.
 pub fn clip_performance(preset: ClipPreset, seed: u64) -> Vec<NoteTransform> {
     let looseness = DEFAULT_LOOSENESS;
     match roles_of(preset) {
@@ -97,24 +68,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pitched_part_leans_and_wanders_in_the_panels_order() {
+    fn a_pitched_part_leans_and_wanders_in_one_expression_stage() {
         let stack = part_performance(Role::Bass, 1.0, 42);
         assert_eq!(
             stack,
-            vec![
-                NoteTransform::Lean { ticks: 6 },
-                NoteTransform::Humanize {
-                    amount: 1.0,
-                    seed: 42
+            vec![NoteTransform::Expression {
+                settings: Expression {
+                    timing: 1.0,
+                    velocity: 1.0,
+                    delay_ms: 3.1,
+                    seed: 42,
+                    ..Expression::default()
                 },
-            ]
+            }]
         );
     }
 
     #[test]
     fn a_drum_leans_but_never_wanders() {
         let hat = part_performance(Role::Hat, 1.0, 7);
-        assert_eq!(hat, vec![NoteTransform::Lean { ticks: -8 }]);
+        assert_eq!(
+            hat,
+            vec![NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.0,
+                    velocity: 0.0,
+                    delay_ms: -4.2,
+                    seed: 7,
+                    ..Expression::default()
+                },
+            }]
+        );
         assert!(
             part_performance(Role::Kick, 1.0, 7).is_empty(),
             "the kick neither leans nor wanders"
@@ -124,35 +108,36 @@ mod tests {
     #[test]
     fn the_lean_scales_with_the_looseness_and_zero_is_the_machine() {
         let half = part_performance(Role::Snare, 0.5, 7);
-        assert_eq!(half, vec![NoteTransform::Lean { ticks: 5 }]);
-        assert!(part_performance(Role::Melody, 0.0, 7).is_empty());
-        // A lean that rounds to nothing is not stored as a transform that does nothing.
-        let faint = part_performance(Role::Melody, 0.1, 7);
         assert_eq!(
-            faint,
-            vec![NoteTransform::Humanize {
-                amount: 0.1,
-                seed: 7
+            half,
+            vec![NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.0,
+                    velocity: 0.0,
+                    delay_ms: 2.6,
+                    seed: 7,
+                    ..Expression::default()
+                },
             }]
         );
+        assert!(part_performance(Role::Melody, 0.0, 7).is_empty());
     }
 
     #[test]
-    fn a_generated_clip_starts_at_the_looseness_its_recipe_used_to_carry() {
+    fn a_generated_clip_starts_at_the_default_looseness() {
         let lead = clip_performance(ClipPreset::Lead, 3);
         assert!(matches!(
             lead.as_slice(),
-            [
-                NoteTransform::Lean { ticks: -1 },
-                NoteTransform::Humanize { amount, seed: 3 }
-            ] if (*amount - DEFAULT_LOOSENESS).abs() < 1e-6
+            [NoteTransform::Expression { settings }]
+                if (settings.timing - DEFAULT_LOOSENESS).abs() < 1e-6
+                    && (settings.velocity - DEFAULT_LOOSENESS).abs() < 1e-6
+                    && settings.delay_ms < 0.0
+                    && settings.seed == 3
         ));
-        // The merged kit's roles disagree about which way to lean, so it starts square.
         assert!(clip_performance(ClipPreset::Drums, 3).is_empty());
-        // A single drum keeps its own lean.
-        assert_eq!(
-            clip_performance(ClipPreset::Hat, 3),
-            vec![NoteTransform::Lean { ticks: -2 }]
-        );
+        assert!(matches!(
+            clip_performance(ClipPreset::Hat, 3).as_slice(),
+            [NoteTransform::Expression { settings }] if settings.delay_ms < 0.0 && settings.timing == 0.0
+        ));
     }
 }

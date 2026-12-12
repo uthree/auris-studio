@@ -79,8 +79,8 @@ impl Session {
         let bpm = self.project.tempo_map.bpm_at(target.start);
         let transforms = target.transforms.clone();
         let controllers: Vec<_> = [
-            auris_core::project::ClipCurve::MODULATION,
-            auris_core::project::ClipCurve::Controller(7),
+            auris_core::project::ClipCurve::SUSTAIN,
+            auris_core::project::ClipCurve::BRIGHTNESS,
         ]
         .into_iter()
         .filter(|which| target.has_generated_curve(*which))
@@ -222,12 +222,17 @@ mod tests {
         let error = session
             .set_clip_transforms(
                 clip,
-                vec![NoteTransform::Octaves {
-                    above: 1.0,
-                    below: 1.0,
+                vec![NoteTransform::Ghost {
+                    settings: auris_core::GhostNotes {
+                        density: 1.0,
+                        velocity: 0.3,
+                        pattern: auris_core::GhostPattern::Sixteenths,
+                        preserve_rests: false,
+                        ..auris_core::GhostNotes::default()
+                    },
                 }],
             )
-            .expect_err("three voices would exceed this clip's expansion limit");
+            .expect_err("dense ghosts would exceed this clip's expansion limit");
 
         assert!(error.to_string().contains("reduce its notes or repeats"));
         assert_eq!(session.project(), &before);
@@ -389,23 +394,27 @@ mod tests {
     #[test]
     fn freezing_generated_controllers_preserves_playback_and_undo_restores_settings() {
         let (mut session, _, clip) = session_with_clip();
-        session.project.midi_clip_mut(clip).unwrap().notes =
-            vec![auris_core::Note::new(60, Ticks::ZERO, Ticks(1920))];
+        session.project.midi_clip_mut(clip).unwrap().notes = vec![
+            auris_core::Note::new(60, Ticks::ZERO, Ticks(960)),
+            auris_core::Note::new(64, Ticks(1920), Ticks(960)),
+        ];
         session
             .set_clip_transforms(
                 clip,
-                vec![NoteTransform::Pitch {
-                    settings: auris_core::PitchPerformance {
-                        modulation: 0.7,
-                        volume_swell: 0.8,
-                        ..auris_core::PitchPerformance::default()
+                vec![
+                    NoteTransform::Pedal { amount: 1.0 },
+                    NoteTransform::Pitch {
+                        settings: auris_core::PitchPerformance {
+                            brightness: 0.8,
+                            ..auris_core::PitchPerformance::default()
+                        },
                     },
-                }],
+                ],
             )
             .unwrap();
         let curves = [
-            auris_core::project::ClipCurve::MODULATION,
-            auris_core::project::ClipCurve::Controller(7),
+            auris_core::project::ClipCurve::SUSTAIN,
+            auris_core::project::ClipCurve::BRIGHTNESS,
         ];
         let heard: Vec<_> = curves
             .iter()
@@ -433,7 +442,7 @@ mod tests {
         }
         session.undo();
         assert!(session.midi_clip(clip).unwrap().controllers.is_empty());
-        assert_eq!(session.clip_transforms(clip).unwrap().len(), 1);
+        assert_eq!(session.clip_transforms(clip).unwrap().len(), 2);
     }
 
     #[test]
@@ -442,15 +451,31 @@ mod tests {
         let original = session.midi_clip(clip).unwrap().notes.clone();
         let stack = vec![
             NoteTransform::Gate { amount: 0.5 },
-            NoteTransform::Brush { amount: 0.5 },
-            NoteTransform::Mute { amount: 0.5 },
-            NoteTransform::Stroke {
-                spread_ms: 30.0,
-                direction: auris_core::StrokeDirection::HighToLow,
+            NoteTransform::Ghost {
+                settings: auris_core::GhostNotes {
+                    density: 1.0,
+                    velocity: 0.15,
+                    pattern: auris_core::GhostPattern::Sixteenths,
+                    preserve_rests: false,
+                    ..auris_core::GhostNotes::default()
+                },
             },
-            NoteTransform::Humanize {
-                amount: 0.5,
-                seed: 19,
+            NoteTransform::Strum {
+                settings: auris_core::Strum {
+                    spread_ms: 30.0,
+                    direction: auris_core::StrokeDirection::HighToLow,
+                    clock: auris_core::StrumClock::Attacks,
+                    variation: 0.0,
+                    ..auris_core::Strum::default()
+                },
+            },
+            NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    timing: 0.5,
+                    velocity: 0.5,
+                    seed: 19,
+                    ..auris_core::Expression::default()
+                },
             },
         ];
         session.set_clip_transforms(clip, stack.clone()).unwrap();
@@ -498,7 +523,15 @@ mod tests {
                 clip,
                 vec![
                     NoteTransform::Gate { amount: 0.5 },
-                    NoteTransform::Brush { amount: 1.0 },
+                    NoteTransform::Ghost {
+                        settings: auris_core::GhostNotes {
+                            density: 1.0,
+                            velocity: 0.3,
+                            pattern: auris_core::GhostPattern::Sixteenths,
+                            preserve_rests: false,
+                            ..auris_core::GhostNotes::default()
+                        },
+                    },
                 ],
             )
             .unwrap();

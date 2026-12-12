@@ -348,16 +348,13 @@ pub mod prelude {
         ConsonantWidths, Destination, DrumMap, DrumRole, DrumVoiceRecipe, EffectSlot, EffectSlotId,
         FadeCurve, Fall, GhostNotes, GhostPattern, LayerShape, LayerVoice, MAX_LAYER_OFFSET,
         MAX_STRING_MS, MidiClip, MixerStrip, Note, NoteTransform, Output, PluginRegistry,
-        PresetRef, Project, STRUM_VALUES, SUSTAIN_MAX_TICKS, Scoop, SectionMap, SectionPoint,
-        SectionSpan, SingerPitch, SingerTrack, SoundFontId, SoundFontRef, SourceId,
-        StrokeDirection, Subdivision, Tap, Track, TrackId, TrackKind, Vibrato, default_frame_hop,
-        default_loop_end, loop_passes, sounding_length,
+        PresetRef, Project, STRUM_VALUES, Scoop, SectionMap, SectionPoint, SectionSpan,
+        SingerPitch, SingerTrack, SoundFontId, SoundFontRef, SourceId, StrokeDirection,
+        Subdivision, Tap, Track, TrackId, TrackKind, Vibrato, default_frame_hop, default_loop_end,
+        loop_passes, sounding_length,
     };
     pub use auris_core::{Comment, CommentId, JoinRefusal};
-    pub use auris_core::{
-        Expression, GroovePoint, GrooveTemplate, PitchPerformance, Strum, StrumClock,
-        VolumeContour, VolumeContourPreset,
-    };
+    pub use auris_core::{Expression, Interpretation, PitchPerformance, Strum, StrumClock};
     pub use auris_core::{Glissando, GlissandoId, PitchClasses};
     pub use auris_core::{PerformancePreset, PresetFamily, builtin_performance_presets};
     pub use auris_core::{Tuning, TuningError, TuningPreset};

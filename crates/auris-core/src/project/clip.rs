@@ -179,26 +179,12 @@ pub fn validated_loop_pass_count(clip: ClipId, content: Ticks, loop_end: Ticks) 
 
 fn stage_note_bound(notes: u128, transform: &super::NoteTransform, length: Ticks) -> u128 {
     match transform {
-        super::NoteTransform::Octaves { above, below } => {
-            let copies = 1 + u128::from(*above > 0.0) + u128::from(*below > 0.0);
-            notes.saturating_mul(copies)
-        }
-        super::NoteTransform::Mute { amount } | super::NoteTransform::Slide { amount }
-            if amount.is_nan() || *amount > 0.0 =>
-        {
-            notes.saturating_mul(2)
-        }
         super::NoteTransform::Ghost { settings }
             if (settings.density.is_nan() || settings.density > 0.0)
                 && (settings.velocity.is_nan() || settings.velocity > 0.0) =>
         {
             // Ghosts visit a sixteenth-note grid. At any candidate the preceding chord can
             // contain every current note; one extra slot covers an off-grid clip origin.
-            let step = (Ticks::QUARTER.raw() / 4) as u128;
-            let slots = (length.raw().max(0) as u128).div_ceil(step) + 1;
-            notes.saturating_mul(slots.saturating_add(1))
-        }
-        super::NoteTransform::Brush { amount } if amount.is_nan() || *amount > 0.0 => {
             let step = (Ticks::QUARTER.raw() / 4) as u128;
             let slots = (length.raw().max(0) as u128).div_ceil(step) + 1;
             notes.saturating_mul(slots.saturating_add(1))
@@ -2575,7 +2561,15 @@ mod tests {
             .into_iter()
             .map(|voice| crate::NoteTransform::ForDrumVoice {
                 voice: voice.into(),
-                transforms: vec![crate::NoteTransform::Brush { amount: 1.0 }],
+                transforms: vec![crate::NoteTransform::Ghost {
+                    settings: crate::GhostNotes {
+                        density: 1.0,
+                        velocity: 0.3,
+                        pattern: crate::GhostPattern::Sixteenths,
+                        preserve_rests: false,
+                        ..crate::GhostNotes::default()
+                    },
+                }],
             })
             .collect();
         clip.loop_end = length * 20;
@@ -2730,9 +2724,13 @@ mod tests {
         let mut clip = MidiClip::new(ClipId(1), "loose", Ticks::ZERO, bar);
         clip.notes.push(Note::new(60, Ticks(480), Ticks(240)));
         clip.loop_end = bar * 4;
-        clip.transforms.push(crate::NoteTransform::Humanize {
-            amount: 1.0,
-            seed: 5,
+        clip.transforms.push(crate::NoteTransform::Expression {
+            settings: crate::Expression {
+                timing: 1.0,
+                velocity: 1.0,
+                seed: 5,
+                ..crate::Expression::default()
+            },
         });
         let mut in_pass: Vec<Ticks> = clip
             .sounding_notes(120.0)
@@ -3540,10 +3538,7 @@ mod tests {
         project.midi_clip_mut(right).unwrap().muted = false;
 
         project.midi_clip_mut(right).unwrap().transforms =
-            vec![super::super::NoteTransform::Octaves {
-                above: 0.5,
-                below: 0.0,
-            }];
+            vec![super::super::NoteTransform::Gate { amount: 0.5 }];
         assert_eq!(
             project.midi_join_refusal(&[left, right]),
             Some(JoinRefusal::DifferentTransforms)

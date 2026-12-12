@@ -559,10 +559,11 @@ mod clip_tests {
     fn the_performance_stack_plays_the_run_with_everything_else() {
         let mut clip = MidiClip::new(crate::ClipId(1), "Run", Ticks::ZERO, Ticks::from_beats(4.0));
         clip.glissandi.push(run_up_an_octave());
-        clip.transforms
-            .push(NoteTransform::Transpose { semitones: 2 });
-        let pitches: Vec<u8> = heard(&clip).into_iter().map(|(_, pitch)| pitch).collect();
-        assert_eq!(pitches, [62, 64, 66, 67, 69, 71, 73]);
+        let plain: Vec<_> = clip.sounding_notes(120.0).collect();
+        clip.transforms.push(NoteTransform::Gate { amount: 0.5 });
+        let gated: Vec<_> = clip.sounding_notes(120.0).collect();
+        assert_eq!(gated.len(), plain.len());
+        assert!(gated.iter().zip(&plain).all(|(g, p)| g.length < p.length));
     }
 
     #[test]

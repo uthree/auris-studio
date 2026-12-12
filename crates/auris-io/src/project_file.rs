@@ -343,7 +343,7 @@ pub fn stage_file_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile> {
 ///
 /// Every version bump must decide whether the version it replaces joins this range. Version 32
 /// forgot to, and a project saved the day before would not open at all.
-const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=40;
+const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=41;
 
 /// Reads a project from `path`.
 ///
@@ -379,7 +379,7 @@ pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
         });
     }
 
-    let mut project: Project = if probe.format_version < SAMPLERS_MERGED {
+    let mut project: Project = if probe.format_version < PERFORMANCE_SIMPLIFIED {
         let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
         if probe.format_version < SENDS_FOLDED {
             fold_sends_into_outputs(&mut document);
@@ -387,7 +387,10 @@ pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
         if probe.format_version < EFFECT_COMMENTS_ON_STRIPS {
             move_effect_comments_to_strips(&mut document);
         }
-        merge_samplers(&mut document);
+        if probe.format_version < SAMPLERS_MERGED {
+            merge_samplers(&mut document);
+        }
+        migrate_performance_transforms(&mut document);
         serde_json::from_value(document)?
     } else {
         serde_json::from_slice(bytes)?
@@ -425,6 +428,38 @@ const EFFECT_COMMENTS_ON_STRIPS: u32 = 37;
 
 /// The first format version with one sampler rather than a SoundFont player and an audio sampler.
 const SAMPLERS_MERGED: u32 = 40;
+
+/// The first format version with the simplified clip performance transform schema.
+const PERFORMANCE_SIMPLIFIED: u32 = 42;
+
+/// Migrates pre-v42 clip performance transforms in place on the parsed project JSON.
+fn migrate_performance_transforms(document: &mut serde_json::Value) {
+    use serde_json::Value;
+    match document {
+        Value::Array(items) => items.iter_mut().for_each(migrate_performance_transforms),
+        Value::Object(map) => {
+            if let Some(Value::Array(transforms)) = map.get_mut("transforms") {
+                let transpose = auris_core::migrate_transforms_json(transforms);
+                if transpose != 0
+                    && let Some(Value::Array(notes)) = map.get_mut("notes")
+                {
+                    for note in notes {
+                        if let Some(pitch) = note.get("pitch").and_then(Value::as_i64) {
+                            let shifted = (pitch + i64::from(transpose)).clamp(0, 127) as u8;
+                            if let Some(obj) = note.as_object_mut() {
+                                obj.insert("pitch".into(), Value::from(shifted));
+                            }
+                        }
+                    }
+                }
+            }
+            for value in map.values_mut() {
+                migrate_performance_transforms(value);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// The SoundFont player's id before the samplers were merged.
 const OLD_SOUNDFONT_PLAYER: &str = "auris.sampler.soundfont";
@@ -1508,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    fn version_27_loads_with_the_original_volume_shape() {
+    fn version_27_loads_with_legacy_pitch_fields_ignored() {
         let file = TempFile::new("version-27.auris");
         let mut expected = demo_project();
         let track = expected.add_instrument_track("Strings", "auris.synth.pulse");
@@ -1521,29 +1556,12 @@ mod tests {
             .transforms
             .push(auris_core::NoteTransform::Pitch {
                 settings: auris_core::PitchPerformance {
-                    volume_swell: 0.7,
+                    vibrato: 0.2,
                     ..Default::default()
                 },
             });
         let mut value = serde_json::to_value(&expected).unwrap();
         value["format_version"] = serde_json::json!(27);
-        fn remove_contours(value: &mut serde_json::Value) {
-            match value {
-                serde_json::Value::Object(fields) => {
-                    fields.remove("volume_contour");
-                    for value in fields.values_mut() {
-                        remove_contours(value);
-                    }
-                }
-                serde_json::Value::Array(values) => {
-                    for value in values {
-                        remove_contours(value);
-                    }
-                }
-                _ => {}
-            }
-        }
-        remove_contours(&mut value);
         std::fs::write(file.path(), serde_json::to_vec(&value).unwrap()).unwrap();
         let loaded = load_project(file.path()).unwrap();
         assert_eq!(loaded.format_version, Project::FORMAT_VERSION);
