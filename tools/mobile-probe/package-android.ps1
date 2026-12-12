@@ -3,6 +3,7 @@ param(
     [ValidateSet('x86_64', 'arm64-v8a')][string] $Abi = 'x86_64',
     [switch] $Studio,
     [switch] $Gpui,
+    [string] $DictionaryRoot,
     [string[]] $Vst3Plugin = @(),
     [string[]] $Vst3Notice = @(),
     [string] $Sdk = $env:ANDROID_HOME,
@@ -132,6 +133,30 @@ foreach ($oldNotice in Get-ChildItem -LiteralPath $assets -File) {
     Remove-Item -LiteralPath $oldNotice.FullName
 }
 Copy-Item -Path "$PSScriptRoot/../../licenses/*" -Destination $assets
+# Stage only the compiled dictionary files. Keep the assets flat so the
+# existing notice cleanup also removes a previous build's dictionary.
+if ($DictionaryRoot -and !$Gpui) { throw 'The Japanese dictionary requires -Gpui.' }
+if ($Gpui) {
+    $defaultDictionary = Join-Path $PSScriptRoot '../../Dictionary'
+    if (!$DictionaryRoot -and (Test-Path -LiteralPath (Join-Path $defaultDictionary 'naist-jdic'))) {
+        $DictionaryRoot = $defaultDictionary
+    }
+    if ($DictionaryRoot) {
+        $license = Join-Path $DictionaryRoot 'naist-jdic_License.md'
+        if (!(Test-Path -LiteralPath $license -PathType Leaf) -or !(Get-Item -LiteralPath $license).Length) {
+            throw 'The NAIST dictionary requires its license. Run tools/fetch-dictionary.ps1.'
+        }
+        Copy-Item -LiteralPath $license -Destination $assets
+        foreach ($file in Get-Content -LiteralPath "$source/dictionary-files.txt") {
+            if ($file -notmatch '^[a-z_]+[.][a-z]+$') { throw "Invalid dictionary filename $file" }
+            $compiled = Join-Path $DictionaryRoot "naist-jdic/$file"
+            if (!(Test-Path -LiteralPath $compiled -PathType Leaf) -or !(Get-Item -LiteralPath $compiled).Length) {
+                throw "Missing dictionary component $file"
+            }
+            Copy-Item -LiteralPath $compiled -Destination (Join-Path $assets "naist-jdic-$file")
+        }
+    }
+}
 foreach ($notice in $Vst3Notice) {
     $path = (Resolve-Path -LiteralPath $notice).Path
     $target = Join-Path $assets ([IO.Path]::GetFileName($path))

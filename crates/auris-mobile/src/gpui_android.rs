@@ -16,7 +16,13 @@ fn android_main(app: android_activity::AndroidApp) {
         // Set the native environment before starting application workers or loading plugins.
         // On a translated ABI, Java's Os.setenv updates the VM's environment, which can
         // differ from the one read by packaged native libraries.
-        unsafe { std::env::set_var("XDG_DATA_HOME", root) };
+        let dictionary = root
+            .join(auris_session::library::DICTIONARY_FOLDER)
+            .join(auris_session::library::JAPANESE_DICTIONARY.sha256);
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", root);
+            std::env::set_var(auris_session::library::DICTIONARY_DIR_VAR, dictionary);
+        }
     }
     init_logger();
     jni::install_panic_hook();
@@ -61,6 +67,19 @@ fn android_main(app: android_activity::AndroidApp) {
             let _ = tempfile::env::override_temp_dir(&cache.canonicalize()?);
             let mut options =
                 SessionOptions::headless().with_soundfont_library(root.join("soundfonts.json"));
+            let assets = app.asset_manager();
+            let dictionary = root
+                .join(auris_session::library::DICTIONARY_FOLDER)
+                .join(auris_session::library::JAPANESE_DICTIONARY.sha256);
+            options.shipped_dictionary = crate::dictionary::install(&dictionary, |name| {
+                let file = assets.open(&std::ffi::CString::new(name).ok()?)?;
+                let size = file.length();
+                Some((file, size))
+            })
+            .unwrap_or_else(|error| {
+                log::warn!("Could not install the Japanese dictionary: {error}");
+                false
+            });
             options.audio = true;
             options.audio_suspended = true;
             options.autosave = true;

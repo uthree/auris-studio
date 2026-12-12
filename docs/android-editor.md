@@ -290,7 +290,13 @@ cargo run --locked -p auris-mobile --features gpui-desktop-probe --example gpui_
 Pass `-- --verify` to open the sketch, draw the initial view, and exit.
 
 Use the toolchain variables from the preceding section, then build and
-package with the experiment enabled.
+package with the experiment enabled. For Japanese kanji readings and pitch
+accent analysis, run `./tools/fetch-dictionary.ps1` once before packaging.
+The GPUI packager includes the desktop NAIST dictionary and its license
+when `Dictionary/naist-jdic` exists. Pass `-DictionaryRoot` to use another
+fetch destination containing the same pinned dictionary and notice.
+The first launch needs about 80 MB of private storage to extract it.
+Without these assets the editor still accepts explicit kana readings.
 
 ```powershell
 cargo build --locked -p auris-mobile --features gpui-experiment --target $target
