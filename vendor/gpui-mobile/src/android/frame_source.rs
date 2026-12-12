@@ -66,7 +66,31 @@ thread_local! {
 }
 
 /// The loop thread's `ALooper`, for [`wake`] from other threads.
-static MAIN_LOOPER: AtomicPtr<ndk_sys::ALooper> = AtomicPtr::new(ptr::null_mut());
+static MAIN_LOOPER: std::sync::Mutex<Option<MainLooper>> = std::sync::Mutex::new(None);
+struct MainLooper(*mut ndk_sys::ALooper);
+// SAFETY: only woken across threads. Uninstall serializes with every wake
+// before android_main returns and its thread-owned looper can go away.
+unsafe impl Send for MainLooper {}
+
+fn wake_main() {
+    if let Some(looper) = MAIN_LOOPER.lock().unwrap().as_ref() {
+        // SAFETY: the lock holds off teardown and ALooper_wake is thread-safe.
+        unsafe {
+            ndk_sys::ALooper_wake(looper.0);
+        }
+    }
+}
+
+pub(crate) fn uninstall() {
+    let mut slot = MAIN_LOOPER.lock().unwrap();
+    // SAFETY: query the current loop thread. A newer Activity may already own the slot.
+    let current = unsafe { ndk_sys::ALooper_forThread() };
+    if slot.as_ref().is_some_and(|l| l.0 == current) {
+        slot.take();
+    }
+    drop(slot);
+    PACER.with(|p| p.borrow_mut().take());
+}
 
 /// The vsync thread's `ALooper`; null while it has no choreographer.
 static VSYNC_LOOPER: AtomicPtr<ndk_sys::ALooper> = AtomicPtr::new(ptr::null_mut());
@@ -91,7 +115,7 @@ static OFF_THREAD_DEMAND: AtomicBool = AtomicBool::new(false);
 pub(crate) fn install() {
     // SAFETY: plain query of the calling thread's looper.
     let looper = unsafe { ndk_sys::ALooper_forThread() };
-    MAIN_LOOPER.store(looper, Ordering::Release);
+    *MAIN_LOOPER.lock().unwrap() = (!looper.is_null()).then_some(MainLooper(looper));
 
     let has_choreographer = *VSYNC_THREAD.get_or_init(spawn_vsync_thread);
     PACER.with(|slot| {
@@ -173,7 +197,7 @@ unsafe extern "C" fn on_vsync(
     _data: *mut std::ffi::c_void,
 ) {
     FRAME_DUE.store(true, Ordering::Release);
-    wake_looper(&MAIN_LOOPER);
+    wake_main();
 }
 
 fn wake_looper(looper: &AtomicPtr<ndk_sys::ALooper>) {
@@ -249,5 +273,5 @@ pub(crate) fn poll_timeout(next_delayed_task: Option<Instant>, can_draw: bool) -
 /// the looper's file descriptors (`TEXT_INPUT_DIRTY`, [`schedule_frame`]
 /// from another thread). A no-op before [`install`].
 pub(crate) fn wake() {
-    wake_looper(&MAIN_LOOPER);
+    wake_main();
 }

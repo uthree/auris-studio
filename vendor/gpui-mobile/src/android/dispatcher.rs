@@ -50,6 +50,8 @@ use parking_lot::Mutex;
 unsafe extern "C" {
     /// Returns the looper associated with the calling thread, or null.
     fn ALooper_forThread() -> *mut libc_looper_opaque;
+    fn ALooper_acquire(looper: *mut libc_looper_opaque);
+    fn ALooper_release(looper: *mut libc_looper_opaque);
     /// Returns from a blocking poll on the looper; safe from any thread.
     fn ALooper_wake(looper: *mut libc_looper_opaque);
 }
@@ -162,6 +164,11 @@ impl AndroidDispatcher {
             .unwrap_or(4)
             .max(2);
 
+        // A delayed task can hold this dispatcher past NativeActivity destruction.
+        // SAFETY: this is the current thread's non-null looper, released in Drop.
+        unsafe {
+            ALooper_acquire(looper);
+        }
         let dispatcher = Arc::new(Self {
             main_queue: Mutex::new(VecDeque::new()),
             looper,
@@ -311,6 +318,17 @@ impl AndroidDispatcher {
     /// Stop accepting new tasks and signal the thread-pool to wind down.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for AndroidDispatcher {
+    fn drop(&mut self) {
+        if !self.looper.is_null() {
+            // SAFETY: balances the reference acquired in new, after the final user.
+            unsafe {
+                ALooper_release(self.looper);
+            }
+        }
     }
 }
 
