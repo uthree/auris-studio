@@ -3,8 +3,11 @@
 use std::{path::PathBuf, sync::mpsc};
 
 use auris_agent::HistorySnapshot;
-use auris_session::conversations::{
-    Conversation, ConversationContent, ConversationInfo, ConversationMessage, ConversationStore,
+use auris_session::{
+    choices::ChoiceCard,
+    conversations::{
+        Conversation, ConversationContent, ConversationInfo, ConversationMessage, ConversationStore,
+    },
 };
 
 use crate::editor::Editor;
@@ -51,20 +54,33 @@ pub(super) enum Operation {
     Rename(String),
     Archive(bool),
     Delete,
-    Begin { prompt: String },
+    Begin(Submission),
+    ToggleChoice { message: u64, option: usize },
     Save,
+}
+
+pub(super) enum Submission {
+    Prompt(String),
+    Choice { message: u64, option: Option<usize> },
 }
 
 pub(super) struct Prepared {
     pub(super) prompt: String,
+    pub(super) choice_question: Option<String>,
     pub(super) memory: HistorySnapshot,
+}
+
+pub(super) enum HistoryUpdate {
+    Send(Box<Prepared>),
+    ShowLatest,
+    KeepScroll,
 }
 
 struct Reply {
     store: ConversationStore,
     active: Conversation,
     rows: Vec<ConversationInfo>,
-    prepared: Option<Prepared>,
+    update: HistoryUpdate,
 }
 
 #[derive(Default)]
@@ -87,6 +103,14 @@ impl History {
         self.pending.is_some()
     }
 
+    pub(super) fn choice_open(&self, conversation: &str, message: u64) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active.info.id == conversation
+                && !active.info.archived
+                && open_choice_index(active, message).is_some()
+        })
+    }
+
     pub(super) fn request(&mut self, operation: Operation) -> Result<(), String> {
         if self.pending() {
             return Err("A conversation operation is already in progress".into());
@@ -104,7 +128,7 @@ impl History {
         Ok(())
     }
 
-    pub(super) fn poll(&mut self) -> Option<Result<Option<Prepared>, String>> {
+    pub(super) fn poll(&mut self) -> Option<Result<HistoryUpdate, String>> {
         let result = match self.pending.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -119,7 +143,7 @@ impl History {
             self.active = Some(reply.active);
             self.rows = reply.rows;
             self.dirty = false;
-            reply.prepared
+            reply.update
         }))
     }
 
@@ -127,6 +151,62 @@ impl History {
         if let Some(active) = &mut self.active {
             append(active, content, model);
             self.dirty = true;
+        }
+    }
+}
+
+fn open_choice_index(active: &Conversation, message: u64) -> Option<usize> {
+    let messages = &active.transcript.messages;
+    for (index, entry) in messages.iter().enumerate().rev() {
+        match &entry.content {
+            ConversationContent::User { .. } => return None,
+            ConversationContent::Choices {
+                answered: false, ..
+            } if entry.id == message => {
+                return Some(index);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn open_choice(
+    active: &mut Conversation,
+    message: u64,
+) -> Result<(&ChoiceCard, &mut Vec<usize>, &mut bool), String> {
+    let index = open_choice_index(active, message).ok_or("That choice is closed")?;
+    let ConversationContent::Choices {
+        card,
+        picked,
+        answered,
+    } = &mut active.transcript.messages[index].content
+    else {
+        return Err("That choice is closed".into());
+    };
+    Ok((card, picked, answered))
+}
+
+fn resolve_submission(
+    active: &mut Conversation,
+    submission: Submission,
+) -> Result<(String, Option<String>), String> {
+    match submission {
+        Submission::Prompt(text) => {
+            active.transcript.draft.clear();
+            Ok((text, None))
+        }
+        Submission::Choice { message, option } => {
+            let (card, picked, answered) = open_choice(active, message)?;
+            let next = match option {
+                Some(index) if !card.multiple => vec![index],
+                None if card.multiple => picked.clone(),
+                _ => return Err("That choice requires a different selection method".into()),
+            };
+            let text = card.answer(&next).ok_or("Choose a valid answer first")?;
+            *picked = next;
+            *answered = true;
+            Ok((text, Some(card.question.clone())))
         }
     }
 }
@@ -154,7 +234,7 @@ fn run(
     active: Option<Conversation>,
     operation: Operation,
 ) -> Result<Reply, String> {
-    let mut prepared = None;
+    let mut update = HistoryUpdate::ShowLatest;
     let (store, active) = if let Operation::Initialize(location) = operation {
         let legacy = match &location {
             Location::Project(folder) => Some(folder.join(".auris-conversation.json")),
@@ -189,13 +269,22 @@ fn run(
                 store.delete(&id)?;
                 most_recent(&store)?
             }
-            Operation::Begin { prompt } => {
+            Operation::ToggleChoice { message, option } => {
+                let (card, picked, _) = open_choice(&mut active, message)?;
+                if !card.toggle_pick(picked, option) {
+                    return Err("That choice cannot be toggled".into());
+                }
+                update = HistoryUpdate::KeepScroll;
+                store.save(&id, &active.transcript)?
+            }
+            Operation::Begin(submission) => {
                 if store.load(&id)?.info.archived {
                     return Err("Restore the conversation before sending messages".into());
                 }
                 let memory = auris_agent::load_history_background(store.memory_path(&id)?, false)
                     .recv()
                     .map_err(|error| error.to_string())??;
+                let (prompt, choice_question) = resolve_submission(&mut active, submission)?;
                 if active.transcript.interrupted {
                     append(&mut active, ConversationContent::Status {
                         text: "This turn was interrupted. Check the current project before continuing.".into(),
@@ -210,8 +299,11 @@ fn run(
                     String::new(),
                 );
                 active.transcript.interrupted = true;
-                active.transcript.draft.clear();
-                prepared = Some(Prepared { prompt, memory });
+                update = HistoryUpdate::Send(Box::new(Prepared {
+                    prompt,
+                    choice_question,
+                    memory,
+                }));
                 store.save(&id, &active.transcript)?
             }
             Operation::Save => store.save(&id, &active.transcript)?,
@@ -225,6 +317,6 @@ fn run(
         store,
         active,
         rows,
-        prepared,
+        update,
     })
 }

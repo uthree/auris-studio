@@ -1,11 +1,14 @@
 //! Conversation list and transcript presentation for the touch panel.
 
 use auris_i18n::Key;
-use auris_session::conversations::{ConversationContent, ConversationInfo, ConversationMessage};
+use auris_session::{
+    choices::ChoiceCard,
+    conversations::{ConversationContent, ConversationInfo, ConversationMessage},
+};
 
 use crate::gpui::{Context, Div, div, prelude::*, px, rgb};
 
-use super::{Input, LANGUAGE, Operation, PianoRoll, button};
+use super::{Input, LANGUAGE, Operation, PianoRoll, Submission, button};
 
 impl PianoRoll {
     pub(super) fn render_conversation_header(&self, cx: &Context<Self>) -> Div {
@@ -256,6 +259,9 @@ impl PianoRoll {
         message: &ConversationMessage,
         cx: &Context<Self>,
     ) -> Div {
+        if let ConversationContent::Choices { card, picked, .. } = &message.content {
+            return self.render_agent_choices(message.id, card, picked, cx);
+        }
         let (key, text, detail) = match &message.content {
             ConversationContent::User { text, .. } => {
                 (Some(Key::AgentTranscriptYou), text.clone(), None)
@@ -288,17 +294,8 @@ impl PianoRoll {
                 format!("{name} · {line}"),
                 Some(format!("{args}\n{detail}")),
             ),
-            ConversationContent::Choices { card, picked, .. } => {
-                let mut text = card.question.clone();
-                for (index, option) in card.options.iter().enumerate() {
-                    text.push_str(if picked.contains(&index) {
-                        "\n✓ "
-                    } else {
-                        "\n• "
-                    });
-                    text.push_str(&option.label);
-                }
-                (Some(Key::AgentTranscriptAgent), text, None)
+            ConversationContent::Choices { .. } => {
+                unreachable!("choice cards use their own layout")
             }
         };
         let id = message.id;
@@ -324,6 +321,131 @@ impl PianoRoll {
                 .children((self.agent.expanded_message == Some(id)).then_some(detail)),
             None => entry.child(text),
         }
+    }
+
+    fn render_agent_choices(
+        &self,
+        id: u64,
+        card: &ChoiceCard,
+        picked: &[usize],
+        cx: &Context<Self>,
+    ) -> Div {
+        let history = &self.agent.history;
+        let conversation = history
+            .active
+            .as_ref()
+            .map_or("", |active| &active.info.id)
+            .to_owned();
+        let open = history.choice_open(&conversation, id);
+        let ready = open
+            && !self.agent.busy
+            && !history.dirty
+            && !history.pending()
+            && self.agent.input.is_none();
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .p(px(8.))
+            .bg(rgb(0x292e39))
+            .child(
+                div()
+                    .font_weight(crate::gpui::FontWeight::SEMIBOLD)
+                    .child(card.question.clone()),
+            )
+            .children(card.multiple.then(|| {
+                div()
+                    .text_size(px(12.))
+                    .child(Key::ChoicesMultiple.get(LANGUAGE))
+            }));
+        for (index, option) in card.options.iter().enumerate() {
+            let chosen = picked.contains(&index);
+            let marker = match (card.multiple, chosen, open) {
+                (_, true, _) => "✓",
+                (true, false, _) => "□",
+                (false, false, true) => "›",
+                (false, false, false) => "·",
+            };
+            let row = div()
+                .id(crate::gpui::SharedString::from(format!(
+                    "agent-choice-{id}-option-{index}"
+                )))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .min_h(px(44.))
+                .rounded(px(5.))
+                .bg(rgb(if chosen {
+                    0x26635f
+                } else if ready {
+                    0x354760
+                } else {
+                    0x292e39
+                }))
+                .child(div().flex_shrink_0().w(px(12.)).child(marker))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(option.label.clone())
+                        .children(
+                            option
+                                .detail
+                                .clone()
+                                .map(|detail| div().text_size(px(12.)).child(detail)),
+                        ),
+                );
+            let conversation = conversation.clone();
+            let multiple = card.multiple;
+            view = view.child(if ready {
+                row.on_click(cx.listener(move |view, _, _, cx| {
+                    let action = if multiple {
+                        Operation::ToggleChoice {
+                            message: id,
+                            option: index,
+                        }
+                    } else {
+                        Operation::Begin(Submission::Choice {
+                            message: id,
+                            option: Some(index),
+                        })
+                    };
+                    view.agent_choice_operation(&conversation, id, action, cx);
+                }))
+            } else {
+                row
+            });
+        }
+        if open && card.multiple {
+            let enabled = ready && card.accepts(picked);
+            let send = button(
+                crate::gpui::SharedString::from(format!("agent-choice-{id}-send")),
+                Key::ChoicesSend.get(LANGUAGE),
+            )
+            .bg(rgb(if enabled { 0x26635f } else { 0x354052 }));
+            view = view.child(div().flex().justify_end().child(if enabled {
+                send.on_click(cx.listener(move |view, _, _, cx| {
+                    view.agent_choice_operation(
+                        &conversation,
+                        id,
+                        Operation::Begin(Submission::Choice {
+                            message: id,
+                            option: None,
+                        }),
+                        cx,
+                    );
+                }))
+            } else {
+                send
+            }));
+        }
+        view
     }
 }
 fn conversation_title(info: &ConversationInfo) -> String {

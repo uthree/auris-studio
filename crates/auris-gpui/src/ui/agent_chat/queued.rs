@@ -68,15 +68,8 @@ impl AgentChat {
         if !self.choices_open(index) {
             return;
         }
-        if let Some(ChatEntry::Choices { card, picked, .. }) = self.entries.get_mut(index)
-            && card.multiple
-            && option < card.options.len()
-        {
-            if let Some(at) = picked.iter().position(|&ticked| ticked == option) {
-                picked.remove(at);
-            } else {
-                picked.push(option);
-            }
+        if let Some(ChatEntry::Choices { card, picked, .. }) = self.entries.get_mut(index) {
+            card.toggle_pick(picked, option);
         }
     }
 }

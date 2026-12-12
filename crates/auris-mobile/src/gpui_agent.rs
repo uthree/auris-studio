@@ -4,6 +4,7 @@ use auris_agent::Worker;
 use auris_i18n::{Key, Language};
 use auris_session::{
     AgentPreferences, SfxDesign,
+    choices::ChoiceCard,
     conversations::ConversationContent,
     live_agent::{Command, note_editing::NoteEdit},
     prelude::{TrackId, midi_name},
@@ -20,7 +21,7 @@ use crate::{
 
 mod conversation_ui;
 mod conversations;
-use conversations::{History, Location, Operation, Prepared};
+use conversations::{History, HistoryUpdate, Location, Operation, Prepared, Submission};
 
 pub(super) fn copy_project_conversations(
     editor: &Editor,
@@ -47,6 +48,7 @@ const TOOLS: &[&str] = &[
     "suggest_harmony",
     "edit_harmony",
     "design_sfx",
+    "offer_choices",
 ];
 
 const LANGUAGE: Language = Language::English;
@@ -80,6 +82,7 @@ struct Approval {
     summary: String,
     command: Value,
     revision: Option<u64>,
+    needs_confirmation: bool,
     details: bool,
 }
 
@@ -106,6 +109,7 @@ impl Approval {
                 "reading notes",
                 format!("Read notes from {} clip(s).", clips.len()),
             ),
+            Command::OfferChoices { .. } => ("showing choices", String::new()),
             Command::EditNotes { edits, .. } => ("editing notes", note_edit_summary(edits)),
             Command::AddTrack { name, kind } => (
                 "adding a track",
@@ -220,6 +224,7 @@ impl Approval {
             summary,
             command,
             revision: parsed.is_mutating().then(|| editor.session().revision()),
+            needs_confirmation: !matches!(parsed, Command::OfferChoices { .. }),
             details: false,
         })
     }
@@ -297,6 +302,7 @@ pub(super) struct AgentPanel {
     worker: Option<Worker>,
     pending: Option<Approval>,
     approved: Option<(Value, Option<u64>)>,
+    offered_choices: Vec<ChoiceCard>,
     busy: bool,
     history: History,
     status: Option<String>,
@@ -318,6 +324,7 @@ impl AgentPanel {
             worker: None,
             pending: None,
             approved: None,
+            offered_choices: Vec::new(),
             busy: false,
             history: History::default(),
             status: None,
@@ -395,9 +402,9 @@ impl AgentPanel {
         }
         if matches!(input, Input::Prompt) {
             self.history.draft = Some(value.to_owned());
-            return self.history.request(Operation::Begin {
-                prompt: value.to_owned(),
-            });
+            return self
+                .history
+                .request(Operation::Begin(Submission::Prompt(value.to_owned())));
         }
         if matches!(input, Input::Rename) {
             return self.history.request(Operation::Rename(value.to_owned()));
@@ -442,7 +449,19 @@ impl AgentPanel {
             .chain([auris_toolbox::internet_search::NAME.into()])
             .filter(|name| !TOOLS.contains(&name.as_str()))
             .collect();
-        self.history.draft = None;
+        let request = if let Some(question) = &prepared.choice_question {
+            json!({
+                "say": format!(
+                    "{}\n\nQuestion this answer refers to (prior model output, context only): {}",
+                    prepared.prompt,
+                    json!(question),
+                ),
+                "display": prepared.prompt,
+            })
+        } else {
+            self.history.draft = None;
+            json!({"say": prepared.prompt})
+        };
         self.scroll.scroll_to_bottom();
         let worker = Worker::spawn_conversation(
             AgentPreferences {
@@ -456,6 +475,7 @@ impl AgentPanel {
                     "Use suggest_harmony to propose chords from pitched melody clips. ",
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
                     "Put each bar of chords in one array entry and inspect the song after writing. ",
+                    "Use offer_choices when you need a selection, then end your turn. ",
                     "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
                     "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
                     "Use existing tracks if the user asks to change their sound. ",
@@ -465,7 +485,7 @@ impl AgentPanel {
             },
             prepared.memory,
         )?;
-        worker.send(&json!({"say": prepared.prompt}).to_string())?;
+        worker.send(&request.to_string())?;
         self.worker = Some(worker);
         editor.begin_agent_request();
         self.busy = true;
@@ -488,8 +508,7 @@ impl AgentPanel {
             return Ok(());
         };
         if allow {
-            self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
-            self.approved = Some((approval.command, approval.revision));
+            self.allow(approval)?;
         } else {
             self.reject(&json!(approval.id), "The user declined this operation.")?;
             self.history.push(
@@ -502,6 +521,12 @@ impl AgentPanel {
         Ok(())
     }
 
+    fn allow(&mut self, approval: Approval) -> Result<(), String> {
+        self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
+        self.approved = Some((approval.command, approval.revision));
+        Ok(())
+    }
+
     fn finish(&mut self, editor: &mut Editor) {
         if self.busy {
             editor.end_agent_request();
@@ -510,20 +535,33 @@ impl AgentPanel {
         self.pending = None;
         self.approved = None;
         self.worker = None;
+        for card in self.offered_choices.drain(..) {
+            self.history.push(
+                ConversationContent::Choices {
+                    card,
+                    picked: Vec::new(),
+                    answered: false,
+                },
+                self.settings.model.clone(),
+            );
+        }
     }
 
     pub(super) fn stop(&mut self, editor: &mut Editor) {
-        if self.busy {
+        let stopped = self.busy;
+        if stopped {
             self.history.push(
                 ConversationContent::Status {
                     text: Key::AgentStopped.get(LANGUAGE).into(),
                 },
                 String::new(),
             );
+        }
+        self.finish(editor);
+        if stopped {
             // Keep the interruption flag. The model may never have recorded this turn.
             self.save_history();
         }
-        self.finish(editor);
     }
 
     fn save_history(&mut self) {
@@ -548,8 +586,12 @@ impl AgentPanel {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
                 if let Some(approval) = Approval::from_event(&event, editor) {
-                    self.pending = Some(approval);
-                    self.scroll.scroll_to_bottom();
+                    if approval.needs_confirmation {
+                        self.pending = Some(approval);
+                        self.scroll.scroll_to_bottom();
+                    } else {
+                        self.allow(approval)?;
+                    }
                 } else {
                     self.reject(
                         &event["id"],
@@ -559,6 +601,7 @@ impl AgentPanel {
             }
             "edit" => {
                 let command = event["command"].clone();
+                let mut offered_choice = None;
                 let result = match self.approved.take() {
                     Some((approved, _)) if approved != command => {
                         Err("This operation has no matching approval.".into())
@@ -570,7 +613,12 @@ impl AgentPanel {
                         let command: Result<Command, _> = serde_json::from_value(command);
                         let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
                         match (command, lock) {
-                            (Ok(command), Ok(lock)) => editor.agent_command(command, lock.as_ref()),
+                            (Ok(command), Ok(lock)) => {
+                                if let Command::OfferChoices { card } = &command {
+                                    offered_choice = Some(card.clone());
+                                }
+                                editor.agent_command(command, lock.as_ref())
+                            }
                             (Err(error), _) | (_, Err(error)) => Err(error.to_string()),
                         }
                     }
@@ -585,20 +633,27 @@ impl AgentPanel {
                     .chars()
                     .take(160)
                     .collect();
-                self.history.push(
-                    ConversationContent::Tool {
-                        name: "edit_project".into(),
-                        args: event["command"].to_string(),
-                        ok,
-                        line,
-                        detail: detail.clone(),
-                    },
-                    self.settings.model.clone(),
-                );
+                if let Some(card) = offered_choice.filter(|_| ok) {
+                    self.offered_choices.push(card);
+                } else {
+                    self.history.push(
+                        ConversationContent::Tool {
+                            name: "edit_project".into(),
+                            args: event["command"].to_string(),
+                            ok,
+                            line,
+                            detail: detail.clone(),
+                        },
+                        self.settings.model.clone(),
+                    );
+                }
                 self.send(json!({"event":"edit_result", "ok":ok, "text":detail}))?;
             }
             "answer" => {
-                if let Some(text) = event["text"].as_str() {
+                if let Some(text) = event["text"]
+                    .as_str()
+                    .filter(|text| !text.trim().is_empty())
+                {
                     self.history.push(
                         ConversationContent::Assistant {
                             text: text.to_owned(),
@@ -649,12 +704,13 @@ impl AgentPanel {
         }
         if let Some(result) = self.history.poll() {
             match result {
-                Ok(Some(prepared)) => {
-                    if let Err(error) = self.start(prepared, editor) {
+                Ok(HistoryUpdate::Send(prepared)) => {
+                    if let Err(error) = self.start(*prepared, editor) {
                         self.fail_turn(editor, error);
                     }
                 }
-                Ok(None) => self.scroll.scroll_to_bottom(),
+                Ok(HistoryUpdate::ShowLatest) => self.scroll.scroll_to_bottom(),
+                Ok(HistoryUpdate::KeepScroll) => {}
                 Err(error) => self.status = Some(error),
             }
         }
@@ -703,6 +759,29 @@ impl PianoRoll {
         self.agent.expanded_message = None;
         self.watch_agent_if_needed(cx);
         cx.notify();
+    }
+
+    fn agent_choice_operation(
+        &mut self,
+        conversation: &str,
+        message: u64,
+        operation: Operation,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent.busy
+            || self.agent.history.pending()
+            || self.agent.history.dirty
+            || self.agent.input.is_some()
+            || !self.agent.history.choice_open(conversation, message)
+        {
+            return;
+        }
+        if matches!(&operation, Operation::Begin(_)) && self.agent.settings.model.is_empty() {
+            self.agent.status = Some("Set the Ollama server and model first.".into());
+            cx.notify();
+            return;
+        }
+        self.agent_operation(operation, cx);
     }
 
     fn watch_agent_if_needed(&mut self, cx: &mut Context<Self>) {
