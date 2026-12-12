@@ -52,6 +52,9 @@ const TOOLS: &[&str] = &[
     "rename_track",
     "set_instrument",
     "add_clip",
+    "generate_phrase",
+    "edit_recipe",
+    "set_drum_assignment",
     "inspect_instrument",
     "set_instrument_params",
     "inspect_performance",
@@ -318,6 +321,73 @@ impl Approval {
                     format!(
                         "{} · #{clip} · {first}{rest}",
                         Key::TrackKindSinger.get(ui_language())
+                    ),
+                )
+            }
+            Command::GeneratePhrase {
+                track,
+                part,
+                start_bar,
+                bars,
+                seed,
+                ..
+            } => (
+                "generating a phrase",
+                format!(
+                    "{} · {} · {part} · bar {start_bar} (+{bars}) · seed {seed}",
+                    Key::EditGenerateClip.get(ui_language()),
+                    track_name(*track)
+                ),
+            ),
+            Command::EditRecipe {
+                clips,
+                drum_voice,
+                operation,
+            } => {
+                let action = if operation.is_read_only() {
+                    "reading a recipe"
+                } else {
+                    "rewriting generated clips"
+                };
+                let warning = if command["operation"]["replace_hand_edits"] == true {
+                    "Replace hand edits · "
+                } else {
+                    ""
+                };
+                (
+                    action,
+                    format!(
+                        "{warning}{clips:?} · {}{}",
+                        drum_voice
+                            .as_ref()
+                            .map_or_else(String::new, |voice| format!("{voice} · ")),
+                        crate::agent_arguments::arrangement(&command["operation"])?
+                    ),
+                )
+            }
+            Command::SetDrumAssignment {
+                track,
+                role,
+                note,
+                remove,
+                remap_clips,
+            } => {
+                let target = if *remove {
+                    "remove".to_owned()
+                } else {
+                    note.as_ref()?.to_string()
+                };
+                let scope = if *remap_clips {
+                    " · remap generated clips"
+                } else {
+                    ""
+                };
+                (
+                    "changing drum assignments",
+                    format!(
+                        "{} · {} · {role} → {target}{scope}",
+                        Key::EditSetDrumAssignment.get(ui_language()),
+                        track_name(*track)
                     ),
                 )
             }
@@ -833,6 +903,8 @@ impl AgentPanel {
                     "Use suggest_harmony to propose chords from pitched melody clips. ",
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
                     "Put each bar of chords in one array entry and inspect the song after writing. ",
+                    "Use generate_phrase for new parts, then read_notes to check the result. Read edit_recipe before regenerating. ",
+                    "Only replace hand edits or remap existing drum clips with set_drum_assignment when explicitly requested. ",
                     "Use offer_choices when you need a selection, then end your turn. ",
                     "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
                     "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",

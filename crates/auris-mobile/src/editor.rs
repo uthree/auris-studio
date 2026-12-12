@@ -3966,6 +3966,55 @@ mod tests {
     }
 
     #[test]
+    fn agent_generates_and_remaps_a_drum_take_in_one_undo() {
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let track = editor.track().0;
+        let before = editor.session.project().clone();
+        let call = |editor: &mut Editor, args: Value| -> Value {
+            serde_json::from_str(
+                &editor
+                    .agent_command(serde_json::from_value(args).unwrap(), None)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        editor.begin_agent_request("Generate and remap a kick");
+        let result = call(
+            &mut editor,
+            json!({"action":"generate_phrase","track":track,"part":"kick","start_bar":3,"bars":2,"seed":42}),
+        );
+        let clip = result["clip"].as_u64().unwrap();
+        assert!(result["notes"].as_u64().unwrap() > 0);
+        let generated = editor.session.project().clone();
+        call(
+            &mut editor,
+            json!({"action":"edit_recipe","clips":[clip],"operation":{"kind":"read"}}),
+        );
+        assert_eq!(editor.session.project(), &generated);
+        call(
+            &mut editor,
+            json!({"action":"edit_recipe","clips":[clip],"operation":{"kind":"regenerate","take":{"kind":"next"}}}),
+        );
+        call(
+            &mut editor,
+            json!({"action":"set_drum_assignment","track":track,"role":"kick","note":35,"remap_clips":true}),
+        );
+        let take = editor.session.project().midi_clip(ClipId(clip)).unwrap().1;
+        assert_eq!(take.recipe.as_ref().unwrap().seed, 43);
+        assert!(!take.notes.is_empty());
+        assert!(take.notes.iter().all(|n| n.pitch == 35));
+        editor.end_agent_request();
+        let after = editor.session.project().clone();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        assert_eq!(editor.session.project(), &after);
+    }
+
+    #[test]
     fn agent_keeps_display_lyrics_separate_from_sung_readings() {
         use serde_json::{Value, json};
         let temp = tempfile::tempdir().unwrap();

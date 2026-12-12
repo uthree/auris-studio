@@ -13,6 +13,10 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
     let edit = &command["operation"];
     let kind = edit["kind"].as_str();
     let replaces = match operation.name.as_str() {
+        "edit_project.edit_recipe" => matches!(kind, Some("patch" | "regenerate")),
+        "edit_project.set_drum_assignment" => {
+            command["remove"] == true || command["remap_clips"] == true
+        }
         "edit_project.automation" => {
             kind == Some("clear") || (kind == Some("set") && edit["replace"] == true)
         }
@@ -68,6 +72,22 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generated_music_warns_before_rewriting_existing_notes() {
+        for command in [
+            json!({"action":"edit_recipe","clips":[4],"operation":{"kind":"patch","settings":{"density":0.5}}}),
+            json!({"action":"edit_recipe","clips":[4],"operation":{"kind":"regenerate","take":{"kind":"next"}}}),
+            json!({"action":"set_drum_assignment","track":3,"role":"kick","note":35,"remap_clips":true}),
+            json!({"action":"set_drum_assignment","track":3,"role":"kick","remove":true}),
+        ] {
+            let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            assert_eq!(
+                approval_summary(&op, &command),
+                Some(Key::AgentApprovalReplaces)
+            );
+        }
+    }
 
     #[test]
     fn automation_warning_distinguishes_a_merge_from_a_replacement() {
