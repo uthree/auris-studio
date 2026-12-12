@@ -31,6 +31,11 @@ enum NameAction {
 
 impl PianoRoll {
     pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
+        if self.panel == Panel::History
+            && let Ok(editor) = &mut self.editor
+        {
+            editor.end_version_audition();
+        }
         self.watch_signal_flow(false);
         if self.panel == Panel::TimbreMap {
             self.close_timbre_finder();
@@ -56,6 +61,14 @@ impl PianoRoll {
                 button("project-back", "Back")
                     .on_click(cx.listener(|view, _, _, cx| view.close_projects(cx))),
             );
+        }
+        if open.is_some() {
+            heading = heading.child(button("project-history", Panel::History.label()).on_click(
+                cx.listener(|view, _, _, cx| {
+                    view.close_projects(cx);
+                    view.show_panel(Panel::History, cx);
+                }),
+            ));
         }
         let deleted = self.project_browser.deleted;
         let page = button(
@@ -615,6 +628,9 @@ impl PianoRoll {
         self.disconnect_project_agent();
         self.audio_export.cancel();
         self.video_export.close_dialog();
+        self.versions = Default::default();
+        self.envelope_drag = None;
+        self.sample_layers = None;
         self.editor = editor;
         self.playhead = None;
         self.count_in_beats = 0;

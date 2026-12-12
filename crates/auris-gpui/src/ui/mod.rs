@@ -40,6 +40,7 @@ pub(crate) mod expression;
 pub(crate) mod glissando;
 mod graph_paint;
 pub mod history_panel;
+pub(crate) mod history_ui;
 pub mod icons;
 pub(crate) mod inline_edit;
 pub mod inspector;

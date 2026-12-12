@@ -187,6 +187,12 @@ pub(super) struct Editor {
     clipped_strips: std::collections::HashSet<Option<TrackId>>,
 }
 
+#[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(super) enum HistoryTarget<'a> {
+    Version(&'a str),
+    Branch(u64),
+}
+
 impl Editor {
     pub(super) fn open(root: &Path, options: SessionOptions) -> Result<Self> {
         let document = root.join("Sketch/Sketch.auris");
@@ -2302,6 +2308,42 @@ impl Editor {
     pub(super) fn remove_signature_point(&mut self, at: Ticks) -> Result<()> {
         self.session.remove_signature_point(at);
         Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn end_version_audition(&mut self) {
+        self.session.end_audition();
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn listen_to_version(&mut self, reference: &str) -> Result<usize> {
+        if self.session.is_recording() {
+            return Err("Stop recording before auditioning a version".into());
+        }
+        Ok(self.session.audition_version(reference)?)
+    }
+
+    /// Restore inside this session so the previous document stays on the undo stack.
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn restore_history(&mut self, target: HistoryTarget<'_>) -> Result<usize> {
+        if self.session.is_recording() {
+            return Err("Stop recording before restoring history".into());
+        }
+        self.end_version_audition();
+        match target {
+            HistoryTarget::Version(reference) => {
+                self.missing_assets = self.session.restore_version(reference)?
+            }
+            HistoryTarget::Branch(id) => {
+                if !self.session.restore_undo_branch(id) {
+                    return Err("This branch cannot be restored".into());
+                }
+                self.missing_assets.clear();
+            }
+        }
+        self.selected_clip = None;
+        self.selected = self.track();
+        Ok(self.missing_assets.len())
     }
 
     pub(super) fn undo(&mut self) {

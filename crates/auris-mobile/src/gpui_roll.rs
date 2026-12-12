@@ -113,6 +113,10 @@ mod envelope_ui;
 mod graph_paint;
 #[path = "gpui_harmony.rs"]
 mod harmony;
+#[path = "gpui_history.rs"]
+mod history;
+#[path = "../../auris-gpui/src/ui/history_ui.rs"]
+mod history_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_midi.rs"]
 mod midi;
@@ -271,6 +275,7 @@ pub(super) struct PianoRoll {
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
+    versions: history_ui::HistoryPanel,
     envelope_drag: Option<envelope::Drag>,
     sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
     parameter_preview: Option<(ParamTarget, f32)>,
@@ -403,6 +408,7 @@ impl PianoRoll {
             signal_flow: None,
             master_mixer: false,
             effect_in_editor: None,
+            versions: Default::default(),
             envelope_drag: None,
             sample_layers: None,
             parameter_preview: None,

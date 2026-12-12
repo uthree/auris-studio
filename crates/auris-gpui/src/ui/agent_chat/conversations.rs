@@ -1284,30 +1284,7 @@ fn conversation_title(info: &ConversationInfo, language: auris_i18n::Language) -
     }
 }
 
-/// How long ago `at`, in milliseconds since the Unix epoch, was: "now", or minutes, hours or
-/// days.
-pub(crate) fn relative_time(at: u64, language: auris_i18n::Language) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let minutes = ((now.saturating_sub(u128::from(at))) / 60_000) as u64;
-    if minutes < 1 {
-        Key::AgentConversationNow.get(language).into()
-    } else if minutes < 60 {
-        Key::AgentConversationMinutes
-            .get(language)
-            .replace("{n}", &minutes.to_string())
-    } else if minutes < 1440 {
-        Key::AgentConversationHours
-            .get(language)
-            .replace("{n}", &(minutes / 60).to_string())
-    } else {
-        Key::AgentConversationDays
-            .get(language)
-            .replace("{n}", &(minutes / 1440).to_string())
-    }
-}
+use crate::ui::history_ui::relative_time;
 
 /// The saved draft attachments that may be put back on the next message.
 ///

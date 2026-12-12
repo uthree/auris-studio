@@ -30,6 +30,7 @@ pub(super) enum Panel {
     Harmony,
     Part,
     Tracks,
+    History,
     #[cfg(target_os = "android")]
     TrackColor,
     Sound,
@@ -73,6 +74,7 @@ impl Panel {
             Self::Harmony => "Harmony",
             Self::Part => "Part",
             Self::Tracks => "Tracks",
+            Self::History => auris_i18n::Key::HistoryPanel.get(Language::English),
             #[cfg(target_os = "android")]
             Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(auris_i18n::Language::English),
             Self::Sound => "Sound",
@@ -110,6 +112,11 @@ impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.grid.cancel_paste();
         if self.panel != panel {
+            if self.panel == Panel::History
+                && let Ok(editor) = &mut self.editor
+            {
+                editor.end_version_audition();
+            }
             #[cfg(target_os = "android")]
             {
                 if self.panel == Panel::Agent {
@@ -147,6 +154,9 @@ impl PianoRoll {
     }
 
     pub(super) fn controls(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.panel == Panel::History {
+            return self.render_versions(cx).into_any_element();
+        }
         let content = div().flex_1().min_h_0().flex().flex_col().gap(px(6.));
         #[cfg(target_os = "android")]
         if self.panel == Panel::TimbreMap {
@@ -275,7 +285,9 @@ impl PianoRoll {
                         row
                     }
                 }))
-                .child(history_controls(cx)),
+                .child(history_controls(cx))
+                .child(super::history::open_button(cx)),
+            Panel::History => unreachable!("history has its own scrolling version list"),
             #[cfg(target_os = "android")]
             Panel::TrackColor => content
                 .child(
