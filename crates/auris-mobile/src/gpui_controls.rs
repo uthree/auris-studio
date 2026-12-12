@@ -275,10 +275,25 @@ impl PianoRoll {
                             ]
                             .map(|(id, label, drum)| {
                                 button(id, label).on_click(cx.listener(move |view, _, _, cx| {
+                                    let add = |editor: &mut Editor| {
+                                        let count = editor.project().tracks.len() + 1;
+                                        let name = if drum {
+                                            auris_i18n::messages::new_drum_track_name(
+                                                ui_language(),
+                                                count,
+                                            )
+                                        } else {
+                                            auris_i18n::messages::new_track_name(
+                                                ui_language(),
+                                                count,
+                                            )
+                                        };
+                                        editor.add_named_track(drum, &name)
+                                    };
                                     #[cfg(target_os = "android")]
-                                    view.edit_drum_source(|editor| editor.add_track(drum), cx);
+                                    view.edit_drum_source(add, cx);
                                     #[cfg(not(target_os = "android"))]
-                                    view.edit(|editor| editor.add_track(drum), cx);
+                                    view.edit(add, cx);
                                 }))
                             }),
                         )

@@ -30,7 +30,6 @@ pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
 pub(super) const BAR: Ticks = Ticks(4 * TICKS_PER_QUARTER);
 #[cfg(any(test, target_os = "android"))]
 const LEGACY_MAX_BARS: i64 = 32;
-const MAX_TRACKS: usize = 8;
 // The native sketch shows one fixed octave. GPUI pages through the MIDI range.
 const PIANO_KEYS: std::ops::RangeInclusive<u8> = 60..=71;
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -208,14 +207,11 @@ impl Editor {
             let editor = Self::open_document(&document, options)?;
             let tracks = &editor.session.project().tracks;
             if tracks.is_empty()
-                || tracks.len() > MAX_TRACKS
                 || tracks
                     .iter()
                     .any(|track| track.kind.as_instrument().is_none())
             {
-                return Err(
-                    format!("The sketch needs up to {MAX_TRACKS} instrument tracks").into(),
-                );
+                return Err("The sketch needs one or more instrument tracks".into());
             }
             if tracks
                 .iter()
@@ -1612,6 +1608,7 @@ impl Editor {
     }
 
     /// Appends a melodic or drum track as long as the others and selects it.
+    #[cfg(any(test, target_os = "android"))]
     pub(super) fn add_track(&mut self, drum: bool) -> Result<()> {
         let count = self.session.project().tracks.len();
         let name = if drum {
@@ -1619,12 +1616,16 @@ impl Editor {
         } else {
             format!("Track {}", count + 1)
         };
+        self.add_named_track(drum, &name)
+    }
+
+    pub(super) fn add_named_track(&mut self, drum: bool, name: &str) -> Result<()> {
         if drum {
-            self.add_note_track(&name, Edit::AddDrumTrack, |session, name| {
+            self.add_note_track(name, Edit::AddDrumTrack, |session, name| {
                 session.add_default_drum_track(name)
             })
         } else {
-            self.add_note_track(&name, Edit::AddInstrumentTrack, |session, name| {
+            self.add_note_track(name, Edit::AddInstrumentTrack, |session, name| {
                 session.add_default_instrument_track(name)
             })
         }
@@ -1683,9 +1684,6 @@ impl Editor {
             &str,
         ) -> std::result::Result<TrackId, auris_session::SessionError>,
     ) -> Result<()> {
-        if self.session.project().tracks.len() >= MAX_TRACKS {
-            return Err(format!("The sketch already has {MAX_TRACKS} tracks").into());
-        }
         let length = self
             .length()
             .max(self.session.signature_at(Ticks::ZERO).ticks_per_bar());
@@ -2201,20 +2199,10 @@ impl Editor {
         command: auris_session::live_agent::Command,
         lock: Option<&auris_session::phase::Lock>,
     ) -> std::result::Result<String, String> {
-        use auris_session::live_agent::{Command, TrackKind};
-        match &command {
-            Command::AddTrack {
-                kind: TrackKind::Instrument | TrackKind::Drum | TrackKind::Singer,
-                ..
-            } if self.session.project().tracks.len() >= MAX_TRACKS => {
-                return Err(format!("The sketch already has {MAX_TRACKS} tracks"));
-            }
-            Command::SetInstrument { instrument, .. }
-                if !self.session.registry().has_instrument(instrument) =>
-            {
-                return Err("The Android agent can select built-in instruments.".into());
-            }
-            _ => {}
+        if let auris_session::live_agent::Command::SetInstrument { instrument, .. } = &command
+            && !self.session.registry().has_instrument(instrument)
+        {
+            return Err("The Android agent can select built-in instruments.".into());
         }
         self.session.agent_command_locked(command, lock, &[])
     }
@@ -3055,7 +3043,7 @@ impl Editor {
         serde_json::json!({
             "tracks": tracks,
             "track": project.tracks.iter().position(|track| track.id == selected),
-            "add_track": project.tracks.len() < MAX_TRACKS,
+            "add_track": true,
             "rows": rows,
             "effects": self
                 .chain()
@@ -4251,6 +4239,49 @@ mod tests {
         assert_eq!(editor.project().midi_clip(id), before.midi_clip(id));
         editor.undo();
         assert_eq!(editor.project(), &before);
+    }
+
+    #[test]
+    fn large_sketch_reopens_and_accepts_more_tracks_from_the_panel_and_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        for _ in 1..12 {
+            editor.add_track(false).unwrap();
+        }
+        editor.toggle(0, 60).unwrap();
+        let last = editor.track();
+        editor.save().unwrap();
+        drop(editor);
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.select(11).unwrap();
+        assert_eq!(editor.track(), last);
+        assert_eq!(editor.clip().unwrap().notes.len(), 1);
+        assert_eq!(editor.snapshot()["add_track"], true);
+        editor.add_named_track(true, "Kit 13").unwrap();
+        assert_eq!(editor.session.project().tracks[12].name, "Kit 13");
+        assert!(editor.is_drum());
+        editor.undo();
+        assert_eq!(editor.session.project().tracks.len(), 12);
+        editor.redo();
+        editor.add_singer_track("Vocal 14").unwrap();
+        editor.begin_agent_request("Add one more instrument");
+        let command = serde_json::from_value(serde_json::json!({
+            "action":"add_track","kind":"instrument","name":"Lead 15"
+        }))
+        .unwrap();
+        editor.agent_command(command, None).unwrap();
+        editor.end_agent_request();
+        assert_eq!(editor.session.project().tracks[14].name, "Lead 15");
+        editor.undo();
+        assert_eq!(editor.session.project().tracks.len(), 14);
+        editor.redo();
+        editor.save().unwrap();
+        let reopened =
+            Editor::open_document(editor.document(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.session.project().tracks.len(), 15);
+        assert_eq!(reopened.session.project().tracks[11].id, last);
+        assert_eq!(reopened.session.project().tracks[13].name, "Vocal 14");
+        assert_eq!(reopened.session.project().tracks[14].name, "Lead 15");
     }
 
     #[test]
