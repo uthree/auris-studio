@@ -1,8 +1,11 @@
-//! APK worker for synthesizing isolated drum samples.
+//! APK worker for isolated instrument measurement and plugin discovery.
 
 #[cfg(target_os = "android")]
 fn main() {
-    std::process::exit(auris_session::handle_drum_probe_worker().unwrap_or(2));
+    let status = auris_session::handle_drum_probe_worker()
+        .or_else(auris_session::handle_plugin_discovery_worker)
+        .unwrap_or(2);
+    std::process::exit(status);
 }
 
 #[cfg(not(target_os = "android"))]

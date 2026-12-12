@@ -50,9 +50,7 @@ fn android_main(app: android_activity::AndroidApp) {
                 });
             match native_library_directory() {
                 Ok(directory) => {
-                    auris_session::configure_drum_probe_worker(
-                        directory.join("libauris_drum_probe.so"),
-                    );
+                    auris_session::configure_probe_worker(directory.join("libauris_drum_probe.so"));
                     options.bundled_vst3_files =
                         bundled_vst3_files(&directory).unwrap_or_else(|error| {
                             log::warn!("could not list the packaged VST3 libraries: {error}");

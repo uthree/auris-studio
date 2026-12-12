@@ -36,6 +36,7 @@ enum TrackAction {
     ClearAutomation(ParamTarget),
     Freeze,
     Color,
+    ColorByTimbre,
 }
 
 impl TrackAction {
@@ -60,6 +61,7 @@ impl TrackAction {
             Self::ClearAutomation(_) => Key::MenuClearAutomation,
             Self::Freeze => Key::MenuFreezeTrack,
             Self::Color => Key::MenuTrackColor,
+            Self::ColorByTimbre => Key::MenuTrackColorByTimbre,
         }
     }
 
@@ -252,6 +254,7 @@ impl PianoRoll {
         let gain = ParamTarget::TrackGain(id);
         let pan = ParamTarget::TrackPan(id);
         let active = self.arrangement.automation.opened_target(id);
+        let (can_colour_by_timbre, timbre_colour) = self.timbre_colour_choice(session, id);
         let actions = [
             (track.kind.holds_notes() && !track.kind.is_drum()).then_some(TrackAction::Analyze),
             Some(TrackAction::Duplicate),
@@ -292,17 +295,29 @@ impl PianoRoll {
                 .is_some_and(|inner| inner.clips.iter().any(|clip| clip.is_generated()))
                 .then_some(TrackAction::Freeze),
             Some(TrackAction::Color),
+            can_colour_by_timbre.then_some(TrackAction::ColorByTimbre),
         ];
         actions
             .into_iter()
             .flatten()
             .enumerate()
             .map(|(index, action)| {
+                let swatch = match action {
+                    TrackAction::ColorByTimbre => timbre_colour,
+                    _ => None,
+                };
                 let selected = action.checked()
+                    || swatch == Some(track.color)
                     || matches!(action, TrackAction::Automate(target) if active == Some(target));
                 button(("signal-track-action", index), action.label().get(LANGUAGE))
                     .flex_shrink_0()
                     .when(selected, |row| row.bg(rgb(0x26635f)))
+                    .when_some(swatch, |row, colour| {
+                        row.justify_between()
+                            .child(crate::gpui_roll::colour_swatch::colour_swatch(
+                                rgb(colour.0).into(),
+                            ))
+                    })
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.signal_track_action(id, action, cx)),
                     )
@@ -335,6 +350,17 @@ impl PianoRoll {
             TrackAction::Effect => self.open_signal_flow_strip(node, Panel::EffectCatalog, cx),
             TrackAction::Routing => self.open_signal_flow_strip(node, Panel::Routing, cx),
             TrackAction::Color => self.open_signal_flow_strip(node, Panel::TrackColor, cx),
+            TrackAction::ColorByTimbre => {
+                let has_colour = self.editor.as_ref().ok().is_some_and(|editor| {
+                    self.timbre_colour_choice(editor.session(), track)
+                        .1
+                        .is_some()
+                });
+                if !has_colour {
+                    self.open_signal_flow_strip(node, Panel::TrackColor, cx);
+                }
+                self.colour_by_timbre(Some(track), cx);
+            }
             TrackAction::AudioDisplay => self.open_signal_menu(GraphMenu::AudioDisplay(track), cx),
             TrackAction::RecordInput => {
                 self.open_signal_flow_strip(node, Panel::Recording, cx);

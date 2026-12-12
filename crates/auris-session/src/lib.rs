@@ -69,14 +69,15 @@ pub mod drum_maps;
 mod drum_worker;
 pub mod error;
 mod plugin_worker;
+mod worker_executable;
 pub use drum_maps::{DrumMapBook, DrumMapSoundFont, DrumMapSource, SavedDrumMap};
-#[cfg(target_os = "android")]
-pub use drum_worker::configure_drum_probe_worker;
 pub use drum_worker::{handle_drum_probe_worker, run_drum_probe_isolated};
 pub use plugin_worker::{
     PluginDiscoveryJob, PluginFormat, PluginProbeJob, PluginProbeResult,
     handle_plugin_discovery_worker,
 };
+#[cfg(target_os = "android")]
+pub use worker_executable::configure_probe_worker;
 pub mod guide;
 pub mod history;
 pub mod library;

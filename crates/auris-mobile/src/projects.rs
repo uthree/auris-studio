@@ -132,6 +132,16 @@ impl ProjectLibrary {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn timbre_plugin_paths(&self) -> Vec<PathBuf> {
+        self.options
+            .bundled_clap_files
+            .iter()
+            .chain(&self.options.bundled_vst3_files)
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn export_settings_path(&self) -> PathBuf {
         self.root.join("ExportPreferences.json")
     }

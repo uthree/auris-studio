@@ -3,9 +3,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-#[cfg(target_os = "android")]
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -13,15 +11,6 @@ use crate::{DrumKitAnalysis, DrumProbeRequest, SessionError, probe_drum_request}
 
 const WORKER_ARG: &str = "--drum-probe-worker";
 const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
-
-#[cfg(target_os = "android")]
-static PACKAGED_WORKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// Selects the APK's installed executable before scheduling Android drum probes.
-#[cfg(target_os = "android")]
-pub fn configure_drum_probe_worker(executable: PathBuf) {
-    let _ = PACKAGED_WORKER.set(executable);
-}
 
 fn failure(error: impl std::fmt::Display) -> SessionError {
     SessionError::DrumAnalysis(error.to_string())
@@ -113,17 +102,7 @@ pub fn run_drum_probe_isolated(
         return Err(failure("drum probe state exceeds 64 MiB"));
     }
     fs::write(&input, bytes).map_err(failure)?;
-    #[cfg(not(target_os = "android"))]
-    let executable = std::env::current_exe().map_err(failure)?;
-    #[cfg(target_os = "android")]
-    let executable = PACKAGED_WORKER
-        .get()
-        .ok_or_else(|| failure("drum probe executable is unavailable"))?;
-    let mut command = Command::new(executable);
-    #[cfg(target_os = "android")]
-    if let Some(directory) = executable.parent() {
-        command.env("LD_LIBRARY_PATH", directory);
-    }
+    let mut command = crate::worker_executable::command().map_err(failure)?;
     command
         .arg(WORKER_ARG)
         .arg(&input)
@@ -131,11 +110,6 @@ pub fn run_drum_probe_isolated(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     let mut worker = Worker(command.spawn().map_err(failure)?);
     let started = Instant::now();
     loop {

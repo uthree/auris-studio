@@ -604,6 +604,7 @@ impl PianoRoll {
         self.autosave.reset();
         self.chord_analysis.clear();
         self.drum_analysis.reset();
+        self.timbre_colours = Default::default();
         self.hum_analysis.cancel();
         self.singer.cancel();
         self.recovery.dialog = RecoveryDialog::Hidden;

@@ -164,6 +164,12 @@ mod spectrogram_ui;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/structure_ui.rs"]
 mod structure_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_timbre_colours.rs"]
+mod timbre_colours;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/timbre_track_colour.rs"]
+mod timbre_track_colour;
 #[allow(dead_code)]
 #[path = "../../auris-gpui/src/ui/time_axis.rs"]
 mod time_axis;
@@ -236,6 +242,8 @@ pub(super) struct PianoRoll {
     arrangement: arrangement::ArrangementState,
     #[cfg(target_os = "android")]
     spectrograms: spectrogram::Spectrograms,
+    #[cfg(target_os = "android")]
+    timbre_colours: timbre_colours::TimbreColours,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
@@ -334,6 +342,8 @@ impl PianoRoll {
             singer: Default::default(),
             #[cfg(target_os = "android")]
             spectrograms: Default::default(),
+            #[cfg(target_os = "android")]
+            timbre_colours: Default::default(),
             #[cfg(target_os = "android")]
             projects,
             editor,

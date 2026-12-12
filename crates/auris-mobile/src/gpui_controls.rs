@@ -116,6 +116,9 @@ impl PianoRoll {
                 if self.panel == Panel::Arrangement {
                     self.spectrograms.cancel_render();
                 }
+                if self.panel == Panel::TrackColor {
+                    self.timbre_colours.cancel();
+                }
                 self.curve_lane.cancel_drag();
                 self.arrangement.cancel_structure_interaction();
             }
@@ -153,6 +156,16 @@ impl PianoRoll {
         let mixer_back = default_mixer_back;
         #[cfg(target_os = "android")]
         let track_color_back = self.graph_mixer_back(Panel::Tracks);
+        #[cfg(target_os = "android")]
+        let timbre_controls = if self.panel == Panel::TrackColor {
+            self.editor
+                .as_ref()
+                .ok()
+                .and_then(|editor| editor.track_rows().find(|track| track.selected))
+                .and_then(|track| self.timbre_colour_controls(track.id, cx))
+        } else {
+            None
+        };
         #[cfg(target_os = "android")]
         let record_punch = (self.panel == Panel::Recording && !self.is_recording())
             .then(|| self.punch_controls(cx));
@@ -222,6 +235,7 @@ impl PianoRoll {
                         },
                     )),
                 )
+                .children(timbre_controls)
                 .children(
                     editor
                         .track_rows()

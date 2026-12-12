@@ -473,13 +473,10 @@ impl AurisApp {
     }
 
     fn apply_timbre_track_colors(&mut self, map: &TimbreMap, only: Option<TrackId>) -> usize {
-        let colors: Vec<_> = self
-            .session
-            .timbre_track_clusters(map)
-            .into_iter()
-            .filter(|(track, _)| only.is_none_or(|only| only == *track))
-            .map(|(track, cluster)| (track, self.theme.timbre_cluster_track_color(cluster)))
-            .collect();
+        let colors =
+            crate::timbre_track_colour::track_colors(&self.session, map, only, |cluster| {
+                self.theme.timbre_cluster_track_color(cluster)
+            });
         self.session.set_track_colors(&colors).unwrap_or(0)
     }
 

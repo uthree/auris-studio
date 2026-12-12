@@ -946,7 +946,7 @@ impl Session {
         }
     }
 
-    fn sound_library_scope(&self, extra_paths: &[PathBuf]) -> String {
+    pub(super) fn sound_library_scope(&self, extra_paths: &[PathBuf]) -> String {
         self.sound_library_scope_of(&self.document_scope(), extra_paths)
     }
 
