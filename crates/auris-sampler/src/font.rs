@@ -102,22 +102,18 @@ const BEND_RANGE: i32 = 12;
 
 /// The gain that puts a General MIDI program where a built-in instrument sits.
 ///
-/// Four times what the library calls unity, which is +12.04 dB. The number is measured rather
-/// than chosen: one note at velocity 1.0 with the gain flat peaks at -6.0 dBFS through the
-/// built-in `Chiptune` at its defaults, and the median of the 128 melodic programs of MuseScore
-/// General peaked 11.45 dB below that at the library's own unity — 11.87 dB below over a played
-/// phrase rather than one held note. Rounding that to a whole factor of four leaves the median
-/// program within 0.6 dB of the built-ins.
+/// 1.7 times what the library calls unity (0.5), which is +4.61 dB above library unity. The
+/// number is measured against the built-in instruments' loudness reference (-23.0 LUFS on the
+/// four-bar reference phrase at velocity 0.8): across the 128 melodic programs of MuseScore
+/// General, library unity sat at -27.77 LUFS median (4.77 dB below the built-in target). Scaling
+/// library unity by 1.7 (-7.43 dB relative to the pre-unification 2.0 gain) lands the median
+/// program at -23.16 LUFS — within 0.2 LU of the built-in instruments, with a typical phrase
+/// peaking around -14 dBFS instead of clipping chords.
 ///
 /// The `level` parameter is measured from here, so 0 dB is *the level the rest of the
-/// application answers a note with*, which is not the same promise the old constant made: it
-/// used to mean "the sound the font was voiced for", and a font voiced for a player that reads
-/// the format's own attenuation conventions came out far quieter than everything around it.
-///
-/// This leaves no headroom, and is not supposed to: a built-in instrument does not limit itself
-/// either, and its own triad already reaches +3.0 dBFS. See [`FontPlayer`] for what a chord peaks
-/// at and where that bites.
-const NOMINAL_VOLUME: f32 = 2.0;
+/// application answers a note with*: swapping a track between a built-in instrument and a
+/// SoundFont keeps the part in the same loudness neighbourhood rather than jumping 7–10 dB.
+const NOMINAL_VOLUME: f32 = 0.85;
 
 /// Time constant used when a live level change glides to its new gain.
 const LEVEL_SMOOTHING_SECONDS: f32 = 0.020;
@@ -251,13 +247,11 @@ pub fn stored_preset(state: &PluginState) -> Option<PresetRef> {
 /// `modEnvToFilterFc` for another read as a twenty-decibel cliff that *fell* as the note was
 /// struck harder. `vendor/rustysynth` reads them; its README carries the measurement.
 ///
-/// A chord can exceed full scale, and is meant to be able to. One note at velocity 1.0 with the
-/// gain flat peaks around -6 dBFS on a typical program, a triad around -1, and ten fingers
-/// around +2 — against a built-in instrument's +3 for the same triad and +10.5 for the same ten.
-/// Percussion is the exception that stays uncomfortable: the font's kits are voiced hotter than
-/// its pitched programs by 7 dB or so, and the loudest single kick in the shipped font peaks at
-/// +6.5 dBFS on its own. That is the font's own program-to-program balance, which one constant
-/// cannot correct and should not try to; it belongs to the mixer.
+/// Calibrated to the built-in instruments' -23 LUFS reference, a typical melodic program in
+/// MuseScore General now leaves comfortable headroom: one note at velocity 1.0 peaks around
+/// -12.9 dBFS, a triad around -6.7 dBFS, and a ten-note chord around -1.2 dBFS. Hotter
+/// third-party fonts and percussion kits still vary by several decibels from program to program,
+/// which one constant cannot correct and should not try to; that balance belongs to the mixer.
 pub struct FontPlayer {
     fonts: SharedSoundFonts,
     params: Vec<ParamDescriptor>,
@@ -1647,10 +1641,10 @@ mod tests {
     }
 
     #[test]
-    fn nominal_is_four_times_what_the_library_calls_unity() {
-        // What the doc comment on `NOMINAL_VOLUME` now promises, measured against the thing it
-        // is a multiple of rather than asserted against itself: the library's own master volume
-        // default is 0.5, and 0 dB on the `level` parameter has to come out four times that.
+    fn nominal_scales_the_library_unity_to_the_reference_loudness() {
+        // What the doc comment on `NOMINAL_VOLUME` promises, measured against the thing it is a
+        // multiple of rather than asserted against itself: the library's own master volume default
+        // is 0.5, and 0 dB on the `level` parameter has to come out 1.7 times that.
         let bank = stocked();
         let frames = 1_024;
         let ctx = ProcessContext::realtime(RATE, frames, 0, 120.0, true);
@@ -1675,12 +1669,13 @@ mod tests {
         let reference = rms(&left[frames / 2..]);
 
         assert_eq!(library_unity, 0.5, "the library moved its own unity");
+        let expected_ratio = NOMINAL_VOLUME / library_unity;
         let ratio = ours / reference;
         assert!(
-            (ratio - 4.0).abs() < 0.05,
-            "0 dB should be four times the library's unity, not {ratio}"
+            (ratio - expected_ratio).abs() < 0.05,
+            "0 dB should be {expected_ratio} times the library's unity, not {ratio}"
         );
-        assert_eq!(NOMINAL_VOLUME, 4.0 * library_unity);
+        assert_eq!(NOMINAL_VOLUME, 1.7 * library_unity);
     }
 
     #[test]

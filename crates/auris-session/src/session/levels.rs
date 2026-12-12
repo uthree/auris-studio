@@ -1176,6 +1176,81 @@ mod tests {
         }
     }
 
+    /// The SoundFont sampler's default gain lands the General MIDI reference library on the
+    /// built-in instruments' loudness target.
+    ///
+    /// Ignored for the same reason as `strikes_harder` — it needs the optional MuseScore General
+    /// SoundFont installed locally:
+    ///
+    /// ```text
+    /// cargo test -p auris-session --lib soundfont_median_plays_at_the_built_in_reference_loudness -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn soundfont_median_plays_at_the_built_in_reference_loudness() {
+        use std::sync::Arc;
+
+        use auris_core::{Parameterized, PluginState, PresetRef, SoundFontId};
+        use auris_dsp::loudness::integrated_lufs;
+        use auris_sampler::{SampleBank, Sampler, SoundFontBank, store_preset};
+        use auris_synth::level_reference::{REFERENCE_LUFS, VELOCITY, melody, render};
+
+        let path = crate::library::installed(&crate::library::GENERAL_MIDI_FONT)
+            .expect("this test needs MuseScore General; see `tools/fetch-soundfonts.sh`");
+        let font = auris_io::load_soundfont(&path).expect("MuseScore General loads");
+        let bank = SoundFontBank::shared();
+        let font_id = SoundFontId(1);
+        bank.insert(font_id, Arc::clone(&font));
+
+        let phrase = melody(60, VELOCITY);
+        let mut lufs = Vec::with_capacity(128);
+        let mut peaks = Vec::with_capacity(128);
+        for patch in 0..128 {
+            let mut sampler = Sampler::new(Arc::clone(&bank), SampleBank::shared());
+            let mut state = PluginState::empty();
+            store_preset(
+                &mut state,
+                PresetRef {
+                    font: font_id,
+                    bank: 0,
+                    patch,
+                },
+            );
+            sampler.load_state(&state);
+            let rendered = render(&mut sampler, &phrase);
+            if let Some(level) = integrated_lufs(&rendered) {
+                lufs.push(level);
+                let peak = rendered
+                    .channels()
+                    .iter()
+                    .flat_map(|ch| ch.iter())
+                    .fold(0.0f32, |acc, s| acc.max(s.abs()));
+                peaks.push(20.0 * peak.max(1.0e-12).log10());
+            }
+        }
+        assert!(
+            lufs.len() >= 120,
+            "expected melodic programs to sound, got {}",
+            lufs.len()
+        );
+        lufs.sort_by(f32::total_cmp);
+        peaks.sort_by(f32::total_cmp);
+        let median_lufs = lufs[lufs.len() / 2];
+        let median_peak = peaks[peaks.len() / 2];
+        println!(
+            "MuseScore General ({} melodic patches): median {median_lufs:.2} LUFS (target {REFERENCE_LUFS:.1}), median peak {median_peak:.2} dBFS",
+            lufs.len()
+        );
+        assert!(
+            (median_lufs - REFERENCE_LUFS).abs() < 1.0,
+            "MuseScore General median was {median_lufs:.2} LUFS, more than 1 LU from {REFERENCE_LUFS:.1}"
+        );
+        assert!(
+            median_peak < -1.0,
+            "MuseScore General median phrase peak was {median_peak:.2} dBFS"
+        );
+    }
+
     #[test]
     fn normalize_mix_treats_plate_reverb_bus_as_proportional_and_matches_real_render() {
         use super::super::SessionOptions;
