@@ -130,7 +130,10 @@ Some of what these do is worth knowing before you hear it.
   few per cent about that, and the hand's weight on the stick wavers with it by about a tenth.
   Each desk of a section draws up to an eighth nearer the bridge or further from it than the
   first. The wandering sets in over the note's first half second, and a bow asked nearer
-  the bridge than the string holds stays pressed to that edge and wanders the less for it. Measured
+  the bridge than the string holds stays pressed to that edge and wanders the less for it. Nor is
+  the bow drawn at one speed: each player's speeds up and slows by about eight per cent over
+  half a second or so, and the hand's weight goes with it, so that the level moves and the tone
+  stays. Measured
   over the sustain of a solo violin, each partial's level moves by four fifths of what the
   recorded violin's does, where a bow held still moved it by half (see below).
 - **A bow is only so long.** With **Bow Changes** on, as it starts, each player's hair is drawn
@@ -646,9 +649,25 @@ within a per cent: 0.1116 to 0.1125 on the fitted notes and 0.1140 to 0.1144 on 
 ones. Two things were tried and dropped. A bow bearing six per cent harder at the frog than at
 the tip made the fitted notes' mel distance five per cent worse, and at twelve left the lowest
 key 5 dB under its neighbours. A tremble of eight per cent rather than four filled the notches
-to 1.6 dB for nothing the other measures showed. A level that wavers by 1.4 dB, as the
-recording's does, is still out of reach: what moves it is a player's bow changing speed within
-a stroke, and that is not modelled here.
+to 1.6 dB for nothing the other measures showed.
+
+The same day the bow's speed was let sway within a stroke, by eight per cent over about half a
+second, with the hand's weight in proportion. A recorded sustain's level wanders by 1.4 dB from
+frame to frame; a bow at one speed moved the model's by 0.39 dB and the swaying one by 0.54.
+Without vibrato the model's level moves about its own trend by 0.67 dB where it moved by 0.55,
+against the recording's 1.7. The partials wander by 2.24 dB where they did by 2.14, the mel
+distance is unchanged at 0.1124 on the fitted notes and 0.1150 on the held-out ones, and the
+envelope is 8.1 dB from the recording's where it was 7.9. Half as much sway again reached only
+0.75 dB, and larger sways, with a weight that did not follow the speed all the way, blurred the
+pressure and place contrasts the tests listen for; what moves a recorded violin's level the
+rest of the way is not found yet. Three other things were tried and dropped. A finger wavering
+the pitch by a cent or two, as a recording's does about its trend, darkened the spectral
+centroid by a fifth to a third at every bow place, by a mechanism not found, and lost what
+CC74 and the bow pressure are heard to do. A body tilted down above a kilohertz, and less of the
+bow's roughness, hardly moved the bands where the model is louder than the recording, 500 Hz
+to 1.5 kHz by about 5 dB and 6 to 10 kHz by about 7; the tilt moved the mel distance both ways
+and the smoother bow made it worse, 0.1190 on the fitted notes. How quickly a note's level
+rises was found to vary from note to note about as much as the recording's, and left.
 
 A recorded classical guitar's first string was found then to have about 17 dB less between two
 and four kilohertz than at its fundamental in a note's first half second, where these had

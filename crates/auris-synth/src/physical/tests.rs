@@ -1242,21 +1242,29 @@ fn a_bowed_string_moves_as_helmholtz_said_for_as_long_as_it_is_bowed() {
         for velocity in [0.3, 0.85] {
             let mut violin = rig(Model::Violin, rate);
             let audio = violin.render((rate * 8.0) as usize, &[on(62, velocity)]);
-            let early = &audio[rate as usize..(rate * 2.0) as usize];
-            let late = &audio[(rate * 6.0) as usize..(rate * 7.0) as usize];
+            let seconds = |from: f64, to: f64| &audio[(rate * from) as usize..(rate * to) as usize];
+            let late = seconds(6.0, 7.0);
             assert!(audio.iter().all(|sample| sample.is_finite()));
-            assert!(
-                (level_db(late) - level_db(early)).abs() < 1.5,
-                "level drifted {} dB at {rate}",
-                level_db(late) - level_db(early)
-            );
+            // Two seconds at a time, since the bow's speed sways through a stroke and one second's
+            // level moves by about a decibel with it, as a player's does.
+            let drift = level_db(seconds(5.0, 7.0)) - level_db(seconds(1.0, 3.0));
+            assert!(drift.abs() < 1.5, "level drifted {drift} dB at {rate}");
             let cents = peak_cents(late, rate, hz(62), -200..=200);
             assert!(
                 cents.abs() < 8.0,
                 "pitch {cents} cents at {rate}, velocity {velocity}"
             );
-            // A sawtooth at the bridge: every harmonic, falling about as one over its number.
-            let at = |n: f64| goertzel(late, rate, hz(62) * n * (cents / 1200.0).exp2());
+            // A sawtooth at the bridge: every harmonic, falling about as one over its number. Read
+            // a quarter of a second at a time and the powers added, since a bow turning over in
+            // the middle of a window turns the sawtooth over too, and a whole second's reading
+            // then cancels the half before against the half after.
+            let at = |n: f64| {
+                let f = hz(62) * n * (cents / 1200.0).exp2();
+                late.chunks((rate / 4.0) as usize)
+                    .map(|quarter| goertzel(quarter, rate, f).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
             for (n, range) in [(2.0, 0.25..0.9), (3.0, 0.12..0.7), (4.0, 0.06..0.55)] {
                 let ratio = at(n) / at(1.0);
                 assert!(
@@ -1280,7 +1288,7 @@ fn where_and_how_hard_a_string_is_bowed_is_heard() {
     let take = |pitch: u8, key: &str, value: f32| {
         let mut violin = rig(Model::Violin, 48_000.0);
         violin.set_param(key, value);
-        violin.render(72_000, &[on(pitch, 0.7)])[36_000..].to_vec()
+        violin.render(96_000, &[on(pitch, 0.7)])[36_000..].to_vec()
     };
     // The open G string, so that the bow is where the control says along the sounding length.
     let at = |audio: &[f32], n: f64| goertzel(audio, 48_000.0, hz(55) * n);
@@ -1309,14 +1317,25 @@ fn where_and_how_hard_a_string_is_bowed_is_heard() {
     );
     assert!(louder > 2.0, "nearer the bridge by {louder} dB");
     // Pressing harder sharpens the corner the bridge has rounded: the top of the spectrum
-    // comes up and the bottom stays where it was.
+    // comes up and the bottom stays where it was. A harmonic is read as the power a third of a
+    // semitone either side of it: the thirtieth of a note a few cents from its key is several
+    // hertz from where a single bin would look, and a reading there swings by ten decibels
+    // with where the player's ear happened to settle.
+    let pitches = [50_u8, 55, 60, 62, 67, 69, 74];
     let (brighter, level): (Vec<f64>, Vec<f64>) = pitches
         .iter()
         .map(|&pitch| {
-            let at = |audio: &[f32], n: f64| goertzel(audio, 48_000.0, hz(pitch) * n);
+            let at = |audio: &[f32], n: f64| {
+                (-15..=15)
+                    .map(|cents| {
+                        let f = hz(pitch) * n * (f64::from(cents) * 2.0 / 1200.0).exp2();
+                        goertzel(audio, 48_000.0, f).powi(2)
+                    })
+                    .sum::<f64>()
+            };
             let top = |audio: &[f32]| {
                 let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
-                20.0 * (upper / at(audio, 1.0)).log10()
+                10.0 * (upper / at(audio, 1.0)).log10()
             };
             let light = take(pitch, "bow_pressure", 0.1);
             let heavy = take(pitch, "bow_pressure", 0.9);
@@ -2566,7 +2585,9 @@ fn a_tremolo_is_the_bow_going_back_and_forth_a_dozen_times_a_second() {
         };
         let (drawn, trembled) = (take(0.0), take(2.0));
         assert!(trembled.iter().all(|sample| sample.is_finite()));
-        assert!(swing_db(&drawn) < 2.5, "{pitch}: {} dB", swing_db(&drawn));
+        // A drawn bow is not still either: its speed sways through the stroke, and the
+        // level by a decibel or so with it.
+        assert!(swing_db(&drawn) < 3.0, "{pitch}: {} dB", swing_db(&drawn));
         assert!(
             swing_db(&trembled) > 3.5,
             "{pitch}: {} dB",

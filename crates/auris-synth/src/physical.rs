@@ -1005,6 +1005,11 @@ pub(crate) mod dials {
     pub(crate) const BOW_TREMOR_SECONDS: usize = 146;
     /// How much the hand's weight on the bow wavers, as a share of it.
     pub(crate) const BOW_PRESS_TREMOR: usize = 147;
+    /// How much a bow's speed sways within a stroke, how quickly, and how much of it the
+    /// hand's weight goes with.
+    pub(crate) const BOW_SWAY: usize = 148;
+    pub(crate) const BOW_SWAY_SECONDS: usize = 149;
+    pub(crate) const BOW_FOLLOW: usize = 150;
 }
 
 /// A dial for each C from C1 to C8, read at a pitch between them along straight lines.

@@ -261,6 +261,22 @@ const DESKS: f32 = 0.12;
 /// where it is bowed.
 const WANDER_FROM: f32 = 0.15;
 const WANDER_OVER: f32 = 0.35;
+/// How much a player's bow speed sways within a stroke, as a share of it, and how quickly a
+/// sway comes and goes, in seconds. Nobody draws a bow at one speed: the arm opens at the elbow
+/// and then the shoulder, and the ear asks for a little more or less of the note as it goes.
+/// The level of a note follows its bow. The Iowa violin's sustains move by 1.7 dB about their
+/// trend, mostly slower than three times a second, where a bow at one speed moved them by
+/// half a decibel; eight per cent takes that to two thirds of one. Half as much again went only
+/// to three quarters, and larger sways began to blur what the bow's place and weight are heard
+/// to do, so the rest of what a player's level does is not this.
+const SWAY: f32 = 0.08;
+const SWAY_SECONDS: f32 = 0.5;
+/// How much of a sway in speed the hand's weight goes with, as the power of the speed's
+/// factor. At one it goes all the way, and the bow stays where it was between the least and the
+/// most the string takes: a player drawing faster leans in to keep the tone, and the level is
+/// what moves. Less, and every quicker stretch of the stroke drifts toward the lightest bow,
+/// which the pressure and place contrasts heard as a blur.
+const FOLLOW: f32 = 1.0;
 
 /// How the strings are played.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -511,6 +527,10 @@ struct Player {
     /// How much heavier than the player means it the bow now bears on the string, and what the
     /// arm's wandering is drawn from.
     heft: f32,
+    /// How far this player's bow speed has swayed, in units of the most it does, and the
+    /// factor it draws at for it.
+    hurry: f32,
+    haste: f32,
     arm: Noise,
     /// The waves' delay from the bow to the bridge and back, and how much it moves each
     /// internal sample on its way to where the bow now is.
@@ -575,6 +595,8 @@ impl Player {
         self.tremble = 0.0;
         self.pressing = 0.0;
         self.heft = 1.0;
+        self.hurry = 0.0;
+        self.haste = 1.0;
         self.even = 0.0;
         self.evens = 0;
         self.hold = 0.0;
@@ -656,7 +678,7 @@ impl Player {
         } else {
             // A finger that has waited its turn lets go, over a moment.
             self.hold = (self.hold - self.let_go).max(0.0);
-            (bow.speed * self.drive * self.stroke, bow.force)
+            (bow.speed * self.drive * self.haste * self.stroke, bow.force)
         };
         let (ramp, force) = if self.turning > 0.0 {
             // The weight comes off the bow as it slows, and goes back on as it gathers speed:
@@ -1118,6 +1140,8 @@ impl Bowed {
         let nearest = dial(dials::BOW_NEAREST, NEAREST_HELD) * whole;
         let tick = 1.0 / ticks_per_second;
         let pressing = dial(dials::BOW_PRESS_TREMOR, PRESS_TREMOR);
+        let (sway, follow) = (dial(dials::BOW_SWAY, SWAY), dial(dials::BOW_FOLLOW, FOLLOW));
+        let swaying = (-tick / dial(dials::BOW_SWAY_SECONDS, SWAY_SECONDS).max(0.005)).exp();
         let (skew, steer, tremor) = (
             dial(dials::BOW_SKEW, SKEW),
             dial(dials::BOW_STEER, STEER).max(0.01),
@@ -1134,10 +1158,21 @@ impl Bowed {
             } else if changes && held && !plucked && !start {
                 player.draw(tick, hair, TURN_LONG * turn, lean);
             }
-            player.heft = (1.0 + under_way * pressing * player.pressing).clamp(
-                LIGHTEST / share.max(LIGHTEST),
-                (HEAVIEST / share.max(LIGHTEST)).max(1.0),
-            );
+            // The bow's speed sways through the stroke, and the hand's weight goes with it; the less
+            // so the harder a player is pushing toward the bridge, where the string holds least.
+            if !plucked && !tremolo && !start {
+                player.hurry = player.hurry * swaying
+                    + 1.732 * (1.0 - swaying * swaying).sqrt() * player.arm.next();
+            }
+            player.haste = (1.0 + under_way * free * sway * player.hurry).clamp(0.6, 1.4);
+            player.heft =
+                ((1.0 + under_way * pressing * player.pressing) * player.haste.powf(follow)).clamp(
+                    LIGHTEST / share.max(LIGHTEST),
+                    // The most a string takes falls with the bow's speed, and a player slowing
+                    // down hears the string go before it does.
+                    ((HEAVIEST / share.max(LIGHTEST)).max(1.0) * player.haste.min(1.0))
+                        .max(LIGHTEST / share.max(LIGHTEST)),
+                );
             // A bow drawn a little off square walks its contact along the string as it goes, the
             // other way once it is turned, and the player steers it back; the arm trembles too.
             if !plucked && !start {
