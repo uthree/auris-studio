@@ -556,6 +556,21 @@ impl AgentPanel {
         self.settings.check_ready().is_ok()
     }
 
+    pub(super) fn workshop_store(&self) -> Result<auris_session::workshop::Store, String> {
+        let root = self
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .ok_or("Workshop storage unavailable")?;
+        Ok(auris_session::workshop::Store::new(root.to_owned()))
+    }
+    pub(super) fn workshop_preferences(&self) -> Result<AgentPreferences, String> {
+        if matches!(self.settings.provider, Provider::Relay) {
+            return Err("Workshop generation requires an Ollama connection".into());
+        }
+        self.settings.check_ready()?;
+        Ok(self.preferences())
+    }
     fn preferences(&self) -> AgentPreferences {
         let profile = self.settings.profile();
         AgentPreferences {
@@ -1144,6 +1159,7 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
+                    .child(super::gpui_roll::workshop_button(cx))
                     .child(
                         button(
                             "agent-provider",

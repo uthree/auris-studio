@@ -32,6 +32,15 @@ impl PianoRoll {
             HistoryTarget::Branch(_) => t(Key::HistoryBranchRestored).to_owned(),
         };
         let missing = editor.restore_history(target)?;
+        self.reset_score_views();
+        Ok(if missing == 0 {
+            message
+        } else {
+            format!("{message} · Missing assets: {missing}")
+        })
+    }
+
+    pub(super) fn reset_score_views(&mut self) {
         self.grid = Default::default();
         self.arrangement = Default::default();
         self.lane_page = None;
@@ -54,13 +63,7 @@ impl PianoRoll {
             self.timbre_finder = Default::default();
             self.timbre_colours = Default::default();
         }
-        Ok(if missing == 0 {
-            message
-        } else {
-            format!("{message} · Missing assets: {missing}")
-        })
     }
-
     fn hear_version(&mut self, reference: &str) -> Result<String> {
         let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
         if editor.session().audition() == Some(reference) {

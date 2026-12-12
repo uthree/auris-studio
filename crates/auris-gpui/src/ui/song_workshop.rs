@@ -1913,18 +1913,7 @@ impl AurisApp {
             .child(badges)
             .child(description);
         if let Some(stage) = snapshot.progress.get(&id) {
-            let stage_label = self.t(match stage.as_str() {
-                "harmony" => Key::WorkshopHarmonyProgress,
-                "melody" => Key::WorkshopMelodyProgress,
-                "compose" => Key::WorkshopComposing,
-                "sing" => Key::WorkshopSinging,
-                "render" => Key::WorkshopRendering,
-                "render_wait" => Key::WorkshopQueued,
-                "stopping" => Key::WorkshopStopping,
-                "planning" => Key::WorkshopPlanning,
-                "recovering" => Key::WorkshopRecovering,
-                _ => Key::WorkshopArrangeProgress,
-            });
+            let stage_label = self.t(super::workshop_ui::stage_key(stage));
             // The composer's own words when it has said what it is doing.
             let label = gpui::SharedString::from(
                 snapshot
@@ -2141,9 +2130,8 @@ impl AurisApp {
                 );
             }
         }
-        let retry_enabled =
-            !s.switching && (running || (!snapshot.planning && snapshot.progress.len() < 3));
-        let unfinished = !candidate.ready;
+        let action = super::workshop_ui::CandidateAction::new(snapshot, candidate);
+        let retry_enabled = !s.switching && action.enabled;
         // Rated where the song is heard: a star press is the rating, sent as it is pressed,
         // and the impressions are written over the card rather than in a sheet.
         let rateable = candidate.ready && !running && !s.switching;
@@ -2176,35 +2164,20 @@ impl AurisApp {
                         })),
                 )
                 .child(
-                    Button::new(
-                        ("song-retry", index),
-                        self.t(if running {
-                            Key::WorkshopCancel
-                        } else if unfinished {
-                            Key::WorkshopRecover
+                    Button::new(("song-retry", index), self.t(action.key()))
+                        .ghost()
+                        .icon(if running {
+                            IconName::Stop
                         } else {
-                            Key::WorkshopRetry
-                        }),
-                    )
-                    .ghost()
-                    .icon(if running {
-                        IconName::Stop
-                    } else {
-                        IconName::Refresh
-                    })
-                    .disabled(!retry_enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = &this.song_workshop {
-                            s.send(if running {
-                                Command::Stop(Some(id))
-                            } else if unfinished {
-                                Command::Recover(id, Box::new(s.preferences.clone()))
-                            } else {
-                                Command::Retry(id, Box::new(s.preferences.clone()))
-                            });
-                        }
-                        cx.notify();
-                    })),
+                            IconName::Refresh
+                        })
+                        .disabled(!retry_enabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = &this.song_workshop {
+                                s.send(action.command(s.preferences.clone()));
+                            }
+                            cx.notify();
+                        })),
                 )
                 .child(
                     Button::new(("song-save", index), self.t(Key::WorkshopSave))

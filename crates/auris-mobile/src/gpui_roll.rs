@@ -118,6 +118,14 @@ mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 mod history_ui;
 #[cfg(target_os = "android")]
+#[path = "gpui_workshop.rs"]
+mod workshop;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/workshop_ui.rs"]
+mod workshop_ui;
+#[cfg(target_os = "android")]
+pub(super) use workshop::workshop_button;
+#[cfg(target_os = "android")]
 #[path = "gpui_midi.rs"]
 mod midi;
 #[cfg(target_os = "android")]
@@ -275,6 +283,8 @@ pub(super) struct PianoRoll {
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
+    #[cfg(target_os = "android")]
+    workshop: workshop::State,
     versions: history_ui::HistoryPanel,
     envelope_drag: Option<envelope::Drag>,
     sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
@@ -408,6 +418,8 @@ impl PianoRoll {
             signal_flow: None,
             master_mixer: false,
             effect_in_editor: None,
+            #[cfg(target_os = "android")]
+            workshop: Default::default(),
             versions: Default::default(),
             envelope_drag: None,
             sample_layers: None,
@@ -708,6 +720,9 @@ impl Render for PianoRoll {
             .child(tabs);
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
+            if self.workshop.open {
+                return panel.child(self.render_workshop(cx));
+            }
             return panel.child(self.render_agent(cx));
         }
         #[cfg(target_os = "android")]

@@ -155,11 +155,10 @@ impl AurisApp {
                 let id = thread.id.clone();
                 let menu_id = id.clone();
                 let archived = thread.archived;
-                let title = if thread.title.is_empty() {
-                    self.t(Key::WorkshopUntitledThread).to_owned()
-                } else {
-                    thread.title.clone()
-                };
+                let title = crate::ui::workshop_ui::thread_title(
+                    thread,
+                    self.t(Key::WorkshopUntitledThread),
+                );
                 let menu_title = title.clone();
                 let working = snapshot.working.contains(&id);
                 let item = ListItem::new(

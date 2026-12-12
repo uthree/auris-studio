@@ -2346,6 +2346,18 @@ impl Editor {
         Ok(self.missing_assets.len())
     }
 
+    #[cfg(target_os = "android")]
+    pub(super) fn adopt_workshop(
+        &mut self,
+        candidate: &auris_session::SongCandidate,
+    ) -> Result<()> {
+        self.session.adopt_workshop_draft(candidate.draft())?;
+        self.selected_clip = None;
+        self.selected = self.track();
+        self.missing_assets.clear();
+        Ok(())
+    }
+
     pub(super) fn undo(&mut self) {
         self.session.undo();
     }

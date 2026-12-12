@@ -120,6 +120,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             {
                 if self.panel == Panel::Agent {
+                    self.close_workshop();
                     self.close_agent_file_preview();
                 }
                 self.watch_signal_flow(panel == Panel::SignalFlow);
