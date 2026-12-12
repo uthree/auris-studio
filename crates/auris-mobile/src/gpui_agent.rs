@@ -44,6 +44,8 @@ const TOOLS: &[&str] = &[
     "set_instrument",
     "add_clip",
     "inspect_instrument",
+    "suggest_harmony",
+    "edit_harmony",
     "design_sfx",
 ];
 
@@ -152,6 +154,44 @@ impl Approval {
                 "reading instrument parameters",
                 format!("Read the current patch on {}.", track_name(*track)),
             ),
+            Command::SuggestHarmony { request } => (
+                "suggesting chords",
+                format!(
+                    "Read {} melody clip(s) to suggest chords for {}.",
+                    request.melody_clips.len(),
+                    bar_range(request.start_bar, request.bars),
+                ),
+            ),
+            Command::EditHarmony {
+                start_bar,
+                bars,
+                key,
+                chords,
+                section,
+                clear_chords,
+                clear_key,
+                clear_section,
+            } => {
+                let changes = [
+                    ("key", key.as_deref(), *clear_key),
+                    ("chords", chords.as_deref(), *clear_chords),
+                    ("section", section.as_deref(), *clear_section),
+                ]
+                .into_iter()
+                .filter_map(|(kind, value, clear)| {
+                    if clear {
+                        Some(format!("clear {kind}"))
+                    } else {
+                        value.map(|value| format!("{kind} {}", approval_value(value)))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+                (
+                    "editing harmony and form",
+                    format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
+                )
+            }
             Command::DesignSfx { track, design } => {
                 let name = track_name(*track);
                 match design {
@@ -182,6 +222,25 @@ impl Approval {
             revision: parsed.is_mutating().then(|| editor.session().revision()),
             details: false,
         })
+    }
+}
+
+fn bar_range(first: u32, bars: u32) -> String {
+    if bars == 1 {
+        format!("bar {first}")
+    } else {
+        let last = first.saturating_add(bars.saturating_sub(1));
+        format!("bars {first}–{last}")
+    }
+}
+
+fn approval_value(value: &str) -> String {
+    let mut chars = value.chars();
+    let excerpt: String = chars.by_ref().take(56).collect();
+    if chars.next().is_some() {
+        format!("“{excerpt}…”")
+    } else {
+        format!("“{excerpt}”")
     }
 }
 
@@ -391,7 +450,17 @@ impl AgentPanel {
                 url: self.settings.server.clone(),
                 model: self.settings.model.clone(),
                 withheld_tools,
-                system_prompt: "Help the user edit the open Auris sketch. Inspect the project before editing. Use inline edit_notes with its expected revision. For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. Use existing tracks if the user asks to change their sound. The host asks for approval for each project operation. Reply in the user's language.".into(),
+                system_prompt: concat!(
+                    "Help the user edit the open Auris sketch. Inspect the project before editing. ",
+                    "Use inline edit_notes with its expected revision. ",
+                    "Use suggest_harmony to propose chords from pitched melody clips. ",
+                    "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
+                    "Put each bar of chords in one array entry and inspect the song after writing. ",
+                    "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
+                    "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
+                    "Use existing tracks if the user asks to change their sound. ",
+                    "The host asks for approval for each project operation. Reply in the user's language.",
+                ).into(),
                 ..Default::default()
             },
             prepared.memory,
