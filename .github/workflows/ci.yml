@@ -1,5 +1,12 @@
 name: CI
 
+# Two depths. A pull request runs the whole of macOS, where development happens, the backend on
+# Linux, and Clippy on Windows: what a change is likeliest to break, in the time it takes the
+# slowest of those to finish. A push to main and a manual dispatch run everything, Windows tests
+# and the ASIO build included. A Windows-only regression is therefore found after the merge rather
+# than before it, but never after a release: the release workflow publishes a tag only when a
+# full run on that commit succeeded. Dispatch the workflow on a branch to run the full set before
+# merging something Windows-specific.
 on:
   push:
     branches: [main, dev]
@@ -49,12 +56,20 @@ jobs:
           clang_runtime="$(xcrun --sdk macosx clang -print-libgcc-file-name)"
           echo "RUSTFLAGS=${RUSTFLAGS:-} -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
 
+      # No line tables in CI builds: see the file for why. Before the cache step, because the
+      # profile is part of what the cached dependencies were built with.
+      - name: Drop debug information
+        shell: bash
+        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
       # Keep dependency artifacts, pruning workspace binaries and incremental state. The action
-      # keys by rustc, manifests, Cargo configuration and compiler environment automatically.
+      # keys by rustc, manifests, Cargo configuration and compiler environment automatically; the
+      # prefix names the profile above, which it would not otherwise notice in Cargo's home
+      # configuration, so a cache built with line tables is never restored into a build without.
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          prefix-key: v1-build-performance
+          prefix-key: v2-no-debuginfo
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
 
@@ -121,8 +136,13 @@ jobs:
   # This is the default WASAPI build, which needs no LLVM; the ASIO build the releases ship is
   # the next job. They were one job, and since `asio` changes cpal's features every workspace
   # crate compiled twice in a row on the slowest runner — the critical path of the whole run.
+  #
+  # On a pull request it runs Clippy and the VST3 host fork's tests only. Every `cfg!` arm still
+  # compiles and is linted, which catches what does not build. Clippy took 2 to 17 minutes here and the tests another 20 to 42
+  # (December 2026), which made this job, not macOS, the last one a merge waited for. The tests
+  # run on main.
   windows:
-    name: Test on Windows
+    name: ${{ github.event_name == 'pull_request' && 'Lint on Windows' || 'Test on Windows' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,10 +152,16 @@ jobs:
       - name: Install the toolchain
         run: rustup toolchain install
 
+      # No line tables in CI builds: see the file for why. Before the cache step, because the
+      # profile is part of what the cached dependencies were built with.
+      - name: Drop debug information
+        shell: bash
+        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          prefix-key: v1-build-performance
+          prefix-key: v2-no-debuginfo
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
 
@@ -147,24 +173,29 @@ jobs:
       # never take — the key bindings, the pointer gestures, the menu bar and the locale.
       # `--tests` skips linking the examples, as on macOS.
       - name: Test the default Windows build
+        if: github.event_name != 'pull_request'
         run: cargo test --workspace --tests --locked --timings
 
       # Unit tests run on test-runner threads with larger stacks. Launch the actual
       # optimized helper too, using the same main-thread stack as the shipped binary.
       - name: Test the release update helper
+        if: github.event_name != 'pull_request'
         run: cargo test -p auris-update-helper --release --locked
 
       # Here as well as on macOS, and for this job's own reason: the VST3 host's module loader is
       # a different file per platform, and the Windows one — a private-namespace `LoadLibrary`
-      # with its own tests — compiles nowhere else.
+      # with its own tests — compiles nowhere else. On pull requests too, for that reason: the fork
+      # is outside the workspace, so Clippy above never compiles it, and it takes two or three
+      # minutes.
       - name: Test the vendored VST3 host
         run: cargo test --manifest-path vendor/vst3-host/Cargo.toml
 
       - name: Test the vendored synthesiser
+        if: github.event_name != 'pull_request'
         run: cargo test --manifest-path vendor/rustysynth/Cargo.toml
 
       - name: Upload build timings
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: cargo-timings-${{ runner.os }}-${{ runner.arch }}
@@ -173,9 +204,11 @@ jobs:
           retention-days: 7
 
   # The feature the shipped Windows binaries are built with, alongside the default build rather
-  # than after it.
+  # than after it. Not on pull requests: only cpal and what sits on it differ from the default
+  # build, and a whole Windows runner for that was the slowest job of a pull request's run.
   windows-asio:
     name: Test on Windows with ASIO
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -185,15 +218,21 @@ jobs:
       - name: Install the toolchain
         run: rustup toolchain install
 
+      # No line tables in CI builds: see the file for why. Before the cache step, because the
+      # profile is part of what the cached dependencies were built with.
+      - name: Drop debug information
+        shell: bash
+        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
       # Restore the default Windows job's cache rather than keep one of its own: rust-cache
-      # keys by job, and a key of this job's own started cold on every pull request until main
-      # had saved it (52 minutes on the first run). Everything below cpal is the same build; only
-      # cpal, asio-sys and what depends on them compile again. Only the default job saves, so
-      # the two never race for the key.
+      # keys by job, and a key of this job's own started cold every time until main had saved it
+      # (52 minutes on the first run). Everything below cpal is the same build; only cpal,
+      # asio-sys and what depends on them compile again. Only the default job saves, so the two
+      # never race for the key.
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          prefix-key: v1-build-performance
+          prefix-key: v2-no-debuginfo
           shared-key: windows
           save-if: false
 
@@ -239,10 +278,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libasound2-dev libxcb1-dev
 
+      # No line tables in CI builds: see the file for why. Before the cache step, because the
+      # profile is part of what the cached dependencies were built with.
+      - name: Drop debug information
+        shell: bash
+        run: cat .github/ci-cargo-config.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          prefix-key: v1-build-performance
+          prefix-key: v2-no-debuginfo
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch' }}
 
