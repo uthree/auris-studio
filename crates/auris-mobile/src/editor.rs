@@ -4643,6 +4643,53 @@ mod tests {
     }
 
     #[test]
+    fn agent_lyric_repair_previews_applies_and_rejects_stale_readings() {
+        use auris_session::prelude::Note;
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let session = &mut editor.session;
+        let track = session.add_singer_track("Vocal");
+        let mut ids = Vec::new();
+        for (i, text) in ["ずっときみと", "きみとあえる"].iter().enumerate() {
+            let clip = session
+                .add_midi_clip(track, "Verse", Ticks(i as i64 * 7680), Ticks(7680))
+                .unwrap();
+            session
+                .replace_notes(
+                    clip,
+                    (0..6)
+                        .map(|i| Note::new(60, Ticks(i * 960), Ticks(800)))
+                        .collect(),
+                )
+                .unwrap();
+            session
+                .write_lyrics(clip, &[0, 1, 2, 3, 4, 5], text)
+                .unwrap();
+            ids.push(clip);
+        }
+        let before = editor.session.project().clone();
+        let call = |editor: &mut Editor, args: Value| -> std::result::Result<Value, String> {
+            let result = editor.agent_command(serde_json::from_value(args).unwrap(), None)?;
+            Ok(serde_json::from_str(&result).unwrap())
+        };
+        let reference = json!({"clip":ids[0].0,"notes":[0,1,2,3,4,5]});
+        let target = json!({"clip":ids[1].0,"notes":[0,1,2,3,4,5]});
+        let report=call(&mut editor,json!({"action":"diagnose_song","comparisons":[{"reference":reference,"target":target}]})).unwrap();
+        let mut args = json!({"action":"repair_lyrics","target":target,"reference":reference,"expected_revision":report["revision"],"candidates":[{"text":"きっとあえる"}],"apply":false});
+        let preview = call(&mut editor, args.clone()).unwrap();
+        assert_eq!(preview["selected_candidate"], 1);
+        assert_eq!(preview["applied"], false);
+        assert_eq!(editor.session.project(), &before);
+        args["apply"] = true.into();
+        assert_eq!(call(&mut editor, args.clone()).unwrap()["applied"], true);
+        assert_ne!(editor.session.project(), &before);
+        assert!(call(&mut editor, args).is_err());
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
     fn agent_keeps_display_lyrics_separate_from_sung_readings() {
         use serde_json::{Value, json};
         let temp = tempfile::tempdir().unwrap();
