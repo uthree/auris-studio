@@ -19,6 +19,7 @@ pub(super) enum GraphMenu {
 #[derive(Clone, Copy)]
 enum TrackAction {
     Analyze,
+    AnalyzeDrums,
     Duplicate,
     AddLayer,
     DetachLayer,
@@ -41,6 +42,7 @@ impl TrackAction {
     fn label(self) -> Key {
         match self {
             Self::Analyze => Key::MenuAnalyzeChords,
+            Self::AnalyzeDrums => Key::MenuAnalyzeDrums,
             Self::Duplicate => Key::MenuDuplicateTrack,
             Self::AddLayer => Key::MenuAddLayer,
             Self::DetachLayer => Key::MenuDetachLayer,
@@ -277,6 +279,7 @@ impl PianoRoll {
                 .is_some()
                 .then_some(TrackAction::RecordInput),
             Some(TrackAction::AudioDisplay),
+            track.kind.is_drum().then_some(TrackAction::AnalyzeDrums),
             Some(TrackAction::Routing),
             Some(TrackAction::Automate(gain)),
             Some(TrackAction::Automate(pan)),
@@ -340,6 +343,10 @@ impl PianoRoll {
             TrackAction::Analyze => {
                 self.open_signal_flow_strip(node, Panel::Analysis, cx);
                 self.analyze_written_chords(true, cx);
+            }
+            TrackAction::AnalyzeDrums => {
+                self.open_signal_flow_strip(node, Panel::Analysis, cx);
+                self.begin_drum_analysis(track, cx);
             }
             TrackAction::Automate(target) => {
                 self.open_signal_flow_strip(node, Panel::Arrangement, cx);
@@ -452,7 +459,7 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_signal_menu(cx);
-        self.edit(
+        self.edit_drum_source(
             |editor| {
                 let session = editor.mixer_session();
                 let count = session.project().tracks.len() + 1;

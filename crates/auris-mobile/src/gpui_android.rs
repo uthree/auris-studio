@@ -48,10 +48,21 @@ fn android_main(app: android_activity::AndroidApp) {
                     log::warn!("could not list the imported CLAP libraries: {error}");
                     Vec::new()
                 });
-            options.bundled_vst3_files = bundled_vst3_files().unwrap_or_else(|error| {
-                log::warn!("could not list the packaged VST3 libraries: {error}");
-                Vec::new()
-            });
+            match native_library_directory() {
+                Ok(directory) => {
+                    auris_session::configure_drum_probe_worker(
+                        directory.join("libauris_drum_probe.so"),
+                    );
+                    options.bundled_vst3_files =
+                        bundled_vst3_files(&directory).unwrap_or_else(|error| {
+                            log::warn!("could not list the packaged VST3 libraries: {error}");
+                            Vec::new()
+                        });
+                }
+                Err(error) => {
+                    log::warn!("could not open the installed native library directory: {error}")
+                }
+            }
             Ok(ProjectLibrary::new(root, options))
         })();
         let (editor, projects) = match projects {
@@ -65,7 +76,7 @@ fn android_main(app: android_activity::AndroidApp) {
     });
 }
 
-fn bundled_vst3_files() -> Result<Vec<PathBuf>> {
+fn native_library_directory() -> Result<PathBuf> {
     let directory = jni::with_env(|env| {
         let activity = jni::activity(env)?;
         let directory = env
@@ -80,6 +91,10 @@ fn bundled_vst3_files() -> Result<Vec<PathBuf>> {
             .and_then(|directory| directory.try_to_string(env));
         directory.map_err(|error| error.to_string())
     })?;
+    Ok(PathBuf::from(directory))
+}
+
+fn bundled_vst3_files(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
     let mut plugins = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;

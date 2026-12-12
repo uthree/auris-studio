@@ -127,6 +127,11 @@ impl ProjectLibrary {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn drum_maps_path(&self) -> PathBuf {
+        self.root.join("DrumMaps.json")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn export_settings_path(&self) -> PathBuf {
         self.root.join("ExportPreferences.json")
     }

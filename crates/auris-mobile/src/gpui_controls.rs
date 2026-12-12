@@ -177,6 +177,9 @@ impl PianoRoll {
                             ]
                             .map(|(id, label, drum)| {
                                 button(id, label).on_click(cx.listener(move |view, _, _, cx| {
+                                    #[cfg(target_os = "android")]
+                                    view.edit_drum_source(|editor| editor.add_track(drum), cx);
+                                    #[cfg(not(target_os = "android"))]
                                     view.edit(|editor| editor.add_track(drum), cx);
                                 }))
                             }),
@@ -252,6 +255,9 @@ impl PianoRoll {
                             .flex_shrink_0()
                             .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
                             .on_click(cx.listener(move |view, _, _, cx| {
+                                #[cfg(target_os = "android")]
+                                view.edit_drum_source(|editor| editor.set_instrument(&id), cx);
+                                #[cfg(not(target_os = "android"))]
                                 view.edit(|editor| editor.set_instrument(&id), cx);
                             }))
                     },

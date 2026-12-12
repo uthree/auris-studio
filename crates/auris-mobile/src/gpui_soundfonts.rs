@@ -121,6 +121,14 @@ impl SoundFontBrowser {
                                                     selected == Some(choice),
                                                 )
                                                 .on_click(cx.listener(move |view, _, _, cx| {
+                                                    #[cfg(target_os = "android")]
+                                                    view.edit_drum_source(
+                                                        move |editor| {
+                                                            editor.set_soundfont_preset(choice)
+                                                        },
+                                                        cx,
+                                                    );
+                                                    #[cfg(not(target_os = "android"))]
                                                     view.edit(
                                                         |editor| {
                                                             editor.set_soundfont_preset(choice)

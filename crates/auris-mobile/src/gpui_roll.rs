@@ -102,6 +102,9 @@ mod automation_geometry;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/colour_swatch.rs"]
 mod colour_swatch;
+#[cfg(target_os = "android")]
+#[path = "gpui_drum_analysis.rs"]
+mod drum_analysis;
 #[path = "gpui_harmony.rs"]
 mod harmony;
 #[cfg(target_os = "android")]
@@ -206,6 +209,10 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     chord_analysis: music_analysis_ui::MusicAnalysisState,
     #[cfg(target_os = "android")]
+    drum_analysis: drum_analysis::DrumAnalysis,
+    #[cfg(target_os = "android")]
+    _drum_analysis_watcher: Task<()>,
+    #[cfg(target_os = "android")]
     hum_analysis: music_analysis::HumAnalysis,
     #[cfg(target_os = "android")]
     singer: singer::SingerPanel,
@@ -246,6 +253,10 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_window_activation(window, |view, window, cx| {
+            #[cfg(target_os = "android")]
+            {
+                view.drum_analysis.foreground = window.is_window_active();
+            }
             #[cfg(target_os = "android")]
             view.midi_foreground(window.is_window_active(), cx);
             if !window.is_window_active() && view.audio.active() {
@@ -309,6 +320,14 @@ impl PianoRoll {
             _autosave_watcher: Self::watch_autosave(cx),
             #[cfg(target_os = "android")]
             chord_analysis: Default::default(),
+            #[cfg(target_os = "android")]
+            drum_analysis: drum_analysis::DrumAnalysis::new(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::drum_maps_path),
+            ),
+            #[cfg(target_os = "android")]
+            _drum_analysis_watcher: Self::watch_drum_analysis(cx),
             #[cfg(target_os = "android")]
             hum_analysis: Default::default(),
             #[cfg(target_os = "android")]

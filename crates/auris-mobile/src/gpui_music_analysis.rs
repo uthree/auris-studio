@@ -189,6 +189,7 @@ impl PianoRoll {
     }
 
     pub(super) fn render_music_analysis(&self, cx: &Context<Self>) -> Div {
+        let back = self.graph_mixer_back(Panel::Arrangement);
         let editor = self.editor.as_ref().ok();
         let note_track = editor
             .and_then(|editor| editor.project().track(editor.track()))
@@ -282,6 +283,9 @@ impl PianoRoll {
         {
             body = body.child(render_chord_draft(report, cx));
         }
+        if let Some(drums) = self.drum_analysis_rows(cx) {
+            body = body.child(drums);
+        }
         div()
             .flex_1()
             .min_h_0()
@@ -296,9 +300,8 @@ impl PianoRoll {
                     .justify_between()
                     .child(Key::AnalysisTitle.get(LANGUAGE))
                     .child(
-                        button("music-analysis-close", Key::Close.get(LANGUAGE)).on_click(
-                            cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
-                        ),
+                        button("music-analysis-close", Key::Close.get(LANGUAGE))
+                            .on_click(cx.listener(move |view, _, _, cx| view.show_panel(back, cx))),
                     ),
             )
             .child(body)

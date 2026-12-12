@@ -46,6 +46,7 @@ if ($Gpui) {
     $packagePath = 'org/auris/studio/gpui'
     $libraryName = 'libauris_mobile.so'
     $appName = 'AurisGpui'
+    $drumWorker = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $NativeLibrary).Path) 'auris-drum-probe-android'
     if ($Vst3Plugin.Count) {
         $appName += 'Vst3'
     }
@@ -107,6 +108,14 @@ function Copy-PackagedVst3([string[]] $Plugins) {
     }
 }
 $nativeNames = @($libraryName) + @(Copy-PackagedVst3 $Vst3Plugin)
+if ($Gpui) {
+    # Android extracts lib*.so from the installed APK into its executable library directory.
+    $workerName = 'libauris_drum_probe.so'
+    $workerFile = Join-Path $lib $workerName
+    Copy-Item -LiteralPath $drumWorker -Destination $workerFile
+    Invoke-Checked "$toolchain/bin/llvm-strip.exe" @('--strip-debug', $workerFile)
+    $nativeNames += $workerName
+}
 if ($Abi -eq 'arm64-v8a') {
     $sharedCpp = 'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'
     Copy-Item -LiteralPath (Join-Path $toolchain $sharedCpp) -Destination $lib

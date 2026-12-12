@@ -603,6 +603,7 @@ impl PianoRoll {
     pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
         self.autosave.reset();
         self.chord_analysis.clear();
+        self.drum_analysis.reset();
         self.hum_analysis.cancel();
         self.singer.cancel();
         self.recovery.dialog = RecoveryDialog::Hidden;
