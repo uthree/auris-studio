@@ -697,48 +697,41 @@ impl Render for IssueReportWindow {
             .gap_4()
             .min_w_0()
             .children(self.proposal.as_ref().map(|proposal| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.t(Key::IssueProposalPrivacy))
-                    .child(proposal.title.clone())
-                    .child(proposal.explanation.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(button(
-                                "issue-proposal-allow",
-                                self.t(Key::IssueProposalAllow),
-                                ButtonStyle::Normal,
-                                false,
-                                theme.accent,
-                                &theme,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(proposal) = this.proposal.take() {
-                                        this.invalidate();
-                                        this.fields[0] = TextField::new(proposal.title);
-                                        this.fields[1] = TextField::new(proposal.explanation);
-                                        this.sync_draft();
-                                        cx.notify();
-                                    }
-                                }),
-                            ))
-                            .child(button(
-                                "issue-proposal-exclude",
-                                self.t(Key::IssueExcludeContext),
-                                ButtonStyle::Normal,
-                                false,
-                                theme.accent,
-                                &theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.proposal = None;
+                issue_ui::proposal(proposal, self.language).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "issue-proposal-allow",
+                            self.t(Key::IssueProposalAllow),
+                            ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(proposal) = this.proposal.take() {
+                                    this.invalidate();
+                                    this.fields[0] = TextField::new(proposal.title);
+                                    this.fields[1] = TextField::new(proposal.explanation);
+                                    this.sync_draft();
                                     cx.notify();
-                                }),
-                            )),
-                    )
+                                }
+                            }),
+                        ))
+                        .child(button(
+                            "issue-proposal-exclude",
+                            self.t(Key::IssueExcludeContext),
+                            ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.proposal = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
             }))
             .child(
                 div()

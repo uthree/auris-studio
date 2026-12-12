@@ -10,6 +10,7 @@ const CRASH: ContextKind = ContextKind::CrashReport;
 
 pub(super) struct Report {
     draft: Draft,
+    proposal: Option<auris_session::issue_report::Suggestion>,
     excerpt: Option<String>,
     reviewing: bool,
     preview: Option<String>,
@@ -36,6 +37,16 @@ fn copy(markdown: &str) -> Result<(), String> {
 }
 
 impl PianoRoll {
+    pub(crate) fn start_suggested_issue(
+        &mut self,
+        proposal: auris_session::issue_report::Suggestion,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_issue(cx);
+        if let Some(report) = &mut self.issue {
+            report.proposal = Some(proposal);
+        }
+    }
     pub(super) fn start_issue(&mut self, cx: &mut Context<Self>) {
         let paths = [
             self.android_app.internal_data_path(),
@@ -67,6 +78,7 @@ impl PianoRoll {
         );
         self.issue = Some(Report {
             draft,
+            proposal: None,
             excerpt: crash.map(|c| issue_ui::crash_excerpt(&c.text, &paths)),
             reviewing: self.reviewing_crash,
             preview: None,
@@ -222,6 +234,38 @@ impl Report {
                 );
             }
         } else {
+            if let Some(proposal) = &self.proposal {
+                body = body
+                    .child(issue_ui::proposal(proposal, ui_language()))
+                    .child(
+                        button("issue-proposal-allow", t(Key::IssueProposalAllow))
+                            .h_auto()
+                            .min_h(px(44.))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(report) = &mut v.issue
+                                    && let Some(proposal) = report.proposal.take()
+                                {
+                                    issue_ui::fields(
+                                        &mut report.draft,
+                                        &proposal.title,
+                                        &proposal.explanation,
+                                    );
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        button("issue-proposal-exclude", t(Key::IssueExcludeContext))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(report) = &mut v.issue {
+                                    report.proposal = None;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+            }
             for (id, key, value) in [
                 ("issue-title", Key::IssueTitle, &self.draft.title),
                 (

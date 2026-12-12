@@ -4656,6 +4656,26 @@ mod tests {
     }
 
     #[test]
+    fn agent_issue_suggestions_require_valid_text_and_never_publish_or_edit() {
+        use auris_session::{issue_report::Suggestion, live_agent::Command};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let before = editor.session.project().clone();
+        let command = |title: &str| Command::SuggestIssueReport {
+            suggestion: Suggestion {
+                title: title.into(),
+                explanation: "Observed limitation".into(),
+            },
+        };
+        assert!(editor.agent_command(command(" "), None).is_err());
+        let reply: serde_json::Value =
+            serde_json::from_str(&editor.agent_command(command("Report"), None).unwrap()).unwrap();
+        assert_eq!(reply["published"], false);
+        assert_eq!(reply["private_context_included"], false);
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
     fn agent_track_removal_preserves_other_selections_and_undoes_the_turn() {
         use auris_session::live_agent::Command;
         let temp = tempfile::tempdir().unwrap();

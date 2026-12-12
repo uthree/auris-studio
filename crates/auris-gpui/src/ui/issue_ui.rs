@@ -13,3 +13,19 @@ pub(super) fn ready(draft: &Draft) -> bool {
 pub(super) fn crash_excerpt(text: &str, private_paths: &[String]) -> String {
     redact(&bounded(text, 60_000), private_paths)
 }
+
+/// Proposal text stays separate from editable fields until explicitly accepted.
+pub(super) fn proposal(
+    suggestion: &auris_session::issue_report::Suggestion,
+    lang: auris_i18n::Language,
+) -> super::Div {
+    use super::*;
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap_2()
+        .child(auris_i18n::Key::IssueProposalPrivacy.get(lang))
+        .child(suggestion.title.clone())
+        .child(suggestion.explanation.clone())
+}

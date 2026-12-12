@@ -87,6 +87,7 @@ const TOOLS: &[&str] = &[
     "edit_comments",
     "layer",
     "design_sfx",
+    "suggest_issue_report",
     "offer_choices",
 ];
 
@@ -189,6 +190,7 @@ impl Approval {
                 "reading notes",
                 format!("Read notes from {} clip(s).", clips.len()),
             ),
+            Command::SuggestIssueReport { .. } => ("offering an issue draft", String::new()),
             Command::OfferChoices { .. } => ("showing choices", String::new()),
             Command::EditNotes { edits, .. } => ("editing notes", note_edit_summary(edits)),
             Command::AddTrack { name, kind } => (
@@ -693,7 +695,10 @@ impl Approval {
             summary,
             command,
             revision: parsed.is_mutating().then(|| editor.session().revision()),
-            needs_confirmation: !matches!(parsed, Command::OfferChoices { .. }),
+            needs_confirmation: !matches!(
+                parsed,
+                Command::OfferChoices { .. } | Command::SuggestIssueReport { .. }
+            ),
             details: false,
         })
     }
@@ -795,6 +800,7 @@ pub(super) struct AgentPanel {
     stop_requested: bool,
     queue_paused: bool,
     history: History,
+    issue_invitation: Option<(String, auris_session::issue_report::Suggestion)>,
     status: Option<String>,
     scroll: ScrollHandle,
     expanded_message: Option<u64>,
@@ -828,6 +834,7 @@ impl AgentPanel {
             stop_requested: false,
             queue_paused: false,
             history: History::default(),
+            issue_invitation: None,
             status: None,
             scroll: ScrollHandle::new(),
             expanded_message: None,
@@ -1121,6 +1128,7 @@ impl AgentPanel {
     }
 
     fn start(&mut self, prepared: Prepared, editor: &mut Editor) -> Result<(), String> {
+        self.issue_invitation = None;
         let withheld_tools = auris_toolbox::live_agent::definitions()
             .into_iter()
             .map(|tool| tool.name)
@@ -1361,6 +1369,7 @@ impl AgentPanel {
             }
             "edit" => {
                 let command = event["command"].clone();
+                let mut suggestion = None;
                 let mut offered_choice = None;
                 let result = match self.approved.take() {
                     Some((approved, _)) if approved != command => {
@@ -1380,6 +1389,9 @@ impl AgentPanel {
                                 }
                             }
                             (Ok(command), Ok(lock)) => {
+                                if let Command::SuggestIssueReport{suggestion:proposal}=&command{
+                                    suggestion=Some(proposal.clone());
+                                }
                                 if let Command::OfferChoices { card } = &command {
                                     offered_choice = Some(card.clone());
                                 }
@@ -1390,6 +1402,13 @@ impl AgentPanel {
                     }
                     None => Err("This operation has no matching approval.".into()),
                 };
+                if result.is_ok()
+                    && let Some(proposal) = suggestion
+                    && let Some(active) = &self.history.active
+                {
+                    self.issue_invitation = Some((active.info.id.clone(), proposal));
+                    self.scroll.scroll_to_bottom();
+                }
                 match (offered_choice, result) {
                     (Some(card), Ok(detail)) => {
                         self.history.push(
@@ -1876,6 +1895,38 @@ impl PianoRoll {
                             .as_ref()
                             .is_some_and(|active| active.transcript.interrupted))
                     .then(|| Key::AgentConversationInterrupted.get(ui_language())),
+                )
+                .children(
+                    self.agent
+                        .issue_invitation
+                        .as_ref()
+                        .filter(|(id, _)| history.active.as_ref().is_some_and(|a| a.info.id == *id))
+                        .map(|(_, proposal)| {
+                            let proposal = proposal.clone();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_shrink_0()
+                                .gap(px(6.))
+                                .p(px(8.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .child(Key::IssueInvitation.get(ui_language())),
+                                )
+                                .child(proposal.title.clone())
+                                .child(
+                                    button(
+                                        "agent-issue-draft",
+                                        Key::IssueOpenSuggestion.get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            view.start_suggested_issue(proposal.clone(), cx)
+                                        },
+                                    )),
+                                )
+                        }),
                 )
                 .when(awaiting, |body| {
                     body.children(self.render_agent_queue(cx))
