@@ -17,12 +17,17 @@
 //! fundamental. It makes the fundamental louder and, having handed its energy to the air,
 //! shorter; on a vibraphone a disc turns in the mouth of each tube and opens and shuts it,
 //! which is the tremolo.
+//!
+//! A vibraphone is a machine as well. Its damper bar, a felt-covered rail under the bars, comes
+//! off them when the pedal goes down and back when it comes up, and the rod that carries it
+//! knocks the frame; an electric motor turns the discs through a belt, and hums while it does.
 
 use std::f32::consts::{PI, TAU};
 
 use auris_core::motion::MotionVoice;
 use auris_core::{ParamDescriptor, ParamUnit};
 
+use super::keywork::{Keywork, Mechanism};
 use super::rotors::{Rotor, Rotors, decay_rate, pole};
 use super::{Declick, Engine, Mute, Note, Performance, Quality, TICK, blow_scope, hertz};
 use crate::ParamBank;
@@ -37,6 +42,27 @@ const P_RELEASE: u32 = 5;
 const P_BAR: u32 = 6;
 const P_TREMOLO: u32 = 7;
 const P_TREMOLO_RATE: u32 = 8;
+const P_PEDAL_NOISE: u32 = 9;
+const P_MOTOR_NOISE: u32 = 10;
+
+/// The vibraphone's pedal: a rod and a felt rail meeting the frame, low and dull. Not
+/// measured: the Iowa vibraphone's damped notes show nothing above the room when the damper
+/// lands, so a knock is kept well under the note.
+const PEDAL: Mechanism = Mechanism {
+    hz: 140.0,
+    ring: 0.04,
+    tick: 0.35,
+};
+/// How hard the damper landing knocks at the Pedal Noise control's middle. It puts the
+/// knock's peak about 35 dB under a mezzo-forte C4's; the pedal going down, which only lifts
+/// the felt away, knocks at `LIFTING` of that.
+const PEDAL_KNOCK: f32 = 0.02;
+const LIFTING: f32 = 0.6;
+/// How loud the motor hums at the Motor Noise control's middle — its peak about 52 dB under a
+/// mezzo-forte C4's — and how many times the shaft turns for each turn of the discs. Neither
+/// is measured.
+const MOTOR_HUM: f32 = 0.001;
+const SHAFT: f32 = 24.0;
 
 /// Modes of one bar.
 const MODES: usize = 8;
@@ -218,7 +244,16 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
             5.0,
         )
         .with_unit(ParamUnit::Hertz),
+        ParamDescriptor::percent(P_PEDAL_NOISE, "pedal_noise", "Pedal Noise", 0.5),
+        ParamDescriptor::percent(P_MOTOR_NOISE, "motor_noise", "Motor Noise", 0.0),
     ]
+}
+
+/// A noise control read as a level: `full` at its middle and four times that at its top, as
+/// the square of the control so that the bottom of its travel is fine.
+fn noise_level(control: f32, full: f32) -> f32 {
+    let control = 2.0 * control;
+    full * control * control
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -232,6 +267,19 @@ struct Settings {
     bar: Bar,
     tremolo: f32,
     tremolo_rate: f32,
+    /// The vibraphone's mechanical noises, as levels.
+    pedal_knock: f32,
+    motor_hum: f32,
+}
+
+/// The vibraphone's motor as it is heard: the shaft's hum, a little of the belt's rush, and a
+/// bump once a turn of the discs.
+#[derive(Clone, Copy, Debug, Default)]
+struct Hum {
+    phase: f32,
+    level: f32,
+    noise: u32,
+    rush: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -291,6 +339,11 @@ pub(super) struct Bars {
     pan_step: f32,
     /// Where the vibraphone's discs are in their turn.
     motor: f32,
+    hum: Hum,
+    /// The damper pedal's knocks, whether it is down, and how many times it has moved.
+    pedal: Keywork,
+    pedal_down: bool,
+    pedal_moves: u32,
 }
 
 impl Bars {
@@ -302,7 +355,16 @@ impl Bars {
             voices: Vec::new(),
             pan_step: 1.0,
             motor: 0.0,
+            hum: Hum::default(),
+            pedal: Keywork::default(),
+            pedal_down: false,
+            pedal_moves: 0,
         }
+    }
+
+    /// Whether the damper pedal is down far enough to hold a released note.
+    fn is_pedal_down(&self) -> bool {
+        self.performance.damping() < 0.5
     }
 
     /// How loud the tube makes the fundamental, with the discs as they stand.
@@ -347,6 +409,45 @@ impl Bars {
             .max(self.performance.modulation.clamp(0.0, 1.0))
     }
 
+    /// Adds what the vibraphone's mechanism is heard doing: the pedal's knocks, and the motor's
+    /// hum while it turns. The hum comes up and goes down over a twentieth of a second, as a
+    /// motor gathers speed and runs down.
+    fn render_machine(&mut self, mid: &mut [f32], side: &mut [f32], width: f32) {
+        if self.pedal.is_sounding() {
+            self.pedal.render(mid, side, width);
+        }
+        let running = self.settings.bar == Bar::Vibraphone && self.motor_depth() > 0.0;
+        let target = if running {
+            self.settings.motor_hum
+        } else {
+            0.0
+        };
+        let hum = &mut self.hum;
+        if target == 0.0 && hum.level == 0.0 {
+            return;
+        }
+        let ease = 1.0 - (-1.0 / (0.05 * self.rate)).exp();
+        let step = self.settings.tremolo_rate * SHAFT / self.rate;
+        // The belt's joint passes the pulley once a turn of the discs.
+        let bump = 1.0 + 0.3 * (TAU * self.motor).cos();
+        let rush_keep = (-TAU * 800.0 / self.rate).exp();
+        for sample in mid.iter_mut() {
+            hum.level += (target - hum.level) * ease;
+            if hum.level < 1.0e-9 && target == 0.0 {
+                hum.level = 0.0;
+                break;
+            }
+            hum.phase = (hum.phase + step).fract();
+            hum.noise ^= hum.noise << 13;
+            hum.noise ^= hum.noise >> 17;
+            hum.noise ^= hum.noise << 5;
+            let white = hum.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            hum.rush = hum.rush * rush_keep + white * (1.0 - rush_keep);
+            let tone = (TAU * hum.phase).sin() + 0.4 * (2.0 * TAU * hum.phase).sin();
+            *sample += hum.level * bump * (tone + 2.0 * hum.rush);
+        }
+    }
+
     /// Lowers or lifts the damper bar on `index` to where its key and the pedal now put it.
     fn settle_damper(&mut self, index: usize) {
         let damping = self.performance.damping();
@@ -377,6 +478,7 @@ impl Engine for Bars {
             })
             .collect();
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
+        self.pedal.prepare(rate);
         self.reset();
     }
 
@@ -391,6 +493,13 @@ impl Engine for Bars {
             voice.last = 0.0;
         }
         self.motor = 0.0;
+        self.hum = Hum {
+            noise: 0x2545_F491,
+            ..Hum::default()
+        };
+        self.pedal.reset();
+        self.pedal_down = self.is_pedal_down();
+        self.pedal_moves = 0;
     }
 
     fn configure(&mut self, params: &ParamBank) {
@@ -404,6 +513,8 @@ impl Engine for Bars {
             bar: Bar::from_value(params.at(P_BAR)),
             tremolo: params.at(P_TREMOLO),
             tremolo_rate: params.at(P_TREMOLO_RATE),
+            pedal_knock: noise_level(params.at(P_PEDAL_NOISE), PEDAL_KNOCK),
+            motor_hum: noise_level(params.at(P_MOTOR_NOISE), MOTOR_HUM),
         };
         let (cents, rate) = (self.performance.bend * 100.0, self.rate);
         for index in 0..self.voices.len() {
@@ -528,6 +639,17 @@ impl Engine for Bars {
                 voice.retune(cents, rate);
             }
         }
+        if pedalled && self.settings.bar == Bar::Vibraphone {
+            // The damper rail leaves the bars or lands on them, and the rod knocks the frame.
+            let down = self.is_pedal_down();
+            if down != self.pedal_down {
+                self.pedal_down = down;
+                self.pedal_moves = self.pedal_moves.wrapping_add(1);
+                let level = self.settings.pedal_knock * if down { LIFTING } else { 1.0 };
+                let seed = self.pedal_moves.wrapping_mul(0x9E37_79B9);
+                self.pedal.strike(PEDAL, level, 0.0, seed, 0.0);
+            }
+        }
         if pedalled {
             // Like a piano's, the damper bar comes off a note already fading.
             for index in 0..self.voices.len() {
@@ -573,6 +695,7 @@ impl Engine for Bars {
                 }
             }
         }
+        self.render_machine(&mut mid[..frames], &mut side[..frames], width);
         let mut bar = [0.0_f32; TICK];
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let bar = &mut bar[..frames];

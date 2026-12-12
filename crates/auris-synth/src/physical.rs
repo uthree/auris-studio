@@ -52,14 +52,21 @@ mod bells;
 pub(crate) mod body;
 mod bowed;
 mod brass;
+#[cfg(feature = "physical-calibration")]
+mod coupled;
 mod flutes;
 mod hammer;
 mod kettle;
+mod keywork;
 mod legato;
+mod pedals;
+mod piano_radiation;
+mod piano_table;
 mod plucked;
 mod reeds;
 pub(crate) mod rotors;
 mod slap;
+mod squeak;
 mod stretch;
 pub(crate) mod strings;
 mod struck;
@@ -618,6 +625,13 @@ pub(crate) trait Engine: Send {
     /// The player's bend, expression, modulation, pedal or width changed.
     fn perform(&mut self, performance: &Performance);
 
+    /// The pedals were let go because everything was — playback stopped, or a panic — rather
+    /// than by the player's foot. An instrument whose pedal makes a sound of its own takes
+    /// them to where `performance` has them without it.
+    fn let_go(&mut self, performance: &Performance) {
+        self.perform(performance);
+    }
+
     /// Adds every voice to `mid` and `side`, at most [`TICK`] samples of them. `tick` marks a
     /// block that starts on the control clock.
     fn render(&mut self, mid: &mut [f32], side: &mut [f32], tick: bool);
@@ -649,6 +663,7 @@ pub(crate) const BLOW_WINDOW: f32 = 0.006;
 /// the default written beside it, and the compiler folds it away.
 #[cfg(feature = "physical-calibration")]
 pub mod calibration {
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Number of dials.
@@ -656,6 +671,36 @@ pub mod calibration {
     /// A bit pattern no finite value has.
     const UNSET: u32 = u32::MAX;
     static VALUES: [AtomicU32; DIALS] = [const { AtomicU32::new(UNSET) }; DIALS];
+    /// Keys a table of partial corrections covers, from A0.
+    pub const TABLE_KEYS: usize = 88;
+    /// Partials of each key a table of partial corrections covers, from the fundamental.
+    pub const TABLE_PARTIALS: usize = 96;
+    const TABLE: usize = TABLE_KEYS * TABLE_PARTIALS;
+    static PARTIAL_GAIN: [AtomicU32; TABLE] = [const { AtomicU32::new(0) }; TABLE];
+    static PARTIAL_LOSS: [AtomicU32; TABLE] = [const { AtomicU32::new(0) }; TABLE];
+    static PARTIAL_BRIDGE: [AtomicU32; TABLE] = [const { AtomicU32::new(0) }; TABLE];
+    static PARTIAL_AFTER: [AtomicU32; TABLE] = [const { AtomicU32::new(0) }; TABLE];
+    const MAX_LOSS_ROWS: usize = 512;
+    const MAX_BLOW_ROWS: usize = 4096;
+
+    struct PianoLossTrace {
+        rows: [[f32; 7]; MAX_LOSS_ROWS],
+        len: usize,
+    }
+
+    struct PianoBlowTrace {
+        rows: [[f32; 5]; MAX_BLOW_ROWS],
+        len: usize,
+    }
+
+    thread_local! {
+        static PIANO_LOSSES: RefCell<PianoLossTrace> = const {
+            RefCell::new(PianoLossTrace { rows: [[0.0; 7]; MAX_LOSS_ROWS], len: 0 })
+        };
+        static PIANO_BLOW: RefCell<PianoBlowTrace> = const {
+            RefCell::new(PianoBlowTrace { rows: [[0.0; 5]; MAX_BLOW_ROWS], len: 0 })
+        };
+    }
 
     /// Sets dial `index`, or with `None` returns it to its default. A dial is read when an
     /// instrument is prepared and when a note starts.
@@ -665,11 +710,114 @@ pub mod calibration {
         }
     }
 
-    /// Returns every dial to its default.
+    /// Returns every dial to its default, and clears the table of partial corrections.
     pub fn clear() {
         for slot in &VALUES {
             slot.store(UNSET, Ordering::Relaxed);
         }
+        for slot in PARTIAL_GAIN
+            .iter()
+            .chain(&PARTIAL_LOSS)
+            .chain(&PARTIAL_BRIDGE)
+            .chain(&PARTIAL_AFTER)
+        {
+            slot.store(0, Ordering::Relaxed);
+        }
+        PIANO_LOSSES.with_borrow_mut(|trace| trace.len = 0);
+        PIANO_BLOW.with_borrow_mut(|trace| trace.len = 0);
+    }
+
+    /// Sets the piano's corrections for the partials of the key at MIDI `pitch`, from the
+    /// fundamental up: decibels on what the bridge hears of each partial, decibels per second
+    /// on how fast it dies, decibels on what the bridge drains from the motion its unison
+    /// shares, and decibels on its aftersound against its prompt sound. Partials
+    /// past the end of a list are left alone. A key outside the keyboard is ignored.
+    pub fn set_partials(
+        pitch: u8,
+        gains_db: &[f32],
+        losses_db: &[f32],
+        bridges_db: &[f32],
+        afters_db: &[f32],
+    ) {
+        let Some(key) = usize::from(pitch)
+            .checked_sub(21)
+            .filter(|key| *key < TABLE_KEYS)
+        else {
+            return;
+        };
+        let start = key * TABLE_PARTIALS;
+        for (table, values) in [
+            (&PARTIAL_GAIN, gains_db),
+            (&PARTIAL_LOSS, losses_db),
+            (&PARTIAL_BRIDGE, bridges_db),
+            (&PARTIAL_AFTER, afters_db),
+        ] {
+            for (slot, value) in table[start..start + TABLE_PARTIALS].iter().zip(values) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The correction to partial `order` (zero for the fundamental) of the key at MIDI
+    /// `pitch`, as it is laid over the built-in table.
+    pub(crate) fn partial(pitch: u8, order: usize) -> super::struck::Partial {
+        let Some(key) = usize::from(pitch)
+            .checked_sub(21)
+            .filter(|key| *key < TABLE_KEYS)
+        else {
+            return super::struck::Partial::default();
+        };
+        if order >= TABLE_PARTIALS {
+            return super::struck::Partial::default();
+        }
+        let at = key * TABLE_PARTIALS + order;
+        let read = |table: &[AtomicU32; TABLE]| f32::from_bits(table[at].load(Ordering::Relaxed));
+        super::struck::Partial {
+            gain_db: read(&PARTIAL_GAIN),
+            loss_db: read(&PARTIAL_LOSS),
+            bridge_db: read(&PARTIAL_BRIDGE),
+            after_db: read(&PARTIAL_AFTER),
+        }
+    }
+
+    pub(crate) fn record_piano_loss(row: [f32; 7]) {
+        PIANO_LOSSES.with_borrow_mut(|trace| {
+            if let Some(slot) = trace.rows.get_mut(trace.len) {
+                *slot = row;
+                trace.len += 1;
+            }
+        });
+    }
+
+    /// Retrieves the bounded loss trace on the offline render thread, then clears it.
+    /// Each row is key, partial number, hertz, mode, string loss and bridge loss in dB/s,
+    /// and the magnitude of the mode's mixing coefficient.
+    pub fn take_piano_losses() -> Vec<[f32; 7]> {
+        PIANO_LOSSES.with_borrow_mut(|trace| {
+            let rows = trace.rows[..trace.len].to_vec();
+            trace.len = 0;
+            rows
+        })
+    }
+
+    pub(crate) fn record_piano_blow(row: [f32; 5]) {
+        PIANO_BLOW.with_borrow_mut(|trace| {
+            if let Some(slot) = trace.rows.get_mut(trace.len) {
+                *slot = row;
+                trace.len += 1;
+            }
+        });
+    }
+
+    /// Drains the offline contact trace. Each row is key, sample from note-on, force in
+    /// newtons, string displacement at the hammer in metres, and the normalised bridge
+    /// drive before the soundboard.
+    pub fn take_piano_blow() -> Vec<[f32; 5]> {
+        PIANO_BLOW.with_borrow_mut(|trace| {
+            let rows = trace.rows[..trace.len].to_vec();
+            trace.len = 0;
+            rows
+        })
     }
 
     pub(crate) fn dial(index: usize, default: f32) -> f32 {
@@ -811,6 +959,41 @@ pub(crate) mod dials {
     pub(crate) const REED_OVER_LAW: usize = 126;
     /// How far open a double reed's lips leave it at the softest breath.
     pub(crate) const REED_PINCH: usize = 127;
+    /// Fraction of internal friction removed in the 2–4 kHz band during piano calibration.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_FRICTION_CUT: usize = 128;
+    /// Selects the piano signal returned by the offline worker: strings, bridge, board input,
+    /// or board output, in that order starting at one.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_TAP: usize = 129;
+    /// Collects the contributions to the decay of each piano mode between 2 and 4 kHz.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_LOSS_TRACE: usize = 130;
+    /// Multiplies the frequency offsets of a unison's strings in the 2–4 kHz band.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_UNISON_BAND_SPREAD: usize = 131;
+    /// Scales the bass bridge phase shift; zero recovers the unrotated reference.
+    pub(crate) const PIANO_BASS_PHASE_DEPTH: usize = 132;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_COUPLED_HAMMER: usize = 133;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_BLOW_TRACE: usize = 134;
+    /// Enables the position-dependent soundboard radiation path.
+    pub(crate) const PIANO_POSITION_RADIATION: usize = 135;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_DEEP_FELT: usize = 136;
+    #[cfg(feature = "physical-calibration")]
+    /// Keyframe impact delay. A negative value restores the former hammer-driven case.
+    pub(crate) const PIANO_KEYBED_DELAY_MS: usize = 137;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_KEYBED_GAIN: usize = 138;
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_DAMPER_GAP: usize = 139;
+    /// Scales the built-in table of the piano's partials; zero plays the piano without it.
+    #[cfg(feature = "physical-calibration")]
+    pub(crate) const PIANO_TABLE: usize = 140;
+    /// How much a piano hammer's force wavers from sample to sample: the grain of its felt.
+    pub(crate) const PIANO_FELT_GRAIN: usize = 141;
 }
 
 /// A dial for each C from C1 to C8, read at a pitch between them along straight lines.
@@ -1141,7 +1324,7 @@ impl Physical {
         if pedals != (0.0, false) {
             self.performance.pedal = 0.0;
             self.performance.sostenuto = false;
-            self.engine.perform(&self.performance);
+            self.engine.let_go(&self.performance);
         }
         for index in self.allocator.release_all() {
             if at_once {

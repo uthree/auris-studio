@@ -86,6 +86,14 @@ impl Players {
         Some((index, rested))
     }
 
+    /// How many moments player `index` has rested, if they have played and hold nothing now.
+    pub(crate) fn resting(&self, index: usize) -> Option<u64> {
+        self.chairs
+            .get(index)
+            .filter(|chair| chair.voice.is_none() && chair.pitch.is_some())
+            .map(|chair| chair.rested)
+    }
+
     /// The player holding a note on `voice`.
     pub(crate) fn on(&self, voice: usize) -> Option<usize> {
         self.chairs

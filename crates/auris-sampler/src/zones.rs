@@ -42,11 +42,11 @@ use auris_core::plugin::PluginState;
 use serde::{Deserialize, Serialize};
 
 /// Where the zones live inside [`PluginState::extra`].
-const ZONES_KEY: &str = "zones";
+pub(crate) const ZONES_KEY: &str = "zones";
 
 /// Where a single sample was stored before the sampler held a map, read so that such a project
 /// still plays.
-const LEGACY_SAMPLE_KEY: &str = "sample";
+pub(crate) const LEGACY_SAMPLE_KEY: &str = "sample";
 
 /// The root note a single legacy sample took its pitch from.
 const LEGACY_ROOT_KEY: &str = "root";
@@ -299,6 +299,10 @@ pub fn keys_played_by(zones: &[SampleZone], index: usize) -> Option<KeyRange> {
 }
 
 /// Writes the zones into the state a project stores for a track's instrument.
+///
+/// A sampler plays recordings or a SoundFont, never both, so this forgets any preset the state
+/// named — and an empty map still says "recordings", which is a sampler waiting for its files
+/// rather than one that should fall back to a font.
 pub fn store_zones(state: &mut PluginState, zones: &[SampleZone]) {
     let encoded = serde_json::to_value(zones).unwrap_or(serde_json::Value::Null);
     if !state.extra.is_object() {
@@ -306,8 +310,18 @@ pub fn store_zones(state: &mut PluginState, zones: &[SampleZone]) {
     }
     if let Some(map) = state.extra.as_object_mut() {
         map.remove(LEGACY_SAMPLE_KEY);
+        map.remove(crate::font::PRESET_KEY);
         map.insert(ZONES_KEY.to_string(), encoded);
     }
+}
+
+/// `true` when the state has a map of recordings to play, even an empty one.
+///
+/// The [`Sampler`](crate::Sampler) plays its recordings when this holds and its SoundFont
+/// otherwise; [`store_zones`] and [`store_preset`](crate::store_preset) each clear what the
+/// other wrote, so the two answers never disagree.
+pub fn plays_recordings(state: &PluginState) -> bool {
+    state.extra.get(ZONES_KEY).is_some() || state.extra.get(LEGACY_SAMPLE_KEY).is_some()
 }
 
 /// Reads the zones back; empty when the state names none.

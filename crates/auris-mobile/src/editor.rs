@@ -1910,8 +1910,8 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn begin_agent_request(&mut self) {
-        self.session.begin_agent_request();
+    pub(super) fn begin_agent_request(&mut self, text: &str) {
+        self.session.begin_agent_request(text);
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

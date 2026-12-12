@@ -58,7 +58,7 @@ pub mod analyze_drum_kit {
             session
                 .apply_drum_map(&report, args.remap_clips)
                 .map_err(|error| error.to_string())?;
-            save_checkpointed(&mut session)?;
+            save_from_tool(&mut session)?;
         }
         if args.include_triggers {
             serde_json::to_string_pretty(&report).map_err(|error| error.to_string())

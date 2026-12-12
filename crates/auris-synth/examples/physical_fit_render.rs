@@ -59,6 +59,8 @@ struct Request {
     seconds: f32,
     hold: f32,
     params: BTreeMap<String, f32>,
+    #[serde(default)]
+    sustain: Option<f32>,
     #[serde(default = "default_rate")]
     sample_rate: u32,
     #[serde(default)]
@@ -70,6 +72,26 @@ struct Request {
     /// Voicing dials of the physical instruments, by number.
     #[serde(default)]
     dials: BTreeMap<usize, f32>,
+    /// The piano's partial corrections by MIDI key, laid over its built-in table: decibels of
+    /// gain, decibels per second of loss, decibels of bridge drain and decibels of aftersound for each partial, from
+    /// the fundamental up.
+    #[serde(default)]
+    piano_partials: BTreeMap<u8, PartialCorrection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+// Read only by a calibration build; any other refuses a request that carries one.
+#[cfg_attr(not(feature = "physical-calibration"), allow(dead_code))]
+struct PartialCorrection {
+    #[serde(default)]
+    gain: Vec<f32>,
+    #[serde(default)]
+    loss: Vec<f32>,
+    #[serde(default)]
+    bridge: Vec<f32>,
+    #[serde(default)]
+    after: Vec<f32>,
 }
 
 #[derive(Deserialize)]
@@ -115,9 +137,28 @@ fn render_blocks(request: &Request, block: usize) -> Result<Vec<f32>, Box<dyn Er
             }
             auris_synth::physical::calibration::set(*index, Some(*value));
         }
+        for (pitch, row) in &request.piano_partials {
+            if !row
+                .gain
+                .iter()
+                .chain(&row.loss)
+                .chain(&row.bridge)
+                .chain(&row.after)
+                .all(|value| value.is_finite())
+            {
+                return Err("invalid partial correction".into());
+            }
+            auris_synth::physical::calibration::set_partials(
+                *pitch,
+                &row.gain,
+                &row.loss,
+                &row.bridge,
+                &row.after,
+            );
+        }
     }
     #[cfg(not(feature = "physical-calibration"))]
-    if !request.dials.is_empty() {
+    if !request.dials.is_empty() || !request.piano_partials.is_empty() {
         return Err("physical-calibration feature is required".into());
     }
     let mut instrument: Box<dyn Instrument> = if request.model == "choir" {
@@ -163,6 +204,9 @@ fn render_blocks(request: &Request, block: usize) -> Result<Vec<f32>, Box<dyn Er
         || !(0.05..=20.0).contains(&request.seconds)
         || !request.hold.is_finite()
         || !(0.0..=request.seconds).contains(&request.hold)
+        || request
+            .sustain
+            .is_some_and(|value| !(0.0..=1.0).contains(&value))
         || request.notes.is_empty()
         || request.notes.len() > 128
         || !(8_000..=192_000).contains(&request.sample_rate)
@@ -247,6 +291,13 @@ fn render_blocks(request: &Request, block: usize) -> Result<Vec<f32>, Box<dyn Er
             frame: 0,
             semitones: note.tuning_cents / 100.0,
         }];
+        if let Some(value) = request.sustain {
+            scheduled.push(NoteEvent::Controller {
+                frame: 0,
+                number: 64,
+                value,
+            });
+        }
         scheduled.extend(note.bends.iter().map(|point| NoteEvent::PitchBend {
             frame: (point.seconds * rate as f32).round() as u32,
             semitones: point.value,
@@ -363,6 +414,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     for line in io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?)?;
         let samples = render(&request)?;
+        #[cfg(feature = "physical-calibration")]
+        for [key, order, hz, mode, own, bridge, mix] in
+            auris_synth::physical::calibration::take_piano_losses()
+        {
+            eprintln!("loss,{key},{order},{hz},{mode},{own},{bridge},{mix}");
+        }
+        #[cfg(feature = "physical-calibration")]
+        for [key, frame, force, displacement, bridge] in
+            auris_synth::physical::calibration::take_piano_blow()
+        {
+            eprintln!("blow,{key},{frame},{force},{displacement},{bridge}");
+        }
         output.write_all(&u32::try_from(samples.len())?.to_le_bytes())?;
         for sample in samples {
             output.write_all(&sample.to_le_bytes())?;
@@ -433,6 +496,86 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "physical-calibration")]
+    #[test]
+    fn partial_table_moves_the_level_and_the_decay_of_its_key_only() {
+        // Gain, loss, bridge and aftersound, laid on every partial of `pitch`.
+        let request = |pitch: u8, [gain, loss, bridge, after]: [f32; 4]| Request {
+            model: "piano".into(),
+            notes: vec![Note {
+                pitch: 60,
+                velocity: 0.65,
+                tuning_cents: 0.0,
+                hold: None,
+                bends: Vec::new(),
+                expression: Vec::new(),
+            }],
+            seconds: 1.6,
+            hold: 1.6,
+            params: BTreeMap::new(),
+            sample_rate: RATE,
+            effects: Vec::new(),
+            inputs: Vec::new(),
+            sustain: None,
+            choir_calibration: None,
+            dials: BTreeMap::new(),
+            piano_partials: BTreeMap::from([(
+                pitch,
+                PartialCorrection {
+                    gain: vec![gain; 96],
+                    loss: vec![loss; 96],
+                    bridge: vec![bridge; 96],
+                    after: vec![after; 96],
+                },
+            )]),
+        };
+        let db = |samples: &[f32], from: f32, to: f32| {
+            let span = &samples[(from * RATE as f32) as usize..(to * RATE as f32) as usize];
+            let power = span.iter().map(|s| s * s).sum::<f32>() / span.len() as f32;
+            10.0 * power.log10()
+        };
+        let plain = render(&request(60, [0.0; 4])).unwrap();
+        let other_key = render(&request(61, [-20.0, 30.0, 12.0, 12.0])).unwrap();
+        assert_eq!(plain, other_key, "a table for another key changed middle C");
+        // The knock is not a partial and is gone by half a second.
+        let quieter = render(&request(60, [-20.0, 0.0, 0.0, 0.0])).unwrap();
+        let drop = db(&plain, 0.5, 1.0) - db(&quieter, 0.5, 1.0);
+        assert!(
+            (18.0..22.0).contains(&drop),
+            "gain moved the tone by {drop} dB"
+        );
+        let faster = render(&request(60, [0.0, 30.0, 0.0, 0.0])).unwrap();
+        let early = db(&plain, 0.1, 0.15) - db(&faster, 0.1, 0.15);
+        let late = db(&plain, 0.3, 0.35) - db(&faster, 0.3, 0.35);
+        // 30 dB/s more, read 0.2 s apart: 6 dB more fall. Read later, what the table does not
+        // touch is all that is left of the faster note, and the fall reads short.
+        assert!(
+            (5.0..7.0).contains(&(late - early)),
+            "loss added {} dB",
+            late - early
+        );
+        // A bridge that drains the unison's shared motion harder takes the prompt sound
+        // down faster, and leaves what it does not drain.
+        let drained = render(&request(60, [0.0, 0.0, 12.0, 0.0])).unwrap();
+        let fall = |samples: &[f32]| db(samples, 0.05, 0.15) - db(samples, 1.2, 1.5);
+        let deeper = fall(&drained) - fall(&plain);
+        assert!(
+            deeper > 3.0,
+            "a harder bridge deepened the prompt sound's fall by {deeper} dB"
+        );
+        // The aftersound is raised against the prompt sound: little at the blow, most of it
+        // once the motion the bridge drains fastest has gone. Each slow motion is raised by
+        // its share of the fastest one's decay, which is below one, so the ring reads short
+        // of the full 12 dB.
+        let after = render(&request(60, [0.0, 0.0, 0.0, 12.0])).unwrap();
+        let blow = db(&after, 0.0, 0.05) - db(&plain, 0.0, 0.05);
+        let ring = db(&after, 1.2, 1.5) - db(&plain, 1.2, 1.5);
+        assert!(
+            blow.abs() < 2.0 && (7.0..13.0).contains(&ring),
+            "aftersound raised the blow {blow} dB and the ring {ring} dB"
+        );
+    }
+
     #[test]
     fn worker_resets_between_notes_and_preserves_exact_length() {
         let mut request = Request {
@@ -461,8 +604,10 @@ mod tests {
             sample_rate: RATE,
             effects: Vec::new(),
             inputs: Vec::new(),
+            sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
+            piano_partials: BTreeMap::new(),
         };
         for model in [
             "piano",
@@ -511,8 +656,10 @@ mod tests {
             sample_rate: RATE,
             effects: Vec::new(),
             inputs: Vec::new(),
+            sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
+            piano_partials: BTreeMap::new(),
         };
         assert!(
             render(&request)
@@ -547,8 +694,10 @@ mod tests {
             sample_rate: 48_000,
             effects: Vec::new(),
             inputs: Vec::new(),
+            sustain: None,
             choir_calibration: None,
             dials: BTreeMap::new(),
+            piano_partials: BTreeMap::new(),
         };
         assert_eq!(render(&request).unwrap().len(), 6000);
         request.sample_rate = 1;

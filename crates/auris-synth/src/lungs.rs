@@ -3,9 +3,11 @@
 //! What sounds a pipe or a voice is air let out of a chest. As the last of it goes the pressure
 //! can no longer be kept up and the note thins; when there is none the player breathes in and,
 //! if the note is still to be played, starts it again. A rest is a breath, as much of one as
-//! there is time for.
+//! there is time for — and a breath is heard, as [`Inhale`]: a player who has spent a good part
+//! of the chest draws the next one quickly through the corners of the mouth.
 
 use auris_core::ParamDescriptor;
+use auris_dsp::{Biquad, BiquadCoefficients};
 
 use crate::players::Players;
 
@@ -21,6 +23,9 @@ const SNATCHED: f32 = 0.7;
 /// Seconds of nothing to play before a player thinks of breathing in. A gap the tongue leaves
 /// between two notes is not a breath.
 const TONGUED: f32 = 0.08;
+/// How full a chest must be for a rest to go by without a breath being heard: a player who has
+/// used next to nothing tops up without a sound worth hearing.
+const AUDIBLE_UNDER: f32 = 0.85;
 /// The longest anybody goes without breathing, in seconds, however little air a note takes:
 /// the body wants the breath changed before a *pianissimo* has used it.
 const HELD_BREATH: f32 = 45.0;
@@ -150,6 +155,11 @@ impl Lungs {
         self.section.slur(voice, pitch);
     }
 
+    /// The player holding the note on `voice`.
+    pub(crate) fn player(&self, voice: usize) -> Option<usize> {
+        self.section.on(voice)
+    }
+
     /// The note on `voice` has been let go.
     pub(crate) fn release(&mut self, voice: usize) {
         self.section.release(voice);
@@ -158,6 +168,31 @@ impl Lungs {
     /// A control tick has gone by.
     pub(crate) fn tick(&mut self) {
         self.section.rest(1);
+    }
+
+    /// How many players are breathing in, when they have to breathe at all (`capacity` is
+    /// `Some`) and a control tick is `tick` seconds: those snatching a breath in the middle of a
+    /// note, and those resting after one who have used enough of the chest to be heard filling
+    /// it and are not yet full. A rest is breathed into once the tongue's gap is past, as
+    /// [`Chest::rest`] reckons it.
+    pub(crate) fn inhaling(&self, capacity: Option<f32>, tick: f32) -> usize {
+        if capacity.is_none() {
+            return 0;
+        }
+        self.chests
+            .iter()
+            .enumerate()
+            .filter(|(player, chest)| match self.section.resting(*player) {
+                Some(rested) => {
+                    let thinking = if chest.snatching { 0.0 } else { TONGUED };
+                    let breathing = rested as f32 * tick - thinking;
+                    (chest.snatching || chest.full < AUDIBLE_UNDER)
+                        && breathing > 0.0
+                        && chest.full + INHALE * (breathing - tick) < 1.0
+                }
+                None => chest.snatching,
+            })
+            .count()
     }
 
     /// Takes the `litres` blown through `voice` over a tick of `seconds` out of its player's
@@ -193,6 +228,76 @@ impl Lungs {
         Air {
             support: chest.pressure(),
             again,
+        }
+    }
+}
+
+/// Where the hiss of a breath drawn through the corners of the mouth is strongest, and how
+/// broad it is.
+const INHALE_HZ: f32 = 2_800.0;
+const INHALE_Q: f32 = 0.5;
+/// How quickly the hiss follows the breath starting and stopping, in seconds.
+const INHALE_FOLLOW: f32 = 0.04;
+
+/// What is heard of players breathing in: air drawn quickly past the lips, a broad hiss that
+/// swells as the breath starts and fades when the chest is full or the next note comes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Inhale {
+    filter: Biquad,
+    gain: f32,
+    aim: f32,
+    follow: f32,
+    noise: u32,
+}
+
+impl Inhale {
+    /// Readies the hiss for `rate`.
+    pub(crate) fn prepare(&mut self, rate: f32) {
+        self.filter = Biquad::new(BiquadCoefficients::bandpass(
+            f64::from(rate),
+            INHALE_HZ.min(rate * 0.4),
+            INHALE_Q,
+        ));
+        self.follow = 1.0 - (-1.0 / (INHALE_FOLLOW * rate)).exp();
+        self.reset();
+    }
+
+    /// Nobody is breathing in.
+    pub(crate) fn reset(&mut self) {
+        self.filter.reset();
+        self.gain = 0.0;
+        self.aim = 0.0;
+        self.noise = 0x6272_6561;
+    }
+
+    /// `breaths` players are breathing in, each heard at `level`.
+    pub(crate) fn draw(&mut self, breaths: usize, level: f32) {
+        self.aim = level * (breaths as f32).sqrt();
+    }
+
+    /// Whether a breath is being drawn, or has yet to fade.
+    pub(crate) fn is_sounding(&self) -> bool {
+        self.aim > 0.0 || self.gain > 1.0e-7
+    }
+
+    /// Adds the hiss to `mid`.
+    pub(crate) fn render(&mut self, mid: &mut [f32]) {
+        if !self.is_sounding() {
+            return;
+        }
+        for sample in mid.iter_mut() {
+            self.noise ^= self.noise << 13;
+            self.noise ^= self.noise >> 17;
+            self.noise ^= self.noise << 5;
+            let white = self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            self.gain += (self.aim - self.gain) * self.follow;
+            *sample += self.gain * self.filter.process_sample(white);
+            // Decided sample by sample, so that where a block ends changes nothing.
+            if self.aim == 0.0 && self.gain <= 1.0e-7 {
+                self.gain = 0.0;
+                self.filter.reset();
+                break;
+            }
         }
     }
 }

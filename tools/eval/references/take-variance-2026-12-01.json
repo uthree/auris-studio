@@ -1,0 +1,1815 @@
+{
+ "schema_version": 1,
+ "date": "2026-12-01",
+ "criteria": "take-variance-v1.json",
+ "source_commit": "4bf54660",
+ "takes": {
+  "finished": 8,
+  "per_direction": 4,
+  "attempts_not_finished": "one by a restart of the computer (counted), six on the account's usage limit (not counted)",
+  "composer": "Claude Code backend, sonnet, effort medium; the CLI's version was not recorded for the first five takes and was 2.1.332 for the last three",
+  "order": "alternating but for the last two takes, both of the second direction",
+  "facts": "164 bpm and 120 bars for one direction, 176 bpm and 116 bars for the other; every take sung, no SoundFont track"
+ },
+ "effects": {
+  "differences": {
+   "songeval:Coherence": 0.0527,
+   "songeval:Musicality": 0.0655,
+   "songeval:Memorability": 0.064,
+   "songeval:Clarity": 0.0312,
+   "songeval:Naturalness": 0.017,
+   "audiobox:CE": 0.3164,
+   "audiobox:CU": 0.6018,
+   "audiobox:PQ": 0.5204,
+   "sae:Singing": 0.9273,
+   "sae:Melody": 0.1675,
+   "sae:AudioQ": 0.068,
+   "sae:Overall": 0.6874,
+   "second_half_entry_share": 0.2169,
+   "downbeat_entry_share": -0.3052,
+   "pickup_entry_share": 0.1588,
+   "commonest_entry_share": -0.1595,
+   "distinct_line_rhythm_share": 0.1966,
+   "distinct_bar_rhythm_share": 0.0747,
+   "commonest_spacing_share": -0.0704,
+   "same_rhythm_four_bars_back_share": -0.1145,
+   "syncopated_share": 0.0286
+  },
+  "from": {
+   "songeval:Coherence": "wrong_notes_40",
+   "songeval:Musicality": "no_performance",
+   "songeval:Memorability": "wrong_notes_40",
+   "songeval:Clarity": "wrong_notes_40",
+   "songeval:Naturalness": "wrong_notes_10",
+   "audiobox:CE": "drums_shifted",
+   "audiobox:CU": "drums_shifted",
+   "audiobox:PQ": "drums_shifted",
+   "sae:Singing": "melody_semitone_up",
+   "sae:Melody": "wrong_notes_10",
+   "sae:AudioQ": "wrong_notes_10",
+   "sae:Overall": "melody_semitone_up",
+   "second_half_entry_share": "half the gap between the workshop median and the corpus median",
+   "downbeat_entry_share": "half the gap between the workshop median and the corpus median",
+   "pickup_entry_share": "half the gap between the workshop median and the corpus median",
+   "commonest_entry_share": "half the gap between the workshop median and the corpus median",
+   "distinct_line_rhythm_share": "half the gap between the workshop median and the corpus median",
+   "distinct_bar_rhythm_share": "half the gap between the workshop median and the corpus median",
+   "commonest_spacing_share": "half the gap between the workshop median and the corpus median",
+   "same_rhythm_four_bars_back_share": "half the gap between the workshop median and the corpus median",
+   "syncopated_share": "half the gap between the workshop median and the corpus median"
+  },
+  "caution": "Set before any take was measured. The melody ones are half the gap between the corpus and the whole workshop archive, which turned out to be mostly songs from before 2026-11-10: they are not a gap of the build measured here."
+ },
+ "spread": [
+  {
+   "measure": "second_half_entry_share",
+   "takes": 8,
+   "mean": 0.2449,
+   "minimum": 0.0,
+   "maximum": 0.4186,
+   "group_means": {
+    "d1": 0.3669,
+    "d2": 0.1228
+   },
+   "spread": 0.0971,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0626,
+    0.2139
+   ],
+   "detectable": {
+    "2": 0.2721,
+    "4": 0.1924,
+    "8": 0.1361,
+    "16": 0.0962
+   },
+   "effect": 0.2169,
+   "takes_needed": 4,
+   "takes_needed_95": [
+    2,
+    16
+   ]
+  },
+  {
+   "measure": "downbeat_entry_share",
+   "takes": 8,
+   "mean": 0.2579,
+   "minimum": 0.0233,
+   "maximum": 0.7059,
+   "group_means": {
+    "d1": 0.0814,
+    "d2": 0.4345
+   },
+   "spread": 0.1509,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0972,
+    0.3323
+   ],
+   "detectable": {
+    "2": 0.4228,
+    "4": 0.299,
+    "8": 0.2114,
+    "16": 0.1495
+   },
+   "effect": -0.3052,
+   "takes_needed": 4,
+   "takes_needed_95": [
+    2,
+    19
+   ]
+  },
+  {
+   "measure": "pickup_entry_share",
+   "takes": 8,
+   "mean": 0.2264,
+   "minimum": 0.0,
+   "maximum": 0.4103,
+   "group_means": {
+    "d1": 0.3436,
+    "d2": 0.1092
+   },
+   "spread": 0.0839,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0541,
+    0.1848
+   ],
+   "detectable": {
+    "2": 0.2351,
+    "4": 0.1663,
+    "8": 0.1176,
+    "16": 0.0831
+   },
+   "effect": 0.1588,
+   "takes_needed": 5,
+   "takes_needed_95": [
+    2,
+    22
+   ]
+  },
+  {
+   "measure": "commonest_entry_share",
+   "takes": 8,
+   "mean": 0.4607,
+   "minimum": 0.2973,
+   "maximum": 0.7059,
+   "group_means": {
+    "d1": 0.3912,
+    "d2": 0.5301
+   },
+   "spread": 0.1326,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0854,
+    0.292
+   ],
+   "detectable": {
+    "2": 0.3715,
+    "4": 0.2627,
+    "8": 0.1857,
+    "16": 0.1313
+   },
+   "effect": -0.1595,
+   "takes_needed": 11,
+   "takes_needed_95": [
+    5,
+    53
+   ]
+  },
+  {
+   "measure": "distinct_line_rhythm_share",
+   "takes": 8,
+   "mean": 0.723,
+   "minimum": 0.6098,
+   "maximum": 0.8649,
+   "group_means": {
+    "d1": 0.7144,
+    "d2": 0.7315
+   },
+   "spread": 0.0941,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0606,
+    0.2071
+   ],
+   "detectable": {
+    "2": 0.2635,
+    "4": 0.1863,
+    "8": 0.1318,
+    "16": 0.0932
+   },
+   "effect": 0.1966,
+   "takes_needed": 4,
+   "takes_needed_95": [
+    2,
+    18
+   ]
+  },
+  {
+   "measure": "distinct_bar_rhythm_share",
+   "takes": 8,
+   "mean": 0.4825,
+   "minimum": 0.45,
+   "maximum": 0.5319,
+   "group_means": {
+    "d1": 0.4847,
+    "d2": 0.4803
+   },
+   "spread": 0.0295,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.019,
+    0.065
+   ],
+   "detectable": {
+    "2": 0.0827,
+    "4": 0.0584,
+    "8": 0.0413,
+    "16": 0.0292
+   },
+   "effect": 0.0747,
+   "takes_needed": 3,
+   "takes_needed_95": [
+    2,
+    12
+   ]
+  },
+  {
+   "measure": "same_rhythm_four_bars_back_share",
+   "takes": 8,
+   "mean": 0.0424,
+   "minimum": 0.0,
+   "maximum": 0.087,
+   "group_means": {
+    "d1": 0.0438,
+    "d2": 0.0409
+   },
+   "spread": 0.0315,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0203,
+    0.0695
+   ],
+   "detectable": {
+    "2": 0.0884,
+    "4": 0.0625,
+    "8": 0.0442,
+    "16": 0.0313
+   },
+   "effect": -0.1145,
+   "takes_needed": 2,
+   "takes_needed_95": [
+    2,
+    6
+   ]
+  },
+  {
+   "measure": "commonest_spacing_share",
+   "takes": 8,
+   "mean": 0.6777,
+   "minimum": 0.6045,
+   "maximum": 0.7234,
+   "group_means": {
+    "d1": 0.6879,
+    "d2": 0.6675
+   },
+   "spread": 0.0368,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0237,
+    0.0811
+   ],
+   "detectable": {
+    "2": 0.1032,
+    "4": 0.073,
+    "8": 0.0516,
+    "16": 0.0365
+   },
+   "effect": -0.0704,
+   "takes_needed": 5,
+   "takes_needed_95": [
+    2,
+    21
+   ]
+  },
+  {
+   "measure": "syncopated_share",
+   "takes": 8,
+   "mean": 0.1354,
+   "minimum": 0.058,
+   "maximum": 0.2049,
+   "group_means": {
+    "d1": 0.1419,
+    "d2": 0.1289
+   },
+   "spread": 0.0526,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0339,
+    0.1158
+   ],
+   "detectable": {
+    "2": 0.1473,
+    "4": 0.1041,
+    "8": 0.0736,
+    "16": 0.0521
+   },
+   "effect": 0.0286,
+   "takes_needed": 54,
+   "takes_needed_95": [
+    23,
+    258
+   ]
+  },
+  {
+   "measure": "corpus_model_z",
+   "takes": 8,
+   "mean": 0.3275,
+   "minimum": 0.13,
+   "maximum": 0.53,
+   "group_means": {
+    "d1": 0.325,
+    "d2": 0.33
+   },
+   "spread": 0.1429,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0921,
+    0.3146
+   ],
+   "detectable": {
+    "2": 0.4003,
+    "4": 0.2831,
+    "8": 0.2002,
+    "16": 0.1415
+   }
+  },
+  {
+   "measure": "lint_warnings",
+   "takes": 8,
+   "mean": 0.0,
+   "minimum": 0.0,
+   "maximum": 0.0,
+   "group_means": {
+    "d1": 0.0,
+    "d2": 0.0
+   },
+   "spread": 0.0,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0,
+    0.0
+   ],
+   "detectable": {
+    "2": 0.0,
+    "4": 0.0,
+    "8": 0.0,
+    "16": 0.0
+   }
+  },
+  {
+   "measure": "lint_out_of_key",
+   "takes": 8,
+   "mean": 0.0,
+   "minimum": 0.0,
+   "maximum": 0.0,
+   "group_means": {
+    "d1": 0.0,
+    "d2": 0.0
+   },
+   "spread": 0.0,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0,
+    0.0
+   ],
+   "detectable": {
+    "2": 0.0,
+    "4": 0.0,
+    "8": 0.0,
+    "16": 0.0
+   }
+  },
+  {
+   "measure": "melody_shape_warnings",
+   "takes": 8,
+   "mean": 0.0,
+   "minimum": 0.0,
+   "maximum": 0.0,
+   "group_means": {
+    "d1": 0.0,
+    "d2": 0.0
+   },
+   "spread": 0.0,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0,
+    0.0
+   ],
+   "detectable": {
+    "2": 0.0,
+    "4": 0.0,
+    "8": 0.0,
+    "16": 0.0
+   }
+  },
+  {
+   "measure": "arrangement_shape_warnings",
+   "takes": 8,
+   "mean": 0.125,
+   "minimum": 0.0,
+   "maximum": 1.0,
+   "group_means": {
+    "d1": 0.25,
+    "d2": 0.0
+   },
+   "spread": 0.3536,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.2278,
+    0.7785
+   ],
+   "detectable": {
+    "2": 0.9905,
+    "4": 0.7004,
+    "8": 0.4953,
+    "16": 0.3502
+   }
+  },
+  {
+   "measure": "accent_opposed_percent",
+   "takes": 8,
+   "mean": 23.3095,
+   "minimum": 17.3267,
+   "maximum": 32.8571,
+   "group_means": {
+    "d1": 22.9504,
+    "d2": 23.6686
+   },
+   "spread": 5.5934,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    3.6044,
+    12.3171
+   ],
+   "detectable": {
+    "2": 15.6705,
+    "4": 11.0807,
+    "8": 7.8352,
+    "16": 5.5404
+   }
+  },
+  {
+   "measure": "songeval:Coherence",
+   "takes": 8,
+   "mean": 3.6765,
+   "minimum": 3.5683,
+   "maximum": 3.8672,
+   "group_means": {
+    "d1": 3.7552,
+    "d2": 3.5979
+   },
+   "spread": 0.057,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0368,
+    0.1256
+   ],
+   "detectable": {
+    "2": 0.1598,
+    "4": 0.113,
+    "8": 0.0799,
+    "16": 0.0565
+   },
+   "effect": 0.0527,
+   "takes_needed": 19,
+   "takes_needed_95": [
+    8,
+    90
+   ]
+  },
+  {
+   "measure": "songeval:Musicality",
+   "takes": 8,
+   "mean": 3.4371,
+   "minimum": 3.2249,
+   "maximum": 3.6611,
+   "group_means": {
+    "d1": 3.5272,
+    "d2": 3.3471
+   },
+   "spread": 0.094,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0606,
+    0.2071
+   ],
+   "detectable": {
+    "2": 0.2635,
+    "4": 0.1863,
+    "8": 0.1317,
+    "16": 0.0931
+   },
+   "effect": 0.0655,
+   "takes_needed": 33,
+   "takes_needed_95": [
+    14,
+    157
+   ]
+  },
+  {
+   "measure": "songeval:Memorability",
+   "takes": 8,
+   "mean": 3.5269,
+   "minimum": 3.3004,
+   "maximum": 3.8311,
+   "group_means": {
+    "d1": 3.6699,
+    "d2": 3.384
+   },
+   "spread": 0.1008,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0649,
+    0.2219
+   ],
+   "detectable": {
+    "2": 0.2823,
+    "4": 0.1996,
+    "8": 0.1411,
+    "16": 0.0998
+   },
+   "effect": 0.064,
+   "takes_needed": 39,
+   "takes_needed_95": [
+    17,
+    189
+   ]
+  },
+  {
+   "measure": "songeval:Clarity",
+   "takes": 8,
+   "mean": 3.4825,
+   "minimum": 3.3451,
+   "maximum": 3.658,
+   "group_means": {
+    "d1": 3.5948,
+    "d2": 3.3701
+   },
+   "spread": 0.0549,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0354,
+    0.1209
+   ],
+   "detectable": {
+    "2": 0.1538,
+    "4": 0.1087,
+    "8": 0.0769,
+    "16": 0.0544
+   },
+   "effect": 0.0312,
+   "takes_needed": 49,
+   "takes_needed_95": [
+    21,
+    236
+   ]
+  },
+  {
+   "measure": "songeval:Naturalness",
+   "takes": 8,
+   "mean": 3.4442,
+   "minimum": 3.223,
+   "maximum": 3.6839,
+   "group_means": {
+    "d1": 3.5953,
+    "d2": 3.293
+   },
+   "spread": 0.0606,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0391,
+    0.1335
+   ],
+   "detectable": {
+    "2": 0.1699,
+    "4": 0.1201,
+    "8": 0.0849,
+    "16": 0.0601
+   },
+   "effect": 0.017,
+   "takes_needed": 200,
+   "takes_needed_95": [
+    83,
+    969
+   ]
+  },
+  {
+   "measure": "audiobox:CE",
+   "takes": 8,
+   "mean": 6.4513,
+   "minimum": 6.2328,
+   "maximum": 6.6018,
+   "group_means": {
+    "d1": 6.4988,
+    "d2": 6.4037
+   },
+   "spread": 0.1255,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0809,
+    0.2764
+   ],
+   "detectable": {
+    "2": 0.3517,
+    "4": 0.2487,
+    "8": 0.1759,
+    "16": 0.1243
+   },
+   "effect": 0.3164,
+   "takes_needed": 3,
+   "takes_needed_95": [
+    2,
+    12
+   ]
+  },
+  {
+   "measure": "audiobox:CU",
+   "takes": 8,
+   "mean": 7.2961,
+   "minimum": 7.1198,
+   "maximum": 7.5311,
+   "group_means": {
+    "d1": 7.2494,
+    "d2": 7.3426
+   },
+   "spread": 0.1407,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0906,
+    0.3098
+   ],
+   "detectable": {
+    "2": 0.3941,
+    "4": 0.2787,
+    "8": 0.197,
+    "16": 0.1393
+   },
+   "effect": 0.6018,
+   "takes_needed": 2,
+   "takes_needed_95": [
+    2,
+    5
+   ]
+  },
+  {
+   "measure": "audiobox:PQ",
+   "takes": 8,
+   "mean": 8.1179,
+   "minimum": 7.93,
+   "maximum": 8.2271,
+   "group_means": {
+    "d1": 8.0527,
+    "d2": 8.1831
+   },
+   "spread": 0.0946,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.0609,
+    0.2083
+   ],
+   "detectable": {
+    "2": 0.265,
+    "4": 0.1874,
+    "8": 0.1325,
+    "16": 0.0937
+   },
+   "effect": 0.5204,
+   "takes_needed": 2,
+   "takes_needed_95": [
+    2,
+    3
+   ]
+  },
+  {
+   "measure": "sae:Overall",
+   "takes": 8,
+   "mean": 76.442,
+   "minimum": 72.2498,
+   "maximum": 82.632,
+   "group_means": {
+    "d1": 79.8274,
+    "d2": 73.0566
+   },
+   "spread": 2.6921,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    1.7348,
+    5.9282
+   ],
+   "detectable": {
+    "2": 7.5422,
+    "4": 5.3331,
+    "8": 3.7711,
+    "16": 2.6666
+   },
+   "effect": 0.6874,
+   "takes_needed": 241,
+   "takes_needed_95": [
+    100,
+    1168
+   ]
+  },
+  {
+   "measure": "sae:Singing",
+   "takes": 8,
+   "mean": 74.4164,
+   "minimum": 73.5275,
+   "maximum": 76.082,
+   "group_means": {
+    "d1": 75.0753,
+    "d2": 73.7576
+   },
+   "spread": 0.7697,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.496,
+    1.6949
+   ],
+   "detectable": {
+    "2": 2.1564,
+    "4": 1.5248,
+    "8": 1.0782,
+    "16": 0.7624
+   },
+   "effect": 0.9273,
+   "takes_needed": 11,
+   "takes_needed_95": [
+    5,
+    53
+   ]
+  },
+  {
+   "measure": "sae:Melody",
+   "takes": 8,
+   "mean": 80.2426,
+   "minimum": 79.7056,
+   "maximum": 80.6588,
+   "group_means": {
+    "d1": 80.3131,
+    "d2": 80.1721
+   },
+   "spread": 0.3503,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.2257,
+    0.7714
+   ],
+   "detectable": {
+    "2": 0.9814,
+    "4": 0.694,
+    "8": 0.4907,
+    "16": 0.347
+   },
+   "effect": 0.1675,
+   "takes_needed": 69,
+   "takes_needed_95": [
+    29,
+    333
+   ]
+  },
+  {
+   "measure": "sae:Arrange",
+   "takes": 8,
+   "mean": 80.7081,
+   "minimum": 80.4041,
+   "maximum": 81.2358,
+   "group_means": {
+    "d1": 80.8165,
+    "d2": 80.5997
+   },
+   "spread": 0.291,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    0.1875,
+    0.6409
+   ],
+   "detectable": {
+    "2": 0.8153,
+    "4": 0.5765,
+    "8": 0.4077,
+    "16": 0.2883
+   }
+  },
+  {
+   "measure": "sae:AudioQ",
+   "takes": 8,
+   "mean": 79.6826,
+   "minimum": 77.0244,
+   "maximum": 83.6147,
+   "group_means": {
+    "d1": 81.2285,
+    "d2": 78.1367
+   },
+   "spread": 2.175,
+   "degrees_of_freedom": 6,
+   "spread_95": [
+    1.4015,
+    4.7894
+   ],
+   "detectable": {
+    "2": 6.0933,
+    "4": 4.3086,
+    "8": 3.0467,
+    "16": 2.1543
+   },
+   "effect": 0.068,
+   "takes_needed": 16060,
+   "takes_needed_95": [
+    6669,
+    77873
+   ]
+  }
+ ],
+ "songeval_five_axis_mean": {
+  "measure": "songeval five-axis mean",
+  "takes": 8,
+  "mean": 3.5134,
+  "minimum": 3.3411,
+  "maximum": 3.7355,
+  "group_means": {
+   "d1": 3.6285,
+   "d2": 3.3984
+  },
+  "spread": 0.0619,
+  "degrees_of_freedom": 6,
+  "spread_95": [
+   0.0399,
+   0.1362
+  ],
+  "detectable": {
+   "2": 0.1733,
+   "4": 0.1225,
+   "8": 0.0866,
+   "16": 0.0613
+  },
+  "effect": 0.03,
+  "takes_needed": 67,
+  "takes_needed_95": [
+   28,
+   324
+  ]
+ },
+ "melody_features_by_age": {
+  "corpus": "282 PDMX sung parts",
+  "groups": {
+   "before 11-10": {
+    "songs": 15,
+    "rows": [
+     {
+      "feature": "second_half_entry_share",
+      "reference_median": 0.4338,
+      "reference_5th": 0.0526,
+      "reference_95th": 0.9091,
+      "median": 0.0,
+      "outside_5th_to_95th_share": 0.8,
+      "chance_higher": 0.0902,
+      "p": 0.0
+     },
+     {
+      "feature": "distinct_line_rhythm_share",
+      "reference_median": 0.612,
+      "reference_5th": 0.2326,
+      "reference_95th": 0.9444,
+      "median": 0.1622,
+      "outside_5th_to_95th_share": 0.7333,
+      "chance_higher": 0.0913,
+      "p": 0.0
+     },
+     {
+      "feature": "spacing_entropy_bits",
+      "reference_median": 1.8235,
+      "reference_5th": 0.8998,
+      "reference_95th": 2.7553,
+      "median": 1.023,
+      "outside_5th_to_95th_share": 0.2,
+      "chance_higher": 0.0983,
+      "p": 0.0
+     },
+     {
+      "feature": "distinct_bar_rhythm_share",
+      "reference_median": 0.3056,
+      "reference_5th": 0.1143,
+      "reference_95th": 0.6571,
+      "median": 0.0556,
+      "outside_5th_to_95th_share": 0.7333,
+      "chance_higher": 0.103,
+      "p": 0.0
+     },
+     {
+      "feature": "same_rhythm_four_bars_back_share",
+      "reference_median": 0.2085,
+      "reference_5th": 0.0,
+      "reference_95th": 0.5345,
+      "median": 0.7917,
+      "outside_5th_to_95th_share": 0.7333,
+      "chance_higher": 0.8913,
+      "p": 0.0
+     },
+     {
+      "feature": "downbeat_entry_share",
+      "reference_median": 0.1396,
+      "reference_5th": 0.0,
+      "reference_95th": 0.6562,
+      "median": 1.0,
+      "outside_5th_to_95th_share": 0.6667,
+      "chance_higher": 0.8827,
+      "p": 0.0
+     },
+     {
+      "feature": "pickup_entry_share",
+      "reference_median": 0.3176,
+      "reference_5th": 0.0,
+      "reference_95th": 0.7692,
+      "median": 0.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.1223,
+      "p": 0.0
+     },
+     {
+      "feature": "commonest_entry_share",
+      "reference_median": 0.4456,
+      "reference_5th": 0.2593,
+      "reference_95th": 0.8667,
+      "median": 1.0,
+      "outside_5th_to_95th_share": 0.6,
+      "chance_higher": 0.8511,
+      "p": 0.0
+     },
+     {
+      "feature": "commonest_bar_rhythm_share",
+      "reference_median": 0.1771,
+      "reference_5th": 0.0781,
+      "reference_95th": 0.4453,
+      "median": 0.4028,
+      "outside_5th_to_95th_share": 0.4,
+      "chance_higher": 0.8402,
+      "p": 0.0
+     },
+     {
+      "feature": "leap_share",
+      "reference_median": 0.0874,
+      "reference_5th": 0.0184,
+      "reference_95th": 0.2037,
+      "median": 0.0372,
+      "outside_5th_to_95th_share": 0.2667,
+      "chance_higher": 0.1934,
+      "p": 0.0001
+     },
+     {
+      "feature": "commonest_spacing_share",
+      "reference_median": 0.5136,
+      "reference_5th": 0.3125,
+      "reference_95th": 0.817,
+      "median": 0.7619,
+      "outside_5th_to_95th_share": 0.1333,
+      "chance_higher": 0.7874,
+      "p": 0.0002
+     },
+     {
+      "feature": "sixteenth_or_finer_share",
+      "reference_median": 0.1006,
+      "reference_5th": 0.0,
+      "reference_95th": 0.5748,
+      "median": 0.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.2194,
+      "p": 0.0002
+     },
+     {
+      "feature": "contour_entropy_bits",
+      "reference_median": 2.2262,
+      "reference_5th": 1.2988,
+      "reference_95th": 2.7933,
+      "median": 1.936,
+      "outside_5th_to_95th_share": 0.2667,
+      "chance_higher": 0.3045,
+      "p": 0.0107
+     },
+     {
+      "feature": "on_the_beat_share",
+      "reference_median": 0.4831,
+      "reference_5th": 0.2613,
+      "reference_95th": 0.8007,
+      "median": 0.5455,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.6947,
+      "p": 0.0111
+     },
+     {
+      "feature": "anticipated_share",
+      "reference_median": 0.0717,
+      "reference_5th": 0.0,
+      "reference_95th": 0.216,
+      "median": 0.0192,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.3057,
+      "p": 0.0111
+     },
+     {
+      "feature": "rest_between_lines_beats",
+      "reference_median": 1.5021,
+      "reference_5th": 0.5021,
+      "reference_95th": 4.0021,
+      "median": 1.0,
+      "outside_5th_to_95th_share": 0.1333,
+      "chance_higher": 0.3215,
+      "p": 0.0189
+     },
+     {
+      "feature": "step_share",
+      "reference_median": 0.4642,
+      "reference_5th": 0.2466,
+      "reference_95th": 0.6842,
+      "median": 0.5408,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.6778,
+      "p": 0.0203
+     },
+     {
+      "feature": "self_information_bits",
+      "reference_median": 3.6063,
+      "reference_5th": 1.0,
+      "reference_95th": 6.6685,
+      "median": 2.2465,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.3466,
+      "p": 0.0452
+     },
+     {
+      "feature": "repeated_pitch_share",
+      "reference_median": 0.2616,
+      "reference_5th": 0.0744,
+      "reference_95th": 0.5328,
+      "median": 0.2086,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3499,
+      "p": 0.0501
+     },
+     {
+      "feature": "exactly_repeated_line_share",
+      "reference_median": 0.5556,
+      "reference_5th": 0.0,
+      "reference_95th": 0.9714,
+      "median": 0.7241,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.6343,
+      "p": 0.0796
+     },
+     {
+      "feature": "syncopated_share",
+      "reference_median": 0.1343,
+      "reference_5th": 0.0,
+      "reference_95th": 0.3665,
+      "median": 0.0771,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.374,
+      "p": 0.1
+     },
+     {
+      "feature": "lines",
+      "reference_median": 25.0,
+      "reference_5th": 10,
+      "reference_95th": 49,
+      "median": 32,
+      "outside_5th_to_95th_share": 0.1333,
+      "chance_higher": 0.6104,
+      "p": 0.1494
+     },
+     {
+      "feature": "notes_of_a_beat_or_more_share",
+      "reference_median": 0.1203,
+      "reference_5th": 0.0097,
+      "reference_95th": 0.383,
+      "median": 0.0673,
+      "outside_5th_to_95th_share": 0.3333,
+      "chance_higher": 0.4037,
+      "p": 0.2086
+     },
+     {
+      "feature": "range_semitones",
+      "reference_median": 17.0,
+      "reference_5th": 10,
+      "reference_95th": 27,
+      "median": 17,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4316,
+      "p": 0.3695
+     },
+     {
+      "feature": "leap_continues_share",
+      "reference_median": 0.1892,
+      "reference_5th": 0.0,
+      "reference_95th": 0.7143,
+      "median": 0.0417,
+      "outside_5th_to_95th_share": 0.2,
+      "chance_higher": 0.4339,
+      "p": 0.4727
+     },
+     {
+      "feature": "mean_interval_semitones",
+      "reference_median": 1.9787,
+      "reference_5th": 1.2212,
+      "reference_95th": 2.8462,
+      "median": 1.878,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4351,
+      "p": 0.397
+     },
+     {
+      "feature": "notes_per_line",
+      "reference_median": 9.0,
+      "reference_5th": 4.5,
+      "reference_95th": 20.5,
+      "median": 9.0,
+      "outside_5th_to_95th_share": 0.2,
+      "chance_higher": 0.5586,
+      "p": 0.4431
+     },
+     {
+      "feature": "off_beat_eighth_share",
+      "reference_median": 0.349,
+      "reference_5th": 0.0083,
+      "reference_95th": 0.5455,
+      "median": 0.3811,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5404,
+      "p": 0.5978
+     },
+     {
+      "feature": "line_range_semitones",
+      "reference_median": 7.0,
+      "reference_5th": 3,
+      "reference_95th": 10.0,
+      "median": 7.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4625,
+      "p": 0.6201
+     },
+     {
+      "feature": "line_final_note_beats",
+      "reference_median": 0.9983,
+      "reference_5th": 0.4979,
+      "reference_95th": 2.9979,
+      "median": 1.0,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.4773,
+      "p": 0.7647
+     },
+     {
+      "feature": "bars_per_line",
+      "reference_median": 1.8745,
+      "reference_5th": 0.8745,
+      "reference_95th": 3.9995,
+      "median": 1.75,
+      "outside_5th_to_95th_share": 0.0667,
+      "chance_higher": 0.4835,
+      "p": 0.8289
+     }
+    ]
+   },
+   "since 11-10": {
+    "songs": 12,
+    "rows": [
+     {
+      "feature": "downbeat_entry_share",
+      "reference_median": 0.1396,
+      "reference_5th": 0.0,
+      "reference_95th": 0.6562,
+      "median": 0.7018,
+      "outside_5th_to_95th_share": 0.5833,
+      "chance_higher": 0.9254,
+      "p": 0.0
+     },
+     {
+      "feature": "second_half_entry_share",
+      "reference_median": 0.4338,
+      "reference_5th": 0.0526,
+      "reference_95th": 0.9091,
+      "median": 0.0708,
+      "outside_5th_to_95th_share": 0.5,
+      "chance_higher": 0.0923,
+      "p": 0.0
+     },
+     {
+      "feature": "repeated_pitch_share",
+      "reference_median": 0.2616,
+      "reference_5th": 0.0744,
+      "reference_95th": 0.5328,
+      "median": 0.0772,
+      "outside_5th_to_95th_share": 0.4167,
+      "chance_higher": 0.1348,
+      "p": 0.0
+     },
+     {
+      "feature": "pickup_entry_share",
+      "reference_median": 0.3176,
+      "reference_5th": 0.0,
+      "reference_95th": 0.7692,
+      "median": 0.0361,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.1529,
+      "p": 0.0
+     },
+     {
+      "feature": "commonest_entry_share",
+      "reference_median": 0.4456,
+      "reference_5th": 0.2593,
+      "reference_95th": 0.8667,
+      "median": 0.7018,
+      "outside_5th_to_95th_share": 0.0833,
+      "chance_higher": 0.806,
+      "p": 0.0003
+     },
+     {
+      "feature": "notes_of_a_beat_or_more_share",
+      "reference_median": 0.1203,
+      "reference_5th": 0.0097,
+      "reference_95th": 0.383,
+      "median": 0.2347,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.7713,
+      "p": 0.0015
+     },
+     {
+      "feature": "anticipated_share",
+      "reference_median": 0.0717,
+      "reference_5th": 0.0,
+      "reference_95th": 0.216,
+      "median": 0.0178,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.2398,
+      "p": 0.0022
+     },
+     {
+      "feature": "range_semitones",
+      "reference_median": 17.0,
+      "reference_5th": 10,
+      "reference_95th": 27,
+      "median": 21.0,
+      "outside_5th_to_95th_share": 0.1667,
+      "chance_higher": 0.7441,
+      "p": 0.004
+     },
+     {
+      "feature": "step_share",
+      "reference_median": 0.4642,
+      "reference_5th": 0.2466,
+      "reference_95th": 0.6842,
+      "median": 0.6841,
+      "outside_5th_to_95th_share": 0.5,
+      "chance_higher": 0.7305,
+      "p": 0.0068
+     },
+     {
+      "feature": "syncopated_share",
+      "reference_median": 0.1343,
+      "reference_5th": 0.0,
+      "reference_95th": 0.3665,
+      "median": 0.0674,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.2843,
+      "p": 0.0114
+     },
+     {
+      "feature": "on_the_beat_share",
+      "reference_median": 0.4831,
+      "reference_5th": 0.2613,
+      "reference_95th": 0.8007,
+      "median": 0.5809,
+      "outside_5th_to_95th_share": 0.1667,
+      "chance_higher": 0.6764,
+      "p": 0.0385
+     },
+     {
+      "feature": "leap_continues_share",
+      "reference_median": 0.1892,
+      "reference_5th": 0.0,
+      "reference_95th": 0.7143,
+      "median": 0.0667,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3324,
+      "p": 0.0468
+     },
+     {
+      "feature": "rest_between_lines_beats",
+      "reference_median": 1.5021,
+      "reference_5th": 0.5021,
+      "reference_95th": 4.0021,
+      "median": 1.125,
+      "outside_5th_to_95th_share": 0.0833,
+      "chance_higher": 0.3462,
+      "p": 0.069
+     },
+     {
+      "feature": "spacing_entropy_bits",
+      "reference_median": 1.8235,
+      "reference_5th": 0.8998,
+      "reference_95th": 2.7553,
+      "median": 1.5068,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3661,
+      "p": 0.1163
+     },
+     {
+      "feature": "self_information_bits",
+      "reference_median": 3.6063,
+      "reference_5th": 1.0,
+      "reference_95th": 6.6685,
+      "median": 4.6505,
+      "outside_5th_to_95th_share": 0.0833,
+      "chance_higher": 0.6256,
+      "p": 0.1406
+     },
+     {
+      "feature": "distinct_line_rhythm_share",
+      "reference_median": 0.612,
+      "reference_5th": 0.2326,
+      "reference_95th": 0.9444,
+      "median": 0.4916,
+      "outside_5th_to_95th_share": 0.3333,
+      "chance_higher": 0.3775,
+      "p": 0.1506
+     },
+     {
+      "feature": "mean_interval_semitones",
+      "reference_median": 1.9787,
+      "reference_5th": 1.2212,
+      "reference_95th": 2.8462,
+      "median": 2.0657,
+      "outside_5th_to_95th_share": 0.0833,
+      "chance_higher": 0.6217,
+      "p": 0.1532
+     },
+     {
+      "feature": "sixteenth_or_finer_share",
+      "reference_median": 0.1006,
+      "reference_5th": 0.0,
+      "reference_95th": 0.5748,
+      "median": 0.0471,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3846,
+      "p": 0.1739
+     },
+     {
+      "feature": "leap_share",
+      "reference_median": 0.0874,
+      "reference_5th": 0.0184,
+      "reference_95th": 0.2037,
+      "median": 0.0511,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3861,
+      "p": 0.1814
+     },
+     {
+      "feature": "commonest_spacing_share",
+      "reference_median": 0.5136,
+      "reference_5th": 0.3125,
+      "reference_95th": 0.817,
+      "median": 0.5535,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.6002,
+      "p": 0.2399
+     },
+     {
+      "feature": "distinct_bar_rhythm_share",
+      "reference_median": 0.3056,
+      "reference_5th": 0.1143,
+      "reference_95th": 0.6571,
+      "median": 0.2307,
+      "outside_5th_to_95th_share": 0.1667,
+      "chance_higher": 0.4189,
+      "p": 0.3412
+     },
+     {
+      "feature": "same_rhythm_four_bars_back_share",
+      "reference_median": 0.2085,
+      "reference_5th": 0.0,
+      "reference_95th": 0.5345,
+      "median": 0.133,
+      "outside_5th_to_95th_share": 0.1667,
+      "chance_higher": 0.4199,
+      "p": 0.3474
+     },
+     {
+      "feature": "notes_per_line",
+      "reference_median": 9.0,
+      "reference_5th": 4.5,
+      "reference_95th": 20.5,
+      "median": 12.0,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.578,
+      "p": 0.3589
+     },
+     {
+      "feature": "lines",
+      "reference_median": 25.0,
+      "reference_5th": 10,
+      "reference_95th": 49,
+      "median": 22.5,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.5699,
+      "p": 0.412
+     },
+     {
+      "feature": "off_beat_eighth_share",
+      "reference_median": 0.349,
+      "reference_5th": 0.0083,
+      "reference_95th": 0.5455,
+      "median": 0.3432,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4394,
+      "p": 0.4772
+     },
+     {
+      "feature": "contour_entropy_bits",
+      "reference_median": 2.2262,
+      "reference_5th": 1.2988,
+      "reference_95th": 2.7933,
+      "median": 2.3491,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.56,
+      "p": 0.4815
+     },
+     {
+      "feature": "line_final_note_beats",
+      "reference_median": 0.9983,
+      "reference_5th": 0.4979,
+      "reference_95th": 2.9979,
+      "median": 1.125,
+      "outside_5th_to_95th_share": 0.0833,
+      "chance_higher": 0.5443,
+      "p": 0.5991
+     },
+     {
+      "feature": "line_range_semitones",
+      "reference_median": 7.0,
+      "reference_5th": 3,
+      "reference_95th": 10.0,
+      "median": 7.5,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5304,
+      "p": 0.7175
+     },
+     {
+      "feature": "bars_per_line",
+      "reference_median": 1.8745,
+      "reference_5th": 0.8745,
+      "reference_95th": 3.9995,
+      "median": 1.9375,
+      "outside_5th_to_95th_share": 0.1667,
+      "chance_higher": 0.5201,
+      "p": 0.8135
+     },
+     {
+      "feature": "exactly_repeated_line_share",
+      "reference_median": 0.5556,
+      "reference_5th": 0.0,
+      "reference_95th": 0.9714,
+      "median": 0.5,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4861,
+      "p": 0.8705
+     },
+     {
+      "feature": "commonest_bar_rhythm_share",
+      "reference_median": 0.1771,
+      "reference_5th": 0.0781,
+      "reference_95th": 0.4453,
+      "median": 0.1938,
+      "outside_5th_to_95th_share": 0.0833,
+      "chance_higher": 0.4951,
+      "p": 0.9544
+     }
+    ]
+   },
+   "8 takes": {
+    "songs": 8,
+    "rows": [
+     {
+      "feature": "notes_of_a_beat_or_more_share",
+      "reference_median": 0.1203,
+      "reference_5th": 0.0097,
+      "reference_95th": 0.383,
+      "median": 0.3544,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.9122,
+      "p": 0.0001
+     },
+     {
+      "feature": "commonest_bar_rhythm_share",
+      "reference_median": 0.1771,
+      "reference_5th": 0.0781,
+      "reference_95th": 0.4453,
+      "median": 0.0856,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.102,
+      "p": 0.0001
+     },
+     {
+      "feature": "same_rhythm_four_bars_back_share",
+      "reference_median": 0.2085,
+      "reference_5th": 0.0,
+      "reference_95th": 0.5345,
+      "median": 0.038,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.121,
+      "p": 0.0003
+     },
+     {
+      "feature": "sixteenth_or_finer_share",
+      "reference_median": 0.1006,
+      "reference_5th": 0.0,
+      "reference_95th": 0.5748,
+      "median": 0.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.1485,
+      "p": 0.0007
+     },
+     {
+      "feature": "commonest_spacing_share",
+      "reference_median": 0.5136,
+      "reference_5th": 0.3125,
+      "reference_95th": 0.817,
+      "median": 0.6797,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.8413,
+      "p": 0.001
+     },
+     {
+      "feature": "spacing_entropy_bits",
+      "reference_median": 1.8235,
+      "reference_5th": 0.8998,
+      "reference_95th": 2.7553,
+      "median": 1.3323,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.1724,
+      "p": 0.0016
+     },
+     {
+      "feature": "lines",
+      "reference_median": 25.0,
+      "reference_5th": 10,
+      "reference_95th": 49,
+      "median": 36.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.8109,
+      "p": 0.0027
+     },
+     {
+      "feature": "self_information_bits",
+      "reference_median": 3.6063,
+      "reference_5th": 1.0,
+      "reference_95th": 6.6685,
+      "median": 5.3658,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.7835,
+      "p": 0.0063
+     },
+     {
+      "feature": "distinct_bar_rhythm_share",
+      "reference_median": 0.3056,
+      "reference_5th": 0.1143,
+      "reference_95th": 0.6571,
+      "median": 0.4814,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.7832,
+      "p": 0.0063
+     },
+     {
+      "feature": "off_beat_eighth_share",
+      "reference_median": 0.349,
+      "reference_5th": 0.0083,
+      "reference_95th": 0.5455,
+      "median": 0.4756,
+      "outside_5th_to_95th_share": 0.125,
+      "chance_higher": 0.7762,
+      "p": 0.0077
+     },
+     {
+      "feature": "range_semitones",
+      "reference_median": 17.0,
+      "reference_5th": 10,
+      "reference_95th": 27,
+      "median": 20.5,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.7666,
+      "p": 0.0098
+     },
+     {
+      "feature": "second_half_entry_share",
+      "reference_median": 0.4338,
+      "reference_5th": 0.0526,
+      "reference_95th": 0.9091,
+      "median": 0.2784,
+      "outside_5th_to_95th_share": 0.25,
+      "chance_higher": 0.2629,
+      "p": 0.0222
+     },
+     {
+      "feature": "line_final_note_beats",
+      "reference_median": 0.9983,
+      "reference_5th": 0.4979,
+      "reference_95th": 2.9979,
+      "median": 1.75,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.7363,
+      "p": 0.0212
+     },
+     {
+      "feature": "leap_continues_share",
+      "reference_median": 0.1892,
+      "reference_5th": 0.0,
+      "reference_95th": 0.7143,
+      "median": 0.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.2647,
+      "p": 0.0218
+     },
+     {
+      "feature": "exactly_repeated_line_share",
+      "reference_median": 0.5556,
+      "reference_5th": 0.0,
+      "reference_95th": 0.9714,
+      "median": 0.3772,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3183,
+      "p": 0.0795
+     },
+     {
+      "feature": "distinct_line_rhythm_share",
+      "reference_median": 0.612,
+      "reference_5th": 0.2326,
+      "reference_95th": 0.9444,
+      "median": 0.7276,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.6687,
+      "p": 0.1037
+     },
+     {
+      "feature": "rest_between_lines_beats",
+      "reference_median": 1.5021,
+      "reference_5th": 0.5021,
+      "reference_95th": 4.0021,
+      "median": 1.25,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3418,
+      "p": 0.1239
+     },
+     {
+      "feature": "on_the_beat_share",
+      "reference_median": 0.4831,
+      "reference_5th": 0.2613,
+      "reference_95th": 0.8007,
+      "median": 0.5229,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.6396,
+      "p": 0.1781
+     },
+     {
+      "feature": "step_share",
+      "reference_median": 0.4642,
+      "reference_5th": 0.2466,
+      "reference_95th": 0.6842,
+      "median": 0.419,
+      "outside_5th_to_95th_share": 0.125,
+      "chance_higher": 0.3621,
+      "p": 0.1836
+     },
+     {
+      "feature": "pickup_entry_share",
+      "reference_median": 0.3176,
+      "reference_5th": 0.0,
+      "reference_95th": 0.7692,
+      "median": 0.2632,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3715,
+      "p": 0.2149
+     },
+     {
+      "feature": "leap_share",
+      "reference_median": 0.0874,
+      "reference_5th": 0.0184,
+      "reference_95th": 0.2037,
+      "median": 0.0749,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.3861,
+      "p": 0.2719
+     },
+     {
+      "feature": "notes_per_line",
+      "reference_median": 9.0,
+      "reference_5th": 4.5,
+      "reference_95th": 20.5,
+      "median": 11.5,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.6126,
+      "p": 0.2764
+     },
+     {
+      "feature": "downbeat_entry_share",
+      "reference_median": 0.1396,
+      "reference_5th": 0.0,
+      "reference_95th": 0.6562,
+      "median": 0.2034,
+      "outside_5th_to_95th_share": 0.125,
+      "chance_higher": 0.574,
+      "p": 0.4727
+     },
+     {
+      "feature": "contour_entropy_bits",
+      "reference_median": 2.2262,
+      "reference_5th": 1.2988,
+      "reference_95th": 2.7933,
+      "median": 2.3709,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5488,
+      "p": 0.6381
+     },
+     {
+      "feature": "mean_interval_semitones",
+      "reference_median": 1.9787,
+      "reference_5th": 1.2212,
+      "reference_95th": 2.8462,
+      "median": 2.0486,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5463,
+      "p": 0.655
+     },
+     {
+      "feature": "line_range_semitones",
+      "reference_median": 7.0,
+      "reference_5th": 3,
+      "reference_95th": 10.0,
+      "median": 7.0,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4685,
+      "p": 0.7579
+     },
+     {
+      "feature": "repeated_pitch_share",
+      "reference_median": 0.2616,
+      "reference_5th": 0.0744,
+      "reference_95th": 0.5328,
+      "median": 0.2616,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4834,
+      "p": 0.8726
+     },
+     {
+      "feature": "bars_per_line",
+      "reference_median": 1.8745,
+      "reference_5th": 0.8745,
+      "reference_95th": 3.9995,
+      "median": 1.875,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5155,
+      "p": 0.881
+     },
+     {
+      "feature": "commonest_entry_share",
+      "reference_median": 0.4456,
+      "reference_5th": 0.2593,
+      "reference_95th": 0.8667,
+      "median": 0.424,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.4887,
+      "p": 0.9132
+     },
+     {
+      "feature": "anticipated_share",
+      "reference_median": 0.0717,
+      "reference_5th": 0.0,
+      "reference_95th": 0.216,
+      "median": 0.0716,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5111,
+      "p": 0.9148
+     },
+     {
+      "feature": "syncopated_share",
+      "reference_median": 0.1343,
+      "reference_5th": 0.0,
+      "reference_95th": 0.3665,
+      "median": 0.142,
+      "outside_5th_to_95th_share": 0.0,
+      "chance_higher": 0.5098,
+      "p": 0.9251
+     }
+    ]
+   }
+  },
+  "grouping": "the last candidate of each thread, by when its composer log was written; the eight takes are two directions four times each and not eight independent songs"
+ }
+}

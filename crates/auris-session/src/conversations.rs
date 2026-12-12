@@ -984,31 +984,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_import_is_idempotent_and_survives_deletion_and_project_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConversationStore::for_project(dir.path());
-        let legacy = dir.path().join(".auris-conversation.json");
-        std::fs::write(
-            &legacy,
-            br#"{"summary":"Earlier context","turns":[{"user":"Bass","answer":"Added"}]}"#,
-        )
-        .unwrap();
-        store.migrate_legacy(&legacy).unwrap();
-        store.migrate_legacy(&legacy).unwrap();
-        let loaded = store.load("legacy").unwrap();
-        assert_eq!(loaded.transcript.messages.len(), 3);
-        assert_eq!(loaded.info.title, "Bass");
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = ConversationStore::for_project(dest_dir.path());
-        store.copy_to(&dest).unwrap();
-        assert_eq!(dest.load("legacy").unwrap(), loaded);
-        store.delete("legacy").unwrap();
-        store.migrate_legacy(&legacy).unwrap();
-        assert!(store.list().unwrap().is_empty());
-        assert!(legacy.exists());
-    }
-
-    #[test]
     fn project_copy_retains_production_records_and_rejects_conflicting_records() {
         let source_dir = tempfile::tempdir().unwrap();
         let target_dir = tempfile::tempdir().unwrap();
@@ -1049,6 +1024,31 @@ mod tests {
             ConversationStore::for_unsaved_document(other.path()).unwrap(),
             store
         );
+    }
+
+    #[test]
+    fn legacy_import_is_idempotent_and_survives_deletion_and_project_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::for_project(dir.path());
+        let legacy = dir.path().join(".auris-conversation.json");
+        std::fs::write(
+            &legacy,
+            br#"{"summary":"Earlier context","turns":[{"user":"Bass","answer":"Added"}]}"#,
+        )
+        .unwrap();
+        store.migrate_legacy(&legacy).unwrap();
+        store.migrate_legacy(&legacy).unwrap();
+        let loaded = store.load("legacy").unwrap();
+        assert_eq!(loaded.transcript.messages.len(), 3);
+        assert_eq!(loaded.info.title, "Bass");
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = ConversationStore::for_project(dest_dir.path());
+        store.copy_to(&dest).unwrap();
+        assert_eq!(dest.load("legacy").unwrap(), loaded);
+        store.delete("legacy").unwrap();
+        store.migrate_legacy(&legacy).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        assert!(legacy.exists());
     }
 
     #[test]

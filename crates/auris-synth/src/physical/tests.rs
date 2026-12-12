@@ -8,7 +8,7 @@ use auris_core::{
 };
 
 use super::{Model, Physical, Quality};
-use crate::test_support::{Rig, count_allocations, goertzel, peak, rms};
+use crate::test_support::{Rig, count_allocations, goertzel, peak, peak_db, rms};
 
 /// An instrument heard at its bridge or its mouth: no body, one player with a steady hand.
 fn bare(model: Model) -> Physical {
@@ -213,7 +213,9 @@ fn struck_and_plucked_models_decay_while_bowed_and_blown_ones_sustain() {
     for model in Model::ALL {
         let mut rig = rig(model, 48_000.0);
         if !model.is_sustained() {
-            rig.set_param("decay", 0.8);
+            // The harp's decay is set at C3, and its A4 dies three times as fast as that.
+            let decay = if model == Model::Harp { 2.4 } else { 0.8 };
+            rig.set_param("decay", decay);
         }
         let samples = rig.render(96_000, &[on(home(model), 0.8)]);
         let early = rms(&samples[14_400..24_000]);
@@ -410,6 +412,37 @@ fn render_note(instrument: &mut Physical, pitch: u8, frames: usize, offline: boo
         samples.extend_from_slice(buffer.channel(0));
     }
     samples
+}
+
+#[test]
+fn piano_radiation_on_a_chord_is_sample_exact_across_blocks_and_resets() {
+    let render = |piano: &mut Physical, block: usize| {
+        let rate = 48_000.0;
+        let mut buffer = AudioBuffer::stereo(block, rate);
+        let mut output = Vec::with_capacity(6144);
+        for start in (0..3072).step_by(block) {
+            let events = [on(48, 0.85), on(60, 0.72), on(70, 0.95), on(84, 0.65)];
+            piano.process(
+                if start == 0 { &events } else { &[] },
+                &mut buffer,
+                &ProcessContext::realtime(rate, block, start as u64, 120.0, true),
+            );
+            let frames = block.min(3072 - start);
+            for i in 0..frames {
+                output.extend([buffer.channel(0)[i], buffer.channel(1)[i]]);
+            }
+        }
+        output
+    };
+    let mut a = Physical::new(Model::Piano);
+    a.prepare(&PrepareContext::new(48_000.0, 256, 2));
+    let mut b = Physical::new(Model::Piano);
+    b.prepare(&PrepareContext::new(48_000.0, 127, 2));
+    let reference = render(&mut a, 256);
+    assert!(peak(&reference) > 0.01);
+    assert_eq!(reference, render(&mut b, 127));
+    a.reset();
+    assert_eq!(reference, render(&mut a, 256));
 }
 
 #[test]
@@ -685,6 +718,9 @@ fn the_pedal_holds_released_keys_and_catches_one_already_fading() {
     let mut piano = rig(Model::Piano, 48_000.0);
     piano.set_param("sympathetic", 0.0);
     piano.set_param("release", 0.05);
+    // The pedal's own knock as it comes up rings in the case for a third of a second; this is
+    // about the strings it lets go of.
+    piano.set_param("pedal_noise", 0.0);
     piano.render(
         4_000,
         &[on(60, 0.8), controller(100, 64, 1.0), off(2_000, 60)],
@@ -3424,8 +3460,14 @@ fn an_oboe_outlasts_a_flute() {
 fn a_soft_brass_note_sounds_until_the_breath_it_stops_for() {
     // A breath on its way out that fell under what the buzz needs would leave seconds of
     // nothing before the player breathed in.
+    // The breath drawn in the gap is heard, and beside a soft note it fills the gap the dips
+    // are found by; without breath noise the gap is silent again.
     for (instrument, pitch) in [(0.0, 70), (1.0, 55), (2.0, 53)] {
-        let audio = held_breath(instrument, pitch, 0.2, 1.0, 30);
+        let mut horn = brass(instrument);
+        horn.set_param("breathing", 1.0);
+        horn.set_param("lung_capacity", 1.0);
+        horn.set_param("breath_noise", 0.0);
+        let audio = horn.render(48_000 * 30, &[on(pitch, 0.2)]);
         let mut breaths = dips(&audio, 18.0);
         breaths.retain(|(at, _)| *at > 1.0);
         assert!(
@@ -3436,4 +3478,963 @@ fn a_soft_brass_note_sounds_until_the_breath_it_stops_for() {
             assert!(long < 0.8, "instrument {instrument}: {long} s at {at} s");
         }
     }
+}
+
+#[test]
+fn a_low_bowed_string_reaches_the_bridge_as_a_sweep_and_not_a_click() {
+    // A held note's partials around 4.5 kHz, through a band-pass an octave and a half wide: a
+    // click once a period has a kurtosis in the tens there, and noise spread through the
+    // period one near three.
+    let impulsive = |pitch: u8| {
+        let audio = rig(Model::Violin, 48_000.0).render(96_000, &[on(pitch, 0.65)]);
+        let w = std::f64::consts::TAU * 4_500.0 / 48_000.0;
+        let alpha = w.sin() / (2.0 * 0.7);
+        let norm = 1.0 + alpha;
+        let (b0, a1, a2) = (alpha / norm, -2.0 * w.cos() / norm, (1.0 - alpha) / norm);
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        let top: Vec<f64> = audio
+            .iter()
+            .map(|sample| {
+                let x = f64::from(*sample);
+                let y = b0 * (x - x2) - a1 * y1 - a2 * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, y);
+                y
+            })
+            .skip(48_000)
+            .collect();
+        let mean = top.iter().sum::<f64>() / top.len() as f64;
+        let (m2, m4) = top.iter().fold((0.0, 0.0), |(m2, m4), x| {
+            let d = (x - mean).powi(2);
+            (m2 + d, m4 + d * d)
+        });
+        let n = top.len() as f64;
+        (m4 / n) / (m2 / n).powi(2)
+    };
+    let kurtosis: Vec<f64> = [28, 31, 36, 40].map(impulsive).to_vec();
+    assert!(
+        kurtosis.iter().all(|k| *k < 12.0),
+        "E1, B1, C2, E2: {kurtosis:.1?}"
+    );
+}
+
+#[test]
+fn a_low_bowed_string_comes_right_soon_after_its_attack_and_after_each_turn_of_the_bow() {
+    // Each fiftieth of a second set against the period before it, scaled to fit: what does
+    // not repeat is the string not yet moving as it should. Eight seconds of a cello's C,
+    // drawn hard enough to turn the bow twice, are heard for how long that lasts in all.
+    let audio: Vec<f64> = rig(Model::Violin, 48_000.0)
+        .render(48_000 * 8, &[on(36, 0.95)])
+        .iter()
+        .map(|sample| f64::from(*sample))
+        .collect();
+    let period = 48_000.0 / hz(36);
+    let (window, reach) = (960, period as usize + 24);
+    let broken = (window..audio.len() - window - reach)
+        .step_by(window)
+        .filter(|start| {
+            let now = &audio[start + reach..start + reach + window];
+            let best = (-80..=80)
+                .map(|step| {
+                    let lag = period * (1.0 + f64::from(step) * 2.5e-4);
+                    let (whole, part) = (lag as usize, lag.fract());
+                    let then: Vec<f64> = (0..window)
+                        .map(|at| {
+                            let at = start + reach + at - whole;
+                            (1.0 - part) * audio[at] + part * audio[at - 1]
+                        })
+                        .collect();
+                    let fit = now.iter().zip(&then).map(|(a, b)| a * b).sum::<f64>()
+                        / then.iter().map(|b| b * b).sum::<f64>().max(1e-20);
+                    let left: f64 = now
+                        .iter()
+                        .zip(&then)
+                        .map(|(a, b)| (a - fit * b).powi(2))
+                        .sum();
+                    left / now.iter().map(|a| a * a).sum::<f64>().max(1e-20)
+                })
+                .fold(f64::MAX, f64::min);
+            best > 0.01
+        })
+        .count();
+    let seconds = broken as f64 * window as f64 / 48_000.0;
+    // 2.6 s before the string rolled under the hair, 0.6 s after.
+    assert!(
+        seconds < 1.2,
+        "{seconds:.2} s of eight not yet moving as it should"
+    );
+}
+
+#[test]
+fn a_soft_note_let_go_at_once_is_a_dead_note() {
+    // The chk of a muted strum: played softly and let go within the Mute Length, the fretting
+    // finger relaxes onto the string and stops it within a couple of hundredths of a second.
+    // Anything harder, longer, or with the control at zero is let go as any note is. The
+    // bass's finger takes a little longer, and a slapped dead note is stopped as a plucked one.
+    for (model, key, technique) in [
+        (Model::Guitar, 52, 0.0),
+        (Model::ElectricGuitar, 52, 0.0),
+        (Model::Bass, 31, 0.0),
+        (Model::Bass, 31, 2.0),
+    ] {
+        let play = |velocity: f32, release: u32, mute_velocity: f32| {
+            let mut guitar = rig(model, 48_000.0);
+            guitar.instrument.set_param_by_key("finger_noise", 0.0);
+            guitar
+                .instrument
+                .set_param_by_key("mute_velocity", mute_velocity);
+            guitar.instrument.set_param_by_key("technique", technique);
+            guitar.render(24_000, &[on(key, velocity), off(release, key)])
+        };
+        let fall = |audio: &[f32], release: usize| {
+            level_db(&audio[release + 960..release + 2_880])
+                - level_db(&audio[release - 2_400..release])
+        };
+        let dead = play(0.2, 2_400, 0.3);
+        assert!(
+            fall(&dead, 2_400) < -60.0,
+            "{model:?}: a dead note fell {} dB",
+            fall(&dead, 2_400)
+        );
+        // Nothing is decided before the key comes up: until then it is a soft note.
+        assert_eq!(dead[..2_400], play(0.2, 2_400, 0.0)[..2_400]);
+        for (velocity, release, mute_velocity) in
+            [(0.8, 2_400, 0.3), (0.2, 19_200, 0.3), (0.2, 2_400, 0.0)]
+        {
+            let audio = play(velocity, release, mute_velocity);
+            let normal = fall(&audio, release as usize);
+            assert!(
+                (-30.0..-10.0).contains(&normal),
+                "{model:?} at {velocity}, let go after {release} samples, fell {normal} dB"
+            );
+        }
+    }
+}
+
+/// What the fretting hand adds to `key` played at `velocity` and let go after half a second:
+/// the same note rendered with Finger Noise at `noise` and at zero, subtracted.
+fn finger_noise(model: Model, key: u8, velocity: f32, noise: f32) -> Vec<f32> {
+    let render = |noise: f32| {
+        let mut guitar = rig(model, 48_000.0);
+        guitar.instrument.set_param_by_key("finger_noise", noise);
+        guitar.render(36_000, &[on(key, velocity), off(24_000, key)])
+    };
+    render(noise)
+        .iter()
+        .zip(render(0.0))
+        .map(|(with, without)| with - without)
+        .collect()
+}
+
+#[test]
+fn a_finger_sliding_off_a_wound_string_squeaks() {
+    // At the third fret of the low E: G2 on the guitars, G1 on the bass, whose heavier winding
+    // squeaks lower and whose pickup hears less of it.
+    for (model, key) in [
+        (Model::Guitar, 43),
+        (Model::ElectricGuitar, 43),
+        (Model::Bass, 31),
+    ] {
+        let noise = finger_noise(model, key, 0.7, 1.0);
+        assert_eq!(
+            peak(&noise[..24_000]),
+            0.0,
+            "{model:?}: before the finger leaves"
+        );
+        let slide = &noise[24_000..];
+        let level = level_db(&slide[..4_800]);
+        assert!(level > -80.0, "{model:?}: the squeak is {level} dB");
+        // A knocking at the hand's speed over the windings: its power lies in the kilohertz,
+        // where the note's lies around its hundred.
+        let mean_hz = |audio: &[f32]| -> f64 {
+            let (mut weighted, mut total) = (0.0, 0.0);
+            for step in 0..60 {
+                let hz = 50.0 * 200.0_f64.powf(f64::from(step) / 59.0);
+                let power = goertzel(audio, 48_000.0, hz).powi(2);
+                weighted += power * hz;
+                total += power;
+            }
+            weighted / total
+        };
+        let (squeak, note) = (
+            mean_hz(&slide[..4_800]),
+            mean_hz(&rig(model, 48_000.0).render(4_800, &[on(key, 0.7)])),
+        );
+        assert!(
+            squeak > 800.0 && squeak > 4.0 * note,
+            "{model:?}: the squeak's power centres on {squeak} Hz, the note's on {note} Hz"
+        );
+    }
+}
+
+#[test]
+fn a_plain_or_open_string_or_a_dead_note_makes_no_squeak() {
+    // On the guitars, G4 at the third fret of the plain top string and the open A; on the bass,
+    // whose strings are all wound, its open A. And a dead note at the third fret of the low E,
+    // whose finger stays on the string.
+    for (model, quiet, dead_key) in [
+        (Model::Guitar, &[67, 45][..], 43),
+        (Model::ElectricGuitar, &[67, 45][..], 43),
+        (Model::Bass, &[33][..], 31),
+    ] {
+        for &key in quiet {
+            let velocity = 0.7;
+            assert_eq!(
+                peak(&finger_noise(model, key, velocity, 1.0)),
+                0.0,
+                "{model:?} {key}"
+            );
+        }
+        let mut guitar = rig(model, 48_000.0);
+        guitar.instrument.set_param_by_key("finger_noise", 1.0);
+        let dead = guitar.render(24_000, &[on(dead_key, 0.2), off(2_400, dead_key)]);
+        assert!(
+            level_db(&dead[4_800..]) < -100.0,
+            "{model:?}: the dead note squeaked"
+        );
+    }
+}
+
+#[test]
+fn finger_noise_is_how_often_the_hand_squeaks() {
+    // Sixty notes on the low E, each let go before the next: a third or so squeak at the default.
+    let mut guitar = rig(Model::ElectricGuitar, 48_000.0);
+    let mut quiet = rig(Model::ElectricGuitar, 48_000.0);
+    quiet.instrument.set_param_by_key("finger_noise", 0.0);
+    let mut squeaks = 0;
+    for _ in 0..60 {
+        let events = [on(43, 0.7), off(4_800, 43)];
+        let with = guitar.render(9_600, &events);
+        let without = quiet.render(9_600, &events);
+        if with.iter().zip(&without).any(|(a, b)| a != b) {
+            squeaks += 1;
+        }
+    }
+    assert!((12..=30).contains(&squeaks), "{squeaks} of 60 squeaked");
+}
+
+/// What the keys add to a line on `model` set by `settings`: `first` then `second` a fifth of a
+/// second later under a slur, rendered with Key Noise at one and at zero, subtracted.
+fn keys_heard(model: Model, settings: &[(&str, f32)], first: u8, second: u8) -> Vec<f32> {
+    let render = |noise: f32| {
+        let mut wind = rig(model, 48_000.0);
+        for (key, value) in settings {
+            wind.instrument.set_param_by_key(key, *value);
+        }
+        wind.instrument.set_param_by_key("legato", 1.0);
+        wind.instrument.set_param_by_key("key_noise", noise);
+        wind.render(
+            24_000,
+            &[
+                NoteEvent::note_on(0, first, 0.6),
+                NoteEvent::note_on(9_600, second, 0.6),
+                off(9_700, first),
+                off(19_200, second),
+            ],
+        )
+    };
+    render(1.0)
+        .iter()
+        .zip(render(0.0))
+        .map(|(with, without)| with - without)
+        .collect()
+}
+
+#[test]
+fn a_change_of_fingering_knocks_the_keys_or_the_valves() {
+    // A fifth down under a slur closes holes: a little flurry of pads landing within a few
+    // hundredths of a second of the change, high and short, and nothing before it.
+    for (model, settings) in [
+        (Model::Clarinet, &[][..]),
+        (Model::Clarinet, &[("instrument", 3.0)][..]),
+        (Model::TinWhistle, &[("instrument", 1.0)][..]),
+        (Model::Brass, &[("instrument", 0.0)][..]),
+        (Model::Brass, &[("instrument", 3.0)][..]),
+    ] {
+        let heard = keys_heard(model, settings, 67, 60);
+        assert_eq!(peak(&heard[..9_600]), 0.0, "{model:?} {settings:?}: before");
+        let knocks = &heard[9_600..11_520];
+        let level = level_db(knocks);
+        assert!(
+            (-90.0..-30.0).contains(&level),
+            "{model:?} {settings:?}: the keys are {level:.1} dB"
+        );
+        assert!(
+            level_db(&heard[12_000..]) < level - 40.0,
+            "{model:?} {settings:?}: the knocks ring on"
+        );
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for step in 0..60 {
+            let hz = 100.0 * 100.0_f64.powf(f64::from(step) / 59.0);
+            let power = goertzel(knocks, 48_000.0, hz).powi(2);
+            weighted += power * hz;
+            total += power;
+        }
+        let centre = weighted / total;
+        assert!(
+            (800.0..5_000.0).contains(&centre),
+            "{model:?} {settings:?}: the knocks centre on {centre:.0} Hz"
+        );
+    }
+    // Lifting the pads off their holes going up is softer than driving them down.
+    let down = level_db(&keys_heard(Model::Clarinet, &[], 67, 60)[9_600..11_520]);
+    let up = level_db(&keys_heard(Model::Clarinet, &[], 60, 67)[9_600..11_520]);
+    assert!(up < down - 3.0, "up {up:.1} dB, down {down:.1} dB");
+}
+
+#[test]
+fn a_whistle_a_trombone_and_a_chord_knock_no_keys() {
+    // A whistle's holes are under the fingers and a trombone's notes are on its slide. The notes
+    // of a chord are each a player's first and move no fingers at all.
+    for (model, settings) in [
+        (Model::TinWhistle, &[("instrument", 0.0)][..]),
+        (Model::Brass, &[("instrument", 2.0)][..]),
+    ] {
+        assert_eq!(
+            peak(&keys_heard(model, settings, 67, 60)),
+            0.0,
+            "{model:?} {settings:?}"
+        );
+    }
+    let chord = |noise: f32| {
+        let mut brass = rig(Model::Brass, 48_000.0);
+        brass.instrument.set_param_by_key("key_noise", noise);
+        let mut events: Vec<NoteEvent> = [60, 64, 67]
+            .into_iter()
+            .map(|key| NoteEvent::note_on(0, key, 0.6))
+            .collect();
+        events.extend([60, 64, 67].into_iter().map(|key| off(9_600, key)));
+        brass.render(14_400, &events)
+    };
+    assert_eq!(chord(1.0), chord(0.0));
+}
+
+/// A tuba with a one-litre chest playing `seconds` of a loud note and resting, with Breathing
+/// on, and the same with it off.
+fn breathing_tuba(seconds: f32) -> (Vec<f32>, Vec<f32>) {
+    let render = |breathing: f32| {
+        let mut tuba = rig(Model::Brass, 48_000.0);
+        tuba.instrument.set_param_by_key("instrument", 3.0);
+        tuba.instrument.set_param_by_key("breathing", breathing);
+        tuba.instrument.set_param_by_key("lung_capacity", 1.0);
+        let release = (seconds * 48_000.0) as u32;
+        tuba.render(
+            release as usize + 72_000,
+            &[NoteEvent::note_on(0, 41, 0.9), off(release, 41)],
+        )
+    };
+    (render(1.0), render(0.0))
+}
+
+#[test]
+fn a_player_who_has_spent_the_chest_is_heard_breathing_in_during_the_rest() {
+    // Half a second of a loud low note takes a good part of a litre; in the rest after it the
+    // player draws a breath, a hiss around 3 kHz that starts once the tongue's gap is past and
+    // is over within the second the chest takes to fill.
+    let (breathing, holding) = breathing_tuba(0.5);
+    let rest = 24_000 + 14_400;
+    let heard: Vec<f32> = breathing[rest..rest + 9_600]
+        .iter()
+        .zip(&holding[rest..rest + 9_600])
+        .map(|(a, b)| a - b)
+        .collect();
+    let level = level_db(&heard);
+    let note = level_db(&holding[4_800..19_200]);
+    assert!(
+        (note - 60.0..note - 20.0).contains(&level),
+        "the breath is {level:.1} dB beside a note of {note:.1} dB"
+    );
+    let low = goertzel(&heard, 48_000.0, 300.0);
+    let high = goertzel(&heard, 48_000.0, 3_000.0);
+    assert!(high > 2.0 * low, "{high} at 3 kHz, {low} at 300 Hz");
+    let tail = level_db(&breathing[breathing.len() - 9_600..]);
+    assert!(tail < note - 90.0, "still breathing at {tail:.1} dB");
+    // A short soft note takes next to nothing, and its rest goes by without a sound.
+    let render = |breathing: f32| {
+        let mut tuba = rig(Model::Brass, 48_000.0);
+        tuba.instrument.set_param_by_key("instrument", 3.0);
+        tuba.instrument.set_param_by_key("breathing", breathing);
+        tuba.render(48_000, &[NoteEvent::note_on(0, 41, 0.3), off(2_400, 41)])
+    };
+    assert_eq!(render(1.0), render(0.0));
+}
+
+/// A held `key` at 0.7 with the bends `cents` at 20 ms apart from 0.1 s in, and what the
+/// fretting hand adds to it: the same rendered with Finger Noise at one and at zero, subtracted.
+fn dragged(model: Model, key: u8, cents: &[f32]) -> Vec<f32> {
+    let render = |noise: f32| {
+        let mut guitar = rig(model, 48_000.0);
+        guitar.instrument.set_param_by_key("finger_noise", noise);
+        let mut events = vec![on(key, 0.7)];
+        for (step, cents) in cents.iter().enumerate() {
+            events.push(NoteEvent::PitchBend {
+                frame: 4_800 + 960 * step as u32,
+                semitones: cents / 100.0,
+            });
+        }
+        guitar.render(36_000, &events)
+    };
+    render(1.0)
+        .iter()
+        .zip(render(0.0))
+        .map(|(with, without)| with - without)
+        .collect()
+}
+
+#[test]
+fn a_held_note_slid_along_a_wound_string_squeaks_as_it_goes() {
+    // G2 slid up five semitones in a fifth of a second: the finger runs from the third fret to
+    // the eighth, about 0.7 m/s on a guitar, which knocks its windings at about 1.7 kHz.
+    let up: Vec<f32> = (1..=10).map(|step| step as f32 * 50.0).collect();
+    for (model, key) in [
+        (Model::Guitar, 43),
+        (Model::ElectricGuitar, 43),
+        (Model::Bass, 31),
+    ] {
+        let noise = dragged(model, key, &up);
+        assert_eq!(peak(&noise[..5_760]), 0.0, "{model:?}: before it moves");
+        let sliding = &noise[6_720..13_440];
+        let level = level_db(sliding);
+        assert!(level > -80.0, "{model:?}: the slide is {level} dB");
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for step in 0..60 {
+            let hz = 50.0 * 200.0_f64.powf(f64::from(step) / 59.0);
+            let power = goertzel(sliding, 48_000.0, hz).powi(2);
+            weighted += power * hz;
+            total += power;
+        }
+        let centre = weighted / total;
+        assert!(
+            (500.0..4_000.0).contains(&centre),
+            "{model:?}: the slide's power centres on {centre} Hz"
+        );
+        // Once the bends stop, the hand has stopped, and so has its noise.
+        assert_eq!(peak(&noise[24_000..]), 0.0, "{model:?}: after it stops");
+    }
+}
+
+#[test]
+fn a_vibrato_a_jump_or_a_plain_string_drags_nothing() {
+    // A wide vibrato swings fifty cents either way and turns round; a jump is one bend, however
+    // far;
+    // and the plain top string has no windings to knock on.
+    let vibrato: Vec<f32> = (0..20)
+        .map(|step| 50.0 * (step as f32 * std::f32::consts::FRAC_PI_2).sin())
+        .collect();
+    for (model, key, cents) in [
+        (Model::ElectricGuitar, 43, &vibrato[..]),
+        (Model::ElectricGuitar, 43, &[300.0][..]),
+        (Model::ElectricGuitar, 67, &[50.0, 100.0, 150.0, 200.0][..]),
+        (Model::Bass, 31, &vibrato[..]),
+    ] {
+        assert_eq!(
+            peak(&dragged(model, key, cents)),
+            0.0,
+            "{model:?} {key} with {cents:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hard_pluck_on_a_low_action_buzzes_on_its_frets() {
+    // E3 fretted near the nut, where the frets lie closest under the string: with the action
+    // lowered half way a soft pluck still clears them, and a full one meets them — a few
+    // decibels taken from the note and given to the band over 2 kHz. With the control at zero
+    // nothing is held to the frets at all.
+    for (model, key) in [
+        (Model::Guitar, 52),
+        (Model::ElectricGuitar, 52),
+        (Model::Bass, 40),
+    ] {
+        let render = |buzz: f32, velocity: f32| {
+            let mut guitar = rig(model, 48_000.0);
+            guitar.instrument.set_param_by_key("finger_noise", 0.0);
+            guitar.instrument.set_param_by_key("fret_buzz", buzz);
+            guitar.render(9_600, &[on(key, velocity)])
+        };
+        let high = |audio: &[f32]| -> f64 {
+            (0..12)
+                .map(|step| {
+                    let hz = 2_000.0 * 3.0_f64.powf(f64::from(step) / 11.0);
+                    goertzel(&audio[..4_800], 48_000.0, hz).powi(2)
+                })
+                .sum::<f64>()
+        };
+        let (soft, soft_clear) = (render(0.5, 0.4), render(0.0, 0.4));
+        let apart = soft
+            .iter()
+            .zip(&soft_clear)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            apart < 1.0e-6 * peak(&soft_clear),
+            "{model:?}: a soft pluck moved {apart}"
+        );
+        let (hard, clear) = (render(0.5, 1.0), render(0.0, 1.0));
+        assert!(hard.iter().all(|x| x.is_finite()));
+        let brighter = 10.0 * (high(&hard) / high(&clear)).log10();
+        let level = level_db(&hard[..4_800]) - level_db(&clear[..4_800]);
+        assert!(
+            brighter > 2.0 && (-9.0..-0.3).contains(&level),
+            "{model:?}: {brighter:.1} dB brighter over 2 kHz, {level:.1} dB in level"
+        );
+    }
+}
+
+/// A vibraphone with `settings`, less the same with `key` at zero: what that control adds.
+fn vibraphone_added(
+    key: &str,
+    settings: &[(&str, f32)],
+    frames: usize,
+    events: &[NoteEvent],
+) -> Vec<f32> {
+    let render = |level: f32| {
+        let mut vibraphone = whole(Model::Mallet);
+        vibraphone.set_param("bar", 1.0);
+        for (name, value) in settings {
+            vibraphone.set_param(name, *value);
+        }
+        vibraphone.set_param(key, level);
+        vibraphone.render(frames, events)
+    };
+    let (with, without) = (render(0.5), render(0.0));
+    with.iter().zip(&without).map(|(a, b)| a - b).collect()
+}
+
+#[test]
+fn a_vibraphone_pedal_knocks_as_its_damper_rail_moves() {
+    let events = [
+        on(60, 0.65),
+        controller(4_800, 64, 1.0),
+        off(9_600, 60),
+        controller(24_000, 64, 0.0),
+    ];
+    let knocks = vibraphone_added("pedal_noise", &[], 36_000, &events);
+    assert_eq!(peak(&knocks[..4_800]), 0.0);
+    let (lifting, landing) = (
+        peak_db(&knocks[4_800..9_600]),
+        peak_db(&knocks[24_000..36_000]),
+    );
+    let note = peak_db(&whole_vibraphone().render(4_800, &[on(60, 0.65)]));
+    // The rail landing is the louder, and well under the note: the Iowa vibraphone's damped
+    // notes show nothing above the room as it lands.
+    assert!(
+        landing > lifting,
+        "lifting {lifting} dB, landing {landing} dB"
+    );
+    assert!(
+        (30.0..45.0).contains(&(note - landing)),
+        "the landing peaks {landing} dB, the note {note} dB"
+    );
+    // A marimba has no damper rail to knock.
+    let marimba = {
+        let render = |level: f32| {
+            let mut marimba = whole(Model::Mallet);
+            marimba.set_param("pedal_noise", level);
+            marimba.render(36_000, &events)
+        };
+        let (with, without) = (render(0.5), render(0.0));
+        with.iter()
+            .zip(&without)
+            .map(|(a, b)| a - b)
+            .fold(0.0_f32, |m, d| m.max(d.abs()))
+    };
+    assert_eq!(marimba, 0.0);
+}
+
+fn whole_vibraphone() -> Rig {
+    let mut vibraphone = whole(Model::Mallet);
+    vibraphone.set_param("bar", 1.0);
+    vibraphone
+}
+
+#[test]
+fn a_vibraphone_motor_hums_only_while_it_turns() {
+    let events = [on(60, 0.65)];
+    let still = vibraphone_added("motor_noise", &[("tremolo", 0.0)], 24_000, &events);
+    assert_eq!(peak(&still), 0.0);
+    let hum = vibraphone_added(
+        "motor_noise",
+        &[("tremolo", 0.3), ("tremolo_rate", 5.0)],
+        48_000,
+        &events,
+    );
+    let settled = &hum[24_000..];
+    // The shaft turns 24 times for each turn of the discs.
+    let shaft = windowed(settled, 48_000.0, 120.0);
+    let beside = windowed(settled, 48_000.0, 170.0);
+    assert!(
+        shaft > 10.0 * beside,
+        "{shaft} at the shaft, {beside} beside it"
+    );
+    let note = peak_db(&whole_vibraphone().render(4_800, &events));
+    let heard = peak_db(settled);
+    assert!(
+        (35.0..60.0).contains(&(note - heard)),
+        "the hum peaks {heard} dB, the note {note} dB"
+    );
+}
+
+#[test]
+fn vibraphone_pedal_and_motor_do_not_depend_on_the_block_size() {
+    let events = [
+        on(60, 0.65),
+        controller(1_000, 64, 1.0),
+        controller(2_000, 1, 0.8),
+        off(3_000, 60),
+        controller(7_777, 64, 0.0),
+        controller(9_000, 1, 0.0),
+    ];
+    let renders: Vec<_> = [64, 250, 1_024]
+        .into_iter()
+        .map(|block| {
+            let mut vibraphone =
+                Rig::new(Box::new(Physical::new(Model::Mallet)), 48_000.0, block, 2);
+            vibraphone.set_param("bar", 1.0);
+            vibraphone.set_param("motor_noise", 0.5);
+            vibraphone.render_stereo(24_000, &events)
+        })
+        .collect();
+    assert!(renders[0] == renders[1] && renders[0] == renders[2]);
+}
+
+/// A run of notes a beat of 0.1 s apart, from `first`, at a mezzo-forte.
+fn run(keys: &[u8]) -> Vec<NoteEvent> {
+    keys.iter()
+        .enumerate()
+        .flat_map(|(at, key)| {
+            let frame = at as u32 * 4_800;
+            [
+                NoteEvent::note_on(frame, *key, 0.65),
+                off(frame + 4_000, *key),
+            ]
+        })
+        .collect()
+}
+
+/// The harp's sound with one control set, less the same with it at zero: what the control adds.
+fn harp_added(
+    key: &str,
+    settings: &[(&str, f32)],
+    frames: usize,
+    events: &[NoteEvent],
+) -> Vec<f32> {
+    let render = |level: f32| {
+        let mut harp = whole(Model::Harp);
+        for (name, value) in settings {
+            harp.set_param(name, *value);
+        }
+        harp.set_param(key, level);
+        harp.render(frames, events)
+    };
+    let (with, without) = (render(0.5), render(0.0));
+    with.iter().zip(&without).map(|(a, b)| a - b).collect()
+}
+
+#[test]
+fn a_harp_dies_away_faster_up_its_range_as_the_recorded_one_does() {
+    // Fitted on the VSCO-2 harp: 4.8 dB a second at C3, nearly twice that each octave up.
+    let rate_db = |pitch: u8| {
+        let audio = rig(Model::Harp, 48_000.0).render(96_000, &[on(pitch, 0.65)]);
+        let at = |from: usize| windowed(&audio[from..from + 9_600], 48_000.0, hz(pitch));
+        20.0 * (at(9_600) / at(9_600 + 24_000)).log10() / 0.5
+    };
+    let (c3, c6) = (rate_db(48), rate_db(84));
+    assert!((3.0..8.0).contains(&c3), "C3 loses {c3} dB a second");
+    assert!(
+        (4.5..10.0).contains(&(c6 / c3)),
+        "C6 loses {c6} dB a second, C3 {c3}"
+    );
+}
+
+#[test]
+fn a_harp_pedal_knocks_only_when_a_note_needs_it_moved() {
+    // C major and back: every letter's pedal is set before the piece, and none moves.
+    let diatonic = run(&[60, 62, 64, 65, 67, 65, 64, 62, 60]);
+    let quiet = harp_added("pedal_noise", &[], 48_000, &diatonic);
+    assert_eq!(peak(&quiet), 0.0, "a scale in one key moved a pedal");
+    // Then an F sharp: the F pedal goes down a notch, under the note it is moved for.
+    let chromatic = run(&[60, 62, 64, 65, 67, 66]);
+    let knock = harp_added("pedal_noise", &[], 48_000, &chromatic);
+    let at = 5 * 4_800;
+    assert_eq!(peak(&knock[..at]), 0.0);
+    let heard = peak_db(&knock[at..at + 4_800]);
+    let note = peak_db(&whole(Model::Harp).render(4_800, &[on(66, 0.65)]));
+    assert!(
+        (15.0..40.0).contains(&(note - heard)),
+        "the knock peaks {heard} dB, the note {note} dB"
+    );
+}
+
+#[test]
+fn a_harp_string_stopped_by_hand_slaps_it() {
+    // Let ring, nothing touches the string.
+    let events = [on(55, 0.8), off(9_600, 55)];
+    let ringing = harp_added("hand_noise", &[], 24_000, &events);
+    assert_eq!(peak(&ringing), 0.0);
+    // Damped, the hand meets it as it is let go.
+    let slap = harp_added("hand_noise", &[("release", 0.3)], 24_000, &events);
+    assert_eq!(peak(&slap[..9_600]), 0.0);
+    let heard = peak_db(&slap[9_600..14_400]);
+    let note = peak_db(&whole(Model::Harp).render(4_800, &[on(55, 0.8)]));
+    assert!(
+        (15.0..40.0).contains(&(note - heard)),
+        "the slap peaks {heard} dB, the note {note} dB"
+    );
+    // A string that has nearly died away is barely heard being stopped.
+    let late = [on(55, 0.8), off(240_000, 55)];
+    let faint = harp_added("hand_noise", &[("release", 0.3)], 250_000, &late);
+    assert!(peak_db(&faint[240_000..]) < heard - 10.0);
+}
+
+#[test]
+fn harp_pedals_and_hands_do_not_depend_on_the_block_size() {
+    let events = run(&[60, 61, 62, 63, 64, 65, 66, 67]);
+    let renders: Vec<_> = [64, 250, 1_024]
+        .into_iter()
+        .map(|block| {
+            let mut harp = Rig::new(Box::new(Physical::new(Model::Harp)), 48_000.0, block, 2);
+            harp.set_param("release", 0.3);
+            harp.render_stereo(48_000, &events)
+        })
+        .collect();
+    assert!(renders[0] == renders[1] && renders[0] == renders[2]);
+}
+
+/// A violin slurring from `from` to `to` a half second in, with `finger_noise` as given.
+fn slurred(from: u8, to: u8, finger_noise: f32, block: usize) -> Vec<f32> {
+    let mut violin = Rig::new(Box::new(bare(Model::Violin)), 48_000.0, block, 2);
+    violin.set_param("legato", 1.0);
+    violin.set_param("instrument", 1.0);
+    violin.set_param("finger_noise", finger_noise);
+    violin.render(
+        36_000,
+        &[
+            on(from, 0.7),
+            NoteEvent::note_on(24_000, to, 0.7),
+            off(24_001, from),
+        ],
+    )
+}
+
+#[test]
+fn a_finger_is_heard_landing_and_leaving_under_a_slur() {
+    for (from, to) in [(55, 57), (57, 55), (50, 52), (52, 50)] {
+        let without = slurred(from, to, 0.0, 256);
+        let with = slurred(from, to, 0.5, 256);
+        let added: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+        // Nothing before the finger moves.
+        assert_eq!(peak(&added[..24_000]), 0.0, "{from} to {to}");
+        // A knock or a pluck well under the note, within the first thirty milliseconds.
+        let note = level_db(&without[12_000..24_000]);
+        let finger = level_db(&added[24_000..25_440]);
+        assert!(
+            (20.0..45.0).contains(&(note - finger)),
+            "{from} to {to}: the finger is {finger} dB, the note {note} dB"
+        );
+        // And the note goes on as it would have.
+        let (later, before) = (
+            level_db(&with[28_800..33_600]),
+            level_db(&without[28_800..33_600]),
+        );
+        assert!(
+            (later - before).abs() < 0.2,
+            "{from} to {to}: {later} against {before}"
+        );
+    }
+}
+
+#[test]
+fn a_slur_to_the_same_note_moves_no_finger() {
+    assert!(slurred(57, 57, 0.5, 256) == slurred(57, 57, 0.0, 256));
+}
+
+#[test]
+fn the_fingers_do_not_depend_on_the_block_size() {
+    let first = slurred(62, 64, 0.5, 64);
+    assert!(first == slurred(62, 64, 0.5, 250));
+    assert!(first == slurred(62, 64, 0.5, 1_024));
+}
+
+/// What of `audio` lies above `hz`, through four high-pass sections.
+fn above(audio: &[f32], hz: f32) -> Vec<f32> {
+    let mut sections: [_; 4] = std::array::from_fn(|_| {
+        auris_dsp::Biquad::new(auris_dsp::BiquadCoefficients::highpass(
+            48_000.0,
+            hz,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ))
+    });
+    audio
+        .iter()
+        .map(|x| {
+            sections
+                .iter_mut()
+                .fold(*x, |y, section| section.process_sample(y))
+        })
+        .collect()
+}
+
+/// The loudest ten milliseconds of `audio`, in decibels.
+fn loudest_db(audio: &[f32]) -> f64 {
+    audio.chunks(480).map(level_db).fold(f64::MIN, f64::max)
+}
+
+#[test]
+fn a_damper_landing_on_moving_strings_hisses_and_one_the_pedal_holds_off_does_not() {
+    let render = |noise: f32, events: &[NoteEvent]| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("sympathetic", 0.0);
+        piano.set_param("damper_noise", noise);
+        piano.render(48_000, events)
+    };
+    let released = [on(62, 0.65), off(24_000, 62)];
+    let (quiet, hissing) = (render(0.0, &released), render(0.5, &released));
+    assert!(
+        quiet[..24_000] == hissing[..24_000],
+        "the damper hissed before it fell"
+    );
+    let (quiet_top, hissing_top) = (above(&quiet, 8_000.0), above(&hissing, 8_000.0));
+    let landing = 24_000..28_800;
+    let hiss = loudest_db(&hissing_top[landing.clone()]);
+    let without = loudest_db(&quiet_top[landing]);
+    // The strings keep partials above 8 kHz of their own (the felt's grain gives a soft
+    // blow those), so the hiss stands a few decibels over them, not far. On the recorded
+    // Steinway C it stood 7 to 9 dB over a floor that hid the strings' own.
+    assert!(hiss > without + 5.0, "hiss {hiss} dB over {without} dB");
+    // Far under the note it stops, as on the recorded Steinway C.
+    let note = level_db(&hissing[21_120..23_520]);
+    assert!(
+        (-72.0..-48.0).contains(&(hiss - note)),
+        "hiss {} dB against the note",
+        hiss - note
+    );
+    // And it dies with the strings it rubs.
+    let later = loudest_db(&hissing_top[38_400..43_200]);
+    assert!(later < hiss - 30.0, "{later} dB 300 ms on, against {hiss}");
+
+    // Held off by the pedal, the damper does not fall and nothing hisses.
+    let pedalled = [controller(0, 64, 1.0), on(62, 0.65), off(24_000, 62)];
+    assert!(render(0.0, &pedalled) == render(0.5, &pedalled));
+}
+
+#[test]
+fn the_sustain_pedal_knocks_its_stops_and_the_free_strings_answer_its_dampers() {
+    let render = |noise: f32, sympathetic: f32, events: &[NoteEvent]| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("sympathetic", sympathetic);
+        piano.set_param("pedal_noise", noise);
+        piano.render(96_000, events)
+    };
+    let pedal = [controller(0, 64, 1.0), controller(48_000, 64, 0.0)];
+    assert!(
+        peak(&render(0.0, 0.3, &pedal)) == 0.0,
+        "a quiet pedal made a sound"
+    );
+    let knocked = render(0.5, 0.0, &pedal);
+    let (down, up) = (
+        loudest_db(&knocked[..9_600]),
+        loudest_db(&knocked[48_000..57_600]),
+    );
+    assert!(down > -90.0, "the pedal going down knocked at {down} dB");
+    assert!(
+        (1.0..6.0).contains(&(down - up)),
+        "down {down} dB, up {up} dB"
+    );
+    // A third of a second on, the case has stopped; the strings the dampers left go on.
+    let answered = render(0.5, 0.3, &pedal);
+    let ringing = level_db(&answered[24_000..48_000]);
+    let alone = level_db(&knocked[24_000..48_000]);
+    assert!(ringing > alone + 10.0, "{ringing} dB against {alone} dB");
+
+    // Let go because everything was, the pedal comes up without a sound.
+    let stopped = render(
+        0.5,
+        0.0,
+        &[
+            controller(0, 64, 1.0),
+            NoteEvent::AllNotesOff { frame: 48_000 },
+        ],
+    );
+    assert!(
+        peak(&stopped[57_600..]) < peak(&knocked[57_600..]) * 0.01,
+        "letting everything go knocked the case"
+    );
+}
+
+#[test]
+fn damper_and_pedal_noise_are_sample_exact_across_blocks() {
+    let render = |block: usize| {
+        let rate = 48_000.0;
+        let mut piano = Physical::new(Model::Piano);
+        piano.prepare(&PrepareContext::new(rate, block, 2));
+        let mut buffer = AudioBuffer::stereo(block, rate);
+        let mut output = Vec::new();
+        let length = 24_000;
+        let script = [
+            (0, controller(0, 64, 1.0)),
+            (0, on(60, 0.8)),
+            (2_000, off(0, 60)),
+            (6_000, controller(0, 64, 0.0)),
+            (9_000, on(55, 0.7)),
+            (12_000, off(0, 55)),
+        ];
+        for start in (0..length).step_by(block) {
+            let events: Vec<_> = script
+                .iter()
+                .filter(|(at, _)| (start..start + block).contains(at))
+                .map(|(at, event)| event.with_frame((at - start) as u32))
+                .collect();
+            piano.process(
+                &events,
+                &mut buffer,
+                &ProcessContext::realtime(rate, block, start as u64, 120.0, true),
+            );
+            output.extend_from_slice(&buffer.channel(0)[..block.min(length - start)]);
+        }
+        output
+    };
+    let reference = render(256);
+    assert!(peak(&reference) > 0.01);
+    assert_eq!(reference, render(100));
+}
+
+#[test]
+fn a_grands_bass_and_treble_keep_their_steinway_balance() {
+    use crate::test_support::band_amplitude;
+    let mut piano = whole(Model::Piano);
+
+    // A1 fortissimo: higher longitudinal modes stay well below the low-mid body instead of
+    // exploding into 4–8 kHz metallic buzz.
+    let bass = piano.render(24_000, &[on(33, 0.95)]);
+    let body = band_amplitude(&bass[480..9_600], 48_000.0, 500.0);
+    let upper = band_amplitude(&bass[480..9_600], 48_000.0, 5_600.0);
+    let buzz_db = 20.0 * (upper / body.max(1.0e-12)).log10();
+    assert!(
+        buzz_db < -28.0,
+        "A1 fortissimo 5.6 kHz buzz relative to 500 Hz body: {buzz_db:.1} dB"
+    );
+
+    // C5 fortissimo: upper partials above 4.5 kHz fade noticeably over the first 0.7 s rather
+    // than ringing on as a metallic sheen.
+    piano.instrument.reset();
+    let mid = piano.render(48_000, &[on(72, 0.95)]);
+    let early_hf = band_amplitude(&mid[480..5_280], 48_000.0, 8_000.0);
+    let late_hf = band_amplitude(&mid[24_000..43_200], 48_000.0, 8_000.0);
+    let hf_drop_db = 20.0 * (early_hf / late_hf.max(1.0e-12)).log10();
+    assert!(
+        hf_drop_db > 18.0,
+        "C5 fortissimo 8 kHz decay over 0.5–0.9 s: {hf_drop_db:.1} dB"
+    );
+
+    // C7 fortissimo: the wooden case still adds a low-frequency thump on the blow so treble
+    // attacks do not thin out into pure sine-like pings.
+    piano.instrument.reset();
+    let high = piano.render(9_600, &[on(96, 0.95)]);
+    let thump = band_amplitude(&high[0..3_840], 48_000.0, 80.0);
+    let knock = band_amplitude(&high[0..3_840], 48_000.0, 200.0);
+    let thump_db = 20.0 * (thump / knock.max(1.0e-12)).log10();
+    assert!(
+        thump_db > -18.0,
+        "C7 fortissimo 80 Hz case thump relative to 200 Hz knock: {thump_db:.1} dB"
+    );
 }

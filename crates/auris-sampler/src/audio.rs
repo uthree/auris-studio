@@ -1,8 +1,9 @@
 //! Playing recorded sounds across the keyboard.
 //!
-//! [`AudioSampler`] is the other kind of sampler: where [`Sampler`](crate::Sampler) plays a
-//! SoundFont somebody else has already mapped, split and enveloped, this one takes audio files —
-//! a hit, a vocal chop, notes of somebody's own instrument — and makes an instrument out of them.
+//! `AudioSampler` is the recordings half of the [`Sampler`](crate::Sampler), and the whole of the
+//! drum sampler. Where a SoundFont arrives already mapped, split and enveloped by somebody else,
+//! this takes audio files — a hit, a vocal chop, notes of somebody's own instrument — and makes an
+//! instrument out of them.
 //! The key a sound was recorded at is its *root note*; every other key plays it faster or slower
 //! by the equal-tempered ratio, exactly as a tape played at a different speed would. With several
 //! recordings, which one a note plays is [`crate::zones`]' business: the nearest root, inside a
@@ -20,7 +21,7 @@
 //! # Realtime behaviour
 //!
 //! The buffers are looked up in [`Instrument::prepare`] and held by `Arc` until the next one, so
-//! `process` never takes the bank's lock, and choosing a zone walks a slice built there. Voices are a fixed pool built in [`AudioSampler::new`];
+//! `process` never takes the bank's lock, and choosing a zone walks a slice built there. Voices are a fixed pool built in `AudioSampler::new`;
 //! starting, stealing and releasing one is arithmetic on that pool.
 
 use std::collections::BTreeMap;
@@ -36,9 +37,6 @@ use auris_core::{AudioBuffer, SourceId};
 use auris_dsp::{Adsr, SmoothedValue};
 
 use crate::zones::{MAX_ZONES, SampleZone, pick_zone, store_zones, stored_zones};
-
-/// The audio sampler's plugin id, as a project file stores it.
-pub const AUDIO_SAMPLER_ID: &str = "auris.sampler.audio";
 
 /// The drum sampler's plugin id: the same player, one recording per drum lane.
 pub const DRUM_SAMPLER_ID: &str = "auris.sampler.drums";
@@ -59,17 +57,25 @@ const MIN_LOOP_FRAMES: usize = 16;
 /// Time constant used when a live level change glides to its new gain.
 const LEVEL_SMOOTHING_SECONDS: f32 = 0.020;
 
-const LEVEL: usize = 0;
-const TUNE: usize = 1;
-const KEY_TRACKING: usize = 2;
-const ATTACK: usize = 3;
-const DECAY: usize = 4;
-const SUSTAIN: usize = 5;
-const RELEASE: usize = 6;
-const LOOP: usize = 7;
-const LOOP_START: usize = 8;
-const LOOP_END: usize = 9;
-const PARAM_COUNT: usize = 10;
+// Parameter ids. The sampler offers this same list, so these are its ids too — and what a saved
+// automation lane names.
+pub(crate) const LEVEL: usize = 0;
+pub(crate) const TUNE: usize = 1;
+pub(crate) const KEY_TRACKING: usize = 2;
+pub(crate) const ATTACK: usize = 3;
+pub(crate) const DECAY: usize = 4;
+pub(crate) const SUSTAIN: usize = 5;
+pub(crate) const RELEASE: usize = 6;
+pub(crate) const LOOP: usize = 7;
+pub(crate) const LOOP_START: usize = 8;
+pub(crate) const LOOP_END: usize = 9;
+/// The sampler's switch between a font's own envelope and the controls'. Recordings have no
+/// envelope of their own, so this half always plays the controls and never reads it.
+pub(crate) const ENVELOPE: usize = 10;
+const PARAM_COUNT: usize = 11;
+
+/// The key of the envelope switch.
+pub(crate) const ENVELOPE_KEY: &str = "envelope";
 
 /// The key of the loop switch.
 pub const LOOP_KEY: &str = "loop";
@@ -163,31 +169,9 @@ impl std::fmt::Debug for SampleBank {
     }
 }
 
-/// Registers the audio sampler, giving it the bank it will read samples from.
-pub fn register_audio_sampler(registry: &mut PluginRegistry, samples: SharedSamples) {
-    registry.register_instrument(move || Box::new(AudioSampler::new(Arc::clone(&samples))));
-}
-
 /// Registers the drum sampler, reading the same bank as the audio sampler.
 pub fn register_drum_sampler(registry: &mut PluginRegistry, samples: SharedSamples) {
     registry.register_instrument(move || Box::new(AudioSampler::drums(Arc::clone(&samples))));
-}
-
-/// `true` for both instruments that play the project's own audio sources through a zone map.
-///
-/// They store the same state and are edited by the same commands; only what they offer a user
-/// differs.
-pub fn plays_project_audio(instrument_id: &str) -> bool {
-    instrument_id == AUDIO_SAMPLER_ID || instrument_id == DRUM_SAMPLER_ID
-}
-
-/// `true` for an instrument that is silent until a file has been chosen for it.
-///
-/// Every sampler is: a SoundFont player with no preset, and an audio or drum sampler with no
-/// sample, are registered instruments that make no sound. Anything choosing an instrument *for*
-/// somebody — a fallback, a timbre search, a composer filling a track — must skip them.
-pub fn needs_asset(instrument_id: &str) -> bool {
-    instrument_id == crate::SAMPLER_ID || plays_project_audio(instrument_id)
 }
 
 /// One sounding copy of a sample.
@@ -253,9 +237,9 @@ struct Playable {
 /// the note is held *and* through its release, so the release time is what ends a looped note.
 /// Off, the sound plays to its end and the note is over there whatever the envelope says.
 ///
-/// [`AudioSampler::drums`] is the same player as the **drum sampler**: key tracking is always off
+/// `AudioSampler::drums` is the same player as the **drum sampler**: key tracking is always off
 /// and there is no loop, so neither is offered, and each key plays the recordings on it alone.
-pub struct AudioSampler {
+pub(crate) struct AudioSampler {
     samples: SharedSamples,
     /// Plays as the drum sampler.
     drums: bool,
@@ -309,6 +293,8 @@ impl AudioSampler {
             ParamDescriptor::toggle(LOOP as u32, LOOP_KEY, "Loop", false),
             ParamDescriptor::percent(LOOP_START as u32, "loop_start", "Loop Start", 0.0),
             ParamDescriptor::percent(LOOP_END as u32, "loop_end", "Loop End", 1.0),
+            // Read by the sampler's SoundFont half alone; see `crate::sampler`.
+            ParamDescriptor::toggle(ENVELOPE as u32, ENVELOPE_KEY, "Envelope", false),
         ];
         let mut values = [0.0; PARAM_COUNT];
         for (slot, descriptor) in values.iter_mut().zip(&params) {
@@ -321,7 +307,7 @@ impl AudioSampler {
                 !drums
                     || !matches!(
                         descriptor.id.index(),
-                        KEY_TRACKING | LOOP | LOOP_START | LOOP_END
+                        KEY_TRACKING | LOOP | LOOP_START | LOOP_END | ENVELOPE
                     )
             })
             .collect();
@@ -687,10 +673,11 @@ impl Instrument for AudioSampler {
                 "Plays an audio file on each drum lane",
                 PluginCategory::Drum,
             ),
+            // Never asked for by the registry, which sees the sampler this belongs to.
             false => PluginDescriptor::instrument(
-                AUDIO_SAMPLER_ID,
+                crate::SAMPLER_ID,
                 "Sampler",
-                "Plays audio files across the keyboard",
+                "Plays a SoundFont, or recordings across the keyboard",
                 PluginCategory::Sampler,
             ),
         }
@@ -1326,12 +1313,5 @@ mod tests {
             sampler.reset();
         });
         assert_eq!(allocations, 0);
-    }
-
-    #[test]
-    fn only_the_samplers_need_a_file() {
-        assert!(needs_asset(AUDIO_SAMPLER_ID));
-        assert!(needs_asset(crate::SAMPLER_ID));
-        assert!(!needs_asset("auris.synth.chiptune"));
     }
 }

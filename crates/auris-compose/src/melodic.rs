@@ -33,11 +33,9 @@
 //! already near the final two beats is retained. Explicit rhythms keep their authored onsets.
 //! Timing can still affect realized pitches through the existing harmonic and metric rules.
 //!
-//! These rules make the intended rhythm observable; they do not prove catchiness. The
-//! `tools/eval/melody_ab.py` probe transplants the new melody into the same saved backing and
-//! mixer so listening comparisons isolate it. `docs/evaluation.md` describes the reproducible
-//! comparison workflow. The tables below describe earlier pitch-focused experiments, not the
-//! results of these rhythm changes.
+//! These rules make the intended rhythm observable; they do not prove catchiness.
+//! `docs/evaluation.md` describes how a change to them is measured. The tables below describe
+//! earlier pitch-focused experiments, not the results of these rhythm changes.
 //!
 //! # A call and its response
 //!

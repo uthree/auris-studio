@@ -237,10 +237,13 @@
 //! sequence on an empty clip. Agent `edit_notes` places notes by song bar and fractional
 //! beat, never by tick: the session does the multiplication a model kept getting wrong, and
 //! refuses an attack between subdivisions instead of writing it. Pitches are numeric MIDI and
-//! notes are addressed by original storage indices checked against a content revision. Patches and
-//! replacements share an atomic batch across up to sixteen clips. Large batches can be read
+//! notes are addressed by original storage indices checked against a content revision. That
+//! check is per clip: the session remembers what the revisions it handed out held of each clip,
+//! so a revision read before an edit elsewhere still edits a clip nothing has touched since, and
+//! a refusal names the clip that changed. An update may name only a bar or only a beat and keeps
+//! the other. Patches and replacements share an atomic batch across up to sixteen clips. Large batches can be read
 //! once from bounded JSON input before authorizing the exact draft. The source is not an asset.
-//! Saved MCP checkpoints changed documents; live execution creates one unsaved Undo step.
+//! Saved MCP keeps a version of changed documents; live execution creates one unsaved Undo step.
 //!
 //! # Reusable sounds
 //!
@@ -370,7 +373,8 @@
 //! [`crate::lint`] finds problems with one right answer — a dozen notes struck on one tick, a
 //! held minor second, a sustained note outside both the written key and chord, a duplicate
 //! note, chords sounding under no chord symbol, a mix that clips, a track that plays notes and
-//! makes no sound, a lone note rendered off its written pitch — and leaves everything
+//! makes no sound, a lone note rendered off its written pitch, a note of a chord the
+//! instrument leaves out — and leaves everything
 //! with more than one answer to people and agents. Score rules read the document
 //! ([`crate::lint::lint_score`]); audio rules render the mix and every sounding track once on a
 //! worker ([`crate::lint::AudioLintJob`]). A finding carries a [`crate::lint::Fix`] only when the
@@ -691,14 +695,16 @@ pub mod architecture {
     //! external approval protocol, so an ephemeral agent with no native tools returns structured
     //! toolbox requests. Auris validates and executes those through the same ToolHost and live
     //! permission checks; CLI shell/file tools are never enabled. Its private working folder
-    //! carries the agent and output schema, while authentication stays inside `agy`. Completed
+    //! carries the agent, output schema and an isolated `--gemini_dir` profile, while
+    //! authentication stays inside `agy`. Completed
     //! text is restored through the shared transcript; CLI session identifiers are never reused.
     //! The desktop executes [`live_agent::Command`](crate::live_agent::Command) against the
     //! currently open session, so changes appear immediately and remain unsaved and undoable.
     //! An agent's `set_loop` records both the region and its enabled state in that request's
     //! Undo group. Human transport toggles remain unrecorded listening choices; the agent must
     //! not use that toggle path, which synchronizes the switch across earlier history snapshots.
-    //! The host brackets each user request with `begin_agent_request`/`end_agent_request`.
+    //! The host brackets each user request with `begin_agent_request`/`end_agent_request`,
+    //! passing the user's words so the versions on either side of the request carry them.
     //! Synchronous commands and worker publication tag the ordinary history while they execute;
     //! adjacent edits with that tag share one snapshot. No gesture stays open while the model
     //! thinks. Human edits remain separate and interrupt a request's ownership. Live `history`
@@ -710,24 +716,6 @@ pub mod architecture {
     //! Saved policy deserialization migrates known retired operation names before validation.
     //! Retired grants return to the mode's defaults rather than granting a broader command;
     //! retired denials cover their successors. Unknown rules still fail closed.
-    //!
-    //! The opt-in [`arrangement`](crate::arrangement) harness prepares capability-aware edits on
-    //! an immutable document copy. Its worker loads selected sounds and copies/decodes SFX;
-    //! the originating owner validates revision, identity and cancellation before retaining a
-    //! bounded, expiring plan. Applying that exact plan makes one ordinary Undo edit. Native
-    //! controller support is separate from instrument-family recommendations and actual audible
-    //! response. Scoped automation retains its original boundary values and outside curve;
-    //! section revoicing transfers complete clips to a copied mixer/routing strip. Both tool
-    //! adapters use this same contract; `AURIS_ARRANGEMENT_HARNESS=1` enables the tool and its
-    //! model workflow together. Structural verification never substitutes for audio comparison.
-    //! Breathing inspection merges authored and performed note intervals across clips and seeded
-    //! loop passes, with an explicit role, rest threshold and phrase endings. An explicit `Breath`
-    //! proposal may shorten releases, omit named original indices, or hold an explicitly named
-    //! arrival earlier in place of exact contiguous approach indices in an independent clip. All changes
-    //! are previewed before one-Undo application. Vocal data, protected notes and possible ties are
-    //! refused. Curves/recipes stay intact; regeneration explicitly replaces the score. Ending guidance
-    //! reads native envelope controls from the registered implementation. Compare instrument decay and
-    //! the following entry in stem and mix; performed gaps do not establish audible silence.
     //!
     //! One-time approvals bind the exact command to the current document revision. Standalone MCP
     //! adapts the shared command catalog to saved projects and does not consult this live policy.
@@ -764,7 +752,7 @@ pub mod architecture {
     //! [`Session::set_instrument_params`](crate::Session::set_instrument_params) and
     //! [`Session::replace_notes_batch`](crate::Session::replace_notes_batch) group bounded
     //! control or score edits into one undo step. Failed batches leave the document intact;
-    //! unchanged retries create no history. Their saved-file tools checkpoint and save once.
+    //! unchanged retries create no history. Their saved-file tools save once and keep one version.
     //! Conversation compaction is presentation work in `auris-agent`: a tool-less model
     //! summarizes older exchanges while the latest two completed exchanges remain verbatim.
     //! Summary failures leave history intact, and summaries never grant tool permissions.
@@ -782,7 +770,7 @@ pub mod architecture {
     //! plays at a fixed audio speed. A cancelled render or an edited document cannot replace a score.
     //! The desktop track menu, `auris convert-track-to-audio <project.auris> --track <name|id:number>`,
     //! and the toolbox's `convert_track_to_audio` command share this operation. File-based frontends
-    //! checkpoint the saved score before saving the converted project.
+    //! keep the saved score as a version before saving the converted project.
     //!
     //! [`Session::offset_gain_range`](crate::Session::offset_gain_range) shifts an existing
     //! envelope, preserving its shape and the values outside the requested range.
@@ -1200,7 +1188,7 @@ pub mod architecture {
     //! outgoing edges. All agent transports expose `mixer_graph` with the same tagged operation
     //! schema. The live permission policy classifies graph reads separately
     //! from edits and connection/effect removal. Persistence stays with the caller: live edits
-    //! are undoable and unsaved, while MCP checkpoints actual changes once.
+    //! are undoable and unsaved, while MCP keeps a version of actual changes once.
     //!
     //! A track's audio does not necessarily go to the master. It carries any number of
     //! [`Output`](auris_core::Output)s, each landing on the master or a **bus** at a level of its
@@ -1767,32 +1755,35 @@ pub mod plugins {
     //!
     //! A factory takes no arguments and a [`PluginState`](auris_core::plugin::PluginState) is a
     //! map of `f32`, so neither can deliver two hundred megabytes of samples to an instrument.
-    //! [`auris_sampler`] resolves that with a bank: the session owns an
-    //! [`auris_sampler::SoundFontBank`], [`auris_sampler::register_sampler`] captures it in the
-    //! factory's closure, and the document names a sound by font id, bank and patch — three
-    //! numbers small enough to save. Anything that needs to reach a large shared resource from
-    //! inside a plugin can be built the same way; what must not happen is the resource travelling
-    //! through the state.
+    //! [`auris_sampler`] resolves that with banks: the session owns an
+    //! [`auris_sampler::SoundFontBank`] and an [`auris_sampler::SampleBank`],
+    //! [`auris_sampler::register_sampler`] captures both in the factory's closure, and the
+    //! document names a sound by font id, bank and patch — three numbers small enough to save — or
+    //! by the ids of the audio sources it plays. Anything that needs to reach a large shared
+    //! resource from inside a plugin can be built the same way; what must not happen is the
+    //! resource travelling through the state.
     //!
-    //! The audio sampler, [`auris_sampler::AudioSampler`], is the second plugin built that way,
-    //! and the cheaper one, because its samples are not a new kind of asset at all. Loading files
-    //! into it ([`crate::Session::load_samples`]) adds ordinary audio sources to the document —
-    //! copied into the project folder, relocated, reported when missing — and places no clip; the
-    //! track's instrument state holds a map of [`auris_sampler::SampleZone`]s naming the sources
-    //! by id. A note plays the zone with the nearest root inside its velocity layer, unless a zone
+    //! The one [`auris_sampler::Sampler`] plays either source, with one set of controls: a level,
+    //! a fine tune, and an envelope — which a SoundFont plays in place of its own only once its
+    //! envelope switch is on — so a track keeps them when its source changes. [`auris_sampler::sampler`] is the account of
+    //! which source plays and what the controls mean. Recordings are the cheaper source, because
+    //! they are not a new kind of asset at all. Loading files ([`crate::Session::load_samples`])
+    //! adds ordinary audio sources to the document — copied into the project folder, relocated,
+    //! reported when missing — and places no clip; the track's instrument state holds a map of
+    //! [`auris_sampler::SampleZone`]s naming the sources by id, in place of the preset it held. A note plays the zone with the nearest root inside its velocity layer, unless a zone
     //! names its own keys; [`auris_sampler::zones`] gives the rule and why it is that one. The session mirrors its decoded sources
     //! into an [`auris_sampler::SampleBank`] in [`crate::Session::rebuild_graph`], the one moment
     //! a sampler reads it, so no edit has to remember to keep the two in step.
     //!
-    //! The **drum sampler** ([`auris_sampler::DRUM_SAMPLER_ID`]) is the same player under its own
-    //! name, with key tracking and the loop taken away: a drum track's lanes are its pads, and a
+    //! The **drum sampler** ([`auris_sampler::DRUM_SAMPLER_ID`]) is the recordings player under its
+    //! own name, with key tracking and the loop taken away: a drum track's lanes are its pads, and a
     //! file given to a lane ([`crate::Session::place_drum_sample`]) is a zone on that key alone.
     //! A new pad ([`crate::Session::add_drum_pad`]) takes the next key nothing uses and a lane
     //! named after its file, and removing one ([`crate::Session::remove_drum_pad`]) takes the
     //! lane too, so the plugin window alone can build a kit from files.
     //! The pads are not stored apart from the lanes and the zones; why, and how a kit's lanes
     //! survive the switch, is the `drum_samples` module's account.
-    //! [`auris_sampler::needs_asset`] names all three samplers for whatever picks an instrument on
+    //! [`auris_sampler::needs_asset`] names both samplers for whatever picks an instrument on
     //! somebody's behalf: each is registered, and each is silent until a file is chosen.
     //!
     //! A SoundFont import places the file on the library's shelf — the `SoundFonts` folder
@@ -2207,11 +2198,6 @@ pub mod composition {
     //! file written here reads back on the voices it was written with. A family no built-in voice
     //! covers keeps the registry default; the shipped font is adopted only by an explicit choice.
     //!
-    //! Version 21 stores the distinct kind. Older documents promote percussion from known
-    //! built-in drum IDs, explicit SoundFont bank 128 selections, authored drum assignments,
-    //! recipe presets or tagged drum voices. Track names and note pitches are not evidence.
-    //! Migration preserves every saved note, transform, plugin state and mixer setting.
-    //!
     //! **Drum analysis listens to a drum track's instrument.** A separate instance renders individual
     //! notes at several velocities. The classifier receives samples and measurement settings,
     //! never note names, General MIDI numbers or author labels. Spectral energy, noise content
@@ -2232,6 +2218,8 @@ pub mod composition {
     //! that wrote it, onto the map — the remap a measured map offers — leaving untagged hits
     //! where they were. Regeneration is still a separate command. Empty assignments
     //! are stored explicitly; neither SoundFont conventions nor built-in defaults fill them in.
+    //! Choosing a library sound is where they come from: a drum track whose new sound stores no
+    //! map takes the user's saved map for it, or the one its source declares.
     //! [`drum_analysis_source_key`](crate::Session::drum_analysis_source_key) supports scheduling
     //! with a digest of source state, availability and render context. It excludes the score,
     //! mixer and musical assignments and performs no plugin snapshot or filesystem scan.
@@ -2443,11 +2431,14 @@ pub mod singing {
     //!
     //! A backend that predicts pitch also returns the acoustic curve used for decoding, after
     //! musical edits and with decoder padding removed. The take keeps that curve with its audio
-    //! through saving, reopening and undo. The piano roll overlays it in the theme's warning
-    //! colour beside the host contour in the accent colour, with a legend and gaps at unvoiced
-    //! frames. Both contours are drawn only within the selected clip's notes, breaking at rests
-    //! even when the backend predicts nonzero pitch there. The session exposes the backend curve
-    //! only while the take matches the current synthesis inputs;
+    //! through saving, reopening and undo. The piano roll draws one curve, the pitch the voice
+    //! sings: that returned curve for a backend that predicts pitch, and the host's frames for
+    //! one that is fed them, since those are what it sings. The host's guide is never drawn
+    //! beside a predicted curve, which would show a line nobody hears. The curve has gaps at
+    //! unvoiced frames, is drawn only within the selected clip's notes, breaking at rests even
+    //! when the backend predicts nonzero pitch there, and a switch in the roll's header hides it
+    //! (with the ornament handles on it) so the lyrics under it can be read. The session exposes
+    //! the backend curve only while the take matches the current synthesis inputs;
     //! editing the score hides it until the next successful render. Loading an older take simply
     //! leaves this optional curve absent until that track is sung again.
     //!
@@ -2566,6 +2557,14 @@ pub mod singing {
     //! A stale connection snapshot is refused before a write, and only catalogue HTTP work
     //! needs a background thread: reading or switching connection metadata never waits on singing.
     //!
+    //! The Engine process itself belongs to [`crate::VoicevoxSupervisor`], one per application,
+    //! since the Engine is the machine's and every open project shares it. `auris-singer` never
+    //! starts a process: a render through a loopback connection calls the launcher that
+    //! [`crate::install_voicevox_launcher`] installed, which starts the Engine the settings name
+    //! (or the one VOICEVOX installed) when nothing answers and waits for it to load. Only an
+    //! Engine the supervisor started is ever stopped; one started by the VOICEVOX editor is used
+    //! and left alone.
+    //!
     //! # One vocabulary, two readers
     //!
     //! Lyrics in kana go through a built-in table ([`auris_vocal::kana`]) and need nothing
@@ -2612,11 +2611,38 @@ pub mod documents {
     //! the disk version as one undoable edit, retaining the window's previous edits. The agent
     //! panel applies commands directly to the live session through its normal undoable API.
     //!
-    //! Headless editing tools call [`Session::save_with_checkpoint`](crate::Session::save_with_checkpoint)
-    //! because their undo stack ends with the process. The preceding document is stored under
-    //! `.auris-history/` in the same project folder, so relative asset references keep their
-    //! meaning. Named checkpoints support comparisons across calls; restoring one is an
-    //! undoable document replacement. Snapshots contain no audio and do not collect assets.
+    //! Undo ends with the session; the project's [`versions`](crate::versions) do not. A
+    //! version is kept at every save, on either side of every agent request (carrying what the
+    //! user asked), and wherever somebody names one, in `.auris-history/` inside the project
+    //! folder, so relative asset references keep their meaning and the history travels with the
+    //! folder; Save As carries it to the new one. Each track is stored once under the hash of its
+    //! JSON, so a version costs what changed. A document about to be overwritten that no version
+    //! holds — one saved by an older build, or the project a Save As replaces — is kept first as
+    //! a baseline. Writing happens on a thread of the session's own, in order, and a version that
+    //! cannot be written is a warning, never a failed save. Headless editing tools call
+    //! [`Session::save_from_tool`](crate::Session::save_from_tool), which credits the version to
+    //! the tool and waits for it, because their process ends with the call. Restoring a version
+    //! is an undoable document replacement. Versions contain no audio and do not collect assets.
+    //!
+    //! Hearing a version is not restoring it.
+    //! [`Session::audition_version`](crate::Session::audition_version) builds the render graph
+    //! from the version and leaves the document, its selection and its undo stack alone, so a
+    //! person can switch between the two while the transport runs. It lasts until the song's
+    //! revision changes or [`Session::end_audition`](crate::Session::end_audition) is called: an
+    //! edit made while something else is sounding would be an edit nobody could hear.
+    //!
+    //! A comparison is [`diff_projects`](crate::diff::diff_projects), not a text diff of the two
+    //! files. A note is several lines of JSON and a moved clip rewrites one number, so a line
+    //! diff is noise to a person and wasted context to a model; the report is in tracks and
+    //! clips by id, note counts, bars and the names of the fields that differ. It is data with no
+    //! words in it, so the agents read it as JSON and a frontend can say it in its own language.
+    //!
+    //! Within a session, Undo followed by a new edit does not throw the undone steps away. The
+    //! [`History`](crate::History) keeps the state they reached as a branch, and
+    //! [`Session::restore_undo_branch`](crate::Session::restore_undo_branch) returns to it as one
+    //! ordinary edit. Undo and Redo stay linear; a branch is reached only by asking for it, from a
+    //! frontend or an agent's history tool, and returning to one under a phase lock is checked as
+    //! any other edit is. Branches live as long as the undo stack does.
     //! In-place writers hold `.auris-write.lock` while comparing the disk document with their
     //! saved base and replacing it, preventing two cooperating writers from losing an edit.
     //!
@@ -2940,7 +2966,10 @@ pub mod harmony {
     //! step in the open document. A drum part's intensity follows the section most of the range
     //! lies in — a verse softer, a chorus harder, the last of several choruses hardest, at the
     //! levels the composer gives sections of those names — because drums generated at one level
-    //! are what the arrangement check reports as a chorus struck no harder than the verse. The shared live catalog exposes it to native model APIs,
+    //! are what the arrangement check reports as a chorus struck no harder than the verse. Its
+    //! settings name the groove, fill and other recipe controls the part's writer reads; one it
+    //! does not read is left out and reported, and a
+    //! drum part whose roles are all unassigned is refused rather than written empty. The shared live catalog exposes it to native model APIs,
     //! Codex and Claude Code with the same edit permissions; melodic parts require existing
     //! harmony in the selected range.
     //!
@@ -3112,6 +3141,20 @@ pub mod harmony {
     //! transform arithmetic lives in `auris-core` beside the document, and carries the same
     //! duty every effect carries: changing how it sounds changes saved pieces, so its numbers
     //! are pinned by tests and re-measured when they move.
+    //!
+    //! A [`Glissando`](auris_core::Glissando) sits between the two halves. It is text — a line
+    //! through time and pitch, and the pitch classes it may strike — and moves, copies, splits and
+    //! joins with its clip the way a note does. The run it stands for is never stored:
+    //! [`source_notes`](auris_core::MidiClip::source_notes) produces it beside the playable written
+    //! notes, after them so freezing still reads the first slots as the notes they came from, and
+    //! the stack performs both. Readers that ask what was *written* — the linter, the analyses —
+    //! keep reading [`playable_notes`](auris_core::MidiClip::playable_notes) and see the line, not
+    //! a hundred notes nobody typed. [`bake_glissando`](crate::Session::bake_glissando) writes one
+    //! run out; freezing the stack writes them all, since a line left beside its frozen run would
+    //! strike it twice. Runs are refused on drum and singer tracks, whose notes are not a scale.
+    //! Agents reach the lines through `edit_glissando`, whose points are song bar and beat like
+    //! `edit_notes`; because `read_notes` reports what was written, a run shows there only once
+    //! it is baked.
     //!
     //! # Hearing it before anything plays it
     //!

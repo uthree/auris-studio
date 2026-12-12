@@ -10,6 +10,7 @@ pub mod transcription;
 pub mod chords;
 pub mod hum;
 pub mod pitch;
+pub mod presence;
 
 use std::sync::{
     Arc,

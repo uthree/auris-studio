@@ -22,7 +22,8 @@
 //!
 //! Another composer is tried without touching the settings: `AURIS_TRIAL_BACKEND` and
 //! `AURIS_TRIAL_MODEL` replace the configured backend and model, and `AURIS_TRIAL_FAST=0` or
-//! `1` the faster service tier. The other agent preferences, effort among them, are kept.
+//! `1` the faster service tier, and `AURIS_TRIAL_EFFORT` the reasoning effort (`low`, `medium`,
+//! `high`, as the settings file spells it). The other agent preferences are kept.
 //!
 //! A finished run writes `lint.json`: what the score linter still finds in the song, and the
 //! structural phase checks it leaves unmet, read against the `production.json` beside it.
@@ -92,6 +93,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Ok(fast) = std::env::var("AURIS_TRIAL_FAST") {
         prefs.fast_mode = fast == "1";
+    }
+    if let Ok(effort) = std::env::var("AURIS_TRIAL_EFFORT") {
+        prefs.effort = serde_json::from_value(serde_json::json!(effort))
+            .map_err(|e| format!("unknown AURIS_TRIAL_EFFORT {effort}: {e}"))?;
     }
     if std::env::var("AURIS_TRIAL_DIRECT").as_deref() == Ok("1") {
         eprintln!(

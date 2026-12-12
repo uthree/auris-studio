@@ -41,8 +41,10 @@ change needs a new baseline, as does a different range.
 
 ## Limits
 
-* 1 to 8 bars, at most 30 seconds, inside the arrangement; rendered without effect tails.
-* The four latest excerpts are retained per open document. Replacing the document expires them.
+* Any number of bars lasting at most ten minutes, starting inside the arrangement; rendered
+  without effect tails. The bound only refuses a range that is plainly a mistake.
+* Up to the four latest excerpts are retained per open document, as long as they hold ten
+  minutes of audio together; the newest is always kept. Replacing the document expires them.
   `auris-mcp` keeps the same bounded history for two projects in the running server.
 * Audio is attenuated only to keep the estimated true peak at −1 dB. Quiet audio is never raised,
   the project's faders never change, and a source overload stays visible in the measurements. The

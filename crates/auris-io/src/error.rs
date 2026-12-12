@@ -101,7 +101,7 @@ pub enum IoError {
 
     /// Writing an Ogg Vorbis file failed.
     #[error("failed to write Ogg Vorbis file: {0}")]
-    VorbisWrite(String),
+    OggWrite(String),
 
     /// An audio export was stopped by its caller.
     #[error("audio export cancelled")]

@@ -150,6 +150,20 @@ pub fn supported_extensions() -> &'static [&'static str] {
 /// `f32`/`f64`) and channel layouts up to `MAX_IMPORT_CHANNELS` are handled: the conversion goes
 /// through Symphonia's generic buffer, which normalises integer formats to `[-1.0, 1.0]` for us.
 pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio> {
+    decode_audio(path, None)
+}
+
+/// Decode at most the first `seconds` of an audio file, at its source sample rate.
+pub fn decode_audio_prefix(path: &Path, seconds: f64) -> Result<DecodedAudio> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err(IoError::Decode(
+            "Audio prefix duration must be positive and finite".into(),
+        ));
+    }
+    decode_audio(path, Some(seconds))
+}
+
+fn decode_audio(path: &Path, max_seconds: Option<f64>) -> Result<DecodedAudio> {
     let file = File::open(path).map_err(|e| IoError::from_fs(path, e))?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -288,6 +302,12 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio> {
         }
         let existing_frames = channels.first().map_or(0, Vec::len);
         let packet_frames = scratch.first().map_or(0, Vec::len);
+        let max_frames = max_seconds
+            .zip(sample_rate.or(declared_sample_rate))
+            .map(|(seconds, rate)| ((seconds * rate).floor() as usize).max(1));
+        let packet_frames = max_frames.map_or(packet_frames, |limit| {
+            packet_frames.min(limit.saturating_sub(existing_frames))
+        });
         let total_frames = existing_frames.checked_add(packet_frames).ok_or_else(|| {
             IoError::UnsupportedFormat(format!(
                 "{} decodes beyond the addressable frame count",
@@ -296,14 +316,17 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio> {
         })?;
         validate_decoded_allocation(path, channels.len(), total_frames)?;
         for (destination, source) in channels.iter_mut().zip(&scratch) {
-            destination.try_reserve(source.len()).map_err(|_| {
+            destination.try_reserve(packet_frames).map_err(|_| {
                 IoError::UnsupportedFormat(format!(
                     "cannot reserve decoded audio for {}; split or convert the file before \
                      importing it",
                     path.display()
                 ))
             })?;
-            destination.extend_from_slice(source);
+            destination.extend_from_slice(&source[..packet_frames]);
+        }
+        if max_frames.is_some_and(|limit| total_frames >= limit) {
+            break;
         }
     }
 

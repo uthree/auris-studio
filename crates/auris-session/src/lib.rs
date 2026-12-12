@@ -78,6 +78,7 @@ pub use plugin_worker::{
 };
 #[cfg(target_os = "android")]
 pub use worker_executable::configure_probe_worker;
+pub mod diff;
 pub mod guide;
 pub mod history;
 pub mod library;
@@ -99,12 +100,14 @@ pub use sounds::{
 };
 pub mod singer_portrait;
 pub mod transient_id;
+pub mod versions;
 pub mod video;
 pub use video::{
     BackgroundImage, Ffmpeg, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, VideoCodec,
     VideoError, VideoJob, VideoSize, VideoSummary, ffmpeg_install_command, ffmpeg_install_page,
 };
 pub mod voice_setup;
+pub mod voicevox_engine;
 
 pub use auris_analysis::transcription::{NoteTranscription, TranscribedNote, TranscriptionSource};
 mod transcription;
@@ -142,10 +145,7 @@ pub use auris_io::IoError;
 pub use error::SessionError;
 mod audition;
 pub use audition::{AuditionNote, AuditionSection, AuditionTimeline, AuditionTrack};
-pub use delivery::{
-    DeliveredFile, DeliveryShaping, Normalize, SectionCut, ShapingReport, intro_loop_possible,
-};
-pub use history::{Edit, History};
+pub use history::{BranchSummary, Edit, History};
 pub use library::{
     DICTIONARY_DIR_VAR, DICTIONARY_FOLDER, GENERAL_MIDI, JAPANESE_DICTIONARY, LIBRARY_DIR_VAR,
     LIBRARY_FOLDER, ShelfStyle, ShelfVoice, ShippedDictionary, ShippedFont, VOICES_DIR_VAR,
@@ -158,9 +158,7 @@ pub use session::InstalledPluginFiles;
 pub use session::NoteSelectionPreview;
 pub use session::SungLine;
 pub use session::accompaniment;
-pub use session::arrangement;
 pub use session::lyric_harness;
-pub use session::sfx_design::{SfxDesign, sfx_categories};
 pub use session::source_material;
 pub use session::workspace_relative;
 pub use session::{
@@ -202,6 +200,12 @@ pub use session::{RecordQuantize, record_quantized};
 pub use session::{StagedVoiceBank, stage_project_voice_bank};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;
+pub use delivery::{
+    DeliveredFile, DeliveryShaping, Normalize, SectionCut, ShapingReport, intro_loop_possible,
+};
+pub use session::cue::{CueKind, CueReport, CueRequest};
+pub use session::sfx_design::{SfxDesign, sfx_categories};
+pub use session::{BrokenPluginLink, PluginRelink, PluginRelinkJob, PluginRelinkPlan, PluginSite};
 pub use session::{
     DrumKitAnalysis, DrumProbeFont, DrumProbeRequest, DrumProbeSample, DrumScanOptions,
     DrumVoiceAnalysis, probe_drum_request,
@@ -214,7 +218,7 @@ pub use session::{
     TimbreSound, TimbreSource,
 };
 pub use session::{
-    SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice,
+    SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice, WorkshopDraft,
 };
 pub use session::{SoundFilter, SoundLibraryJob, SoundSearch, SoundSource};
 mod sound_character;
@@ -242,8 +246,12 @@ pub use voice_setup::{
     DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, VoiceSetupError, VoicevoxCatalog,
     VoicevoxConnection, VoicevoxSetup, VoicevoxSpeakerChoice, VoicevoxStyle,
     check_leapsinger_setup, check_voicevox_connection, fetch_voicevox_catalog,
-    read_leapsinger_setup, start_voicevox_engine, write_diffsinger_config,
-    write_leapsinger_manifest, write_voicevox_connection, write_voicevox_connection_in,
+    read_leapsinger_setup, write_diffsinger_config, write_leapsinger_manifest,
+    write_voicevox_connection, write_voicevox_connection_in,
+};
+pub use voicevox_engine::{
+    DEFAULT_VOICEVOX_URL, VoicevoxEngineError, VoicevoxEngineState, VoicevoxEngineStatus,
+    VoicevoxPreferences, VoicevoxSupervisor, find_voicevox_engines, install_voicevox_launcher,
 };
 
 /// What a `.clap` file says is inside it, for a frontend listing one.
@@ -348,6 +356,7 @@ pub mod prelude {
         Expression, GroovePoint, GrooveTemplate, PitchPerformance, Strum, StrumClock,
         VolumeContour, VolumeContourPreset,
     };
+    pub use auris_core::{Glissando, GlissandoId, PitchClasses};
     pub use auris_core::{PerformancePreset, PresetFamily, builtin_performance_presets};
     pub use auris_core::{Tuning, TuningError, TuningPreset};
     /// Offline source analysis, prepared through [`Session::spectrogram_job`].
@@ -402,8 +411,8 @@ pub mod prelude {
         WavBitDepth, WavExportSettings,
     };
     pub use auris_sampler::{
-        AUDIO_SAMPLER_ID, AUDIO_SAMPLER_LOOP_KEY, DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES,
-        SAMPLER_ID, SampleZone, VelocityRange,
+        DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES, SAMPLER_ID, SAMPLER_LOOP_KEY, SampleZone,
+        VelocityRange,
     };
 
     pub use crate::{
@@ -411,9 +420,9 @@ pub mod prelude {
         Clipboard, CollectAssetsJob, CollectAssetsResult, ComposeBalanceJob, ComposeBalancePhase,
         ComposeBalanceProgress, ComposeBalanceResult, ComposeBalanceStep, CopiedClip,
         CopiedContent, DEFAULT_PARTS, DiscardRecoveryJob, DiskWatchJob, DiskWatchResult, Edit,
-        ExportPreferences, ExportSummary, InputChannels, LoadedFont, MidiImportJob,
-        MidiImportResult, MusicalTyping, OpenProjectJob, OpenProjectResult, ParamTarget, Quantize,
-        RecordingReport, RecordingStatus, RecoveryCleanupJob, RecoveryJob,
+        ExportNormalize, ExportPreferences, ExportSummary, InputChannels, LoadedFont,
+        MidiImportJob, MidiImportResult, MusicalTyping, OpenProjectJob, OpenProjectResult,
+        ParamTarget, Quantize, RecordingReport, RecordingStatus, RecoveryCleanupJob, RecoveryJob,
         RecoveryQuarantineCleanupJob, RecoveryResult, RenderJob, SaveJob, SaveReport, SaveResult,
         Session, SessionError, SessionOptions, Settings, SingerLandingJob, SingerLandingResult,
         SingerVoiceLoadJob, SingerVoiceLoadResult, StemRenderFailure, StemSummary, TakeReport,

@@ -285,10 +285,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // broken connection.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    // Like the CLI: nothing here reads the configuration, but this may still be the frontend
-    // that runs first on a machine, and an installation predating the move to
-    // `~/.config/auris-studio` only has its settings carried across by whichever one does.
-
     tokio::runtime::Runtime::new()?.block_on(async {
         let groups = match std::env::var("AURIS_MCP_TOOL_GROUPS") {
             Ok(v) => toolbox::ToolGroups::parse(&v)?,

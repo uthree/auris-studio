@@ -186,13 +186,14 @@ pub(crate) fn help(scope: Scope, language: Language) -> String {
         .join("\n")
 }
 
-/// What a composition command says it does, beside its name.
+/// What a production command says it does, beside its name.
 fn phase_key(command: PhaseCommand) -> Key {
     match command {
         PhaseCommand::Compose => Key::AgentSlashCompose,
         PhaseCommand::Draft => Key::AgentSlashDraft,
         PhaseCommand::Mix => Key::AgentSlashMix,
         PhaseCommand::Review => Key::AgentSlashReview,
+        PhaseCommand::Sfx => Key::AgentSlashSfx,
     }
 }
 

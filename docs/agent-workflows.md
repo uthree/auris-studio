@@ -11,7 +11,7 @@ Saved-project MCP, the built-in Claude/Codex backends and native API agents shar
 canonical session commands, schemas and validation. Saved calls add `project`
 (an absolute path or project_id from open_project/create_project). Live calls act
 on the open document, remain unsaved and use one Undo step. Changed saved calls
-create one checkpoint; reads and unchanged setters do not save.
+keep one version; reads and unchanged setters do not save.
 
 Call `inspect_project` first for stable numeric track/clip IDs. `discover_tools`
 and `tool_help` describe only enabled tools in the current runtime. Saved MCP
@@ -21,8 +21,11 @@ help explains that their group must be enabled. All backends have documentation
 search. Network search availability depends on the backend and permission policy.
 The execution registry supplies names, descriptions, schemas and dispatch together.
 
-Live backends include `search_internet` only with a nonempty `BRAVE_SEARCH_API_KEY`.
-It uses the common host, runtime discovery/help and network permission gate in
+Use [shared script tools](agent-script-tools.md) to reuse Python and Node.js workflows across projects.
+
+Live backends offer `search_internet` with DuckDuckGo's non-JavaScript HTML results by default.
+Set `BRAVE_SEARCH_API_KEY` to use Brave Search instead.
+Search uses the common host, runtime discovery/help and network permission gate in
 Claude, Codex and rig. Transmitted schemas and default `tool_help` responses omit
 explanatory field prose while retaining every validation constraint. Request
 `tool_help` with `name` and `operation` (for example `mixer_graph`, `set_strip`)
@@ -98,14 +101,10 @@ without keeping a gesture open or delaying playback. `history` is live-only:
 group with `{"operation":{"kind":"undo","group":2,"expected_revision":123}}`;
 `redo` has the same fields. Use this instead of reconstructing earlier note arrays.
 Human edits and open gestures are boundaries; stale or interrupted groups are
-refused. Empty requests add no step. Checkpoints serve separately named milestones.
+refused. Empty requests add no step. Versions outlast the session and serve named
+milestones.
 
 ## Arrangement, curves and timeline
-
-With `AURIS_ARRANGEMENT_HARNESS=1`, use `arrangement` to inspect capabilities and phrase
-conditions, prepare a bounded section-specific proposal, and apply its exact plan as one
-Undo edit. See [arrangement proposals](arrangement-harness.md) for revoicing/layers,
-scoped automation, SFX alignment, permissions and verification.
 
 `edit_clip` takes `clip` and a typed `operation` with `kind`. Move/copy/split/resize
 positions use absolute timeline ticks. Copy preserves the source; optional
@@ -126,6 +125,22 @@ Copy the returned revision to `expected_revision`, then use `merge`, `replace` o
 0..1; bend uses semitones. Positions must be unique and lie inside the clip.
 Derived performance and other authored lanes are preserved.
 
+`edit_glissando` reads or edits the scale-step runs written on an instrument clip
+as lines. A line's points are song `bar`/`beat` and a MIDI `pitch`, which may lie
+between keys; `steps` is `white`, `black`, `chromatic`, `key` (the song key where
+the line starts, stored as its pitch classes) or a list of pitch classes. The run
+strikes every step the line crosses, from each segment's start up to but not
+including its end, so the note the run lands on is written with `edit_notes`.
+
+```json
+{"clip":2,"operation":{"kind":"write","path":[{"bar":4,"beat":3,"pitch":84},{"bar":4,"beat":4.5,"pitch":60}],"steps":"white"},"expected_revision":"..."}
+```
+
+Writes take the revision from `read`. `write` without `glissando` draws a new
+line; with one it changes only the fields it names. `remove` takes a line off, and `bake` writes its run as ordinary notes and removes
+the line, sounding the same. The run plays and exports but is not in `read_notes`
+until it is baked. Drum and singer tracks refuse runs.
+
 `edit_timeline` reads or edits positioned tempo and meter points. Positions use
 absolute ticks and note positions stay unchanged. Read reports native BPM bounds.
 Meter numerator is 1..32 and denominator a power of two within 1..32. Use `set_loop`
@@ -142,6 +157,10 @@ has no clips of its own, so note edits go to the source. `detach` copies the sha
 notes into the layer, and removing a source detaches its layers in the same Undo.
 
 ## Sound search, controls and mixing
+
+To compare instrument settings without editing the project, call `sound_design` with
+`preview_instrument`. To measure or compare workspace audio or source clips, use
+`analyze` on the same tool. See [Sound design and audio materials](agent-audio-assets.md).
 
 `search_instruments` takes one `request` object, every field optional: `name` words,
 `like` (a returned sound ID), `targets` on the sound map's axes and measured
@@ -199,12 +218,16 @@ steps and all points validate before mutation. Static controls remain unchanged.
 
 ## Audio and MIDI delivery
 
-`checkpoints` lists named snapshots, creates a new named snapshot or restores one.
-Use operation kind `list`, `create` or `restore`. Restoration requires
-`expected_revision` from `inspect_project`, retains the current file path and is
-one Undo step. Both the supplied revision and worker ownership are checked, so
-unrelated edits made while loading are protected. Existing checkpoint names are
-never replaced. Snapshots retain asset references; audio files are not duplicated.
+`checkpoints` reads and uses the saved project's versions: one per save, one on either
+side of each agent request with the user's words as its note, and named ones. Use
+operation kind `list` (newest first, with author, reason and change counts), `create`
+(name the current song), `compare` (tracks, clips, notes and bars between two versions,
+or one and the current song) or `restore`. A version is addressed by its name or by `#`
+and its number. Restoration requires `expected_revision` from `inspect_project`, retains
+the current file path and is one Undo step. Both the supplied revision and worker
+ownership are checked, so unrelated edits made while loading are protected. A name is
+never given to a second version. Versions retain asset references; audio files are not
+duplicated.
 
 `import_audio` and `import_midi` append to the existing document at `at_tick`.
 Both take an absolute local `path`, preserve the current tempo/meter maps and run
@@ -243,18 +266,30 @@ starting at bar 5. Parts are `lead`, `chords`, `pad`, `arp`, `bass`, `drums`, `k
 and `hat`. `start_bar` is 1-based; `bars` is 1..1024; `seed` defaults to zero.
 The optional `settings` object starts the take from `density` (0..1), a pitch `range`
 (`{"low":48,"high":64}`, MIDI notes at least an octave apart) and a grid `rhythm`
-(`x..x..x.`). The phrase is written straight and legato; swing and held length are
+(`x..x..x.`). A drum or bass part takes the `rhythm` as its basic figure and varies it the way
+it varies a groove; `vary_rhythm: false` plays it exactly, the same every bar with no fills, for
+a riff that must not move. Other parts always play it exactly. On a kit a
+`rhythm` replaces the groove's pattern. `groove` names
+what a kit plays, and the kick a bass follows. A control the part does not read, such as a
+`groove` on chords, is left out of the recipe and named in the result's `notes_on_settings`,
+which also says when a rhythm hides the groove or plays the same every bar. Without it a kit
+plays `basic-rock` and a bass follows the generated drums under it. `intensity`, `dynamics`
+and `syncopation` apply to any part that reads them, `fill` to drum parts, `voices` and `strum`
+to chords and pad. The phrase is written straight and legato; swing and held length are
 `set_performance`'s `swing_percent` and `gate`. The range moves the part by whole octaves, at most two from its own
 register; the result's `pitch_range` says where it landed and `range_missed` that it could not
 get there. A lead on a singer track arrives without a recipe, in the A3..E5 singing range unless
 `range` says otherwise, ready for `write_lyrics`.
 Melodic parts use the project's key and chords, so write their harmony with `edit_harmony`
-first. Drum parts use the drum track's sound assignments and do not require chords.
+first. Drum parts use the drum track's sound assignments and do not require chords. A kit whose
+assignments are known, such as a SoundFont percussion bank, gets them when `set_instrument`
+chooses it; a drum part is refused, not written empty, while the track assigns none of its roles.
 A drum part is struck for the section most of it lies in: softer in a verse, harder in a
 chorus, hardest in the last of several choruses. Any other section keeps the recipe's own
-level, and `edit_recipe`'s `intensity` changes it afterwards.
+level. `settings.intensity` sets it, and `edit_recipe`'s `intensity` changes it afterwards.
 
-The result reports the new clip ID, note count, seed and intensity, and for a drum part
+The result reports the new clip ID, note count, seed and intensity, the groove of a drum or
+bass part, and for a drum part
 fitted to a verse or a chorus the section's name as `struck_for`. The clip retains its
 generation recipe and stored notes, so it can be edited or regenerated through the usual
 clip controls.
@@ -446,13 +481,6 @@ a current take alone do not establish complete lyrics, correct pronunciation or
 musical quality. Synthesize the complete score when requested. If synthesis is
 blocked, preserve the score and report the specific unfinished work.
 
-The [vocal form smoke cases](../tools/eval/references/vocal-song-form-v1.json)
-exercise an unspecified song and a 16-bar one-chorus request. Run them with
-`composition_quality.py run --manifest tools/eval/references/vocal-song-form-v1.json
---no-candidate-tools --repetitions 1` and the normal executable/output arguments.
-The [recorded score checks](../tools/eval/references/vocal-song-form-validation-2026-10-24.json)
-cover initial completion and readback; they do not evaluate singing or listening quality.
-
 `edit_vocal_notes` applies 1..256 ordered lyric, phoneme, timing-pin or pitch-ornament
 corrections to one singer clip. Supply `expected_revision` from `read_notes`.
 `inspect_singer` reports manual-phoneme/timing support and the model frame hop;
@@ -590,7 +618,7 @@ context budget just like the standard prompt.
 
 ## Composition commands
 
-Four slash commands in the Agent panel start a production at a chosen phase. The transcript
+Five slash commands in the Agent panel start a production: four at a chosen phase of a song, and `/sfx` outside the phases. The transcript
 shows what was typed; the model receives an assignment built by
 `auris_toolbox::phase_commands`, followed by the user's text. The assignment names where
 the work starts and stops and sends the model through `enter_phase`, which returns that
@@ -602,9 +630,13 @@ phase's instructions, so the phase text lives in one place.
 | `/draft <brief>` | A demo: the score phase only, with the foreground melody over one plain chord part and roles registered. It stops there and asks whether to arrange or revise. |
 | `/mix [direction]` | The mix phase on the open song. Roles are registered from the song as it stands when there are none, and the phase lock keeps every note, sound and performance. A fix that needs an earlier phase is reported instead of made. |
 | `/review [direction]` | A read-only review: `lint_project` (score, then audio), the notes, `melody_shape` and `arrangement_shape`, and `inspect_audio` measurements. When the model can hear, it also listens to excerpts with `listen`. It then lists the problems, the findings it judges to be false positives, and a plan to fix the rest in phase order. |
+| `/sfx <brief>` | Sound effects or an ambience, outside the song's phases: no `enter_phase`, roles or `normalize_mix`. The assignment carries the procedure itself (`auris_toolbox::sound_design_workflow`): the brief and a source chosen by style (`design_sfx` only for retro, recordings first for realistic sounds), layers derived from physics, measurement with `sound_design`, and each effect in a section of its own rendered with `trim_silence`. Its technique index names the headings of [Sound design techniques](sound-design-techniques.md), which `search_documentation` returns. |
 
-`/compose` and `/draft` need a brief; sent without one, the panel asks for it and sends
-nothing. Completion and `/help` list all four.
+`/compose`, `/draft` and `/sfx` need a brief; sent without one, the panel asks for it and sends
+nothing. Completion and `/help` list all five.
+
+A sound effect asked for in plain words, without `/sfx`, is kept out of the phases by one line
+of the shared instructions, which points the model at the page's "Choosing the source".
 
 `/review` runs its whole turn in Plan mode, whatever mode is chosen and whatever allow rules
 exist. The worker receives that policy for the tools it runs itself, and the window refuses

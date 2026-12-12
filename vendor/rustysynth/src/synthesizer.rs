@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::array_math::ArrayMath;
 use crate::channel::Channel;
 use crate::chorus::Chorus;
+use crate::envelope_override::EnvelopeOverride;
 use crate::error::SynthesizerError;
 use crate::region_pair::RegionPair;
 use crate::reverb::Reverb;
@@ -249,6 +250,7 @@ impl Synthesizer {
         let note_id = self.next_note_id;
         self.next_note_id = self.next_note_id.wrapping_add(1);
         let channel_info = &self.channels[channel as usize];
+        let envelope = channel_info.get_envelope();
 
         let preset_id = (channel_info.get_bank_number() << 16) | channel_info.get_patch_number();
 
@@ -281,7 +283,7 @@ impl Synthesizer {
                         let region_pair = RegionPair::new(preset_region, instrument_region);
 
                         if let Some(value) = self.voices.request_new(instrument_region, channel) {
-                            value.start(&region_pair, channel, key, pitch, velocity);
+                            value.start(&region_pair, channel, key, pitch, velocity, envelope);
                             value.note_id = note_id;
                         }
                     }
@@ -347,6 +349,26 @@ impl Synthesizer {
         }
 
         self.channels[channel as usize].reset_all_controllers();
+    }
+
+    /// Sets the volume envelope of every note a channel starts from now on.
+    ///
+    /// Added by the Auris fork; see [`EnvelopeOverride`]. Notes already sounding keep the
+    /// envelope they started with. A reset returns every channel to `None`, its fonts' own
+    /// envelopes, with the rest of its state.
+    ///
+    /// # Arguments
+    ///
+    /// * `channel` - The channel to set.
+    /// * `envelope` - The envelope to play in place of the font's, or `None` for the font's own.
+    ///   Negative times count as zero, and the sustain is held between silence and full level.
+    pub fn set_envelope_override(&mut self, channel: i32, envelope: Option<EnvelopeOverride>) {
+        if let Some(channel) = usize::try_from(channel)
+            .ok()
+            .and_then(|channel| self.channels.get_mut(channel))
+        {
+            channel.set_envelope(envelope);
+        }
     }
 
     /// Resets the synthesizer.

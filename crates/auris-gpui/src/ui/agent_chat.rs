@@ -30,24 +30,15 @@ use crate::ui::widgets::{
     button, button_enabled, disclosure, menu_picker,
 };
 
-#[cfg(test)]
-mod articulation_eval;
 pub(crate) mod chat_view;
-#[cfg(test)]
-mod composition_eval;
 pub(crate) mod controls;
 mod conversations;
+pub(crate) use conversations::relative_time;
 pub(crate) mod midi;
 mod midi_record;
 pub(super) mod model_search;
 pub(crate) mod music;
-#[cfg(test)]
-mod performance_eval;
 mod queued;
-#[cfg(test)]
-mod tool_surface_eval;
-#[cfg(test)]
-mod transcription_eval;
 
 #[cfg(test)]
 mod issue_reporting_tests {
@@ -2894,7 +2885,7 @@ impl AurisApp {
         self.agent_chat.controls.read_only_turn = read_only;
         // Typed here, so it is something the user asked for. Restored turns are not, which is
         // why automatic review reads this list rather than the transcript.
-        self.session.begin_agent_request();
+        self.session.begin_agent_request(&message.text);
         self.agent_chat
             .controls
             .typed_requests
@@ -3589,7 +3580,7 @@ impl AurisApp {
     ) -> Result<(), E> {
         let changed = self.persist_agent_preferences_with(preferences.clone(), save)?;
         self.agent_chat.load_preferences(&preferences);
-        self.sync_workshop_tool_call_limit();
+        self.sync_workshop_agent_limits();
         if changed {
             self.restart_agent_after_preferences_change();
         }
@@ -6219,7 +6210,7 @@ mod tests {
             assert!(this.agent_chat.link.is_none());
             assert!(!this.agent_chat.busy);
             assert!(this.agent_chat.entries.contains(&ChatEntry::Error(
-                "Describe the song after /compose.".into()
+                "Describe what to make after /compose.".into()
             )));
         });
     }

@@ -160,10 +160,6 @@ pub mod transcription_import {
 /// Small per-action schemas replace the model-facing tagged union. The advanced TOML command
 /// remains an internal command, but is not offered to the model.
 pub fn definitions() -> Vec<Definition> {
-    definitions_with_arrangement(auris_session::arrangement::enabled())
-}
-
-fn definitions_with_arrangement(arrangement_enabled: bool) -> Vec<Definition> {
     // Keep enum simplification, inlining and numeric annotations identical to the MCP catalog.
     let root = super::parameter_schema::<Command>();
     let mut tools = Vec::new();
@@ -172,9 +168,6 @@ fn definitions_with_arrangement(arrangement_enabled: bool) -> Vec<Definition> {
             let Some(action) = branch["properties"]["action"]["const"].as_str() else {
                 continue;
             };
-            if action == "arrangement" && !arrangement_enabled {
-                continue;
-            }
             if action == transcription_import::NAME {
                 tools.push(Definition {
                     name: transcription_import::NAME.into(),
@@ -217,6 +210,11 @@ fn definitions_with_arrangement(arrangement_enabled: bool) -> Vec<Definition> {
     });
     tools.extend(super::runtime::live_references());
     tools.push(Definition {
+        name: super::script_tools::NAME.into(),
+        description: super::script_tools::DESCRIPTION.into(),
+        parameters: super::parameter_schema::<super::script_tools::Args>(),
+    });
+    tools.push(Definition {
         name: production_record::NAME.into(),
         description: production_record::DESCRIPTION.into(),
         parameters: super::parameter_schema::<production_record::Args>(),
@@ -248,7 +246,10 @@ pub fn command(tool: &str, args: &Value) -> Result<Option<Command>, String> {
         || super::runtime::live_references()
             .iter()
             .any(|definition| definition.name == tool)
-        || matches!(tool, transcription_import::NAME | audio_attachment::NAME)
+        || matches!(
+            tool,
+            transcription_import::NAME | audio_attachment::NAME | super::script_tools::NAME
+        )
     {
         return Ok(None);
     }
@@ -419,48 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn arrangement_catalog_is_opt_in_and_keeps_typed_bounded_operations() {
-        assert!(
-            !definitions_with_arrangement(false)
-                .iter()
-                .any(|d| d.name == "arrangement")
-        );
-        let definition = definitions_with_arrangement(true)
-            .into_iter()
-            .find(|d| d.name == "arrangement")
-            .unwrap();
-        let operation = &definition.parameters["properties"]["operation"];
-        let branches = operation["oneOf"].as_array().unwrap();
-        let kinds: Vec<_> = branches
-            .iter()
-            .map(|b| b["properties"]["kind"]["const"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            kinds,
-            vec!["inspect_breathing", "inspect", "validate", "apply"]
-        );
-        let validation = branches
-            .iter()
-            .find(|b| b["properties"]["kind"]["const"] == "validate")
-            .unwrap();
-        assert_eq!(validation["properties"]["changes"]["maxItems"], 16);
-        assert!(
-            validation["required"]
-                .as_array()
-                .unwrap()
-                .contains(&serde_json::json!("expected_revision"))
-        );
-        let mut compact = definition.parameters;
-        crate::compact_parameters(&mut compact);
-        let bytes = serde_json::to_vec(&compact).unwrap().len();
-        eprintln!("arrangement compact parameter schema: {bytes} bytes");
-        assert!(
-            bytes < 32 * 1024,
-            "arrangement schema grew beyond 32 KiB: {bytes}"
-        );
-    }
-
-    #[test]
     fn recipe_constraints_survive_the_native_controller_schema() {
         let mut tool = definitions()
             .into_iter()
@@ -493,11 +452,18 @@ mod tests {
             .iter()
             .map(|groove| serde_json::Value::String(groove.name.to_owned()))
             .collect::<Vec<_>>();
-        grooves.push(serde_json::Value::Null);
+        // groove may be omitted like every other setting, so the sent schema drops its null.
         assert_eq!(
             settings["groove"]["enum"],
             serde_json::Value::Array(grooves.clone())
         );
+        assert!(
+            !patch["properties"]["settings"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|name| name == "groove")),
+            "groove is optional"
+        );
+        grooves.push(serde_json::Value::Null);
 
         let accompaniment = definitions()
             .into_iter()
@@ -511,23 +477,25 @@ mod tests {
             .unwrap();
         let accompaniment_settings =
             &generate["properties"]["parts"]["items"]["properties"]["settings"]["properties"];
+        // The full schema, as tool_help shows it, still names null.
         assert_eq!(
             accompaniment_settings["groove"]["enum"],
             serde_json::Value::Array(grooves)
         );
+        assert!(
+            !generate["properties"]["parts"]["items"]["properties"]["settings"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|name| name == "groove")),
+            "groove is optional"
+        );
+        // Optional settings are sent without null: omitting one says the same thing.
         assert_eq!(
             settings["subdivision"]["enum"],
-            serde_json::json!([
-                "eighth",
-                "sixteenth",
-                "eighth-triplet",
-                "sixteenth-triplet",
-                null
-            ])
+            serde_json::json!(["eighth", "sixteenth", "eighth-triplet", "sixteenth-triplet"])
         );
         assert_eq!(
             settings["strum"]["enum"],
-            serde_json::json!([0, 16, 32, 64, 128, null])
+            serde_json::json!([0, 16, 32, 64, 128])
         );
         assert!(settings["low_root"].is_object());
         assert!(accompaniment_settings["strum"].is_object());

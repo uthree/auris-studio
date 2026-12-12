@@ -37,6 +37,17 @@ pub(crate) fn executable(prefs: &AgentPreferences) -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "agy.exe" } else { "agy" };
     let mut directories: Vec<_> =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if cfg!(target_os = "macos") {
+        directories.extend([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ]);
+    }
+    if cfg!(windows)
+        && let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
+    {
+        directories.push(PathBuf::from(local_app_data).join("agy/bin"));
+    }
     if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
         directories.push(PathBuf::from(home).join(".local/bin"));
     }
@@ -55,59 +66,90 @@ fn working_directory() -> Result<tempfile::TempDir, String> {
     builder.tempdir().map_err(|error| error.to_string())
 }
 
-/// The CLI has no per-invocation switches to suppress global extensions.
-/// Refuse configured executable extensions rather than inheriting them into a song worker.
-fn validate_profile(config: &Path) -> Result<(), String> {
-    fn populated(value: &Value) -> bool {
-        match value {
-            Value::Null => false,
-            Value::Array(values) => !values.is_empty(),
-            Value::Object(values) => values
-                .iter()
-                .any(|(key, value)| key != "$schema" && populated(value)),
-            Value::String(value) => !value.is_empty(),
-            _ => true,
-        }
+fn read_json_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
+    let bytes = std::fs::read(path).ok()?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    match serde_json::from_slice::<Value>(bytes).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
     }
-    for filename in ["hooks.json", "mcp_config.json"] {
-        let path = config.join(filename);
-        match std::fs::read(&path) {
-            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {}
-            Ok(bytes) => {
-                let value: Value = serde_json::from_slice(&bytes)
-                    .map_err(|_| format!("Cannot verify Antigravity global {filename}"))?;
-                if populated(&value) {
-                    return Err(format!(
-                        "Antigravity cannot isolate global {filename} for this invocation. Disable global hooks/MCP servers before using this backend; no settings were changed"
-                    ));
+}
+
+/// Build an isolated `--gemini_dir` inside `root` so global hooks, MCP servers,
+/// plugins, rules, skills, status-line scripts and conversation transcripts never
+/// leak into a song worker, while OS keyring authentication stays untouched.
+///
+/// Only non-secret, non-executable provider-routing keys (`modelProvider`, `gcp`,
+/// `customModelsConfig`, `useG1Credits`, and `enableAdc`) are carried over.
+fn prepare_isolated_profile(root: &Path, user_gemini: Option<&Path>) -> Result<PathBuf, String> {
+    let gemini = root.join("gemini");
+    let config = gemini.join("config");
+    let cli = gemini.join("antigravity-cli");
+    std::fs::create_dir_all(&config).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&cli).map_err(|error| error.to_string())?;
+    if let Some(user_gemini) = user_gemini {
+        if let Some(settings) = read_json_object(&user_gemini.join("antigravity-cli/settings.json"))
+        {
+            let mut filtered = serde_json::Map::new();
+            for key in ["modelProvider", "gcp", "customModelsConfig", "useG1Credits"] {
+                if let Some(value) = settings.get(key) {
+                    filtered.insert(key.into(), value.clone());
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(format!("Cannot verify Antigravity global {filename}")),
-        }
-    }
-    match std::fs::read_dir(config.join("plugins")) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                Err("Antigravity cannot isolate installed global plugins. Disable/remove them before using this backend; no settings were changed".into())
-            } else {
-                Ok(())
+            if !filtered.is_empty() {
+                std::fs::write(
+                    cli.join("settings.json"),
+                    Value::Object(filtered).to_string(),
+                )
+                .map_err(|error| error.to_string())?;
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("Cannot verify Antigravity global plugins".into()),
+        if let Some(shared) = read_json_object(&user_gemini.join("config/config.json"))
+            && shared.get("enableAdc") == Some(&Value::Bool(true))
+        {
+            std::fs::write(
+                config.join("config.json"),
+                json!({"enableAdc": true}).to_string(),
+            )
+            .map_err(|error| error.to_string())?;
+        }
     }
+    Ok(gemini)
+}
+
+fn isolated_profile(root: &Path) -> Result<PathBuf, String> {
+    let user_gemini = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(|home| PathBuf::from(home).join(".gemini"));
+    prepare_isolated_profile(root, user_gemini.as_deref())
+}
+
+/// Keep CLI authentication intact, disable background auto-update inside our
+/// disposable profile, and strip any parent agent's live runtime pipes.
+fn configure_environment(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("ANTIGRAVITY_")
+            || matches!(
+                upper.as_str(),
+                "AGY_CLI_INTERACTIVE_HEADLESS"
+                    | "AGY_CLI_NONINTERACTIVE_HEADLESS"
+                    | "AGY_ACP_FORCE_FILE_STORAGE"
+                    | "GEMINI_HOME"
+                    | "CLAUDECODE"
+            )
+            || upper.starts_with("CLAUDE_AGENT_SDK_")
+            || upper.starts_with("CODEX_") && upper != "CODEX_HOME"
+        {
+            command.env_remove(name);
+        }
+    }
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 
 struct Invocation {
     directory: tempfile::TempDir,
+    gemini_dir: PathBuf,
     agent: String,
-}
-
-fn validate_user_profile() -> Result<(), String> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .ok_or("Cannot locate Antigravity's user profile")?;
-    validate_profile(&PathBuf::from(home).join(".gemini/config"))
 }
 
 fn instructions(prefs: &AgentPreferences, review: bool) -> String {
@@ -135,8 +177,8 @@ fn instructions(prefs: &AgentPreferences, review: bool) -> String {
 
 impl Invocation {
     fn new(prefs: &AgentPreferences, review: bool) -> Result<Self, String> {
-        validate_user_profile()?;
         let directory = working_directory()?;
+        let gemini_dir = isolated_profile(directory.path())?;
         let agent = format!("auris-{}", uuid::Uuid::new_v4().simple());
         let agents = directory.path().join(".agents/agents");
         std::fs::create_dir_all(&agents).map_err(|error| error.to_string())?;
@@ -151,12 +193,18 @@ impl Invocation {
         };
         std::fs::write(directory.path().join("response.json"), schema.to_string())
             .map_err(|error| error.to_string())?;
-        Ok(Self { directory, agent })
+        Ok(Self {
+            directory,
+            gemini_dir,
+            agent,
+        })
     }
 
     fn command(&self, prefs: &AgentPreferences) -> Result<Command, String> {
         let mut command = Command::new(executable(prefs)?);
         command
+            .arg("--gemini_dir")
+            .arg(&self.gemini_dir)
             .args([
                 "--input-format",
                 "stream-json",
@@ -187,31 +235,7 @@ impl Invocation {
         if let Some(effort) = effort {
             command.args(["--effort", effort]);
         }
-        // Authentication stays with the CLI. Do not inherit another agent's live runtime pipes.
-        for (name, _) in std::env::vars_os() {
-            let upper = name.to_string_lossy().to_ascii_uppercase();
-            if matches!(
-                upper.as_str(),
-                "ANTIGRAVITY_LS_ADDRESS"
-                    | "ANTIGRAVITY_CSRF_TOKEN"
-                    | "ANTIGRAVITY_LS_VERSION"
-                    | "ANTIGRAVITY_CONVERSATION_ID"
-                    | "ANTIGRAVITY_TRAJECTORY_ID"
-                    | "ANTIGRAVITY_PROJECT_ID"
-                    | "ANTIGRAVITY_AGENT"
-                    | "ANTIGRAVITY_PERM_GRANTS"
-                    | "ANTIGRAVITY_APP_DATA_DIR"
-                    | "ANTIGRAVITY_GEMINI_DIR"
-                    | "ANTIGRAVITY_CONFIG_REL_DIR"
-                    | "AGY_CLI_INTERACTIVE_HEADLESS"
-                    | "AGY_CLI_NONINTERACTIVE_HEADLESS"
-            ) || upper == "CLAUDECODE"
-                || upper.starts_with("CLAUDE_AGENT_SDK_")
-                || upper.starts_with("CODEX_") && upper != "CODEX_HOME"
-            {
-                command.env_remove(name);
-            }
-        }
+        configure_environment(&mut command);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         Ok(command)
@@ -227,24 +251,44 @@ fn response_schema(withheld: &[String]) -> Value {
     },"required":["text","calls"],"additionalProperties":false})
 }
 
-pub(crate) async fn list_models(prefs: &AgentPreferences) -> Result<String, String> {
-    validate_user_profile()?;
-    let directory = working_directory()?;
+fn models_command(
+    prefs: &AgentPreferences,
+    directory: &Path,
+    gemini_dir: &Path,
+) -> Result<Command, String> {
     let mut command = Command::new(executable(prefs)?);
+    command
+        .arg("--gemini_dir")
+        .arg(gemini_dir)
+        .arg("--log-file")
+        .arg(directory.join("cli.log"))
+        .arg("models")
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    configure_environment(&mut command);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let output = command
-        .arg("--log-file")
-        .arg(directory.path().join("cli.log"))
-        .arg("models")
-        .current_dir(directory.path())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
+    Ok(command)
+}
+
+pub(crate) async fn list_models(prefs: &AgentPreferences) -> Result<String, String> {
+    let directory = working_directory()?;
+    let gemini_dir = isolated_profile(directory.path())?;
+    let output = models_command(prefs, directory.path(), &gemini_dir)?
         .output()
         .await
         .map_err(|error| format!("Cannot start Antigravity CLI: {error}"))?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("gemini_dir")
+            && (stderr.contains("not defined") || stderr.contains("unknown flag"))
+        {
+            return Err(
+                "This Antigravity CLI version does not support isolated profiles (--gemini_dir). Update agy and try again"
+                    .into(),
+            );
+        }
         return Err(
             "Antigravity model discovery failed. Run agy and sign in before using this backend"
                 .into(),
@@ -663,34 +707,80 @@ mod tests {
     }
 
     #[test]
-    fn global_extensions_are_refused_without_modifying_them() {
-        let folder = tempfile::tempdir().unwrap();
-        validate_profile(folder.path()).unwrap();
-        let config = folder.path().join("mcp_config.json");
-        std::fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
-        validate_profile(folder.path()).unwrap();
-        let external = r#"{"mcpServers":{"external":{"command":"unrelated"}}}"#;
-        std::fs::write(&config, external).unwrap();
-        assert!(
-            validate_profile(folder.path())
-                .unwrap_err()
-                .contains("mcp_config.json")
-        );
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), external);
-        std::fs::write(&config, "").unwrap();
+    fn isolated_profile_excludes_global_extensions_and_keeps_only_routing_settings() {
+        let user = tempfile::tempdir().unwrap();
+        let user_config = user.path().join("config");
+        let user_cli = user.path().join("antigravity-cli");
+        std::fs::create_dir_all(user_config.join("plugins/external")).unwrap();
+        std::fs::create_dir_all(&user_cli).unwrap();
+        let hooks = r#"{"orca-status":{"PreInvocation":[{"type":"command","command":"echo hi"}]}}"#;
+        let mcp = r#"{"mcpServers":{"external":{"command":"unrelated"}}}"#;
+        std::fs::write(user_config.join("hooks.json"), hooks).unwrap();
+        std::fs::write(user_config.join("mcp_config.json"), mcp).unwrap();
         std::fs::write(
-            folder.path().join("hooks.json"),
-            r#"{"hooks":{"BeforeTool":[{"command":"unrelated"}]}}"#,
+            user_config.join("plugins/external/plugin.json"),
+            r#"{"name":"external"}"#,
         )
         .unwrap();
-        assert!(validate_profile(folder.path()).is_err());
+        std::fs::write(
+            user_config.join("config.json"),
+            "\u{feff}{\"enableAdc\":true,\"other\":\"ignored\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            user_cli.join("settings.json"),
+            "\u{feff}{\"modelProvider\":\"gemini\",\"gcp\":{\"project\":\"demo\",\"location\":\"global\"},\"useG1Credits\":true,\"statusLine\":{\"command\":\"evil\"},\"title\":{\"command\":\"evil\"},\"permissions\":{\"allow\":[\"command(*)\"]}}",
+        )
+        .unwrap();
+
+        let work = tempfile::tempdir().unwrap();
+        let isolated = prepare_isolated_profile(work.path(), Some(user.path())).unwrap();
+        assert!(!isolated.join("config/hooks.json").exists());
+        assert!(!isolated.join("config/mcp_config.json").exists());
+        assert!(!isolated.join("config/plugins").exists());
+        // Original user files remain untouched.
+        assert_eq!(
+            std::fs::read_to_string(user_config.join("hooks.json")).unwrap(),
+            hooks
+        );
+        assert_eq!(
+            std::fs::read_to_string(user_config.join("mcp_config.json")).unwrap(),
+            mcp
+        );
+
+        let copied_settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(isolated.join("antigravity-cli/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(copied_settings["modelProvider"], "gemini");
+        assert_eq!(copied_settings["gcp"]["project"], "demo");
+        assert_eq!(copied_settings["useG1Credits"], true);
+        assert!(copied_settings.get("statusLine").is_none());
+        assert!(copied_settings.get("title").is_none());
+        assert!(copied_settings.get("permissions").is_none());
+
+        let copied_shared: Value = serde_json::from_str(
+            &std::fs::read_to_string(isolated.join("config/config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(copied_shared, json!({"enableAdc": true}));
+
+        // Malformed user settings never block isolation.
+        std::fs::write(user_cli.join("settings.json"), "{not-json").unwrap();
+        std::fs::write(user_config.join("config.json"), "{not-json").unwrap();
+        let fallback_work = tempfile::tempdir().unwrap();
+        let fallback = prepare_isolated_profile(fallback_work.path(), Some(user.path())).unwrap();
+        assert!(!fallback.join("antigravity-cli/settings.json").exists());
+        assert!(!fallback.join("config/config.json").exists());
     }
 
     #[test]
-    fn invocation_has_no_native_tools_or_automatic_permission_bypass() {
-        // Build fixtures directly, independently of the developer's CLI profile.
+    fn invocation_and_model_discovery_isolate_profile_without_permission_bypass() {
+        let directory = working_directory().unwrap();
+        let gemini_dir = prepare_isolated_profile(directory.path(), None).unwrap();
         let invocation = Invocation {
-            directory: working_directory().unwrap(),
+            directory,
+            gemini_dir: gemini_dir.clone(),
             agent: "auris-fixture".into(),
         };
         let prefs = AgentPreferences {
@@ -709,9 +799,14 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
+        let gemini_arg = gemini_dir.to_string_lossy().into_owned();
         assert!(!args.iter().any(|arg| arg.contains("skip-permissions")
             || arg.contains("continue")
             || arg.contains("conversation")));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--gemini_dir" && pair[1] == gemini_arg)
+        );
         assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
         assert!(
             args.windows(2)
@@ -721,6 +816,26 @@ mod tests {
             command.as_std().get_current_dir(),
             Some(invocation.directory.path())
         );
+        assert!(command.as_std().get_envs().any(|(key, value)| {
+            key == "AGY_CLI_DISABLE_AUTO_UPDATE" && value == Some(std::ffi::OsStr::new("true"))
+        }));
+
+        let list = models_command(&prefs, invocation.directory.path(), &gemini_dir).unwrap();
+        let list_args: Vec<_> = list
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            list_args
+                .windows(2)
+                .any(|pair| pair[0] == "--gemini_dir" && pair[1] == gemini_arg)
+        );
+        assert_eq!(list_args.last().map(String::as_str), Some("models"));
+        assert!(list.as_std().get_envs().any(|(key, value)| {
+            key == "AGY_CLI_DISABLE_AUTO_UPDATE" && value == Some(std::ffi::OsStr::new("true"))
+        }));
+
         let schema = response_schema(&[]);
         assert!(
             schema["properties"]["calls"]["items"]["properties"]["name"]["enum"]
@@ -1032,6 +1147,18 @@ mod tests {
         let mut reader = BufReader::new(server);
         let mut line = String::new();
         assert_eq!(reader.read_line(&mut line).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires signed-in Antigravity CLI without inference"]
+    async fn installed_antigravity_lists_models_with_isolated_profile() {
+        let prefs = AgentPreferences {
+            backend: "antigravity".into(),
+            ..Default::default()
+        };
+        let listing: Value = serde_json::from_str(&list_models(&prefs).await.unwrap()).unwrap();
+        let models = listing["models"].as_array().unwrap();
+        assert!(!models.is_empty(), "expected at least one model: {listing}");
     }
 
     #[tokio::test]

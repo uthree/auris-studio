@@ -31,6 +31,17 @@ npx skills update auris-composition -g -y
 
 `skills` CLI のバージョンによっては対話形式の確認が表示される場合があります。対象のエージェントやインストール先を選びたいときは `-y` を外してください。スキルの原本は、このリポジトリの `skills/auris-composition/` にあります。インストール後は `$auris-composition` と指定して明示的に呼び出すこともできます。
 
+<a id="auris-sound-design-skill"></a>
+## Auris の効果音スキル
+
+`auris-sound-design` は、ゲームや映像の効果音と環境音を Auris Studio で作る手順をコーディングエージェントに示します。対象は打撃音、風切り音、足音、UI の音、魔法、武器、爆発、ループする環境音で、依頼が求めるときはレトロな8ビットの効果音も作ります。感覚ではなく、出来事の物理から理詰めで作ります。作風で音源（ライセンスの分かる録音、プロジェクトの Workspace にスクリプトとして書く物理モデル、Auris の音源、レトロな Sound Effects）を選び、材質・大きさ・速さから数値を決め、納品前に `sound_design` の測定でその数値を確かめます。技法は [sound design techniques](sound-design-techniques.md) にあり、`search_documentation` で引けます。ツールの呼び出し方はスキルの[ワークフローのリファレンス](../skills/auris-sound-design/references/workflow.md)にあります。
+
+```sh
+npx skills add uthree/auris-studio --skill auris-sound-design -a codex -g -y
+```
+
+インストール、一覧表示、更新は `auris-composition` と同じです。MCP では `manual` と `mix` のツールグループを使います。
+
 <a id="auris-runtime-prerequisite"></a>
 ## Auris 本体の準備
 

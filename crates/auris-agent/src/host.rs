@@ -3,6 +3,8 @@
 use crate::{Bridge, permissions, toolbox};
 use serde_json::{Value, json};
 
+mod script_tools;
+
 /// The tool that answers with audio for the model to hear.
 pub(crate) const LISTEN: &str = "listen";
 
@@ -17,10 +19,6 @@ impl ToolHost {
         Self { bridge }
     }
 
-    pub(crate) fn search_available() -> bool {
-        std::env::var("BRAVE_SEARCH_API_KEY").is_ok_and(|key| !key.trim().is_empty())
-    }
-
     /// The tools every door offers. `listen` is left out: it answers with audio, which only a
     /// model that takes audio input can use, so [`Self::catalog_for`] adds it for one that does.
     pub(crate) fn catalog() -> Vec<toolbox::live_agent::Definition> {
@@ -33,23 +31,16 @@ impl ToolHost {
         if !hearing {
             catalog.retain(|tool| tool.name != LISTEN);
         }
-        // Candidate schemas add about 9 KiB. Keep the experimental surface explicit so
-        // existing 32k local-model conversations retain their inspection headroom.
-        if !std::env::var("AURIS_COMPOSITION_CANDIDATES").is_ok_and(|v| v == "1") {
-            catalog.retain(|tool| !matches!(tool.name.as_str(), "candidates" | "phrase_variation"));
-        }
         catalog.push(toolbox::live_agent::Definition {
             name: toolbox::conversation_recall::NAME.into(),
             description: toolbox::conversation_recall::DESCRIPTION.into(),
             parameters: toolbox::parameter_schema::<toolbox::conversation_recall::Args>(),
         });
-        if Self::search_available() {
-            catalog.push(toolbox::live_agent::Definition {
-                name: toolbox::internet_search::NAME.into(),
-                description: toolbox::internet_search::DESCRIPTION.into(),
-                parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
-            });
-        }
+        catalog.push(toolbox::live_agent::Definition {
+            name: toolbox::internet_search::NAME.into(),
+            description: toolbox::internet_search::DESCRIPTION.into(),
+            parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
+        });
         catalog
     }
 
@@ -131,6 +122,13 @@ impl ToolHost {
     }
 
     pub(crate) async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if name == toolbox::script_tools::NAME {
+            return self.script_tools(args).await;
+        }
+        self.call_builtin(name, args).await
+    }
+
+    async fn call_builtin(&self, name: &str, args: Value) -> Result<Value, String> {
         // Keep approval and execution together even when an MCP client calls in parallel.
         let _guard = self.bridge.tool_lock().await;
         self.bridge.reserve_tool_call()?;
@@ -315,15 +313,8 @@ impl ToolHost {
             self.bridge.inspected_production_document(&mut value)?;
             reply["text"] = value.to_string().into();
         }
-        if matches!(
-            name,
-            "analyze_lyrics"
-                | "diagnose_song"
-                | "repair_lyrics"
-                | "arrangement"
-                | "candidates"
-                | "phrase_variation"
-        ) && reply["ok"] == true
+        if matches!(name, "analyze_lyrics" | "diagnose_song" | "repair_lyrics")
+            && reply["ok"] == true
             && let Some(text) = reply["text"].as_str()
         {
             reply["text"] = toolbox::present_domain_report(text)?.into();

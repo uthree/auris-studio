@@ -37,15 +37,19 @@ def normalize(audio):
     return audio * (0.1 / rms)
 
 
+def mel_power(audio, window):
+    """Area-normalized mel power at the common analysis rate and hop."""
+    _, _, spectrum = stft(audio, RATE, nperseg=window, noverlap=window - HOP,
+                          boundary="zeros", padded=True, axis=-1)
+    return mel_bank(window) @ (abs(spectrum)**2)
+
+
 def features(audio):
     """Normalize once per whole note; retain attack and decay at 10 ms resolution."""
     audio = normalize(audio)
     result = []
     for window in WINDOWS:
-        _, _, spectrum = stft(audio, RATE, nperseg=window, noverlap=window - HOP,
-                              boundary="zeros", padded=True, axis=-1)
-        power = abs(spectrum)**2
-        mel = mel_bank(window) @ power
+        mel = mel_power(audio, window)
         result.append(np.log1p(COMPRESSION * mel))
     return result
 

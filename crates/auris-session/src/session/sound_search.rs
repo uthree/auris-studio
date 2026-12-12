@@ -13,9 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-mod arrangement_sound;
 pub(crate) mod native;
-pub(super) use arrangement_sound::SoundPreparation;
 
 /// One bounded sound search shared by saved-file and live-session frontends.
 ///
@@ -1106,7 +1104,8 @@ impl Session {
                     .into(),
             );
         }
-        self.adopt_library_source(track, &source.name, &source.source)
+        self.adopt_library_source(track, &source.name, &source.source)?;
+        self.adopt_source_drum_map(track).map_err(|e| e.to_string())
     }
 
     /// Puts an exactly identified library sound on an instrument track, as one undo step.

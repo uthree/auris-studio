@@ -629,7 +629,7 @@ mod tests {
         project.midi_clip_mut(clip).unwrap().notes = (0..(sung.1 - sung.0) * 4)
             .map(|beat| Note::new(64, Ticks::QUARTER * beat, Ticks::QUARTER))
             .collect();
-        let drums = project.add_drum_track("Drums", "auris.sampler.soundfont");
+        let drums = project.add_drum_track("Drums", "auris.sampler");
         let clip = project
             .add_midi_clip(drums, "Drums", Ticks::ZERO, bar * length_bars)
             .unwrap();

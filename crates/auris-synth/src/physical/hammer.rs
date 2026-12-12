@@ -35,6 +35,21 @@ const MOST_STEPS: usize = 8;
 const LONGEST: f32 = 0.014;
 /// How far the hammer falls back before it is taken to have left for good, in metres.
 const CLEAR: f32 = 2.0e-4;
+/// How much a piano hammer's force wavers from one output sample to the next, as a fraction of
+/// it, at [`GRAIN_RATE`]: the grain of the felt.
+///
+/// A force pulse as smooth as the felt's law makes it has, from a soft blow lasting
+/// milliseconds, next to nothing above four kilohertz. The recorded Steinway has partials there
+/// at every dynamic, 61 to 67 dB under its 250 Hz to 1 kHz band from two kilohertz up to
+/// fourteen, once its hiss is taken off; without the grain the model's pianissimo was 22 dB
+/// short from four to eight kilohertz and 47 dB short above, and its mezzo-forte 24 dB short
+/// above eight. A force that wavers by this much puts a floor under the blow's spectrum at that
+/// level, which a soft blow then reaches and a hard one already stands over. Three times as
+/// much was heard as less like the instrument than none at all.
+pub(crate) const FELT_GRAIN: f32 = 0.003;
+/// The sample rate [`FELT_GRAIN`] is stated at. The waver is white across the output band, so
+/// it is scaled with the square root of the rate to put the same floor under every partial.
+const GRAIN_RATE: f32 = 32_000.0;
 
 /// What one blow needs to know about the hammer and the string it meets.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +78,11 @@ pub(crate) struct Blow {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Hammer {
     blow: Option<Blow>,
+    #[cfg(feature = "physical-calibration")]
+    deep_felt: f32,
+    /// How much the force wavers from one sample to the next, and the noise it wavers by.
+    grain: f32,
+    noise: u32,
     /// Hammer displacement past the string's rest line, and its velocity.
     place: f32,
     speed: f32,
@@ -104,6 +124,23 @@ impl Hammer {
     pub(crate) fn rest(&mut self) {
         self.blow = None;
         self.squeeze = 0.0;
+        self.grain = 0.0;
+        #[cfg(feature = "physical-calibration")]
+        {
+            self.deep_felt = 0.0;
+        }
+    }
+
+    /// Lets the force of the blow just thrown waver by `grain` at [`GRAIN_RATE`], drawn from
+    /// a sequence `seed` picks. `rate` is the output sample rate.
+    pub(crate) fn set_grain(&mut self, grain: f32, seed: u32, rate: f32) {
+        self.grain = grain.max(0.0) * (rate / GRAIN_RATE).sqrt();
+        self.noise = seed | 1;
+    }
+
+    #[cfg(feature = "physical-calibration")]
+    pub(super) fn set_deep_felt(&mut self, exponent: f32) {
+        self.deep_felt = exponent;
     }
 
     /// Throws the hammer. `rate` is the output sample rate.
@@ -161,6 +198,11 @@ impl Hammer {
     /// Fills `force` with the force on the string, in newtons, one value per output sample.
     /// Zero from the sample after the hammer leaves.
     pub(crate) fn strike(&mut self, force: &mut [f32]) {
+        self.strike_with(force, |_| {});
+    }
+
+    /// Also reports the delay lines' displacement after each active sample.
+    pub(super) fn strike_with(&mut self, force: &mut [f32], mut displacement: impl FnMut(f32)) {
         let Some(blow) = self.blow else {
             force.fill(0.0);
             return;
@@ -181,6 +223,16 @@ impl Hammer {
                 let pushing = if squeeze > 0.0 {
                     self.met = true;
                     let spring = blow.stiffness * squeeze.powf(blow.exponent);
+                    #[cfg(feature = "physical-calibration")]
+                    let spring = if self.deep_felt == 0.0 {
+                        spring
+                    } else {
+                        // The extra slope rises smoothly with compression. Keep the
+                        // force at the piano's 0.5 mm voicing pivot fixed.
+                        let compression = squeeze / 0.000_5;
+                        spring
+                            * (0.5 * (1.0 + compression * compression)).powf(0.5 * self.deep_felt)
+                    };
                     // The felt's own loss makes the force depend on how fast it is being
                     // compressed, which in turn depends on the force through the string's
                     // dashpot. The two are linear in the force, and solved together.
@@ -215,6 +267,15 @@ impl Hammer {
                 }
             }
             *sample = total / self.steps as f32;
+            if self.grain > 0.0 {
+                // Xorshift: white, between minus and plus the square root of three.
+                self.noise ^= self.noise << 13;
+                self.noise ^= self.noise >> 17;
+                self.noise ^= self.noise << 5;
+                let white = (self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0) * 3.0_f32.sqrt();
+                *sample *= 1.0 + self.grain * white;
+            }
+            displacement(self.string);
             let window = (self.traced as f32 / self.window) as usize;
             if let Some(slot) = self.trace.get_mut(window) {
                 *slot = slot.max(*sample);
@@ -410,6 +471,82 @@ mod tests {
             .filter(|w| w[1] > w[0] && w[1] >= w[2] && w[1] > 0.5)
             .count();
         assert!(humps >= 2, "{humps} hump(s)");
+    }
+
+    /// A blow's force at `rate`, its felt wavering by `grain`.
+    fn grainy(blow: Blow, grain: f32, seed: u32, rate: f32) -> Vec<f32> {
+        let mut hammer = Hammer::default();
+        hammer.prepare();
+        hammer.throw(blow, rate);
+        hammer.set_grain(grain, seed, rate);
+        let mut force = vec![0.0; (rate * 0.02) as usize];
+        hammer.strike(&mut force);
+        force
+    }
+
+    /// The force's energy density from `low` to `high` hertz, in decibels: the mean of its
+    /// Fourier transform's square every ten hertz, so that it reads the same at any rate.
+    fn density(force: &[f32], rate: f32, low: f32, high: f32) -> f32 {
+        let mut sum = 0.0_f64;
+        let mut count = 0;
+        let mut hz = low;
+        while hz < high {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (n, x) in force.iter().enumerate() {
+                let phase = std::f64::consts::TAU * f64::from(hz) * n as f64 / f64::from(rate);
+                re += f64::from(*x) * phase.cos();
+                im -= f64::from(*x) * phase.sin();
+            }
+            sum += (re * re + im * im) / f64::from(rate * rate);
+            count += 1;
+            hz += 10.0;
+        }
+        (10.0 * (sum / f64::from(count)).log10()) as f32
+    }
+
+    #[test]
+    fn the_felt_grain_puts_a_floor_under_a_soft_blow_and_leaves_its_body_alone() {
+        // Middle C at a pianissimo's speed.
+        let soft = blow(60.0, 0.8, 3.0);
+        let smooth = grainy(soft, 0.0, 1, 32_000.0);
+        let grained = grainy(soft, FELT_GRAIN, 1, 32_000.0);
+        let body = density(&smooth, 32_000.0, 250.0, 1_000.0);
+        let floor = |force: &[f32]| density(force, 32_000.0, 8_000.0, 14_000.0) - body;
+        assert!(
+            floor(&smooth) < -70.0,
+            "a smooth soft blow reaches {} dB",
+            floor(&smooth)
+        );
+        assert!(
+            (-65.0..-50.0).contains(&floor(&grained)),
+            "the grain's floor is {} dB",
+            floor(&grained)
+        );
+        let moved = density(&grained, 32_000.0, 250.0, 1_000.0) - body;
+        assert!(moved.abs() < 0.05, "the body moved {moved} dB");
+    }
+
+    #[test]
+    fn the_felt_grain_is_the_same_floor_at_every_sample_rate() {
+        let soft = blow(60.0, 0.8, 3.0);
+        let floor = |rate: f32| {
+            (1..=8)
+                .map(|seed| {
+                    density(
+                        &grainy(soft, FELT_GRAIN, seed, rate),
+                        rate,
+                        8_000.0,
+                        14_000.0,
+                    )
+                })
+                .sum::<f32>()
+                / 8.0
+        };
+        let (reference, faster) = (floor(32_000.0), floor(48_000.0));
+        assert!(
+            (faster - reference).abs() < 1.5,
+            "{faster} dB at 48 kHz against {reference} dB at 32 kHz"
+        );
     }
 
     #[test]

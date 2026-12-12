@@ -76,7 +76,7 @@ notes cannot silently disappear. It remains unsaved. Use `read_notes` and
 `inspect_audio` to review the result.
 
 Saved-project MCP adds required `project` to the same import contract and saves
-changed results with a checkpoint. Live imports stay unsaved.
+changed results, keeping a version. Live imports stay unsaved.
 
 ## Validation
 

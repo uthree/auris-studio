@@ -1,4 +1,4 @@
-//! Measurements of the encoded WAV on disk, after export has finished.
+//! Measurements of the encoded file on disk (WAV, FLAC, MP3 or Ogg), after export has finished.
 
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -11,14 +11,14 @@ use sha2::{Digest, Sha256};
 
 use crate::SessionError;
 
-/// Measurements of the actual decoded WAV file, including its ending and identity.
+/// Measurements of the actual decoded file, including its ending and identity.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ExportInspection {
-    /// Sample rate stored in the WAV header.
+    /// Sample rate stored in the file.
     pub sample_rate: u32,
     /// Number of encoded audio channels.
     pub channels: usize,
-    /// Encoded bits per sample.
+    /// Bits per sample of a WAV file; 0 for a compressed one, which stores no fixed depth.
     pub bit_depth: u16,
     /// Decoded duration in seconds.
     pub seconds: f64,
@@ -52,11 +52,10 @@ pub struct ExportInspection {
 /// The decoder's whole-buffer allocation limit applies. Large files should be split before
 /// inspection until streaming loudness analysis is available.
 pub fn inspect_export(path: &Path) -> Result<ExportInspection, SessionError> {
-    let reader = hound::WavReader::open(path).map_err(|error| {
-        SessionError::MixNormalization(format!("cannot read WAV {}: {error}", path.display()))
-    })?;
-    let spec = reader.spec();
-    drop(reader);
+    // A WAV header says how the samples are stored; a compressed file is read by decoding it.
+    let wav = hound::WavReader::open(path)
+        .ok()
+        .map(|reader| reader.spec());
     let decoded = decode_audio_file(path)?;
     let buffer = &decoded.buffer;
     let loudness = analyze_loudness_cpu(buffer);
@@ -66,11 +65,15 @@ pub fn inspect_export(path: &Path) -> Result<ExportInspection, SessionError> {
     let mut squares = 0.0f64;
     let mut count = 0usize;
     let mut full_scale_samples = 0u64;
-    let full_scale_threshold = if spec.sample_format == hound::SampleFormat::Int {
-        let step = 1.0 / 2.0f64.powi(i32::from(spec.bits_per_sample) - 1);
-        1.0 - 1.5 * step
-    } else {
-        1.0 - 1.0e-6
+    let full_scale_threshold = match wav {
+        Some(spec) if spec.sample_format == hound::SampleFormat::Int => {
+            let step = 1.0 / 2.0f64.powi(i32::from(spec.bits_per_sample) - 1);
+            1.0 - 1.5 * step
+        }
+        Some(_) => 1.0 - 1.0e-6,
+        // A decoder rounds near full scale differently per codec; count a sample within one
+        // 16-bit step of it.
+        None => 1.0 - 1.5 / 32_768.0,
     };
     let mut dc_offset = 0.0f32;
     for channel in buffer.iter_channels() {
@@ -112,9 +115,11 @@ pub fn inspect_export(path: &Path) -> Result<ExportInspection, SessionError> {
         hasher.update(&chunk[..size]);
     }
     Ok(ExportInspection {
-        sample_rate: spec.sample_rate,
+        sample_rate: wav.map_or(decoded.source_sample_rate.round() as u32, |spec| {
+            spec.sample_rate
+        }),
         channels: decoded.channel_count,
-        bit_depth: spec.bits_per_sample,
+        bit_depth: wav.map_or(0, |spec| spec.bits_per_sample),
         seconds: decoded.duration_seconds(),
         frames: frames as u64,
         lufs: integrated_lufs(buffer),

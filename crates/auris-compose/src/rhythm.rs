@@ -391,6 +391,13 @@ pub struct Groove {
     /// nowhere; the rest open one stroke of a closed pattern, which is not a groove's business
     /// but a turn's, and is the hat part's own.
     pub open_hat: bool,
+    /// Whether the snare builds rather than keeps a backbeat: quarter notes, then eighths, then
+    /// sixteenths as the section nears its end, louder all the way, and no fill at its end
+    /// because the whole section is one.
+    ///
+    /// The build-up of dance music, which is a section rather than a bar: three electronic
+    /// songs in a row typed it by hand because no groove could say it.
+    pub builds: bool,
 }
 
 impl Groove {
@@ -466,6 +473,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "eight-beat",
@@ -476,6 +484,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "sixteen-beat",
@@ -486,6 +495,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "four-on-the-floor",
@@ -496,6 +506,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "shuffle",
@@ -506,6 +517,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 66,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "breakbeat",
@@ -516,6 +528,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "bossa-nova",
@@ -526,6 +539,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "half-time",
@@ -536,6 +550,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "sparse",
@@ -546,6 +561,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "open-rock",
@@ -556,6 +572,29 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 4,
         open_hat: true,
+        builds: false,
+    },
+    Groove {
+        name: "house",
+        description: "A kick on every beat, the backbeat, and the open hat on every offbeat",
+        kick: "x ~ ~ ~ x ~ ~ ~ x ~ ~ ~ x ~ ~ ~",
+        snare: "~ ~ ~ ~ X ~ ~ ~ ~ ~ ~ ~ X ~ ~ ~",
+        hat: "~ ~ x ~ ~ ~ x ~ ~ ~ x ~ ~ ~ x ~",
+        swing: 50,
+        steps_per_beat: 4,
+        open_hat: true,
+        builds: false,
+    },
+    Groove {
+        name: "build",
+        description: "A kick on every beat under a snare roll that doubles towards the section's end",
+        kick: "x ~ ~ ~ x ~ ~ ~ x ~ ~ ~ x ~ ~ ~",
+        snare: "x ~ ~ ~ x ~ ~ ~ x ~ ~ ~ x ~ ~ ~",
+        hat: "~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~",
+        swing: 50,
+        steps_per_beat: 4,
+        open_hat: false,
+        builds: true,
     },
     // The compound ones, counted in eighths of a dotted beat rather than sixteenths of a plain
     // one. Mapping a 4/4 groove onto 6/8 keeps its footing but stays a four-beat idea in a
@@ -570,6 +609,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 3,
         open_hat: false,
+        builds: false,
     },
     Groove {
         name: "slow-blues",
@@ -580,6 +620,7 @@ pub const GROOVES: &[Groove] = &[
         swing: 50,
         steps_per_beat: 3,
         open_hat: false,
+        builds: false,
     },
 ];
 

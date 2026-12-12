@@ -78,7 +78,12 @@ impl SoundBook {
                 });
             }
         };
-        serde_json::from_str(&text).map_err(|error| auris_io::IoError::from(error).into())
+        // A library saved before the samplers were merged names them by their old ids; the
+        // rewrite is the one the project loader makes, and leaves a current library unchanged.
+        let mut library: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| SessionError::from(auris_io::IoError::from(error)))?;
+        auris_io::merge_samplers(&mut library);
+        serde_json::from_value(library).map_err(|error| auris_io::IoError::from(error).into())
     }
 
     /// Saved sounds in name order.

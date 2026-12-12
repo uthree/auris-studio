@@ -325,6 +325,7 @@ fn write_reaching(
                 .rhythm
                 .as_deref()
                 .and_then(crate::rhythm::Pattern::parse);
+            part.vary_rhythm = recipe.vary_rhythm;
             part.note = recipe.drum_note;
             if let Some(map) = &recipe.drum_map
                 && let Some(role) = role.drum_role()

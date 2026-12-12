@@ -175,11 +175,13 @@ pub enum Pane {
     Log,
     /// The agent conversation.
     Agent,
+    /// The song's versions and undone edits.
+    History,
 }
 
 impl Pane {
     /// Every pane, in tab order.
-    pub const ALL: [Pane; 7] = [
+    pub const ALL: [Pane; 8] = [
         Pane::Library,
         Pane::Arrangement,
         Pane::PianoRoll,
@@ -187,6 +189,7 @@ impl Pane {
         Pane::Inspector,
         Pane::Log,
         Pane::Agent,
+        Pane::History,
     ];
 
     /// Where this pane sits in the tab order.
@@ -214,6 +217,7 @@ pub struct PaneFocus {
     inspector: FocusHandle,
     log: FocusHandle,
     agent: FocusHandle,
+    history: FocusHandle,
 }
 
 impl PaneFocus {
@@ -235,6 +239,7 @@ impl PaneFocus {
             inspector: stop(cx, Pane::Inspector),
             log: stop(cx, Pane::Log),
             agent: stop(cx, Pane::Agent),
+            history: stop(cx, Pane::History),
         }
     }
 
@@ -248,6 +253,7 @@ impl PaneFocus {
             Pane::Inspector => &self.inspector,
             Pane::Log => &self.log,
             Pane::Agent => &self.agent,
+            Pane::History => &self.history,
         }
     }
 }
@@ -263,7 +269,7 @@ pub(crate) struct ModalFocus {
 }
 
 impl ModalFocus {
-    const EXPORT_OPTION_COUNT: usize = 16;
+    pub(crate) const EXPORT_OPTION_COUNT: usize = 24;
 
     fn new(cx: &mut App) -> Self {
         let stop = |cx: &mut App| cx.focus_handle().tab_stop(true);
@@ -471,7 +477,7 @@ pub enum Drag {
         /// auditioned the wrong pitch — before the hand had decided anything.
         pressed_at: Option<Point<Pixels>>,
     },
-    /// Painting or erasing grid-aligned drum hits with one continuous gesture.
+    /// Painting or erasing drum hits with one continuous gesture.
     DrumPaint {
         /// Clip receiving or losing hits.
         clip: ClipId,
@@ -479,8 +485,12 @@ pub enum Drag {
         erase: bool,
         /// Cells already handled by this stroke, so pointer jitter cannot retrigger them.
         visited: BTreeSet<(u8, Ticks)>,
-        /// Last cell reached, used to fill every grid interval between pointer events.
+        /// Row and clip-local tick last reached, used to fill everything between pointer events:
+        /// the last painted cell, or the last pointer position of an erase.
         last: Option<(u8, Ticks)>,
+        /// Where a painting stroke put its first hit. The rest fall a whole number of steps from
+        /// it, so a slow stroke cannot land one hit on every grid line it crosses.
+        anchor: Option<Ticks>,
     },
     /// Reordering a named drum lane directly in the editor's label column.
     DrumLaneReorder {
@@ -555,6 +565,15 @@ pub enum Drag {
         from_seconds: f64,
         /// Timeline seconds where the note ends, which the boundary must stay short of.
         end_seconds: f64,
+    },
+    /// Dragging one point of a glissando's line.
+    GlissandoPoint {
+        /// Clip the line is on.
+        clip: ClipId,
+        /// The line.
+        id: GlissandoId,
+        /// Which point, counted from the start.
+        index: usize,
     },
     /// Dragging one of a sung note's pitch ornament handles.
     Ornament {
@@ -883,6 +902,7 @@ impl Drag {
                 phoneme,
                 ..
             } => Some(Edit::SetPhonemeDuration(*clip, *index, *phoneme)),
+            Drag::GlissandoPoint { .. } => Some(Edit::SetGlissando),
             Drag::Ornament {
                 clip,
                 index,
@@ -1213,6 +1233,23 @@ pub(crate) struct ExportDialog {
     pub target: AudioExportTarget,
     /// The tentative audio choices shown in the dialog.
     pub settings: ExportPreferences,
+    /// Whether the mix is written as its lead-in and one warm cycle, with loop points: `None`
+    /// when the song does not loop (looping off, or a cycle region short of the music), so it
+    /// cannot be. Not a preference: it belongs to this song, so it starts off every time.
+    pub intro_loop: Option<bool>,
+}
+
+impl ExportDialog {
+    /// Whether the dialog shows the intro-and-loop choice: on a mix, in a format that carries
+    /// loop points.
+    pub(crate) fn offers_intro_loop(&self) -> bool {
+        self.target == AudioExportTarget::Mix && self.settings.format.carries_loop_points()
+    }
+
+    /// Whether the export will be written as an intro and loop.
+    pub(crate) fn writes_intro_loop(&self) -> bool {
+        self.offers_intro_loop() && self.intro_loop == Some(true)
+    }
 }
 
 /// Progress of a running export.
@@ -1324,15 +1361,17 @@ pub struct PhonemeSpan {
     pub symbol: String,
 }
 
-/// A singer track's host pitch, rendered backend pitch and phoneme cuts, folded for drawing.
+/// A singer track's sung pitch and phoneme cuts, folded for drawing.
 ///
 /// Geometry and take freshness are cached together against the session revision: sampling
 /// frames and comparing a take walk the whole track, and the roll asks thirty times a second.
 pub struct SungGeometry {
-    /// The pitch contour, one run per voiced span.
+    /// The pitch the voice sings, one run per voiced span.
+    ///
+    /// A backend that predicts its own pitch is drawn from its current take, and is empty until
+    /// that take is rendered and while it is stale; one that is fed the host's pitch is drawn from
+    /// the frames it is fed, since that curve is what it sings.
     pub contour: PitchContour,
-    /// The current rendered take's backend pitch, on the same timeline as the host contour.
-    pub backend_contour: PitchContour,
     /// The phoneme segmentation, silence dropped.
     pub phonemes: Vec<PhonemeSpan>,
 }
@@ -1474,6 +1513,9 @@ pub struct AurisApp {
     pub(crate) tab_bar_height: Pixels,
     pub(crate) pending_audition: Option<crate::project_windows::AuditionRequest>,
     pub(crate) opening_project: Option<std::path::PathBuf>,
+    /// Counts the documents a plugin relink was started for, so a search that finishes after
+    /// another project has been opened writes nothing into it.
+    pub(crate) plugin_relink_generation: u64,
     pub(crate) project_chooser: Option<crate::ui::project_chooser::ProjectChooser>,
     /// The start screen handing over to the song workshop, or back; see
     /// [`crate::ui::project_chooser::WelcomeTransition`].
@@ -1687,6 +1729,10 @@ pub struct AurisApp {
     pub(crate) inspector_collapsed: [bool; 5],
     /// The same, for the log's lines.
     pub(crate) log_scroll: gpui::ScrollHandle,
+    /// Where the history panel is scrolled to.
+    pub(crate) history_scroll: gpui::ScrollHandle,
+    /// The history panel's copy of the version list, its selection and its comparison.
+    pub(crate) history: crate::ui::history_panel::HistoryPanel,
     /// The viewport of the open custom menu-bar dropdown.
     ///
     /// Kept beside the menu state so keyboard movement can reveal the highlighted command and
@@ -1990,6 +2036,8 @@ impl AurisApp {
                         crate::update_check::record_update_launch_failure(&error);
                     }
                 }
+                // Only an Engine Auris started; one the VOICEVOX editor started keeps running.
+                auris_session::VoicevoxSupervisor::global().shut_down();
                 let complete = this.flush_conversation_storage();
                 cx.background_executor().spawn(async move {
                     if let Some(complete) = complete {
@@ -2077,6 +2125,13 @@ impl AurisApp {
         // the course; the first voice loaded follows it.
         session.set_singer_acceleration(settings.singer_acceleration);
         session.apply_midi_preferences(&settings.midi);
+        // The Engine is the machine's, not this project's: every window installs the same
+        // preferences into the one supervisor, and a render may then start the Engine itself.
+        // Not under test: the harness would otherwise start whatever Engine this machine has.
+        auris_session::VoicevoxSupervisor::global().set_preferences(settings.voicevox.clone());
+        if !cfg!(test) {
+            auris_session::install_voicevox_launcher();
+        }
 
         let status = audio_line(&session.audio_status(), session.audio_suspended(), language);
         log::info!("{status}");
@@ -2165,6 +2220,7 @@ impl AurisApp {
             reference_editor: reference,
             pending_audition: None,
             opening_project: None,
+            plugin_relink_generation: 0,
             project_chooser: None,
             welcome_transition: None,
             song_workshop: None,
@@ -2261,6 +2317,8 @@ impl AurisApp {
             inspector_scroll: gpui::ScrollHandle::new(),
             inspector_collapsed: [false; 5],
             log_scroll: gpui::ScrollHandle::new(),
+            history_scroll: gpui::ScrollHandle::new(),
+            history: Default::default(),
             menu_bar_scroll: gpui::ScrollHandle::new(),
             menu: None,
             menu_focus_return: None,
@@ -2493,6 +2551,7 @@ impl AurisApp {
             Pane::Inspector => actions::context::INSPECTOR,
             Pane::Log => actions::context::LOG,
             Pane::Agent => actions::context::AGENT,
+            Pane::History => actions::context::HISTORY,
         })
     }
 
@@ -2723,6 +2782,10 @@ impl AurisApp {
             if joins > 0 {
                 self.set_status(messages::crossfaded_landings(self.language, joins));
             }
+        }
+        // Inside the gesture's step, so a click that drew nothing undoes as nothing.
+        if let Drag::GlissandoPoint { clip, id, .. } = &drag {
+            self.drop_silent_glissando(*clip, *id);
         }
         if drag.edit().is_some() {
             // A gesture that changed nothing records no undo step and triggers no rebuild.
@@ -3730,6 +3793,20 @@ impl AurisApp {
         }
     }
 
+    /// Installs how the VOICEVOX Engine is found and started, and remembers it.
+    ///
+    /// A running Engine is left as it is; the next start reads the new preferences.
+    pub(crate) fn apply_voicevox_preferences(
+        &mut self,
+        preferences: auris_session::VoicevoxPreferences,
+    ) {
+        auris_session::VoicevoxSupervisor::global().set_preferences(preferences.clone());
+        self.settings.voicevox = preferences;
+        if let Err(error) = self.save_settings() {
+            log::warn!("could not save settings: {error}");
+        }
+    }
+
     /// Points the session's Japanese text frontend at a dictionary folder, and remembers it.
     ///
     /// The error comes back in the user's language for the settings window to show beside the
@@ -3851,6 +3928,7 @@ impl AurisApp {
         let panels = self.panels.clone();
         let agent = self.settings.agent.clone();
         let midi = self.settings.midi.clone();
+        let voicevox = self.settings.voicevox.clone();
 
         // Wide enough for the navigation column and a page beside it at its reading width.
         let bounds = Bounds::centered(None, size(px(820.), px(640.)), cx);
@@ -3884,6 +3962,7 @@ impl AurisApp {
                         panels,
                         agent,
                         midi,
+                        voicevox,
                         cx,
                     )
                 })

@@ -21,7 +21,7 @@ use crate::ui::widgets::{ButtonStyle, button};
 
 /// What the pointer does in the note grid.
 ///
-/// Logic Pro's tool menu, reduced to the two tools this editor has. A tool rather than a modifier
+/// Logic Pro's tool menu, reduced to the tools this editor has. A tool rather than a modifier
 /// because there is no modifier left to give it: ⌘ creates a note and suspends the grid, ⌥
 /// deletes, ⇧ extends the selection, and Logic's own ⌃⌥-drag cannot arrive at all — gpui rewrites
 /// a ⌃-left-click into a right-click on macOS, and strips the ⌃ off it on the way, so the gesture
@@ -33,17 +33,38 @@ pub enum RollTool {
     Pointer,
     /// Drag a note up or down to say how hard it is struck.
     Velocity,
+    /// Draw and shape glissandi: runs written as one line rather than as their notes.
+    Glissando,
 }
 
 impl RollTool {
     /// Every tool, in the order the strip shows them.
-    pub const ALL: [RollTool; 2] = [RollTool::Pointer, RollTool::Velocity];
+    pub const ALL: [RollTool; 3] = [RollTool::Pointer, RollTool::Velocity, RollTool::Glissando];
+
+    /// The tools for notes that are not a melody's: a drum track's keys name sounds and a
+    /// singer's notes need words, and a run has neither.
+    pub const PLAIN: [RollTool; 2] = [RollTool::Pointer, RollTool::Velocity];
 
     /// What the tool is called.
     pub fn label(self) -> Key {
         match self {
             RollTool::Pointer => Key::ToolPointer,
             RollTool::Velocity => Key::ToolVelocity,
+            RollTool::Glissando => Key::ToolGlissando,
+        }
+    }
+
+    /// The tool that acts in an editor offering only `tools`: this one when it is among them,
+    /// and the pointer otherwise.
+    ///
+    /// The tool in hand is one setting shared by every editor, so the glissando tool picked up
+    /// in a melody is still in hand when a drum clip is opened. There it is the pointer, rather
+    /// than a tool the strip does not show doing nothing a hand can see.
+    pub fn within(self, tools: &[RollTool]) -> Self {
+        if tools.contains(&self) {
+            self
+        } else {
+            RollTool::Pointer
         }
     }
 
@@ -67,6 +88,9 @@ use super::roll_note::{MIN_VELOCITY, PIXELS_PER_VELOCITY_STEP, RESIZE_HANDLE, ba
 use super::roll_note::{
     dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
 };
+
+/// How readily the roll's title gives up width beside the hint, which shrinks at weight one.
+const TITLE_SHRINK: f32 = 0.001;
 
 /// The horizontal span of a note's resize grab, as an origin and a width.
 ///
@@ -471,7 +495,7 @@ fn note_pitch_spans(notes: &[Note], clip_start: Ticks, clip_end: Ticks) -> Vec<(
 /// Clips track-wide pitch runs to the edited clip's occupied note spans.
 ///
 /// Interpolating at note boundaries keeps short notes visible and breaks even a rest that falls
-/// between two sampled points. The same clipping applies to host and backend pitch.
+/// between two sampled points.
 fn note_pitch_contour(contour: &PitchContour, spans: &[(Ticks, Ticks)]) -> PitchContour {
     let mut clipped = Vec::new();
     for run in contour.iter().filter(|run| run.len() > 1) {
@@ -601,18 +625,36 @@ impl AurisApp {
         }
         let frames = self.session.singer_frames(track).ok()?;
         let tempo = &self.project().tempo_map;
-        let geometry = std::sync::Arc::new(SungGeometry {
-            contour: f0_contour(&frames, tempo),
-            backend_contour: self
+        // One curve, the one the voice sings. A backend that predicts pitch sings its own and
+        // takes the host's only as a guide, so drawing the host's beside it showed a line no
+        // one hears; a backend that is fed the host's sings exactly that.
+        let predicts_pitch = self
+            .session
+            .singer_capabilities(track)
+            .is_ok_and(|capabilities| {
+                capabilities.curves.pitch == auris_session::CurveSource::Backend
+            });
+        let contour = match predicts_pitch {
+            true => self
                 .session
                 .singer_backend_pitch(track)
                 .map(|pitch| pitch_contour(pitch.hz.iter().copied(), pitch.hop_seconds, tempo))
                 .unwrap_or_default(),
+            false => f0_contour(&frames, tempo),
+        };
+        let geometry = std::sync::Arc::new(SungGeometry {
+            contour,
             phonemes: phoneme_spans(&frames, tempo),
         });
         self.sung_geometry
             .insert(track, std::sync::Arc::clone(&geometry));
         Some(geometry)
+    }
+
+    /// Shows or hides a singer's sung pitch over the roll's notes, and remembers it.
+    pub(crate) fn toggle_sung_pitch(&mut self) {
+        self.panels.sung_pitch = !self.panels.sung_pitch;
+        self.remember_layout();
     }
 
     /// Renders the piano roll panel.
@@ -670,6 +712,13 @@ impl AurisApp {
             clip.sounding_length()
         };
         let clip_name = clip.name.clone();
+        // The lines are text, so they are drawn over the text; the performed view hears them
+        // as the notes they strike and draws those instead.
+        let glissandi = match editable {
+            true => clip.glissandi.clone(),
+            false => Vec::new(),
+        };
+        let glissando_handles = self.tool_in_hand() == RollTool::Glissando;
         let notes = self.score_notes();
         let performance_overlay = self.score_performance_overlay();
         let performed_bend = self.score_preview_bend();
@@ -728,6 +777,7 @@ impl AurisApp {
             true => self.singer_sung_geometry(),
             false => None,
         };
+        let sung_pitch = self.panels.sung_pitch;
         let band = editable
             .then(|| self.rubber_band(crate::app::BandSurface::Roll))
             .flatten();
@@ -794,36 +844,46 @@ impl AurisApp {
                     .min_w_0()
                     // Kept whole up to a width and only then truncated: shrinking alongside the
                     // hint, it lost its last letters first and read "Piano Ro" beside a hint that
-                    // still had room to give.
-                    .child(
-                        div()
-                            .flex_shrink_0()
+                    // still had room to give. So it shrinks, but by a weight so small that the
+                    // hint has gone entirely before the title gives up a letter — and then it
+                    // does, rather than pushing the zoom past the edge of the narrowest window
+                    // once a melody's strip carries three tools.
+                    .child({
+                        let mut title = div()
+                            .min_w_0()
                             .max_w(px(220.0))
                             .truncate()
-                            .child(messages::piano_roll_title(self.language(), &clip_name)),
-                    )
-                    .when(editable, |row| row.child(self.tool_strip(cx)))
-                    .when(
-                        geometry
-                            .as_ref()
-                            .is_some_and(|g| !g.backend_contour.is_empty()),
-                        |row| {
-                            row.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.accent)
-                                    .child(self.t(Key::SingerHostPitch)),
+                            .child(messages::piano_roll_title(self.language(), &clip_name));
+                        title.style().flex_shrink = Some(TITLE_SHRINK);
+                        title
+                    })
+                    .when(editable, |row| {
+                        row.child(self.tool_strip(self.roll_tools(), cx))
+                    })
+                    // A switch rather than a legend: with one curve there is nothing to tell
+                    // apart, and the curve runs through the lyric at the head of every note, so
+                    // the thing to offer is a way to put it away while reading them.
+                    .when(geometry.is_some(), |row| {
+                        row.child(
+                            button(
+                                "roll-sung-pitch",
+                                self.t(Key::SingerPitchCurve),
+                                ButtonStyle::Ghost,
+                                self.panels.sung_pitch,
+                                theme.accent_soft,
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                    this.toggle_sung_pitch();
+                                    cx.notify();
+                                }),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.warning)
-                                    .child(self.t(Key::SingerBackendPitch)),
-                            )
-                        },
-                    )
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .tooltip(crate::ui::tooltip::text_tip(
+                                self.t(Key::SingerPitchCurveTip),
+                            )),
+                        )
+                    })
                     .child(div().flex_1().min_w_0())
                     // The hint describes the tool in hand. It named the create and delete
                     // gestures unconditionally, and holding the velocity tool while being told
@@ -840,7 +900,7 @@ impl AurisApp {
                             .child(if !editable {
                                 self.t(Key::ScorePerformedHint).to_string()
                             } else {
-                                match self.tool {
+                                match self.tool_in_hand() {
                                     RollTool::Pointer => messages::piano_roll_hint(
                                         self.language(),
                                         self.t(self.pointer.create.label()),
@@ -854,6 +914,10 @@ impl AurisApp {
                                     RollTool::Velocity => {
                                         messages::piano_roll_velocity_hint(self.language())
                                     }
+                                    RollTool::Glissando => messages::piano_roll_glissando_hint(
+                                        self.language(),
+                                        self.t(self.pointer.delete.label()),
+                                    ),
                                 }
                             }),
                     )
@@ -970,9 +1034,10 @@ impl AurisApp {
                                         // The grid says which tool is in hand under the pointer as well as in
                                         // the header. A mode is only dangerous while it is invisible, and the
                                         // header is the one place the eye is not while editing notes.
-                                        .when(editable && self.tool == RollTool::Velocity, |this| {
-                                            this.cursor(gpui::CursorStyle::ResizeUpDown)
-                                        })
+                                        .when(
+                                            editable && self.tool_in_hand() == RollTool::Velocity,
+                                            |this| this.cursor(gpui::CursorStyle::ResizeUpDown),
+                                        )
                                         .child({
                                             let theme = theme.clone();
                                             let view = view.clone();
@@ -1061,6 +1126,17 @@ impl AurisApp {
                                                 singing,
                                                 geometry.is_some() || !manual_phonemes,
                                             );
+                                            crate::ui::glissando::paint_glissandi(
+                                                window,
+                                                bounds,
+                                                &glissandi,
+                                                clip_start,
+                                                clip_length,
+                                                &view,
+                                                &pitch_view,
+                                                &theme,
+                                                glissando_handles,
+                                            );
                                             if overlay {
                                                 paint_performance_overlay(
                                                     window,
@@ -1103,34 +1179,30 @@ impl AurisApp {
                                                         &theme,
                                                     );
                                                 }
-                                                paint_f0_curve(
-                                                    window,
-                                                    bounds,
-                                                    &geometry.contour,
-                                                    &pitch_spans,
-                                                    &view,
-                                                    &pitch_view,
-                                                    theme.accent,
-                                                );
-                                                paint_f0_curve(
-                                                    window,
-                                                    bounds,
-                                                    &geometry.backend_contour,
-                                                    &pitch_spans,
-                                                    &view,
-                                                    &pitch_view,
-                                                    theme.warning,
-                                                );
-                                                paint_ornament_handles(
-                                                    window,
-                                                    bounds,
-                                                    &notes,
-                                                    clip_start,
-                                                    &tempo,
-                                                    &view,
-                                                    &pitch_view,
-                                                    &theme,
-                                                );
+                                                // The handles go with the curve they shape:
+                                                // a square left behind would still cover the
+                                                // lyric the curve was put away to show.
+                                                if sung_pitch {
+                                                    paint_f0_curve(
+                                                        window,
+                                                        bounds,
+                                                        &geometry.contour,
+                                                        &pitch_spans,
+                                                        &view,
+                                                        &pitch_view,
+                                                        theme.warning,
+                                                    );
+                                                    paint_ornament_handles(
+                                                        window,
+                                                        bounds,
+                                                        &notes,
+                                                        clip_start,
+                                                        &tempo,
+                                                        &view,
+                                                        &pitch_view,
+                                                        &theme,
+                                                    );
+                                                }
                                             }
                                             paint::playhead(
                                                 window,
@@ -1485,9 +1557,28 @@ impl AurisApp {
     /// Latched buttons rather than a menu, because a mode has to be visible from across the room:
     /// the whole hazard of a tool is reaching for it, being interrupted, and coming back to a
     /// pointer that no longer does what the hand expects.
-    pub(crate) fn tool_strip(&self, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
+    /// The tools the roll offers for the clip in it: the glissando tool only where a run can
+    /// be written.
+    pub(crate) fn roll_tools(&self) -> &'static [RollTool] {
+        if self.editing_a_glissando_clip() {
+            &RollTool::ALL
+        } else {
+            &RollTool::PLAIN
+        }
+    }
+
+    /// The tool that acts in the roll: the one in hand, or the pointer where it is not offered.
+    pub(crate) fn tool_in_hand(&self) -> RollTool {
+        self.tool.within(self.roll_tools())
+    }
+
+    pub(crate) fn tool_strip(
+        &self,
+        tools: &'static [RollTool],
+        cx: &mut gpui::Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = self.theme.clone();
-        let current = self.tool;
+        let current = self.tool.within(tools);
         div()
             .flex()
             .items_center()
@@ -1495,7 +1586,7 @@ impl AurisApp {
             // The tool in hand is the one thing in the header strip a hand reaches for while
             // editing, so it keeps its width whatever the window does.
             .flex_shrink_0()
-            .children(RollTool::ALL.map(|tool| {
+            .children(tools.iter().copied().map(|tool| {
                 button(
                     ("roll-tool", tool as usize),
                     self.t(tool.label()),
@@ -1570,11 +1661,17 @@ impl AurisApp {
             return;
         }
 
+        // The glissando tool works on lines rather than on notes, so every press is its own.
+        if self.tool_in_hand() == RollTool::Glissando {
+            self.begin_glissando_press(clip_id, event, cx);
+            return;
+        }
+
         // The velocity tool claims a press on a note outright, ahead of the create and delete
         // gestures: a tool that sometimes removed the note instead is not a tool anyone can trust
         // to be in hand. Empty grid still sweeps a selection, as it does under every tool, so the
         // notes to work on can be gathered without putting the tool down.
-        if self.tool == RollTool::Velocity {
+        if self.tool_in_hand() == RollTool::Velocity {
             match under_pointer {
                 Some(index) => {
                     self.begin_velocity_drag(clip_id, index, event.position.y, event.modifiers)
@@ -1629,7 +1726,10 @@ impl AurisApp {
         // An ornament handle is asked before the notes are: it usually floats outside every
         // note's rectangle, where a press would otherwise draw a brand-new note right under
         // the hand.
+        // Only while it is drawn: a hidden handle that still took the press would turn a click
+        // meant for a note into an ornament edit nobody could see.
         if self.editing_a_singer_clip()
+            && self.panels.sung_pitch
             && let Some((index, handle)) = self.grabbed_ornament_at(
                 clip_id,
                 clip_start,
@@ -2009,7 +2109,7 @@ impl AurisApp {
     /// The same coordinate frame as [`Self::note_end_zones`], and appended to its answer:
     /// both wear the left-right resize arrow, because both drag a vertical edge.
     fn phoneme_divider_zones(&self, clip_start: Ticks, notes: &[Note]) -> Vec<Bounds<Pixels>> {
-        if self.tool != RollTool::Pointer
+        if self.tool_in_hand() != RollTool::Pointer
             || !self
                 .selected_clip
                 .is_some_and(|clip| self.clip_accepts_phonemes(clip))
@@ -2115,7 +2215,7 @@ impl AurisApp {
     }
 
     fn note_end_zones(&self, clip_start: Ticks, notes: &[Note]) -> Vec<Bounds<Pixels>> {
-        if self.tool != RollTool::Pointer {
+        if self.tool_in_hand() != RollTool::Pointer {
             return Vec::new();
         }
         let row = px(self.pitch.row_height);
@@ -2372,6 +2472,15 @@ impl AurisApp {
         };
         // The menu is about what was pointed at, which may be a neighbour's note.
         self.retarget_roll_press(tick, pitch);
+        // A line is over the notes, so a press on it is about the line whichever tool is in hand.
+        if let Some(clip) = self.selected_clip
+            && let Some(hit) = self.roll_glissando_hit(clip, event.position)
+        {
+            let menu = self.glissando_menu(event.position, clip, hit.id());
+            self.open_menu(menu);
+            cx.notify();
+            return;
+        }
         let clip_start = self
             .selected_clip
             .and_then(|clip| self.session.midi_clip(clip))
@@ -3376,20 +3485,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_roll_keeps_both_contours_and_refreshes_after_take_and_note_edits(
+    fn the_roll_draws_the_pitch_the_backend_sings_and_refreshes_after_edits(
         cx: &mut gpui::TestAppContext,
     ) {
         let (app, cx, track, clip) = crate::harness::with_a_singer_clip(cx);
         app.update(cx, |this, cx| {
-            let path = this.session.project_folder().unwrap().join("pitch.voicevox.json");
-            std::fs::write(&path, r#"{"format_version":1,"url":"http://127.0.0.1:1","styles":[{"name":"Test","query_style_id":6000,"decode_style_id":3001}]}"#).unwrap();
-            this.session.set_singer_voice(track, Some(&path)).unwrap();
             this.session.add_note(clip, Note::new(69, Ticks::ZERO, Ticks::QUARTER)).unwrap();
             this.session.add_note(clip, Note::new(72, Ticks::QUARTER * 2, Ticks::QUARTER)).unwrap();
             this.selected_clip = Some(clip);
-            let before = this.singer_sung_geometry().unwrap();
-            assert!(!before.contour.is_empty());
-            assert!(before.backend_contour.is_empty());
+            // No voice yet, so nothing predicts pitch: the host's curve is the one sung.
+            let host = this.singer_sung_geometry().unwrap();
+            assert!(!host.contour.is_empty());
+
+            // VOICEVOX predicts its own pitch, so the host's is not drawn in its place: the
+            // roll shows nothing until a take says what the voice did.
+            let path = this.session.project_folder().unwrap().join("pitch.voicevox.json");
+            std::fs::write(&path, r#"{"format_version":1,"url":"http://127.0.0.1:1","styles":[{"name":"Test","query_style_id":6000,"decode_style_id":3001}]}"#).unwrap();
+            this.session.set_singer_voice(track, Some(&path)).unwrap();
+            assert!(this.singer_sung_geometry().unwrap().contour.is_empty());
             let plan = this.session.sing_plan(track, None).unwrap();
             let render = auris_session::SingingRender {
                 provenance: None,
@@ -3401,25 +3514,22 @@ mod tests {
             };
             this.session.land_singer_render(&plan, &render).unwrap();
             let after = this.singer_sung_geometry().unwrap();
-            assert_eq!(before.contour, after.contour);
-            assert!(!after.backend_contour.is_empty());
-            assert_ne!(after.contour, after.backend_contour);
+            assert!(!after.contour.is_empty());
+            assert_ne!(after.contour, host.contour, "the backend's curve, not the host's");
             let selected = this.selected_midi_clip().unwrap();
             let spans = note_pitch_spans(&selected.notes, selected.start, selected.start + selected.length);
-            assert!(after.backend_contour.iter().flatten().any(|(tick, _)| {
+            assert!(after.contour.iter().flatten().any(|(tick, _)| {
                 *tick > Ticks::QUARTER && *tick < Ticks::QUARTER * 2
             }), "the backend supplies pitch even in the rest");
-            for contour in [&after.contour, &after.backend_contour] {
-                let drawn = note_pitch_contour(contour, &spans);
-                assert!(drawn.len() >= 2, "both notes retain their pitch curves");
-                assert!(drawn.iter().all(|run| spans.iter().any(|&(from, to)| {
-                    run.first().unwrap().0 >= from && run.last().unwrap().0 <= to
-                })), "neither curve may cross the rest or leave the written notes");
-            }
+            let drawn = note_pitch_contour(&after.contour, &spans);
+            assert!(drawn.len() >= 2, "both notes retain their pitch curves");
+            assert!(drawn.iter().all(|run| spans.iter().any(|&(from, to)| {
+                run.first().unwrap().0 >= from && run.last().unwrap().0 <= to
+            })), "the curve may not cross the rest or leave the written notes");
             this.session.transpose_notes(clip, &[0], 1).unwrap();
-            assert!(this.singer_sung_geometry().unwrap().backend_contour.is_empty());
+            assert!(this.singer_sung_geometry().unwrap().contour.is_empty());
             this.session.undo();
-            assert_eq!(this.singer_sung_geometry().unwrap().backend_contour, after.backend_contour);
+            assert_eq!(this.singer_sung_geometry().unwrap().contour, after.contour);
             cx.notify();
         });
         crate::harness::paint(&app, cx);
@@ -5306,6 +5416,62 @@ mod window_tests {
         });
     }
 
+    /// The header switch puts the sung pitch away, and the scoop's handle goes with it: a
+    /// press where the hidden corner sits leaves the scoop alone. The switch brings both back.
+    #[gpui::test]
+    fn the_pitch_switch_hides_the_curve_and_its_handles(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = with_a_singer_clip(cx);
+        app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.session
+                .add_note(clip, Note::new(MIDDLE_C, Ticks::ZERO, BEAT * 2))
+                .unwrap();
+            this.session
+                .set_note_scoop(clip, 0, Some(Scoop::default()))
+                .unwrap();
+            this.open_clip_in_editor(clip);
+        });
+        paint(&app, cx);
+        show_pitch(&app, cx, MIDDLE_C);
+        assert!(app.read_with(cx, |this, _| this.panels.sung_pitch));
+
+        crate::harness::click("roll-sung-pitch", cx);
+        paint(&app, cx);
+        assert!(!app.read_with(cx, |this, _| this.panels.sung_pitch));
+
+        let (from, to) = app.read_with(cx, |this, _| {
+            let origin = this.roll_origin();
+            let tempo = &this.project().tempo_map;
+            let row = this.pitch.row_height;
+            let centre = origin.y
+                + gpui::px((this.pitch.top_pitch as f32 - f32::from(MIDDLE_C)) * row + row / 2.0);
+            let scoop = Scoop::default();
+            let x_at = |seconds: f64| {
+                origin.x
+                    + this
+                        .roll_timeline
+                        .tick_to_x(tempo.seconds_to_ticks(Seconds(seconds)))
+            };
+            (
+                gpui::point(x_at(scoop.seconds), centre + gpui::px(scoop.depth * row)),
+                gpui::point(x_at(0.3), centre + gpui::px(2.0 * row)),
+            )
+        });
+        drag(cx, from, to);
+        app.read_with(cx, |this, _| {
+            let note = &this.session.midi_clip(clip).unwrap().notes[0];
+            assert_eq!(
+                note.scoop,
+                Some(Scoop::default()),
+                "a hidden handle takes no press"
+            );
+        });
+
+        crate::harness::click("roll-sung-pitch", cx);
+        paint(&app, cx);
+        assert!(app.read_with(cx, |this, _| this.panels.sung_pitch));
+    }
+
     /// The note menu dresses and undresses a note: a toggle row adds a default ornament,
     /// and the reset takes every ornament off at once.
     #[gpui::test]
@@ -5480,6 +5646,182 @@ mod window_tests {
         app.read_with(cx, |this, _| {
             let prompt = this.prompt.as_ref().expect("the lyric sheet is open");
             assert_eq!(prompt.field().unwrap().content(), "ら");
+        });
+    }
+
+    /// The lines on the clip under test.
+    fn glissandi(
+        app: &gpui::Entity<crate::app::AurisApp>,
+        cx: &gpui::TestAppContext,
+    ) -> Vec<Glissando> {
+        app.read_with(cx, |this, _| {
+            this.session
+                .glissandi(this.selected_clip.expect("a clip is open"))
+                .to_vec()
+        })
+    }
+
+    /// The roll open with the glissando tool in hand.
+    fn with_the_glissando_tool(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<crate::app::AurisApp>,
+        &mut gpui::VisualTestContext,
+        ClipId,
+    ) {
+        let (app, cx, clip) = with_the_roll_open(cx);
+        app.update(cx, |this, _| this.tool = super::RollTool::Glissando);
+        paint(&app, cx);
+        (app, cx, clip)
+    }
+
+    #[gpui::test]
+    fn a_drag_with_the_glissando_tool_draws_one_run_and_no_notes(cx: &mut TestAppContext) {
+        let (app, cx, clip) = with_the_glissando_tool(cx);
+        let from = roll_point(&app, cx, BEAT, MIDDLE_C);
+        let to = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        drag(cx, from, to);
+
+        let lines = glissandi(&app, cx);
+        assert_eq!(lines.len(), 1);
+        let ends: Vec<_> = lines[0].path.iter().map(|p| (p.at, p.value)).collect();
+        assert_eq!(ends, [(BEAT, 60.0), (BEAT * 3, 65.0)]);
+        assert!(notes(&app, cx).is_empty(), "a run writes no notes");
+        app.update(cx, |this, _| {
+            let heard = this
+                .session
+                .midi_clip(clip)
+                .unwrap()
+                .sounding_notes(120.0)
+                .count();
+            assert_eq!(heard, 3, "the white keys from C up to, not including, F");
+            assert_eq!(this.session.undo(), Some(auris_session::Edit::SetGlissando));
+            assert!(this.session.glissandi(clip).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_runs_end_carried_back_past_its_start_turns_the_run_round(cx: &mut TestAppContext) {
+        let (app, cx, clip) = with_the_glissando_tool(cx);
+        let from = roll_point(&app, cx, BEAT * 2, MIDDLE_C);
+        let to = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        drag(cx, from, to);
+        paint(&app, cx);
+
+        let from = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        let to = roll_point(&app, cx, BEAT, MIDDLE_C + 5);
+        drag(cx, from, to);
+
+        let lines = glissandi(&app, cx);
+        let ends: Vec<_> = lines[0].path.iter().map(|p| (p.at, p.value)).collect();
+        assert_eq!(ends, [(BEAT, 65.0), (BEAT * 2, 60.0)]);
+        app.update(cx, |this, _| {
+            let heard: Vec<u8> = this
+                .session
+                .midi_clip(clip)
+                .unwrap()
+                .sounding_notes(120.0)
+                .map(|n| n.pitch)
+                .collect();
+            assert_eq!(heard, [65, 64, 62], "F down to, not including, C");
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_with_the_glissando_tool_leaves_nothing_behind(cx: &mut TestAppContext) {
+        let (app, cx, clip) = with_the_glissando_tool(cx);
+        let before = app.read_with(cx, |this, _| this.session.midi_clip(clip).unwrap().clone());
+        let at = roll_point(&app, cx, BEAT, MIDDLE_C);
+        click_at(cx, at, gpui::Modifiers::none());
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.session.midi_clip(clip).unwrap(), &before);
+            assert!(this.drag.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_runs_points_move_its_line_bends_and_the_delete_gesture_takes_them(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx, _) = with_the_glissando_tool(cx);
+        let from = roll_point(&app, cx, BEAT, MIDDLE_C);
+        let to = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        drag(cx, from, to);
+        paint(&app, cx);
+
+        // The far end, carried down a semitone.
+        let from = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        let to = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 4);
+        drag(cx, from, to);
+        paint(&app, cx);
+        assert_eq!(glissandi(&app, cx)[0].path[1].value, 64.0);
+
+        // The middle of the line, bent up into a new corner.
+        let middle = app.read_with(cx, |this, _| {
+            this.roll_origin()
+                + super::super::glissando::point_position(
+                    BEAT * 2,
+                    62.0,
+                    Ticks::ZERO,
+                    &this.roll_timeline,
+                    &this.pitch,
+                )
+        });
+        let up = roll_point(&app, cx, BEAT * 2, MIDDLE_C + 5);
+        drag(cx, middle, up);
+        paint(&app, cx);
+        let bent = glissandi(&app, cx);
+        assert_eq!(bent[0].path.len(), 3);
+        assert_eq!(bent[0].path[1].at, BEAT * 2);
+        assert_eq!(bent[0].path[1].value, 65.0);
+
+        // The corner taken out again, then the whole line with one of its two ends.
+        let at = roll_point(&app, cx, BEAT * 2, MIDDLE_C + 5);
+        click_at(cx, at, deleting());
+        paint(&app, cx);
+        assert_eq!(glissandi(&app, cx)[0].path.len(), 2);
+        let at = roll_point(&app, cx, BEAT, MIDDLE_C);
+        click_at(cx, at, deleting());
+        assert!(glissandi(&app, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_run_opens_its_menu_under_any_tool(cx: &mut TestAppContext) {
+        let (app, cx, clip) = with_the_glissando_tool(cx);
+        let from = roll_point(&app, cx, BEAT, MIDDLE_C);
+        let to = roll_point(&app, cx, BEAT * 3, MIDDLE_C + 5);
+        drag(cx, from, to);
+        app.update(cx, |this, _| this.tool = super::RollTool::Pointer);
+        paint(&app, cx);
+        let at = roll_point(&app, cx, BEAT, MIDDLE_C);
+        crate::harness::right_press(cx, at);
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        let id = glissandi(&app, cx)[0].id;
+        app.update(cx, |this, cx| {
+            let menu = this.menu.as_ref().expect("the run's menu is open");
+            assert_eq!(menu.title, this.t(auris_i18n::Key::MenuGlissando));
+            this.run_menu_command(
+                MenuCommand::GlissandoSteps {
+                    clip,
+                    id,
+                    steps: PitchClasses::CHROMATIC,
+                },
+                cx,
+            );
+            this.run_menu_command(MenuCommand::BakeGlissando { clip, id }, cx);
+        });
+        assert!(glissandi(&app, cx).is_empty());
+        assert_eq!(notes(&app, cx).len(), 5, "every key from C to E, written");
+    }
+
+    #[gpui::test]
+    fn the_glissando_tool_is_the_pointer_on_a_singers_notes(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = with_a_singer_clip(cx);
+        app.update(cx, |this, _| {
+            this.open_clip_in_editor(clip);
+            this.tool = super::RollTool::Glissando;
+            assert_eq!(this.roll_tools(), &super::RollTool::PLAIN);
+            assert_eq!(this.tool_in_hand(), super::RollTool::Pointer);
         });
     }
 }

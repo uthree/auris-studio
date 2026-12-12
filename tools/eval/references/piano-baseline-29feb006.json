@@ -1,0 +1,2917 @@
+{
+  "source_revision": "29feb0065ca99d2180e81c6c557e80fff26992ee",
+  "worker_sha256": "0fae7f14522f892cfdbf64bd49ba683914170e61c4145ea3f2832ffe60a2674d",
+  "capture_manifest_sha256": "f18bf422c999d98c6b17b12a738fdb364b7b38736020c3401daa891daf6c2f4d",
+  "analysis_sha256": {
+    "piano_baseline.py": "cafb631507223e1aa91d6258916b4dc31bc724be3504629b96cf2b0892b161c1",
+    "physical_mel.py": "c33874414e8fddfcaa3adbb70942458225f9d076a7ebcdf55517c39e93c443bb",
+    "piano_character.py": "f73591513bfd68338114e397b40748cdf0b1b53ec3abf3b1b3609bbec0f9f071"
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "soundfile": "0.14.0"
+  },
+  "piano_defaults": {
+    "body": 1.0,
+    "damping": 0.0,
+    "decay": 10.0,
+    "detune": 0.257999986410141,
+    "hardness": 0.5,
+    "level": -12.0,
+    "position": 0.11999999731779099,
+    "quality": 1.0,
+    "release": 0.20000000298023224,
+    "render_quality": 2.0,
+    "stiffness": 1.0,
+    "sympathetic": 0.30000001192092896,
+    "width": 1.0
+  },
+  "render_rate": 48000,
+  "character_rate": 32000,
+  "mel": {
+    "rate": 24000,
+    "windows": [
+      512,
+      2048
+    ],
+    "hop": 240,
+    "bands": 64,
+    "fmin": 30,
+    "fmax": 10000,
+    "mel_scale": "HTK, area normalized",
+    "normalization": "whole-note RMS 0.1, no frame normalization or time warp",
+    "compression": 10000.0,
+    "loss": "L1 over reference-valid cells; equal windows, notes within phase, then phases",
+    "duration_s": 3,
+    "phases_s": {
+      "attack": [
+        0,
+        0.15
+      ],
+      "body": [
+        0.15,
+        1
+      ],
+      "tail": [
+        1,
+        3
+      ]
+    },
+    "noise_margin_db": 10
+  },
+  "summary": {
+    "log_mel_l1": 0.22172485497589278,
+    "phases": {
+      "attack": {
+        "l1": 0.3471594537717517,
+        "notes": 81
+      },
+      "body": {
+        "l1": 0.21078089656153226,
+        "notes": 83
+      },
+      "tail": {
+        "l1": 0.1072342145943943,
+        "notes": 83
+      }
+    },
+    "pulse_db": {
+      "eligible": 20,
+      "paired": 20,
+      "bias_db": 12.388901572018842,
+      "mae_db": 12.388901572018842
+    },
+    "tail_drop_db": {
+      "eligible": 39,
+      "paired": 31,
+      "bias_db": 16.010904392247657,
+      "mae_db": 16.367331669038176
+    },
+    "dynamic_steps_db": {
+      "pp_to_mf": {
+        "eligible": 24,
+        "paired": 19,
+        "bias_db": -1.0951317236286642,
+        "mae_db": 2.0476611129924756
+      },
+      "mf_to_ff": {
+        "eligible": 28,
+        "paired": 28,
+        "bias_db": -0.08467017785468155,
+        "mae_db": 2.028954573436816
+      }
+    }
+  },
+  "notes": [
+    {
+      "file": "Piano.ff.A0.aiff",
+      "pitch": 21,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 4.008,
+      "level_margin_db": 60.57502609716397,
+      "log_mel_l1": {
+        "attack": 0.41270353909269003,
+        "body": 0.3455613532273816,
+        "tail": 0.1704040270123448
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          943,
+          929
+        ],
+        "body": [
+          4148,
+          3997
+        ],
+        "tail": [
+          7491,
+          7130
+        ]
+      },
+      "level_db": {
+        "reference": 33.35993940505785,
+        "model": 39.277815410043246
+      },
+      "pulse_db": {
+        "reference": -8.898674191724838,
+        "model": -2.4804262261542687
+      }
+    },
+    {
+      "file": "Piano.mf.C1.aiff",
+      "pitch": 24,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.214,
+      "level_margin_db": 24.021082530310636,
+      "log_mel_l1": {
+        "attack": 0.3749628926078627,
+        "body": 0.34929942591316476,
+        "tail": 0.24355559420288808
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          665,
+          651
+        ],
+        "body": [
+          3130,
+          3115
+        ],
+        "tail": [
+          6159,
+          6023
+        ]
+      },
+      "level_db": {
+        "reference": 22.483549247115032,
+        "model": 28.766584598300497
+      },
+      "pulse_db": {
+        "reference": -5.40278845574274,
+        "model": -3.4730890379567665
+      }
+    },
+    {
+      "file": "Piano.pp.E1.aiff",
+      "pitch": 28,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.062,
+      "level_margin_db": 13.188878841200433,
+      "log_mel_l1": {
+        "attack": 0.4713941017521481,
+        "body": 0.4401156435174733,
+        "tail": 0.22704822126876056
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          47,
+          3
+        ],
+        "body": [
+          2545,
+          2419
+        ],
+        "tail": [
+          4801,
+          4394
+        ]
+      },
+      "level_db": {
+        "reference": 12.187585974888401,
+        "model": 18.287864025157642
+      }
+    },
+    {
+      "file": "Piano.mf.E1.aiff",
+      "pitch": 28,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.434,
+      "level_margin_db": 22.849558564711494,
+      "log_mel_l1": {
+        "attack": 0.5052787899482692,
+        "body": 0.44061646369404905,
+        "tail": 0.21068173493670259
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          608,
+          588
+        ],
+        "body": [
+          3117,
+          3004
+        ],
+        "tail": [
+          6074,
+          5897
+        ]
+      },
+      "level_db": {
+        "reference": 21.344745140765298,
+        "model": 29.24144662445837
+      },
+      "pulse_db": {
+        "reference": -22.932205465102665,
+        "model": 4.816471253710994
+      }
+    },
+    {
+      "file": "Piano.ff.E1.aiff",
+      "pitch": 28,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.262,
+      "level_margin_db": 32.024898074538086,
+      "log_mel_l1": {
+        "attack": 0.36586210851201684,
+        "body": 0.35595386510513033,
+        "tail": 0.16424705024584155
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          883,
+          903
+        ],
+        "body": [
+          4113,
+          4020
+        ],
+        "tail": [
+          7961,
+          8001
+        ]
+      },
+      "level_db": {
+        "reference": 34.870694477585126,
+        "model": 39.49227186243617
+      },
+      "pulse_db": {
+        "reference": -8.1551849482,
+        "model": 2.6228412759213744
+      }
+    },
+    {
+      "file": "Piano.pp.G1.aiff",
+      "pitch": 31,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.384,
+      "level_margin_db": 14.174869126414647,
+      "log_mel_l1": {
+        "attack": 0.3670973076562668,
+        "body": 0.3584500078665254,
+        "tail": 0.2703065477386708
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          491,
+          476
+        ],
+        "body": [
+          2470,
+          2358
+        ],
+        "tail": [
+          5112,
+          4890
+        ]
+      },
+      "level_db": {
+        "reference": 13.263445988320877,
+        "model": 19.765822656579243
+      }
+    },
+    {
+      "file": "Piano.mf.G1.aiff",
+      "pitch": 31,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.694,
+      "level_margin_db": 26.164403755171453,
+      "log_mel_l1": {
+        "attack": 0.49530897313497124,
+        "body": 0.3787100335908593,
+        "tail": 0.21031911360881667
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          646,
+          635
+        ],
+        "body": [
+          3313,
+          3228
+        ],
+        "tail": [
+          7055,
+          6988
+        ]
+      },
+      "level_db": {
+        "reference": 24.52938348639158,
+        "model": 30.531693788497073
+      },
+      "pulse_db": {
+        "reference": -4.534167516158753,
+        "model": 14.006509541951388
+      }
+    },
+    {
+      "file": "Piano.ff.G1.aiff",
+      "pitch": 31,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.522,
+      "level_margin_db": 33.10531967122365,
+      "log_mel_l1": {
+        "attack": 0.5135626150295676,
+        "body": 0.33737356147151487,
+        "tail": 0.16764873372748237
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          898,
+          888
+        ],
+        "body": [
+          4380,
+          4383
+        ],
+        "tail": [
+          8880,
+          8859
+        ]
+      },
+      "level_db": {
+        "reference": 35.79694677618584,
+        "model": 40.81157262319256
+      },
+      "pulse_db": {
+        "reference": -1.238350556987348,
+        "model": 10.422729100792942
+      }
+    },
+    {
+      "file": "Piano.pp.A1.aiff",
+      "pitch": 33,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.036,
+      "level_margin_db": 5.067795854673802,
+      "log_mel_l1": {
+        "attack": null,
+        "body": 0.46643890231183527,
+        "tail": 0.3517471624590437
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          20,
+          0
+        ],
+        "body": [
+          1922,
+          1787
+        ],
+        "tail": [
+          3812,
+          3137
+        ]
+      },
+      "level_db": {
+        "reference": 5.247608248246273,
+        "model": 20.51890229549151
+      }
+    },
+    {
+      "file": "Piano.mf.A1.aiff",
+      "pitch": 33,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.434,
+      "level_margin_db": 23.82546583354823,
+      "log_mel_l1": {
+        "attack": 0.3996420409088701,
+        "body": 0.3683717653920574,
+        "tail": 0.22841427171345272
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          675,
+          661
+        ],
+        "body": [
+          3286,
+          3253
+        ],
+        "tail": [
+          6965,
+          7040
+        ]
+      },
+      "level_db": {
+        "reference": 22.17134572363621,
+        "model": 30.66415149840774
+      },
+      "pulse_db": {
+        "reference": -7.816985471778981,
+        "model": 11.835269545075871
+      }
+    },
+    {
+      "file": "Piano.ff.A1.aiff",
+      "pitch": 33,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.47,
+      "level_margin_db": 27.856916973663843,
+      "log_mel_l1": {
+        "attack": 0.403077871534305,
+        "body": 0.32743272607043117,
+        "tail": 0.1805415225558975
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          811,
+          794
+        ],
+        "body": [
+          4105,
+          4099
+        ],
+        "tail": [
+          8431,
+          8476
+        ]
+      },
+      "level_db": {
+        "reference": 30.510473502353488,
+        "model": 40.420098120223855
+      },
+      "pulse_db": {
+        "reference": -2.2317009042438953,
+        "model": 5.581795696051963
+      }
+    },
+    {
+      "file": "Piano.pp.C2.aiff",
+      "pitch": 36,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.428,
+      "level_margin_db": 15.639809108621483,
+      "log_mel_l1": {
+        "attack": 0.4237666782375402,
+        "body": 0.31959523049753047,
+        "tail": 0.26938012788356125
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          465,
+          464
+        ],
+        "body": [
+          2786,
+          2685
+        ],
+        "tail": [
+          5644,
+          5200
+        ]
+      },
+      "level_db": {
+        "reference": 15.19341625666014,
+        "model": 23.921467767113693
+      }
+    },
+    {
+      "file": "Piano.mf.C2.aiff",
+      "pitch": 36,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.428,
+      "level_margin_db": 35.99032824635729,
+      "log_mel_l1": {
+        "attack": 0.2701632000588524,
+        "body": 0.31143041906196434,
+        "tail": 0.2008136091593382
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          745,
+          740
+        ],
+        "body": [
+          3829,
+          3793
+        ],
+        "tail": [
+          7954,
+          7995
+        ]
+      },
+      "level_db": {
+        "reference": 29.4731850437923,
+        "model": 34.268005294258316
+      },
+      "pulse_db": {
+        "reference": -9.940626550628327,
+        "model": 1.1983294235752835
+      }
+    },
+    {
+      "file": "Piano.ff.C2.aiff",
+      "pitch": 36,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.22,
+      "level_margin_db": 31.73076251702266,
+      "log_mel_l1": {
+        "attack": 0.31598069491912717,
+        "body": 0.3253501298417154,
+        "tail": 0.18193368967122078
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          879,
+          868
+        ],
+        "body": [
+          4386,
+          4465
+        ],
+        "tail": [
+          9158,
+          9263
+        ]
+      },
+      "level_db": {
+        "reference": 34.50432934210489,
+        "model": 44.200795577631304
+      },
+      "pulse_db": {
+        "reference": -4.026155079037725,
+        "model": 0.5665886036749529
+      }
+    },
+    {
+      "file": "Piano.pp.E2.aiff",
+      "pitch": 40,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.08,
+      "level_margin_db": 14.760160817162202,
+      "log_mel_l1": {
+        "attack": 0.6044438066074754,
+        "body": 0.4060688416401508,
+        "tail": 0.19567499083727488
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          68,
+          2
+        ],
+        "body": [
+          2735,
+          2650
+        ],
+        "tail": [
+          5709,
+          5155
+        ]
+      },
+      "level_db": {
+        "reference": 14.594392803921103,
+        "model": 23.269250533619488
+      }
+    },
+    {
+      "file": "Piano.mf.E2.aiff",
+      "pitch": 40,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.682,
+      "level_margin_db": 29.931577233952957,
+      "log_mel_l1": {
+        "attack": 0.485028274209026,
+        "body": 0.357835160458008,
+        "tail": 0.1691608732162117
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          733,
+          714
+        ],
+        "body": [
+          3846,
+          3765
+        ],
+        "tail": [
+          7516,
+          7296
+        ]
+      },
+      "level_db": {
+        "reference": 28.097146160504547,
+        "model": 33.31829708030339
+      },
+      "pulse_db": {
+        "reference": -21.79767135440049,
+        "model": 2.4096176614351723
+      }
+    },
+    {
+      "file": "Piano.ff.E2.aiff",
+      "pitch": 40,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.482,
+      "level_margin_db": 33.26597548225677,
+      "log_mel_l1": {
+        "attack": 0.4562757728558824,
+        "body": 0.33503153492452303,
+        "tail": 0.1681312547226609
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          928,
+          909
+        ],
+        "body": [
+          4428,
+          4354
+        ],
+        "tail": [
+          8875,
+          8751
+        ]
+      },
+      "level_db": {
+        "reference": 35.91711436825939,
+        "model": 43.53834571632468
+      },
+      "pulse_db": {
+        "reference": -17.942420841563354,
+        "model": 1.2421674090146642
+      }
+    },
+    {
+      "file": "Piano.pp.G2.aiff",
+      "pitch": 43,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.148,
+      "level_margin_db": 2.592553930140234,
+      "log_mel_l1": {
+        "attack": 0.7920219333357669,
+        "body": 0.336037389972637,
+        "tail": 0.16436257894009268
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          43,
+          1
+        ],
+        "body": [
+          1822,
+          1531
+        ],
+        "tail": [
+          4454,
+          3689
+        ]
+      },
+      "level_db": {
+        "reference": 3.7827011543707103,
+        "model": 24.93486662260355
+      }
+    },
+    {
+      "file": "Piano.mf.G2.aiff",
+      "pitch": 43,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.132,
+      "level_margin_db": 26.57613930749256,
+      "log_mel_l1": {
+        "attack": 0.4636459871831325,
+        "body": 0.2400668244852851,
+        "tail": 0.15191293320306581
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          721,
+          699
+        ],
+        "body": [
+          3572,
+          3564
+        ],
+        "tail": [
+          7267,
+          7273
+        ]
+      },
+      "level_db": {
+        "reference": 25.37851314295346,
+        "model": 35.637021839643324
+      },
+      "pulse_db": {
+        "reference": 1.9065535015308146,
+        "model": 7.861948178239676
+      }
+    },
+    {
+      "file": "Piano.ff.G2.aiff",
+      "pitch": 43,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.44,
+      "level_margin_db": 33.64538064331904,
+      "log_mel_l1": {
+        "attack": 0.4870529668037139,
+        "body": 0.23219582429956148,
+        "tail": 0.1239017296055159
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          943,
+          934
+        ],
+        "body": [
+          4756,
+          4724
+        ],
+        "tail": [
+          9324,
+          9330
+        ]
+      },
+      "level_db": {
+        "reference": 36.29189680141119,
+        "model": 45.904660882630395
+      },
+      "pulse_db": {
+        "reference": -2.951339671894414,
+        "model": 7.6012130216456795
+      }
+    },
+    {
+      "file": "Piano.pp.A2.aiff",
+      "pitch": 45,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.042,
+      "level_margin_db": 13.482889106049354,
+      "log_mel_l1": {
+        "attack": 0.6727868183825872,
+        "body": 0.35313250275609565,
+        "tail": 0.13411423431825395
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          83,
+          3
+        ],
+        "body": [
+          2671,
+          2486
+        ],
+        "tail": [
+          5453,
+          4442
+        ]
+      },
+      "level_db": {
+        "reference": 13.398382902947814,
+        "model": 24.56553747517189
+      }
+    },
+    {
+      "file": "Piano.mf.A2.aiff",
+      "pitch": 45,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.408,
+      "level_margin_db": 28.255049528106092,
+      "log_mel_l1": {
+        "attack": 0.3635760170985028,
+        "body": 0.2804592062061708,
+        "tail": 0.11455860932090503
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          764,
+          760
+        ],
+        "body": [
+          3926,
+          3877
+        ],
+        "tail": [
+          7668,
+          7147
+        ]
+      },
+      "level_db": {
+        "reference": 27.453442682510204,
+        "model": 35.05848466680481
+      },
+      "pulse_db": {
+        "reference": 4.018734364529112,
+        "model": 11.33099682801313
+      }
+    },
+    {
+      "file": "Piano.ff.A2.aiff",
+      "pitch": 45,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.582,
+      "level_margin_db": 32.91506633662931,
+      "log_mel_l1": {
+        "attack": 0.39001940873080987,
+        "body": 0.26246954637666325,
+        "tail": 0.0870213144823832
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          918,
+          914
+        ],
+        "body": [
+          4550,
+          4528
+        ],
+        "tail": [
+          8955,
+          8592
+        ]
+      },
+      "level_db": {
+        "reference": 35.57339475510361,
+        "model": 44.86092888875854
+      },
+      "pulse_db": {
+        "reference": 4.913659925729297,
+        "model": 10.968092448774609
+      }
+    },
+    {
+      "file": "Piano.pp.C3.aiff",
+      "pitch": 48,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.478,
+      "level_margin_db": 21.265958751927773,
+      "log_mel_l1": {
+        "attack": 0.6198952069188839,
+        "body": 0.3730643531235964,
+        "tail": 0.11826526877911853
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          520,
+          486
+        ],
+        "body": [
+          2411,
+          2082
+        ],
+        "tail": [
+          4769,
+          3346
+        ]
+      },
+      "level_db": {
+        "reference": 15.282223541671412,
+        "model": 23.621933516193906
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 25.2988165138982
+      }
+    },
+    {
+      "file": "Piano.mf.C3.aiff",
+      "pitch": 48,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.554,
+      "level_margin_db": 30.702003991164677,
+      "log_mel_l1": {
+        "attack": 0.4205946168585352,
+        "body": 0.23431737779010736,
+        "tail": 0.07325297184767743
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          775,
+          779
+        ],
+        "body": [
+          3877,
+          3817
+        ],
+        "tail": [
+          7886,
+          7355
+        ]
+      },
+      "level_db": {
+        "reference": 30.131514420679054,
+        "model": 34.223744146840666
+      },
+      "pulse_db": {
+        "reference": -1.0309254205139489,
+        "model": 13.875394174957673
+      },
+      "tail_drop_db": {
+        "reference": 14.238003419689383,
+        "model": 25.301572947344436
+      }
+    },
+    {
+      "file": "Piano.ff.C3.aiff",
+      "pitch": 48,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.578,
+      "level_margin_db": 35.871987505017835,
+      "log_mel_l1": {
+        "attack": 0.40030438902051685,
+        "body": 0.213793050107132,
+        "tail": 0.05954153705574848
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          942,
+          950
+        ],
+        "body": [
+          4779,
+          4759
+        ],
+        "tail": [
+          9488,
+          9240
+        ]
+      },
+      "level_db": {
+        "reference": 38.65090808455223,
+        "model": 44.085660856263345
+      },
+      "pulse_db": {
+        "reference": -6.002034147982038,
+        "model": 9.759847358710335
+      },
+      "tail_drop_db": {
+        "reference": 17.406453960430703,
+        "model": 25.294060091087395
+      }
+    },
+    {
+      "file": "Piano.pp.E3.aiff",
+      "pitch": 52,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.204,
+      "level_margin_db": 23.86220094914639,
+      "log_mel_l1": {
+        "attack": 0.4160720532504933,
+        "body": 0.31008373566930625,
+        "tail": 0.09090272642660012
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          566,
+          546
+        ],
+        "body": [
+          2908,
+          2523
+        ],
+        "tail": [
+          5922,
+          4583
+        ]
+      },
+      "level_db": {
+        "reference": 20.544594666803526,
+        "model": 22.546046526478914
+      },
+      "tail_drop_db": {
+        "reference": 8.940187480595148,
+        "model": 30.658520751518843
+      }
+    },
+    {
+      "file": "Piano.mf.E3.aiff",
+      "pitch": 52,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.166,
+      "level_margin_db": 32.26549950393619,
+      "log_mel_l1": {
+        "attack": 0.28371543659482973,
+        "body": 0.19725475222030198,
+        "tail": 0.05584504694972024
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          806,
+          785
+        ],
+        "body": [
+          3872,
+          3713
+        ],
+        "tail": [
+          7699,
+          6770
+        ]
+      },
+      "level_db": {
+        "reference": 31.810032610218055,
+        "model": 33.57203389832534
+      },
+      "pulse_db": {
+        "reference": -1.2081816297966241,
+        "model": 9.368376283317026
+      },
+      "tail_drop_db": {
+        "reference": 18.893201680311467,
+        "model": 30.628677834288382
+      }
+    },
+    {
+      "file": "Piano.ff.E3.aiff",
+      "pitch": 52,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.76,
+      "level_margin_db": 35.79788637004665,
+      "log_mel_l1": {
+        "attack": 0.24860804153728178,
+        "body": 0.16622920106867,
+        "tail": 0.04706064175165682
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          941,
+          954
+        ],
+        "body": [
+          4663,
+          4620
+        ],
+        "tail": [
+          9010,
+          8341
+        ]
+      },
+      "level_db": {
+        "reference": 38.35386173924189,
+        "model": 43.60990527286794
+      },
+      "pulse_db": {
+        "reference": -6.084346193805766,
+        "model": 6.908548291852435
+      },
+      "tail_drop_db": {
+        "reference": 22.12818595832532,
+        "model": 30.64073280948936
+      }
+    },
+    {
+      "file": "Piano.pp.G3.aiff",
+      "pitch": 55,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.148,
+      "level_margin_db": 13.858160386898206,
+      "log_mel_l1": {
+        "attack": 0.6931077009372809,
+        "body": 0.4344802852057354,
+        "tail": 0.2479005278412773
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          64,
+          4
+        ],
+        "body": [
+          2302,
+          1764
+        ],
+        "tail": [
+          5112,
+          3245
+        ]
+      },
+      "level_db": {
+        "reference": 11.23554298684649,
+        "model": 24.507857136875323
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 34.35198060074909
+      }
+    },
+    {
+      "file": "Piano.mf.G3.aiff",
+      "pitch": 55,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.544,
+      "level_margin_db": 36.247029060922756,
+      "log_mel_l1": {
+        "attack": 0.35617716152262757,
+        "body": 0.2016776164830546,
+        "tail": 0.11163844636912552
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          706,
+          705
+        ],
+        "body": [
+          3596,
+          3189
+        ],
+        "tail": [
+          7549,
+          5964
+        ]
+      },
+      "level_db": {
+        "reference": 26.77740298836959,
+        "model": 35.29417804668799
+      },
+      "tail_drop_db": {
+        "reference": 17.273590560609787,
+        "model": 37.13230740587973
+      }
+    },
+    {
+      "file": "Piano.ff.G3.aiff",
+      "pitch": 55,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.494,
+      "level_margin_db": 33.51880467696069,
+      "log_mel_l1": {
+        "attack": 0.3261604991494637,
+        "body": 0.15497311300389455,
+        "tail": 0.08115545124176074
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          926,
+          940
+        ],
+        "body": [
+          4431,
+          4326
+        ],
+        "tail": [
+          8723,
+          7385
+        ]
+      },
+      "level_db": {
+        "reference": 36.23452083508346,
+        "model": 45.39334147086524
+      },
+      "tail_drop_db": {
+        "reference": 19.776355650805034,
+        "model": 36.88938476262525
+      }
+    },
+    {
+      "file": "Piano.pp.A3.aiff",
+      "pitch": 57,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.192,
+      "level_margin_db": 14.800228225327787,
+      "log_mel_l1": {
+        "attack": 0.6836584714498243,
+        "body": 0.4827591897943547,
+        "tail": 0.2163225786751252
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          65,
+          3
+        ],
+        "body": [
+          2646,
+          2143
+        ],
+        "tail": [
+          5497,
+          3598
+        ]
+      },
+      "level_db": {
+        "reference": 12.356455924836315,
+        "model": 23.7759238593842
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 33.81343177537051
+      }
+    },
+    {
+      "file": "Piano.mf.A3.aiff",
+      "pitch": 57,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.524,
+      "level_margin_db": 29.889388453328493,
+      "log_mel_l1": {
+        "attack": 0.6113305348141022,
+        "body": 0.2673960789545091,
+        "tail": 0.14747292462753828
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          720,
+          730
+        ],
+        "body": [
+          3481,
+          2960
+        ],
+        "tail": [
+          7165,
+          5568
+        ]
+      },
+      "level_db": {
+        "reference": 21.13961020674327,
+        "model": 34.46543968246801
+      },
+      "tail_drop_db": {
+        "reference": 17.125345870540563,
+        "model": 38.36281080883557
+      }
+    },
+    {
+      "file": "Piano.ff.A3.aiff",
+      "pitch": 57,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.762,
+      "level_margin_db": 30.67364019514891,
+      "log_mel_l1": {
+        "attack": 0.42591555897294175,
+        "body": 0.15070347801712908,
+        "tail": 0.10458827944735553
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          945,
+          960
+        ],
+        "body": [
+          4826,
+          4617
+        ],
+        "tail": [
+          9193,
+          7745
+        ]
+      },
+      "level_db": {
+        "reference": 33.29942705445386,
+        "model": 44.50442122040322
+      },
+      "tail_drop_db": {
+        "reference": 24.168310466099697,
+        "model": 38.80556675598241
+      }
+    },
+    {
+      "file": "Piano.pp.B3.aiff",
+      "pitch": 59,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.334,
+      "level_margin_db": 13.934353588249621,
+      "log_mel_l1": {
+        "attack": 0.28847413086424156,
+        "body": 0.20415162438916515,
+        "tail": 0.13766989666157278
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          587,
+          545
+        ],
+        "body": [
+          2591,
+          1557
+        ],
+        "tail": [
+          4863,
+          2837
+        ]
+      },
+      "level_db": {
+        "reference": 11.455899041642873,
+        "model": 22.101275288705647
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 36.26208006760458
+      }
+    },
+    {
+      "file": "Piano.mf.B3.aiff",
+      "pitch": 59,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.63,
+      "level_margin_db": 31.46769668498507,
+      "log_mel_l1": {
+        "attack": 0.2614259535167406,
+        "body": 0.1448487747647064,
+        "tail": 0.07024817581176304
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          741,
+          722
+        ],
+        "body": [
+          3610,
+          2826
+        ],
+        "tail": [
+          7047,
+          4429
+        ]
+      },
+      "level_db": {
+        "reference": 23.179247802593256,
+        "model": 33.34078255592367
+      },
+      "tail_drop_db": {
+        "reference": 19.693956598149846,
+        "model": 37.83776286376002
+      }
+    },
+    {
+      "file": "Piano.ff.B3.aiff",
+      "pitch": 59,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.59,
+      "level_margin_db": 31.664552143194914,
+      "log_mel_l1": {
+        "attack": 0.2420852674025834,
+        "body": 0.11278333123126398,
+        "tail": 0.04340646665864144
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          931,
+          941
+        ],
+        "body": [
+          4670,
+          4296
+        ],
+        "tail": [
+          8767,
+          6617
+        ]
+      },
+      "level_db": {
+        "reference": 34.211366639388444,
+        "model": 43.633079814038744
+      },
+      "tail_drop_db": {
+        "reference": 27.330218137326703,
+        "model": 37.8383249186726
+      }
+    },
+    {
+      "file": "Piano.pp.C4.aiff",
+      "pitch": 60,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.47,
+      "level_margin_db": 16.390313220723364,
+      "log_mel_l1": {
+        "attack": 0.6427488546930173,
+        "body": 0.2282479210623956,
+        "tail": 0.0964513138607726
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          527,
+          436
+        ],
+        "body": [
+          2216,
+          1161
+        ],
+        "tail": [
+          3615,
+          1519
+        ]
+      },
+      "level_db": {
+        "reference": 13.911650952735497,
+        "model": 21.13297102878882
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 36.18694111796329
+      }
+    },
+    {
+      "file": "Piano.mf.C4.aiff",
+      "pitch": 60,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.342,
+      "level_margin_db": 33.293675483265545,
+      "log_mel_l1": {
+        "attack": 0.3941760556709163,
+        "body": 0.13061279445319657,
+        "tail": 0.034243704021305416
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          732,
+          714
+        ],
+        "body": [
+          3535,
+          2705
+        ],
+        "tail": [
+          6729,
+          3797
+        ]
+      },
+      "level_db": {
+        "reference": 25.3657605297812,
+        "model": 32.48870575059791
+      },
+      "tail_drop_db": {
+        "reference": 11.240228009016768,
+        "model": 35.60782108743932
+      }
+    },
+    {
+      "file": "Piano.ff.C4.aiff",
+      "pitch": 60,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.544,
+      "level_margin_db": 37.018810804558264,
+      "log_mel_l1": {
+        "attack": 0.2710344793501987,
+        "body": 0.0973504504229865,
+        "tail": 0.01785836314667955
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          945,
+          960
+        ],
+        "body": [
+          4957,
+          4639
+        ],
+        "tail": [
+          9531,
+          7442
+        ]
+      },
+      "level_db": {
+        "reference": 39.66742106370388,
+        "model": 42.838978441904445
+      },
+      "tail_drop_db": {
+        "reference": 20.91375668916617,
+        "model": 35.58573836390708
+      }
+    },
+    {
+      "file": "Piano.pp.D4.aiff",
+      "pitch": 62,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.014,
+      "level_margin_db": 11.101420495475693,
+      "log_mel_l1": {
+        "attack": 0.7981454169432263,
+        "body": 0.34036820474865437,
+        "tail": 0.08933154302857672
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          79,
+          78
+        ],
+        "body": [
+          2196,
+          1397
+        ],
+        "tail": [
+          3323,
+          1570
+        ]
+      },
+      "level_db": {
+        "reference": 9.131137856577732,
+        "model": 22.31995701415274
+      },
+      "tail_drop_db": {
+        "reference": 3.3642196682404677,
+        "model": 46.57056256845768
+      }
+    },
+    {
+      "file": "Piano.mf.D4.aiff",
+      "pitch": 62,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.404,
+      "level_margin_db": 33.28120827469238,
+      "log_mel_l1": {
+        "attack": 0.31776928394501086,
+        "body": 0.22062623052136282,
+        "tail": 0.01815888151283446
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          727,
+          723
+        ],
+        "body": [
+          3418,
+          2476
+        ],
+        "tail": [
+          6355,
+          3547
+        ]
+      },
+      "level_db": {
+        "reference": 25.367227627303116,
+        "model": 33.68596920378293
+      },
+      "tail_drop_db": {
+        "reference": 1.2409166064252903,
+        "model": 39.4843935085126
+      }
+    },
+    {
+      "file": "Piano.ff.D4.aiff",
+      "pitch": 62,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.718,
+      "level_margin_db": 34.18285502917038,
+      "log_mel_l1": {
+        "attack": 0.23161009161285745,
+        "body": 0.15039774728136412,
+        "tail": 0.014051719659386112
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          945,
+          960
+        ],
+        "body": [
+          4659,
+          4208
+        ],
+        "tail": [
+          8820,
+          5957
+        ]
+      },
+      "level_db": {
+        "reference": 36.775363777213165,
+        "model": 44.0985418040487
+      },
+      "tail_drop_db": {
+        "reference": 15.620285365864458,
+        "model": 39.46471606842286
+      }
+    },
+    {
+      "file": "Piano.pp.E4.aiff",
+      "pitch": 64,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.194,
+      "level_margin_db": 13.429243397674103,
+      "log_mel_l1": {
+        "attack": 0.5362761405689748,
+        "body": 0.4445920159271314,
+        "tail": 0.10287329549596765
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          81,
+          12
+        ],
+        "body": [
+          1802,
+          1256
+        ],
+        "tail": [
+          3854,
+          2299
+        ]
+      },
+      "level_db": {
+        "reference": 11.422583826399197,
+        "model": 20.43436122073841
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 52.61191358106952
+      }
+    },
+    {
+      "file": "Piano.mf.E4.aiff",
+      "pitch": 64,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.294,
+      "level_margin_db": 32.017872581039974,
+      "log_mel_l1": {
+        "attack": 0.33535103900817376,
+        "body": 0.15660232881933217,
+        "tail": 0.05400526088291746
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          756,
+          775
+        ],
+        "body": [
+          3160,
+          2157
+        ],
+        "tail": [
+          5755,
+          3205
+        ]
+      },
+      "level_db": {
+        "reference": 24.485751937829498,
+        "model": 32.14131718690745
+      },
+      "tail_drop_db": {
+        "reference": 19.567605843274052,
+        "model": 37.7947205385329
+      }
+    },
+    {
+      "file": "Piano.ff.E4.aiff",
+      "pitch": 64,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.696,
+      "level_margin_db": 34.30939451136653,
+      "log_mel_l1": {
+        "attack": 0.32631905240889025,
+        "body": 0.11060047716108448,
+        "tail": 0.02973188824966449
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          940,
+          952
+        ],
+        "body": [
+          4648,
+          4161
+        ],
+        "tail": [
+          8081,
+          5292
+        ]
+      },
+      "level_db": {
+        "reference": 36.81507791852687,
+        "model": 42.7338136905302
+      },
+      "tail_drop_db": {
+        "reference": 27.859852402652265,
+        "model": 37.79039650267933
+      }
+    },
+    {
+      "file": "Piano.pp.F4.aiff",
+      "pitch": 65,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.34,
+      "level_margin_db": 21.904653326128987,
+      "log_mel_l1": {
+        "attack": 0.22358412203919914,
+        "body": 0.08438101859297088,
+        "tail": 0.023079930489760734
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          597,
+          533
+        ],
+        "body": [
+          2398,
+          1458
+        ],
+        "tail": [
+          4117,
+          2429
+        ]
+      },
+      "level_db": {
+        "reference": 19.534554500130636,
+        "model": 21.68782433845133
+      },
+      "tail_drop_db": {
+        "reference": 8.580895072378592,
+        "model": 41.125222568858746
+      }
+    },
+    {
+      "file": "Piano.mf.F4.aiff",
+      "pitch": 65,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.454,
+      "level_margin_db": 35.5424178623947,
+      "log_mel_l1": {
+        "attack": 0.2368105888671534,
+        "body": 0.10388090232220687,
+        "tail": 0.03396053872167213
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          739,
+          709
+        ],
+        "body": [
+          3059,
+          2041
+        ],
+        "tail": [
+          5748,
+          3513
+        ]
+      },
+      "level_db": {
+        "reference": 28.31171379110029,
+        "model": 33.07910694229315
+      },
+      "tail_drop_db": {
+        "reference": 21.37905715245815,
+        "model": 36.02483549079795
+      }
+    },
+    {
+      "file": "Piano.ff.F4.aiff",
+      "pitch": 65,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.616,
+      "level_margin_db": 37.180626877415946,
+      "log_mel_l1": {
+        "attack": 0.21179295907790002,
+        "body": 0.07676834469988557,
+        "tail": 0.028661816168338378
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          942,
+          960
+        ],
+        "body": [
+          4662,
+          4034
+        ],
+        "tail": [
+          7826,
+          4771
+        ]
+      },
+      "level_db": {
+        "reference": 39.72300623693795,
+        "model": 43.51553448331563
+      },
+      "tail_drop_db": {
+        "reference": 23.327335225523946,
+        "model": 36.016674908089655
+      }
+    },
+    {
+      "file": "Piano.pp.G4.aiff",
+      "pitch": 67,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.234,
+      "level_margin_db": 21.64223124814329,
+      "log_mel_l1": {
+        "attack": 0.14052120118989422,
+        "body": 0.0702123928801015,
+        "tail": 0.03658716816487693
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          578,
+          501
+        ],
+        "body": [
+          2338,
+          1290
+        ],
+        "tail": [
+          3900,
+          2101
+        ]
+      },
+      "level_db": {
+        "reference": 19.38708016906556,
+        "model": 20.85025624944596
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 32.44474818241068
+      }
+    },
+    {
+      "file": "Piano.mf.G4.aiff",
+      "pitch": 67,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.36,
+      "level_margin_db": 39.03801634318926,
+      "log_mel_l1": {
+        "attack": 0.13869498775701708,
+        "body": 0.06662876753345333,
+        "tail": 0.01915705398226072
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          872,
+          876
+        ],
+        "body": [
+          3816,
+          2783
+        ],
+        "tail": [
+          6698,
+          3511
+        ]
+      },
+      "level_db": {
+        "reference": 31.81976831041956,
+        "model": 32.38018042066904
+      },
+      "tail_drop_db": {
+        "reference": 15.501753628204487,
+        "model": 32.84680424050103
+      }
+    },
+    {
+      "file": "Piano.ff.G4.aiff",
+      "pitch": 67,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.688,
+      "level_margin_db": 35.56308697907771,
+      "log_mel_l1": {
+        "attack": 0.1603122789830103,
+        "body": 0.0615999145473069,
+        "tail": 0.013860167805601141
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          942,
+          957
+        ],
+        "body": [
+          4598,
+          4002
+        ],
+        "tail": [
+          7658,
+          4304
+        ]
+      },
+      "level_db": {
+        "reference": 38.135478251802795,
+        "model": 42.89887071186419
+      },
+      "tail_drop_db": {
+        "reference": 24.01206283295918,
+        "model": 32.845064748481164
+      }
+    },
+    {
+      "file": "Piano.pp.A4.aiff",
+      "pitch": 69,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.032,
+      "level_margin_db": 7.3828505257002455,
+      "log_mel_l1": {
+        "attack": 0.45581196365491444,
+        "body": 0.1962678360576249,
+        "tail": 0.2340672224789042
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          41,
+          4
+        ],
+        "body": [
+          1774,
+          1118
+        ],
+        "tail": [
+          2812,
+          1350
+        ]
+      },
+      "level_db": {
+        "reference": 5.851776599258068,
+        "model": 18.468948513166158
+      },
+      "tail_drop_db": {
+        "reference": 4.9944848324032245,
+        "model": 31.559635770102474
+      }
+    },
+    {
+      "file": "Piano.mf.A4.aiff",
+      "pitch": 69,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.236,
+      "level_margin_db": 33.6192691908504,
+      "log_mel_l1": {
+        "attack": 0.20635622166967846,
+        "body": 0.13027863548659116,
+        "tail": 0.06558392285864836
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          762,
+          737
+        ],
+        "body": [
+          3349,
+          2047
+        ],
+        "tail": [
+          5837,
+          2956
+        ]
+      },
+      "level_db": {
+        "reference": 26.376675321333284,
+        "model": 30.25113632036033
+      },
+      "tail_drop_db": {
+        "reference": 19.436988860313285,
+        "model": 31.536160351889073
+      }
+    },
+    {
+      "file": "Piano.ff.A4.aiff",
+      "pitch": 69,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.278,
+      "level_margin_db": 33.38956052642167,
+      "log_mel_l1": {
+        "attack": 0.17258238746005578,
+        "body": 0.07182999657487515,
+        "tail": 0.042266782805676875
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          936,
+          950
+        ],
+        "body": [
+          4549,
+          3825
+        ],
+        "tail": [
+          7566,
+          4096
+        ]
+      },
+      "level_db": {
+        "reference": 35.92503460654267,
+        "model": 40.876587040589854
+      },
+      "tail_drop_db": {
+        "reference": 27.974977214971588,
+        "model": 31.53805139476531
+      }
+    },
+    {
+      "file": "Piano.pp.B4.aiff",
+      "pitch": 71,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.246,
+      "level_margin_db": 25.85674395623569,
+      "log_mel_l1": {
+        "attack": 0.20946270691085028,
+        "body": 0.2301173086079325,
+        "tail": 0.04836564603262894
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          572,
+          521
+        ],
+        "body": [
+          1853,
+          1037
+        ],
+        "tail": [
+          2742,
+          1193
+        ]
+      },
+      "level_db": {
+        "reference": 23.350151234984153,
+        "model": 18.5044466656982
+      },
+      "tail_drop_db": {
+        "reference": null,
+        "model": 30.40163097540851
+      }
+    },
+    {
+      "file": "Piano.mf.B4.aiff",
+      "pitch": 71,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.448,
+      "level_margin_db": 44.29718985952272,
+      "log_mel_l1": {
+        "attack": 0.1308937240093676,
+        "body": 0.11963159299659745,
+        "tail": 0.031580952130043555
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          892,
+          895
+        ],
+        "body": [
+          3522,
+          2493
+        ],
+        "tail": [
+          5988,
+          3349
+        ]
+      },
+      "level_db": {
+        "reference": 36.900059445407585,
+        "model": 30.835201879526476
+      },
+      "tail_drop_db": {
+        "reference": 20.550586123233668,
+        "model": 30.049355030142397
+      }
+    },
+    {
+      "file": "Piano.ff.B4.aiff",
+      "pitch": 71,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.492,
+      "level_margin_db": 41.33644625631035,
+      "log_mel_l1": {
+        "attack": 0.17623351721606903,
+        "body": 0.09950606014763803,
+        "tail": 0.03151321113722367
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          945,
+          960
+        ],
+        "body": [
+          4860,
+          4080
+        ],
+        "tail": [
+          7159,
+          3935
+        ]
+      },
+      "level_db": {
+        "reference": 43.61822508275927,
+        "model": 41.41880797644248
+      },
+      "tail_drop_db": {
+        "reference": 22.99589152093835,
+        "model": 30.05096977365137
+      }
+    },
+    {
+      "file": "Piano.pp.C5.aiff",
+      "pitch": 72,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.456,
+      "level_margin_db": 18.949288247044333,
+      "log_mel_l1": {
+        "attack": 0.1951391236075358,
+        "body": 0.1459448556672543,
+        "tail": 0.14366984413579023
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          516,
+          461
+        ],
+        "body": [
+          1627,
+          833
+        ],
+        "tail": [
+          2519,
+          949
+        ]
+      },
+      "level_db": {
+        "reference": 16.626508827496703,
+        "model": 16.668666788605123
+      },
+      "tail_drop_db": {
+        "reference": 11.388755657523797,
+        "model": 30.974859494239613
+      }
+    },
+    {
+      "file": "Piano.mf.C5.aiff",
+      "pitch": 72,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.426,
+      "level_margin_db": 34.98052992539449,
+      "log_mel_l1": {
+        "attack": 0.1433359088101139,
+        "body": 0.09555526520974345,
+        "tail": 0.06830623799215009
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          684,
+          672
+        ],
+        "body": [
+          2909,
+          1809
+        ],
+        "tail": [
+          4739,
+          2276
+        ]
+      },
+      "level_db": {
+        "reference": 27.691862732915354,
+        "model": 29.456624666170544
+      },
+      "tail_drop_db": {
+        "reference": 27.86061996792033,
+        "model": 30.391037047327586
+      }
+    },
+    {
+      "file": "Piano.ff.C5.aiff",
+      "pitch": 72,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.236,
+      "level_margin_db": 38.205612333958626,
+      "log_mel_l1": {
+        "attack": 0.13281277221668422,
+        "body": 0.07682415100742718,
+        "tail": 0.061669654680187015
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          945,
+          960
+        ],
+        "body": [
+          4746,
+          3918
+        ],
+        "tail": [
+          6754,
+          3770
+        ]
+      },
+      "level_db": {
+        "reference": 40.45306055811639,
+        "model": 40.099932344780306
+      },
+      "tail_drop_db": {
+        "reference": 35.93584427892166,
+        "model": 30.41122148866858
+      }
+    },
+    {
+      "file": "Piano.mf.D5.aiff",
+      "pitch": 74,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.234,
+      "level_margin_db": 30.076368677321184,
+      "log_mel_l1": {
+        "attack": 0.12025904932806322,
+        "body": 0.0960046425528904,
+        "tail": 0.046050314039377684
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          686,
+          673
+        ],
+        "body": [
+          2676,
+          1624
+        ],
+        "tail": [
+          3471,
+          1717
+        ]
+      },
+      "level_db": {
+        "reference": 22.99470546952232,
+        "model": 30.581570693478465
+      }
+    },
+    {
+      "file": "Piano.ff.D5.aiff",
+      "pitch": 74,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.434,
+      "level_margin_db": 34.69208064535229,
+      "log_mel_l1": {
+        "attack": 0.11041775161528161,
+        "body": 0.05565639790050928,
+        "tail": 0.026758377660405563
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          944,
+          960
+        ],
+        "body": [
+          4511,
+          3806
+        ],
+        "tail": [
+          6111,
+          3353
+        ]
+      },
+      "level_db": {
+        "reference": 37.30749580931142,
+        "model": 41.33522461244133
+      }
+    },
+    {
+      "file": "Piano.pp.E5.aiff",
+      "pitch": 76,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.168,
+      "level_margin_db": 21.422484875557526,
+      "log_mel_l1": {
+        "attack": 0.19719748934379822,
+        "body": 0.16724169044612686,
+        "tail": 0.09633461365433302
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          558,
+          529
+        ],
+        "body": [
+          1435,
+          686
+        ],
+        "tail": [
+          1900,
+          888
+        ]
+      },
+      "level_db": {
+        "reference": 19.172124811452193,
+        "model": 14.86229681378431
+      }
+    },
+    {
+      "file": "Piano.mf.E5.aiff",
+      "pitch": 76,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.436,
+      "level_margin_db": 39.77434100204293,
+      "log_mel_l1": {
+        "attack": 0.11957679735221746,
+        "body": 0.09292953283299607,
+        "tail": 0.03774278696861485
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          811,
+          863
+        ],
+        "body": [
+          2950,
+          2076
+        ],
+        "tail": [
+          3690,
+          1895
+        ]
+      },
+      "level_db": {
+        "reference": 32.62348164544645,
+        "model": 29.32317058711515
+      }
+    },
+    {
+      "file": "Piano.ff.E5.aiff",
+      "pitch": 76,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.624,
+      "level_margin_db": 39.33905819744103,
+      "log_mel_l1": {
+        "attack": 0.11320452611160187,
+        "body": 0.0636691430101615,
+        "tail": 0.01854823938555738
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          944,
+          957
+        ],
+        "body": [
+          4103,
+          3353
+        ],
+        "tail": [
+          5393,
+          3309
+        ]
+      },
+      "level_db": {
+        "reference": 41.75536497245182,
+        "model": 40.323392426013704
+      }
+    },
+    {
+      "file": "Piano.pp.F5.aiff",
+      "pitch": 77,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.18,
+      "level_margin_db": 13.375357869385141,
+      "log_mel_l1": {
+        "attack": 0.21182978152604914,
+        "body": 0.2735579927881383,
+        "tail": 0.10958222665494416
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          566,
+          513
+        ],
+        "body": [
+          1476,
+          834
+        ],
+        "tail": [
+          2231,
+          1140
+        ]
+      },
+      "level_db": {
+        "reference": 11.258529088765725,
+        "model": 13.81093694504761
+      }
+    },
+    {
+      "file": "Piano.mf.F5.aiff",
+      "pitch": 77,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.392,
+      "level_margin_db": 33.62157615749011,
+      "log_mel_l1": {
+        "attack": 0.14432959071350235,
+        "body": 0.12859093019524642,
+        "tail": 0.08254469743876
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          742,
+          728
+        ],
+        "body": [
+          2488,
+          1833
+        ],
+        "tail": [
+          3293,
+          1781
+        ]
+      },
+      "level_db": {
+        "reference": 26.42059894788097,
+        "model": 28.738484833922374
+      }
+    },
+    {
+      "file": "Piano.ff.F5.aiff",
+      "pitch": 77,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.766,
+      "level_margin_db": 35.950156685213905,
+      "log_mel_l1": {
+        "attack": 0.08992432114291722,
+        "body": 0.06848166218747825,
+        "tail": 0.057029158222995535
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          945,
+          960
+        ],
+        "body": [
+          4030,
+          3670
+        ],
+        "tail": [
+          4787,
+          3032
+        ]
+      },
+      "level_db": {
+        "reference": 38.43413245363823,
+        "model": 39.93168337833977
+      }
+    },
+    {
+      "file": "Piano.mf.G5.aiff",
+      "pitch": 79,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.39,
+      "level_margin_db": 18.76588250467599,
+      "log_mel_l1": {
+        "attack": 0.27601681165554587,
+        "body": 0.13175021391894337,
+        "tail": 0.13176071837048964
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          684,
+          675
+        ],
+        "body": [
+          2136,
+          1347
+        ],
+        "tail": [
+          2819,
+          1174
+        ]
+      },
+      "level_db": {
+        "reference": 11.868095485419898,
+        "model": 26.136769931446683
+      }
+    },
+    {
+      "file": "Piano.ff.G5.aiff",
+      "pitch": 79,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.472,
+      "level_margin_db": 23.281065736674158,
+      "log_mel_l1": {
+        "attack": 0.2797258754531881,
+        "body": 0.09097469606842984,
+        "tail": 0.10544090318382476
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          932,
+          944
+        ],
+        "body": [
+          3875,
+          3258
+        ],
+        "tail": [
+          4375,
+          2202
+        ]
+      },
+      "level_db": {
+        "reference": 25.951640598888787,
+        "model": 37.76226314089247
+      }
+    },
+    {
+      "file": "Piano.mf.A5.aiff",
+      "pitch": 81,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.224,
+      "level_margin_db": 28.700713541855755,
+      "log_mel_l1": {
+        "attack": 0.18026811255893554,
+        "body": 0.14167604839103343,
+        "tail": 0.1792663462951618
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          737,
+          798
+        ],
+        "body": [
+          2309,
+          1440
+        ],
+        "tail": [
+          2424,
+          1178
+        ]
+      },
+      "level_db": {
+        "reference": 21.529983248200356,
+        "model": 24.60934248605003
+      }
+    },
+    {
+      "file": "Piano.ff.A5.aiff",
+      "pitch": 81,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.386,
+      "level_margin_db": 30.90033773985992,
+      "log_mel_l1": {
+        "attack": 0.1337745859425533,
+        "body": 0.0862180513428831,
+        "tail": 0.12542438650909338
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          930,
+          938
+        ],
+        "body": [
+          3680,
+          3221
+        ],
+        "tail": [
+          3644,
+          1922
+        ]
+      },
+      "level_db": {
+        "reference": 33.37910094190505,
+        "model": 36.784942687297395
+      }
+    },
+    {
+      "file": "Piano.pp.C6.aiff",
+      "pitch": 84,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.0,
+      "level_margin_db": 6.027771636922925,
+      "log_mel_l1": {
+        "attack": 0.903417341322868,
+        "body": 0.21008891126337084,
+        "tail": 0.09673896478485491
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          205,
+          201
+        ],
+        "body": [
+          1546,
+          956
+        ],
+        "tail": [
+          1772,
+          652
+        ]
+      },
+      "level_db": {
+        "reference": 4.904406929544078,
+        "model": 5.173059871650395
+      }
+    },
+    {
+      "file": "Piano.mf.C6.aiff",
+      "pitch": 84,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.298,
+      "level_margin_db": 31.372435628046865,
+      "log_mel_l1": {
+        "attack": 0.20871657545995487,
+        "body": 0.09035763487118831,
+        "tail": 0.09267658197038564
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          669,
+          668
+        ],
+        "body": [
+          2184,
+          1470
+        ],
+        "tail": [
+          2303,
+          934
+        ]
+      },
+      "level_db": {
+        "reference": 17.4745217232943,
+        "model": 25.247502812076014
+      }
+    },
+    {
+      "file": "Piano.ff.C6.aiff",
+      "pitch": 84,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.472,
+      "level_margin_db": 41.918953747319485,
+      "log_mel_l1": {
+        "attack": 0.15593205128620902,
+        "body": 0.060938252712047516,
+        "tail": 0.06600027792542058
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          904,
+          908
+        ],
+        "body": [
+          3466,
+          3099
+        ],
+        "tail": [
+          3516,
+          1762
+        ]
+      },
+      "level_db": {
+        "reference": 31.37125597356606,
+        "model": 38.35510963086555
+      }
+    },
+    {
+      "file": "Piano.mf.E6.aiff",
+      "pitch": 88,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.194,
+      "level_margin_db": 31.598050950785588,
+      "log_mel_l1": {
+        "attack": 0.3243012597794901,
+        "body": 0.1269614540237144,
+        "tail": 0.13961818862479297
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          679,
+          688
+        ],
+        "body": [
+          2025,
+          1432
+        ],
+        "tail": [
+          1875,
+          585
+        ]
+      },
+      "level_db": {
+        "reference": 23.05868798784808,
+        "model": 22.354888130340246
+      }
+    },
+    {
+      "file": "Piano.ff.E6.aiff",
+      "pitch": 88,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.496,
+      "level_margin_db": 46.362577034009334,
+      "log_mel_l1": {
+        "attack": 0.17928621505724468,
+        "body": 0.08181696174565434,
+        "tail": 0.06755030981888846
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          904,
+          909
+        ],
+        "body": [
+          3287,
+          2953
+        ],
+        "tail": [
+          3178,
+          1779
+        ]
+      },
+      "level_db": {
+        "reference": 38.868038000114964,
+        "model": 36.3808573572601
+      }
+    },
+    {
+      "file": "Piano.pp.C7.aiff",
+      "pitch": 96,
+      "dynamic": "pp",
+      "velocity": 0.35,
+      "reference_onset_s": 0.04,
+      "level_margin_db": 1.9553050784886823,
+      "log_mel_l1": {
+        "attack": null,
+        "body": 0.26194911814650923,
+        "tail": 0.040915214948684935
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          24,
+          0
+        ],
+        "body": [
+          1426,
+          998
+        ],
+        "tail": [
+          1196,
+          332
+        ]
+      },
+      "level_db": {
+        "reference": 1.686007253862038,
+        "model": -5.7781010247458395
+      }
+    },
+    {
+      "file": "Piano.mf.C7.aiff",
+      "pitch": 96,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.25,
+      "level_margin_db": 16.746799586079376,
+      "log_mel_l1": {
+        "attack": 0.44836806450230793,
+        "body": 0.09212099146456286,
+        "tail": 0.026895386458875018
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          676,
+          665
+        ],
+        "body": [
+          1989,
+          1486
+        ],
+        "tail": [
+          1520,
+          544
+        ]
+      },
+      "level_db": {
+        "reference": 11.256663582321455,
+        "model": 16.259801493583783
+      }
+    },
+    {
+      "file": "Piano.ff.C7.aiff",
+      "pitch": 96,
+      "dynamic": "ff",
+      "velocity": 0.95,
+      "reference_onset_s": 0.422,
+      "level_margin_db": 35.83385771387928,
+      "log_mel_l1": {
+        "attack": 0.23749264578580065,
+        "body": 0.04967807502905325,
+        "tail": 0.013093725442387641
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          928,
+          954
+        ],
+        "body": [
+          3479,
+          3174
+        ],
+        "tail": [
+          3208,
+          2005
+        ]
+      },
+      "level_db": {
+        "reference": 30.657933862987598,
+        "model": 33.02610273779586
+      }
+    },
+    {
+      "file": "Piano.mf.C8.aiff",
+      "pitch": 108,
+      "dynamic": "mf",
+      "velocity": 0.65,
+      "reference_onset_s": 0.166,
+      "level_margin_db": 7.982567581630846,
+      "log_mel_l1": {
+        "attack": 0.5869252104939208,
+        "body": 0.038814480483465856,
+        "tail": 0.010281408559943856
+      },
+      "valid_mel_cells_by_window": {
+        "attack": [
+          814,
+          823
+        ],
+        "body": [
+          2391,
+          1848
+        ],
+        "tail": [
+          1075,
+          146
+        ]
+      },
+      "level_db": {
+        "reference": 3.639059193811303,
+        "model": 8.923372121353443
+      }
+    }
+  ]
+}

@@ -31,7 +31,7 @@ impl Song {
 
     fn turn(&mut self, prompt: &str, attachments: Vec<PathBuf>, allow: bool) -> String {
         eprintln!("USER: {prompt}");
-        self.session.begin_agent_request();
+        self.session.begin_agent_request("");
         self.worker
             .send(
                 &json!({"say":prompt,"attachments":attachments,"policy":Policy::default()})

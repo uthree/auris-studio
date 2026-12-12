@@ -51,7 +51,7 @@ pub fn generate(
          Preserve those exact choices. Use the same note-authoring and production workflow as the agent panel. \
          Write expressive parts yourself with add_clip/read_notes/edit_notes, including the lead, \
          motif developments, countermelodies, distinctive bass lines and fills. Do not use compose, \
-         accompaniment, candidates, phrase_variation, arrangement or recipe edits here; use generate_phrase \
+         accompaniment or recipe edits here; use generate_phrase \
          only for plain chord/pad backing, simple arpeggios or basic drum pulses on supporting tracks. \
          Write lyrics (supplied below), section chords, notes and arrangement, then purposeful handoffs/SFX, \
          then mix using mixer_graph and supported effects. Synthesize all selected vocal parts with sing \
@@ -225,8 +225,7 @@ fn execute(
     evidence: &mut Evidence,
 ) -> Result<Value, String> {
     match &command {
-        Command::Accompaniment { .. } | Command::Candidates { .. }
-        | Command::PhraseVariation { .. } | Command::Arrangement { .. } | Command::EditRecipe { .. } =>
+        Command::Accompaniment { .. } | Command::EditRecipe { .. } =>
             return Err("Write expressive notes directly with edit_notes. Only simple backing may use generate_phrase.".into()),
         Command::GeneratePhrase { part, .. } if !matches!(part.as_str(), "chords" | "pad" | "arp" | "drums" | "kick" | "snare" | "hat") =>
             return Err("Author lead and bass notes directly with edit_notes".into()),

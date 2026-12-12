@@ -82,7 +82,7 @@ mod tests {
         // A second call opens the file anew, as every MCP call does.
         let mut session = crate::opened(path.to_str().unwrap()).unwrap();
         session.set_param(auris_session::ParamTarget::TrackGain(track), -12.0);
-        session.save_with_checkpoint().unwrap();
+        session.save_from_tool().unwrap();
         let edited = std::fs::read(&path).unwrap();
         let second = listen(&mut session, 1, 1, first.report["audition_id"].as_str()).unwrap();
         assert_eq!(second.report["compare_to"], first.report["audition_id"]);

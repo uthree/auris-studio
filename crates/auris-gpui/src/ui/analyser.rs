@@ -343,7 +343,9 @@ impl AurisApp {
         let drawn = view.clone();
         div()
             .h(px(HEIGHT))
-            .w_full()
+            // Stretched by the window's column, not `w_full`: see the envelope graph, which a
+            // percentage width once drew sixteen pixels wide.
+            .min_w_0()
             .flex_shrink_0()
             .px_2()
             .py_1()

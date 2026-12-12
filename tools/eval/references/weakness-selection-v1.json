@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "name": "weakness-selection-v1",
+  "frozen": "2026-12-01",
+  "purpose": "Choose which habit of the composer's sung melodies to work on first, from differences that hold against more than one corpus, so that a corpus's language or tempo is not mistaken for a habit. Written before the new measurement.",
+  "songs": {
+    "A": "sung workshop candidates composed since 2026-11-10 and the sung trial songs of 2026-11-12 and 2026-11-13, one value a request: the median over a thread's candidates, the spring trials together as one",
+    "B": "the eight takes of take-variance-2026-12-01: two directions, read as a check that nothing in A is out of date, never as independent songs"
+  },
+  "references": {
+    "pdmx": "the 282 PDMX pop and rock sung parts",
+    "pdmx_fast": "those of them whose first tempo is 130 beats a minute or more",
+    "pop909": "POP909 (Chinese pop, MIT), the MELODY track, placed on the bars of beat_midi.txt and rounded to sixteenths"
+  },
+  "families": {
+    "entries": ["second_half_entry_share", "downbeat_entry_share", "pickup_entry_share", "commonest_entry_share"],
+    "spacing": ["commonest_spacing_share", "spacing_entropy_bits", "on_the_beat_share", "off_beat_eighth_share", "sixteenth_or_finer_share", "syncopated_share", "anticipated_share", "notes_of_a_beat_or_more_share"],
+    "repetition": ["distinct_line_rhythm_share", "exactly_repeated_line_share", "commonest_bar_rhythm_share", "distinct_bar_rhythm_share", "same_rhythm_four_bars_back_share", "self_information_bits", "bar_rhythm_seen_before_share", "bar_melody_seen_before_share", "best_rhythm_lag_share"],
+    "pitch": ["repeated_pitch_share", "step_share", "leap_share", "mean_interval_semitones", "leap_continues_share", "range_semitones", "line_range_semitones", "contour_entropy_bits"],
+    "length": ["notes_per_line", "bars_per_line", "rest_between_lines_beats", "line_final_note_beats"]
+  },
+  "rule": {
+    "weakness": "against every reference A has a chance of a higher value of 0.75 or more, or of 0.25 or less, on the same side, with p of 0.01 or less; and the median of B is on that side of every reference's median",
+    "rank": "a feature by its smallest distance of the chance from 0.5 over the references, a family by its best feature",
+    "taken_forward": "the three best families that hold a weakness; fewer if fewer do",
+    "partial": "a feature that meets the rule against A but not B is listed as possibly out of date, and is not taken forward",
+    "reading": "a habit that differs from two corpora is a place to look. Neither corpus is Japanese, and no feature here was shown to make a melody better"
+  }
+}

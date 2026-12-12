@@ -304,9 +304,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 Physical::new(Model::Mallet),
                 &[
                     ("Marimba", &[]),
+                    // Damped as the Iowa vibraphone's notes are, 82 dB a second: the bar's own
+                    // eight or so at C4, and the damper's 75.
                     (
                         "Vibraphone",
-                        &[("bar", 1.0), ("tremolo", 0.3), ("level", -16.0)],
+                        &[
+                            ("bar", 1.0),
+                            ("tremolo", 0.3),
+                            ("release", 0.8),
+                            ("level", -16.0),
+                        ],
                     ),
                     (
                         "Xylophone",

@@ -202,6 +202,21 @@ def noise_floor(x):
     return np.percentile(stft(x), 10, axis=0)
 
 
+def band_pulse(x, f0, band):
+    """Power-envelope modulation near the fundamental, in dB."""
+    seg = x[int(0.1 * RATE) : int(0.8 * RATE)]
+    t = np.arange(len(seg)) / RATE
+    sos = butter(4, band, btype="band", fs=RATE, output="sos")
+    e = np.abs(hilbert(sosfiltfilt(sos, seg))) ** 2
+    e = e / (e.mean() + 1e-30)
+    e = e / np.exp(np.polyval(np.polyfit(t, np.log(e + 1e-9), 1), t))
+    e -= e.mean()
+    best = 0.0
+    for fm in np.linspace(0.97 * f0, 1.25 * f0, 60):
+        best = max(best, abs(np.sum(e * np.exp(-2j * np.pi * fm * t)) * 2 / len(e)))
+    return float(20 * np.log10(best + 1e-9))
+
+
 def measure(x, pitch, noise=None):
     """Every statistic of one note, as a dict of lists of numbers (NaN where it does not apply).
     `noise` is a recording's own noise, bin by bin: it sets the floor beneath each band's
@@ -317,20 +332,7 @@ def measure(x, pitch, noise=None):
     # pulse: modulation of the band's envelope near the note's period
     pulse = [np.nan] * len(PULSE_BANDS)
     if pitch <= PULSE_TOP:
-        seg = x[int(0.1 * RATE) : int(0.8 * RATE)]
-        t = np.arange(len(seg)) / RATE
-        for i, (lo, hi) in enumerate(PULSE_BANDS):
-            sos = butter(4, [lo, hi], btype="band", fs=RATE, output="sos")
-            e = np.abs(hilbert(sosfiltfilt(sos, seg))) ** 2
-            e = e / (e.mean() + 1e-30)
-            e = e / np.exp(np.polyval(np.polyfit(t, np.log(e + 1e-9), 1), t))
-            e -= e.mean()
-            best = 0.0
-            for fm in np.linspace(0.97 * f0, 1.25 * f0, 60):
-                best = max(
-                    best, abs(np.sum(e * np.exp(-2j * np.pi * fm * t)) * 2 / len(e))
-                )
-            pulse[i] = 20 * np.log10(best + 1e-9)
+        pulse = [band_pulse(x, f0, band) for band in PULSE_BANDS]
     out["pulse"] = pulse
     out["inharmonicity"] = [b]
     return {k: [float(v) for v in vals] for k, vals in out.items()}
@@ -495,7 +497,8 @@ def main():
     )
     parser.add_argument("reference", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("prepare")
+    prepare_parser = commands.add_parser("prepare")
+    prepare_parser.add_argument("--lock", type=Path, default=LOCK)
     commands.add_parser("stats")
     one = commands.add_parser("score")
     one.add_argument("worker", type=Path)
@@ -509,7 +512,7 @@ def main():
     two.add_argument("--json", type=Path, default=None)
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare(args.reference)
+        prepare(args.reference, args.lock)
     elif args.command == "stats":
         recorded_stats(args.reference)
     elif args.command == "score":

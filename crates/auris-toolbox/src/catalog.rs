@@ -183,6 +183,16 @@ pub fn tool_catalog() -> Vec<ToolDefinition> {
             discover_tools::DESCRIPTION,
             discover_tools::run,
         ),
+        ToolDefinition {
+            name: script_tools::NAME.into(),
+            description: script_tools::DESCRIPTION.into(),
+            parameters: parameter_schema::<script_tools::SavedArgs>(),
+            call: Box::new(|args| {
+                let args = serde_json::from_value(args)
+                    .map_err(|error| format!("Invalid arguments for script_tools: {error}"))?;
+                script_tools::saved(&ToolGroups::default(), args)
+            }),
+        },
         definition::<read_report::Args>(
             read_report::NAME,
             read_report::DESCRIPTION,
@@ -338,12 +348,16 @@ pub mod tool_help {
         }
         let project = "/absolute/path/Song/Song.auris";
         let mut examples = match name {
-            "arrangement" => serde_json::json!([
-                {"project":project,"operation":{"kind":"inspect","start_bar":1,"bars":8}},
-                {"project":project,"operation":{"kind":"inspect_breathing","track":1,"role":"lead","start_tick":0,"end_tick":15360,"min_rest_ticks":480,"phrase_ends":[15360]}},
-                {"project":project,"operation":{"kind":"validate","expected_revision":"copy-from-current-inspection","changes":[{"purpose":"Release the lead phrase before its answer","edit":{"kind":"breath","clips":[2],"rests":[{"start_tick":14880,"end_tick":15360}],"min_note_ticks":120,"protected_notes":[],"omit_notes":[]}}]}},
-                {"project":project,"operation":{"kind":"validate","expected_revision":"copy-from-inspection","changes":[{"purpose":"Spread chorus guitar attacks","edit":{"kind":"performance","clip":2,"settings":{"strum":{"spread_ms":25}}}}]}},
-                {"project":project,"operation":{"kind":"apply","plan_id":"copy-from-validation","expected_revision":"same-original-revision"}}
+            "script_tools" => serde_json::json!([
+                {"operation":{"kind":"list","query":"compare"}},
+                {"operation":{"kind":"inspect","name":"compare-timbres","version":"1"}},
+                {"operation":{"kind":"register","manifest":{"name":"compare-timbres","version":"1","description":"Find the active project","runtime":"python","tools":["inspect_project"]},"source":"def main(auris, args):\n    return auris.call('inspect_project')"}},
+                {"project":project,"operation":{"kind":"run","name":"compare-timbres","version":"1"}}
+            ]),
+            "sound_design" => serde_json::json!([
+                {"project":project,"operation":{"kind":"analyze","source":{"kind":"file","path":"samples/kick.wav"},"profile":{}}},
+                {"project":project,"operation":{"kind":"inspect_join","outgoing":{"source":{"kind":"clip","clip":2},"at_seconds":0.8},"incoming":{"source":{"kind":"clip","clip":2},"at_seconds":0.15}}},
+                {"project":project,"operation":{"kind":"preview_instrument","track":1,"pitch":60,"profile":{}}}
             ]),
             "mixer_graph" => serde_json::json!([
                 {"project":project,"operation":{"action":"read"}},
@@ -369,6 +383,12 @@ pub mod tool_help {
                 {"project":project,"clip":2,"operation":{"kind":"copy","track":1,"start_tick":30720,"transpose":12}},
                 {"project":project,"clip":2,"operation":{"kind":"loop","end_tick":61440}}
             ]),
+            "edit_glissando" => serde_json::json!([
+                {"project":project,"clip":2,"operation":{"kind":"read"}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","path":[{"bar":4,"beat":3,"pitch":84},{"bar":4,"beat":4.5,"pitch":60}],"steps":"white","velocity":0.8,"velocity_end":0.5}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","glissando":1,"steps":[0,2,4,7,9],"legato":2.0}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"bake","glissando":1}}
+            ]),
             "preview" => serde_json::json!([
                 {"project":project,"range":{"start_bar":1,"bars":4}}
             ]),
@@ -379,6 +399,15 @@ pub mod tool_help {
             "history" => serde_json::json!([
                 {"operation":{"kind":"read"}},
                 {"operation":{"kind":"undo","group":1,"expected_revision":12}}
+            ]),
+            "compose_cue" => serde_json::json!([
+                {"project":project,"cue":{"kind":"victory","lead":1,"chords":2,"bass":3,"seed":0}},
+                {"project":project,"cue":{"kind":"item","seconds":2.5,"at_bar":9,"lead":1}}
+            ]),
+            "render" => serde_json::json!([
+                {"project":project,"destination":{"kind":"mix","path":"renders/theme.ogg"}},
+                {"project":project,"destination":{"kind":"sections","folder":"sfx/v1"},"format":"ogg","trim_silence":true,"mono":true,"normalize_peak_db":-1},
+                {"project":project,"destination":{"kind":"mix","path":"bgm/field.ogg"},"intro_loop":true,"normalize_lufs":-16}
             ]),
             "design_sfx" => serde_json::json!([
                 {"project":project,"track":1,"design":{"kind":"generate","category":"pickup","seed":7}},

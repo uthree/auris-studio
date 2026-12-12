@@ -66,6 +66,8 @@ pub enum Icon {
     Agent,
     /// Step back one edit: an arrow turning back on itself.
     Undo,
+    /// The song's past: Atelier's clock with its arrow turning back.
+    History,
     /// Speed: a lightning bolt, for the agent's fast mode.
     Bolt,
     /// Step forward one edit: Undo's arrow, mirrored.
@@ -166,6 +168,7 @@ impl Icon {
             Self::Wave => AtelierIconName::Waveform,
             Self::Agent => AtelierIconName::Sparkles,
             Self::Undo => AtelierIconName::Undo,
+            Self::History => AtelierIconName::History,
             Self::Redo => AtelierIconName::Redo,
             Self::Bolt => AtelierIconName::Bolt,
             // The nearest mark in the set: a rating is a judgement passed, as a check is.

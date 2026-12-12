@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "name": "entry-intervention-v1",
+  "frozen": "2026-12-01",
+  "purpose": "Which of two changes, if either, moves where a composed melody's lines enter the bar towards the songs people wrote. Written before either change was composed with.",
+  "arms": {
+    "control": "the composer as it is: a development warning when no line in eight or more enters in the second half of a bar, and when nine in ten enter at one point",
+    "threshold": "the first of those warnings fires under one line in four, the 25th percentile of both corpora (PDMX 0.27, POP909 0.25), and names the count; nothing else changes",
+    "shown": "melody_shape reports, for the song and for each section, how many lines enter on the downbeat and in the second half of a bar, beside the middle half of the songs of the two corpora; no warning changes and the report says no value is asked for",
+    "build": "the branch after its merge of main (875dff38), each arm one patch on it, in one binary each"
+  },
+  "directions": {
+    "rule": "the newest threads since 2026-11-10 with a sung, single-voice direction that continues no parent and whose direction and request name no way of entering; one direction a thread",
+    "chosen": ["song-18e907c4259e6888-131b8-2/1", "song-18e85fd1fd1ec370-e9fc-0/1", "song-18e801f1abcaeec4-8534-0/2", "song-18e74cef5bdba9b0-6374-1/1"],
+    "why": "16 of 157 directions name a way of entering, and the songs whose direction does are not the ones with the habit"
+  },
+  "takes": {
+    "per_direction_and_arm": 2,
+    "total": 24,
+    "order": "one at a time, the arms in turn within each direction and pass, starting from another arm in each, so a drift in the service falls on all three",
+    "composer": "Claude Code with AURIS_TRIAL_MODEL=sonnet and AURIS_TRIAL_FAST=0; its version is recorded with every take",
+    "stop": "the melody is final when the composer enters the arrangement phase, after which the host withdraws an edit that changes it. A take is stopped there and its checkpoint measured, unless the score phase's checks on its melody are unmet then: such a song is sent back at its end, so it is left to run until it ends. The eight takes of take-variance-v1 entered arrangement with none unmet and none returned to the score.",
+    "failures": "a take that does not reach the arrangement phase within 1800 s, or fails, counts as an attempt and is composed once more; after two attempts its cell stays short. An attempt ended by the account's usage limit, or by a restart of the computer, is not counted."
+  },
+  "measures": {
+    "tool": "melody_profile.py on the foreground singer, lines cut at rests as in its corpora",
+    "primary": "second_half_entry_share",
+    "secondary": ["downbeat_entry_share", "pickup_entry_share"],
+    "guards": ["commonest_entry_share", "syncopated_share", "commonest_spacing_share", "distinct_bar_rhythm_share", "same_rhythm_four_bars_back_share", "corpus_model_z", "lines", "notes"],
+    "also": "the seconds and the tool calls the score phase took, and the score phase's unmet checks"
+  },
+  "decision": {
+    "test": "the mean over directions of (arm mean - control mean), against every exchange of takes between the two within a direction; one-sided, upward; the two arms together by Holm at 0.05",
+    "passes": "an arm passes when the primary measure passes that test and the mean of downbeat_entry_share falls",
+    "overshoot": "an arm whose median second-half share is above 0.65 or median commonest entry share above 0.75 has made a new habit and does not pass",
+    "clumping": "an arm whose songs sit within 0.05 above its own threshold in half its takes or more is reported as answering the threshold, whatever its test says",
+    "broken": "an arm does not pass when a guard's mean moves by more than the control's own standard deviation in the direction away from the corpus median, or the score phase takes 1.5 times the control's tool calls or more",
+    "choice": "if both pass, the one whose median second-half share is nearer the PDMX median of 0.43; within 0.05, shown, since it asks for nothing. If neither passes, neither is adopted.",
+    "adoption": "the arm adopted is then composed to the end once per direction and its finished songs' lint and structure compared with those of take-variance-v1"
+  },
+  "limits": "four directions, one composer model. SongEval is no judge of rhythm (it prefers quarter notes) and is not used."
+}

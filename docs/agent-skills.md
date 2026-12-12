@@ -29,6 +29,26 @@ npx skills update auris-composition -g -y
 
 The exact `skills` CLI version may expose an interactive prompt; remove `-y` when choosing a different target or scope. The skill source is the `skills/auris-composition/` directory in this repository. It can also be invoked explicitly as `$auris-composition` after installation.
 
+## Auris sound design skill
+
+`auris-sound-design` teaches a coding agent to make sound effects and ambiences for games and
+video with Auris Studio: impacts, whooshes, footsteps, UI sounds, magic, weapons, explosions,
+ambience loops and, when the brief asks for it, retro 8-bit effects. It works by reasoning from
+the physics of the event rather than by taste: the style chooses the source (a licensed
+recording, a physical model written as a script in the project's Workspace, Auris instruments,
+or the retro Sound Effects voice), the event's materials, sizes and speeds give the numbers, and
+`sound_design` measurements check those numbers on the result before delivery. The techniques
+are the [sound design techniques](sound-design-techniques.md), which `search_documentation`
+returns; the skill's [workflow reference](../skills/auris-sound-design/references/workflow.md)
+covers the tool calls.
+
+```sh
+npx skills add uthree/auris-studio --skill auris-sound-design -a codex -g -y
+```
+
+Installing, listing and updating work as for `auris-composition`. Over MCP it needs the `manual`
+and `mix` tool groups.
+
 ## Auris runtime prerequisite
 
 Install Auris Studio separately from the [release page](https://github.com/uthree/auris-studio/releases), or build it from source. The skill only provides agent guidance; it does not provide `auris`, `auris-mcp`, a SoundFont library, or a desktop application. Confirm that `auris --help` works before choosing the headless CLI. If Auris is not on PATH, use `/Applications/Auris Studio.app/Contents/MacOS/auris` or `~/Applications/Auris Studio.app/Contents/MacOS/auris` on macOS, and `%LOCALAPPDATA%\Programs\Auris Studio\auris.exe` on Windows; the matching `auris-mcp` path is beside it. For MCP, confirm that `auris-mcp` is reachable from the host's MCP configuration. The skill does not auto-install a missing runtime; use the release page when no binary is found.

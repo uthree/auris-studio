@@ -8,7 +8,9 @@
 
 use auris_i18n::{Key, Language, audio, messages};
 use auris_session::prelude::*;
-use auris_session::{CoreError, Edit, EngineError, IoError, PluginFormat, SessionError};
+use auris_session::{
+    CoreError, Edit, EngineError, IoError, PluginFormat, SessionError, VoicevoxEngineError,
+};
 
 use crate::app::AurisApp;
 
@@ -92,11 +94,11 @@ impl AurisApp {
             }
             TrackKind::Instrument(inner) | TrackKind::Drum(inner) => {
                 match inner.instrument_id.as_str() {
-                    SAMPLER_ID => self.session.track_preset_name(track),
-                    AUDIO_SAMPLER_ID => self
+                    SAMPLER_ID if self.session.track_plays_recordings(track) => self
                         .session
                         .track_sample_name(track)
                         .filter(|_| self.session.track_sample_is_loaded(track)),
+                    SAMPLER_ID => self.session.track_preset_name(track),
                     id => Some(self.instrument_label(track, id)),
                 }
             }
@@ -153,6 +155,7 @@ impl AurisApp {
 pub fn edit_key(edit: Edit) -> Key {
     match edit {
         Edit::ExternalChanges => Key::EditExternalChanges,
+        Edit::RestoreBranch => Key::EditRestoreBranch,
         Edit::ApplyDrumMap => Key::EditApplyDrumMap,
         Edit::SetDrumAssignment => Key::EditSetDrumAssignment,
         Edit::ToggleLoop => Key::EditToggleLoop,
@@ -190,6 +193,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::SetTrackOutput => Key::EditSetTrackOutput,
         Edit::SetOutputTap => Key::EditSetOutputTap,
         Edit::ChangeInstrument => Key::EditChangeInstrument,
+        Edit::RelinkPlugins => Key::EditRelinkPlugins,
         Edit::Accompany => Key::EditAccompany,
         Edit::AddClip => Key::EditAddClip,
         Edit::DeleteClip => Key::EditDeleteClip,
@@ -269,7 +273,10 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::MoveLyricLine => Key::EditMoveLyricLine,
         Edit::SetComment => Key::EditSetComment,
         Edit::MoveComment => Key::EditMoveComment,
+        Edit::SetGlissando => Key::EditSetGlissando,
+        Edit::BakeGlissando => Key::EditBakeGlissando,
         Edit::StampProgression => Key::EditStampProgression,
+        Edit::ComposeCue => Key::EditComposeCue,
         Edit::GenerateClip => Key::EditGenerateClip,
         Edit::FreezeClip => Key::EditFreezeClip,
         Edit::SetClipTransforms(_) => Key::EditSetClipTransforms,
@@ -338,6 +345,23 @@ pub fn track_kind_key(kind: &TrackKind) -> Key {
     }
 }
 
+/// Why the VOICEVOX Engine could not be started or stopped, in the user's language.
+pub fn voicevox_engine_error_text(error: &VoicevoxEngineError, language: Language) -> String {
+    match error {
+        VoicevoxEngineError::NotFound => Key::VoicevoxEngineNotFound.get(language).to_string(),
+        VoicevoxEngineError::Missing(path) => {
+            messages::voicevox_engine_missing(language, path.display())
+        }
+        VoicevoxEngineError::External(_) => Key::VoicevoxEngineExternal.get(language).to_string(),
+        VoicevoxEngineError::NotLocal(_) => Key::VoicevoxEngineNotLocal.get(language).to_string(),
+        VoicevoxEngineError::Exited(detail) => messages::voicevox_engine_exited(language, detail),
+        VoicevoxEngineError::Timeout(seconds) => {
+            messages::voicevox_engine_timeout(language, seconds)
+        }
+        VoicevoxEngineError::Io(error) => messages::voicevox_engine_failed(language, error),
+    }
+}
+
 /// A session error, in the user's language.
 ///
 /// Workspace-owned errors are translated variant by variant. Details supplied by a decoder,
@@ -367,7 +391,9 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         | SessionError::PluginDiscovery(detail)
         | SessionError::MusicAnalysis(detail) => with(Key::ErrorDocument, detail.clone()),
         SessionError::InvalidAutomation(detail) => with(Key::ErrorDocument, detail.clone()),
-        SessionError::InvalidCheckpointName => Key::ErrorCheckpointName.get(language).to_string(),
+        SessionError::InvalidVersionName => Key::ErrorVersionName.get(language).to_string(),
+        SessionError::VersionNameTaken(name) => with(Key::ErrorVersionNameTaken, name.clone()),
+        SessionError::UnknownVersion(name) => with(Key::ErrorUnknownVersion, name.clone()),
         SessionError::ExternalChanges(_) => Key::ExternalChangeConflict.get(language).to_string(),
         SessionError::UnsafeExportDestination { path, .. } => match language {
             Language::English => error.to_string(),
@@ -424,6 +450,8 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         SessionError::UnknownComment(_) => Key::ErrorUnknownComment.get(language).to_string(),
         SessionError::UnknownMixerNode(_) => Key::ErrorUnknownMixerNode.get(language).to_string(),
         SessionError::EmptyComment => Key::ErrorEmptyComment.get(language).to_string(),
+        SessionError::UnknownGlissando(_) => Key::ErrorUnknownGlissando.get(language).to_string(),
+        SessionError::Glissando(_) => Key::ErrorGlissando.get(language).to_string(),
         SessionError::NotANoteClip(_) => Key::ErrorNotANoteClip.get(language).to_string(),
         SessionError::LintStale => Key::ErrorLintStale.get(language).to_string(),
         SessionError::UnknownNote { .. } => Key::ErrorUnknownNote.get(language).to_string(),
@@ -784,7 +812,7 @@ fn io_error_text(error: &IoError, language: Language) -> String {
             format!("failed to write MP3 file: {detail}"),
             format!("MP3ファイルを書き込めませんでした: {detail}"),
         ),
-        IoError::VorbisWrite(detail) => (
+        IoError::OggWrite(detail) => (
             format!("failed to write Ogg Vorbis file: {detail}"),
             format!("Ogg Vorbisファイルを書き込めませんでした: {detail}"),
         ),
@@ -1156,6 +1184,8 @@ mod tests {
             SessionError::UnknownComment(4),
             SessionError::UnknownMixerNode("effect:9".into()),
             SessionError::EmptyComment,
+            SessionError::UnknownGlissando(3),
+            SessionError::Glissando("flat".into()),
             SessionError::NotANoteClip(5),
             SessionError::CannotSplit(3),
             SessionError::GenerationPositionOccupied,

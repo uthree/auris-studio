@@ -12,7 +12,7 @@ BACKEND — no UI dependency of any kind
   crates/auris-core     types, music theory, plugin traits, project model — no local dependencies
   crates/auris-dsp      effects and DSP primitives
   crates/auris-synth    built-in instruments
-  crates/auris-sampler  SoundFont playback: the font bank and the sampler instrument
+  crates/auris-sampler  sample playback: the sampler (SoundFonts and recordings) and its banks
   crates/auris-clap     hosting of third-party CLAP plugins — depends on auris-core only
   crates/auris-vst3     hosting of third-party VST3 plugins — depends on auris-core only
   crates/auris-engine   render graph, transport, cpal in and out, offline renderer
@@ -111,7 +111,9 @@ release build with the same audio backends, use `cargo build --release --locked 
 
 The setup script uses an existing LLVM installation or installs it with Chocolatey or WinGet.
 It also downloads the ASIO SDK to `%TEMP%\asio_sdk`, unless `CPAL_ASIO_DIR` already names one,
-because asio-sys's own download fails to extract when Cargo runs under PowerShell 7. It sets
+because asio-sys's own download fails to extract when Cargo runs under PowerShell 7. The SDK is
+pinned to 2.3.3: from 2.3.5 its sources include one another by paths that asio-sys 0.4.0 does
+not put on the include path, and the script replaces a newer SDK it finds there. It sets
 `LIBCLANG_PATH` and `CPAL_ASIO_DIR` for the current PowerShell session; run it again when
 opening a new terminal. For a custom installation, use `-LlvmBin 'D:\LLVM\bin'`. CI's ASIO checks and
 Windows release builds use the same script. CI tests both the default and ASIO configurations.
@@ -121,8 +123,9 @@ is missing or `LIBCLANG_PATH` points to the wrong directory. The Visual Studio C
 alone does not provide the `libclang.dll` required by [bindgen](https://rust-lang.github.io/rust-bindgen/requirements.html),
 and Rust's bundled LLVM does not replace this dependency.
 
-With `asio` enabled, CPAL downloads the ASIO SDK on the first build; set `CPAL_ASIO_DIR`
-to an extracted SDK directory to use a local copy. The default build needs neither the
+With `asio` enabled and no SDK prepared, CPAL downloads Steinberg's latest ASIO SDK on the first
+build, which no longer compiles; run the setup script first, or set `CPAL_ASIO_DIR` to an
+extracted 2.3.3 SDK. The default build needs neither the
 ASIO SDK nor LLVM for ASIO bindings.
 
 In Settings → Audio, select the audio driver, device, sample rate and requested buffer size.
@@ -288,16 +291,6 @@ decision the window cannot reach still belongs somewhere a test can. See
 Every `icon_button`, `button`, context-menu row and menu-bar row carries a name the harness can
 find it by, from one line each. `debug_selector` compiles to nothing unless gpui is built with
 `test-support`, which only `cargo test` does.
-
-<a id="real-agent-window-tests"></a>
-### Real-agent window tests
-
-The ignored window tests that drive an installed agent read their configuration from
-`AURIS_TOOL_SURFACE_EVAL`, a path to JSON containing `backend`, `model`, an absolute fresh
-`output` folder and `timeout_seconds`. Optional `provider`, `url`, `api_key_env`,
-`context_tokens` and `thinking` configure the selected transport. The base test is
-`ui::agent_chat::tool_surface_eval::installed_agent_edits_and_exports_the_unsaved_document`;
-the arrangement and breathing harnesses add their own tests on the same configuration.
 
 ## Live audio visualizer
 

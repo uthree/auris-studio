@@ -627,7 +627,7 @@ impl AgentPanel {
         };
         worker.send(&request.to_string())?;
         self.worker = Some(worker);
-        editor.begin_agent_request();
+        editor.begin_agent_request(&prepared.prompt);
         self.busy = true;
         Ok(())
     }

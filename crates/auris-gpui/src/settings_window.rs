@@ -40,6 +40,7 @@ mod midi;
 mod personalization;
 mod search;
 mod toolbar;
+mod voicevox_engine;
 
 use crate::dock::PanelLayout;
 use search::Section;
@@ -149,6 +150,8 @@ pub struct SettingsWindow {
         appearance_editor::ThemeField,
         crate::ui::text_input::MirroredInput,
     >,
+    /// The VOICEVOX Engine as the supervisor last answered for it.
+    voicevox_engine: voicevox_engine::EnginePanel,
 }
 
 /// A row of the key list, armed and waiting for a key press.
@@ -204,6 +207,7 @@ impl SettingsWindow {
         panels: PanelLayout,
         agent: AgentPreferences,
         midi: auris_session::MidiPreferences,
+        voicevox: auris_session::VoicevoxPreferences,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut font_families = cx.text_system().all_font_names();
@@ -260,6 +264,7 @@ impl SettingsWindow {
                 }
                 cx.notify();
             });
+        Self::watch_voicevox_engine(cx);
         Self {
             app,
             theme: appearance.theme(),
@@ -299,6 +304,7 @@ impl SettingsWindow {
             dropdown_menu: None,
             dropdown_focus: std::collections::BTreeMap::new(),
             theme_inputs: Default::default(),
+            voicevox_engine: voicevox_engine::EnginePanel::new(voicevox),
         }
     }
 
@@ -887,6 +893,7 @@ impl SettingsWindow {
             cx,
         );
         let voice_paths = self.render_voice_paths(cx);
+        let [voicevox_engine, voicevox_when_needed] = self.render_voicevox_engine(cx);
 
         let language = self.matches_section(Section::Language);
         let project = [Section::Autosave, Section::AutoUpdate, Section::Snap]
@@ -945,7 +952,9 @@ impl SettingsWindow {
                                 .description(self.t(Key::VoiceFoldersNote))
                                 .child(voice_paths),
                         )
-                        .child(voice_setup),
+                        .child(voice_setup)
+                        .child(voicevox_engine)
+                        .child(voicevox_when_needed),
                 )
             })
             .when(self.matches_section(Section::Panels), |view| {

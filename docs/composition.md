@@ -82,7 +82,10 @@ over two bars and then again, so a sparser or a busier groove is still a groove 
 drummer gets busier without playing something else. *Which* rhythm it plays is
 still the groove picker, and that is a choice from a drummer's own vocabulary rather than a
 number: `basic-rock`, `eight-beat`, `sixteen-beat`, `four-on-the-floor`, `shuffle`, `breakbeat`,
-`bossa-nova`, `half-time`, `sparse` and `open-rock`, which keeps time on the hat left open.
+`bossa-nova`, `half-time`, `sparse`, `open-rock`, which keeps time on the hat left open, `house`,
+which keeps it on the open hat between the beats, and `build`, whose snare rolls on the beats,
+then the eighths, then every sixteenth as the section nears its end, louder all the way and with
+no fill of its own.
 
 A kit turns where its phrases do. The last bar of a clip runs a fill, as long as **Fill** asks
 for; a clip of eight bars or more may run twice as much of that bar, up to the whole of it, and

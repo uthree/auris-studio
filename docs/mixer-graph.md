@@ -114,7 +114,7 @@ Both transports use the same session operations and cycle checks. Invalid and st
 refused before editing. Connecting an output adds a destination without replacing the others.
 Disconnecting removes only the named output; an empty output list stays disconnected. When a pre-
 and a post-fader output share a source and target, `disconnect` takes `pre_fader` to say which.
-Removing an output or effect also removes its automation. MCP saves actual changes with a
-checkpoint; reads and unchanged connection retries do not write. Live edits remain unsaved and
+Removing an output or effect also removes its automation. MCP saves actual changes and keeps a
+version; reads and unchanged connection retries do not write. Live edits remain unsaved and
 undoable. Read-only and Plan modes permit graph inspection but deny edits; ordinary Edit mode asks
 before disconnecting or removing an effect, according to the existing permission policy.

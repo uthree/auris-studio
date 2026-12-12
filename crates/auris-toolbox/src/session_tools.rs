@@ -42,6 +42,7 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                     | "search_documentation"
                     | "export_audio_attachment"
                     | "read_report"
+                    | crate::script_tools::NAME
                     // A card needs a window to draw it; a saved-project client has none.
                     | "offer_choices"
             )
@@ -124,7 +125,7 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                         .as_ref()
                         .is_some_and(|before| session.project() != before)
                     {
-                        crate::save_checkpointed(&mut session)?;
+                        crate::save_from_tool(&mut session)?;
                     }
                     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text)
                         && let Some(object) = value.as_object_mut()
@@ -133,7 +134,7 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                         object.insert("unsaved".into(), session.is_dirty().into());
                         return Ok(value.to_string());
                     }
-                    if matches!(action.as_str(), "analyze_lyrics" | "diagnose_song" | "repair_lyrics" | "arrangement" | "candidates" | "phrase_variation") {
+                    if matches!(action.as_str(), "analyze_lyrics" | "diagnose_song" | "repair_lyrics") {
                         return crate::present_domain_report(&text);
                     }
                     Ok(text)
@@ -148,49 +149,6 @@ mod tests {
     use super::*;
     use auris_session::prelude::*;
     use serde_json::{Value, json};
-
-    #[test]
-    fn saved_candidate_rounds_preserve_files_until_exact_adoption() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("Candidates.auris");
-        let mut session = crate::headless().unwrap();
-        let track = session.add_default_instrument_track("Lead").unwrap();
-        let clip = session
-            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::QUARTER * 4)
-            .unwrap();
-        session
-            .replace_notes(clip, vec![Note::new(60, Ticks::ZERO, Ticks::QUARTER)])
-            .unwrap();
-        session.save(&path).unwrap();
-        let revision = session.agent_document_revision().unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let call = |operation| {
-            crate::runtime::call_saved(
-                &crate::ToolGroups::parse("manual").unwrap(),
-                "candidates",
-                json!({"project":path,"operation":operation}),
-            )
-        };
-        let round:Value=serde_json::from_str(&call(json!({"kind":"create","expected_revision":revision,"candidates":[{"purpose":"Answer on the dominant","edit":{"kind":"notes","edits":[{"kind":"patch","clip":clip.0,"update":[{"index":0,"pitch":67}]}]}}]})).unwrap()).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let read: Value = serde_json::from_str(
-            &call(json!({"kind":"read","round_id":round["round_id"],"candidate":1,"clip":clip.0}))
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(read["notes"][0]["after"]["pitch"], 67);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        call(json!({"kind":"apply","round_id":round["round_id"],"candidate":1,"expected_revision":revision})).unwrap();
-        let after = crate::opened(path.to_str().unwrap()).unwrap();
-        let mut expected = session.project().clone();
-        expected.midi_clip_mut(clip).unwrap().notes[0].pitch = 67;
-        assert_eq!(after.project(), &expected);
-        call(json!({"kind":"apply","round_id":round["round_id"],"candidate":1,"expected_revision":revision})).unwrap();
-        assert_eq!(
-            crate::opened(path.to_str().unwrap()).unwrap().project(),
-            &expected
-        );
-    }
 
     #[test]
     fn saved_accompaniment_preserves_melody_and_selective_regeneration_survives_reopen() {
@@ -481,6 +439,327 @@ mod tests {
         assert_eq!(performance["settings"]["gate"], 0.5);
         assert_eq!(read()["clips"][0]["notes"], current["clips"][0]["notes"]);
     }
+
+    #[test]
+    fn a_glissando_is_drawn_read_back_reshaped_and_baked_through_saved_dispatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Run.auris");
+        let mut session = crate::headless().unwrap();
+        let track = session.add_default_instrument_track("Piano").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        session.save(&path).unwrap();
+        let call = |args: Value| {
+            crate::runtime::call_saved(&crate::ToolGroups::default(), "edit_glissando", args)
+                .map(|text| serde_json::from_str::<Value>(&text).unwrap())
+        };
+        let read =
+            || call(json!({"project":path,"clip":clip.0,"operation":{"kind":"read"}})).unwrap();
+
+        let empty = read();
+        assert_eq!(empty["glissandi"], json!([]));
+        let stale = call(
+            json!({"project":path,"clip":clip.0,"expected_revision":"stale",
+            "operation":{"kind":"write","path":[{"bar":1,"beat":1,"pitch":60},{"bar":1,"beat":2,"pitch":72}],"steps":"white"}}),
+        );
+        assert!(stale.unwrap_err().contains("revision"));
+
+        // C4 up to C5 over one beat on the white keys strikes C..B and leaves the arrival to a note.
+        let added = call(json!({"project":path,"clip":clip.0,"expected_revision":empty["revision"],
+            "operation":{"kind":"write","path":[{"bar":1,"beat":1,"pitch":60},{"bar":1,"beat":2,"pitch":72}],"steps":"white","velocity":0.9,"velocity_end":0.5}}))
+            .unwrap();
+        let id = added["glissando"].clone();
+        assert_eq!(added["line"]["notes"], 7);
+
+        // What was drawn is what a fresh open reads back, in the units it was written in.
+        let line = &read()["glissandi"][0];
+        assert_eq!(line["glissando"], id);
+        assert_eq!(
+            line["path"],
+            json!([{"bar":1,"beat":1.0,"pitch":60.0},{"bar":1,"beat":2.0,"pitch":72.0}])
+        );
+        assert_eq!(line["steps"], json!([0, 2, 4, 5, 7, 9, 11]));
+        assert_eq!(line["struck_pitches"], json!([60, 71]));
+        assert!((line["velocity"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+        assert!((line["velocity_end"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+
+        // Reshaping names only what changes; a pentatonic set strikes C D E G A.
+        let reshaped = call(
+            json!({"project":path,"clip":clip.0,"expected_revision":read()["revision"],
+            "operation":{"kind":"write","glissando":id,"steps":[0,2,4,7,9],"legato":2.0}}),
+        )
+        .unwrap();
+        assert_eq!(reshaped["line"]["notes"], 5);
+        assert_eq!(reshaped["line"]["legato"], 2.0);
+        assert_eq!(reshaped["line"]["path"], line["path"]);
+
+        // The run is performance until baked: read_notes sees nothing, then the five notes.
+        let notes = || {
+            serde_json::from_str::<Value>(
+                &crate::runtime::call_saved(
+                    &crate::ToolGroups::default(),
+                    "read_notes",
+                    json!({"project":path,"clips":[{"clip":clip.0}]}),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(notes()["clips"][0]["total"], 0);
+        let baked = call(
+            json!({"project":path,"clip":clip.0,"expected_revision":reshaped["revision"],
+            "operation":{"kind":"bake","glissando":id}}),
+        )
+        .unwrap();
+        assert_eq!(baked["notes_written"], 5);
+        assert!(baked.get("line").is_none());
+        assert_eq!(read()["glissandi"], json!([]));
+        let written: Vec<_> = notes()["clips"][0]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|note| note["pitch"].as_u64().unwrap())
+            .collect();
+        assert_eq!(written, [60, 62, 64, 67, 69]);
+    }
+
+    #[test]
+    fn a_glissando_outside_its_clip_or_on_a_drum_track_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Refused.auris");
+        let mut session = crate::headless().unwrap();
+        let track = session.add_default_instrument_track("Piano").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        let drums = session
+            .add_drum_track("Drums", "auris.synth.noisedrum")
+            .unwrap();
+        let beat = session
+            .add_midi_clip(drums, "Beat", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        session.save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let call = |clip: u64, operation: Value| {
+            let revision = crate::runtime::call_saved(
+                &crate::ToolGroups::default(),
+                "edit_glissando",
+                json!({"project":path,"clip":clip,"operation":{"kind":"read"}}),
+            )
+            .map(|text| serde_json::from_str::<Value>(&text).unwrap()["revision"].clone())
+            .unwrap();
+            crate::runtime::call_saved(
+                &crate::ToolGroups::default(),
+                "edit_glissando",
+                json!({"project":path,"clip":clip,"expected_revision":revision,"operation":operation}),
+            )
+            .unwrap_err()
+        };
+        let line = json!([{"bar":1,"beat":1,"pitch":60},{"bar":3,"beat":1,"pitch":72}]);
+        assert!(
+            call(clip.0, json!({"kind":"write","path":line,"steps":"white"}))
+                .contains("outside clip")
+        );
+        let backwards = json!([{"bar":1,"beat":3,"pitch":60},{"bar":1,"beat":2,"pitch":72}]);
+        assert!(
+            call(
+                clip.0,
+                json!({"kind":"write","path":backwards,"steps":"white"})
+            )
+            .contains("forward in time")
+        );
+        let inside = json!([{"bar":1,"beat":1,"pitch":60},{"bar":1,"beat":2,"pitch":72}]);
+        assert!(
+            call(clip.0, json!({"kind":"write","path":inside,"steps":[12]}))
+                .contains("pitch classes")
+        );
+        assert!(
+            call(
+                clip.0,
+                json!({"kind":"write","path":inside,"steps":"white","velocity":100})
+            )
+            .contains("0..1")
+        );
+        assert!(
+            call(
+                beat.0,
+                json!({"kind":"write","path":inside,"steps":"white"})
+            )
+            .contains("instrument track")
+        );
+        assert!(call(clip.0, json!({"kind":"bake","glissando":4})).contains("glissando"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn the_live_agent_reaches_glissandi_through_the_same_contract() {
+        let command = live_agent::command(
+            "edit_glissando",
+            &json!({"clip":3,"operation":{"kind":"write","path":[{"bar":2,"pitch":84},{"bar":2,"beat":3,"pitch":60}],"steps":"key"},"expected_revision":"r"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(command.is_mutating());
+        let read = live_agent::command(
+            "edit_glissando",
+            &json!({"clip":3,"operation":{"kind":"read"}}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!read.is_mutating());
+        assert_eq!(crate::tool_group("edit_glissando"), "manual");
+    }
+    #[test]
+    fn sound_design_compares_workspace_samples_and_only_loads_the_selected_drum_hit() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("SoundDesign.auris");
+        let mut session = crate::headless().unwrap();
+        let track = session.add_default_drum_track("Kit").unwrap();
+        session.save(&path).unwrap();
+        let workspace = session.workspace_folder();
+        std::fs::create_dir_all(&workspace).unwrap();
+        for (name, decay) in [("short.wav", 0.035_f64), ("long.wav", 0.15_f64)] {
+            let mut writer = hound::WavWriter::create(
+                workspace.join(name),
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 48_000,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                },
+            )
+            .unwrap();
+            for frame in 0..24_000 {
+                let time = f64::from(frame) / 48_000.0;
+                let sample =
+                    0.5 * (-time / decay).exp() * (std::f64::consts::TAU * 62.0 * time).sin();
+                writer.write_sample(sample as f32).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let call = |name, args| {
+            serde_json::from_str::<Value>(
+                &crate::runtime::call_saved(&crate::ToolGroups::default(), name, args).unwrap(),
+            )
+            .unwrap()
+        };
+        let measured = call(
+            "sound_design",
+            json!({"project":path,"operation":{
+                "kind":"analyze","source":{"kind":"file","path":"short.wav"},
+                "compare_to":{"kind":"file","path":"long.wav"},"profile":{}
+            }}),
+        );
+        assert!(
+            measured["delta_from_baseline"]["energy90_ms"]
+                .as_f64()
+                .unwrap()
+                < -90.0
+        );
+        assert!(measured["measured"]["spectrum"]["low"].as_f64().unwrap() > 0.95);
+        assert_eq!(measured["baseline_profile"]["start"]["source_frame"], 0);
+        let tail_level = |profile: &str| {
+            measured[profile]["bands"]["rms_dbfs"][4][0]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(tail_level("baseline_profile") - tail_level("profile") > 25.0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        call(
+            "load_sample",
+            json!({"project":path,"track":track.0,"samples":[{
+                "path":"short.wav","root_note":36,"low_key":36,"high_key":36,"one_shot":true
+            }]}),
+        );
+        let after = crate::opened(path.to_str().unwrap()).unwrap();
+        assert_eq!(after.project().audio_sources.len(), 1);
+        let hit = call(
+            "sound_design",
+            json!({"project":path,"operation":{
+                "kind":"preview_instrument","track":track.0,"pitch":36,"hold_ms":100,"tail_ms":500,
+                "profile":{"include_bands":false}
+            }}),
+        );
+        assert_eq!(hit["measured"]["silent"], false);
+        assert_eq!(hit["profile"]["end"]["source_frame"], 28_800);
+        assert!(hit["profile"].get("bands").is_none());
+    }
+
+    #[test]
+    fn sound_design_profiles_raw_clip_windows_and_finds_a_stereo_join() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().join("Seam.auris");
+        let wav = folder.path().join("stereo.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for frame in 0..4_800 {
+            let (left, right) = match frame {
+                2_300..2_403 => (0.25_f32, 0.5_f32),
+                1_440..3_360 => (0.25, -0.25),
+                _ => (0.0, 0.0),
+            };
+            writer.write_sample(left).unwrap();
+            writer.write_sample(right).unwrap();
+        }
+        writer.finalize().unwrap();
+        crate::headless().unwrap().save(&project).unwrap();
+        let call = |name, args| {
+            serde_json::from_str::<Value>(
+                &crate::runtime::call_saved(&crate::ToolGroups::default(), name, args).unwrap(),
+            )
+            .unwrap()
+        };
+        let import = call(
+            "import_audio",
+            json!({"project":project,"path":wav,"at_tick":0}),
+        );
+        let before = std::fs::read(&project).unwrap();
+        let source = json!({"kind":"clip","clip":import["clip"],"start_seconds":0.01});
+        let run = |operation| {
+            call(
+                "sound_design",
+                json!({"project":project,"operation":operation}),
+            )
+        };
+        let report = run(json!({"kind":"analyze","source":source,"profile":{}}));
+        let profile = &report["profile"];
+        assert_eq!(profile["start"]["source_frame"], 480);
+        assert_eq!(profile["quiet"]["region_count"], 2);
+        let regions = &profile["quiet"]["regions"];
+        assert_eq!(regions[0]["start"]["source_frame"], 480);
+        assert_eq!(regions[0]["start"]["clip_seconds"], 0.01);
+        assert_eq!(regions[0]["end"]["source_frame"], 1_440);
+        assert_eq!(regions[1]["start"]["source_frame"], 3_360);
+        assert_eq!(regions[1]["end"]["source_frame"], 4_800);
+        assert!(profile["broadband"]["rms_dbfs"][0].is_null());
+        assert_eq!(profile["broadband"]["rms_dbfs"][2], -12.0);
+        let join = |search_ms| {
+            run(json!({"kind":"inspect_join",
+                "outgoing":{"source":source,"at_seconds":0.0275},
+                "incoming":{"source":source,"at_seconds":0.04},"search_ms":search_ms
+            }))
+        };
+        let seam = join(1);
+        assert_eq!(seam["measured"]["incoming"]["source_frame"], 2_400);
+        assert_eq!(seam["measured"]["channels"][0]["amplitude_step"], 0.0);
+        assert_eq!(seam["measured"]["channels"][1]["amplitude_step"], 0.75);
+        assert_eq!(seam["nearby_join"]["outgoing"]["source_frame"], 1_800);
+        assert_eq!(seam["nearby_join"]["incoming"]["source_frame"], 2_403);
+        assert_eq!(seam["nearby_join"]["max_abs_step"], 0.0);
+        assert!(join(0)["nearby_join"].is_null());
+        assert_eq!(std::fs::read(&project).unwrap(), before);
+    }
+
     #[test]
     fn saved_audio_material_processing_reopens_sources_and_persists_provenance() {
         let directory = tempfile::tempdir().unwrap();

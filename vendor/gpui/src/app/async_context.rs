@@ -120,6 +120,13 @@ impl AppContext for AsyncApp {
 }
 
 impl AsyncApp {
+    /// Whether the app is in the middle of an update, so that updating it now would fail.
+    ///
+    /// True when a platform callback arrives from a message pump running inside an update.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.app.upgrade().is_some_and(|app| app.is_borrowed())
+    }
+
     /// Schedules all windows in the application to be redrawn.
     pub fn refresh(&self) -> Result<()> {
         let app = self.app.upgrade().context("app was released")?;

@@ -1,0 +1,1096 @@
+{
+ "schema_version": 1,
+ "date": "2026-12-01",
+ "criteria": "entry-intervention-v1.json",
+ "build": "875dff38 and one patch an arm",
+ "claude": [
+  "2.1.332 (Claude Code)"
+ ],
+ "takes": 24,
+ "ended": "all 24 stopped on entering the arrangement, no check on the melody unmet",
+ "no_features": "one control take of the fourth direction has seven lines and no features",
+ "measures": {
+  "second_half_entry_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.3866,
+    "median": 0.375,
+    "low": 0.1852,
+    "high": 0.6667
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.3422,
+    "median": 0.3722,
+    "low": 0.119,
+    "high": 0.4815
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.22,
+    "median": 0.2313,
+    "low": 0.0,
+    "high": 0.3684
+   }
+  },
+  "downbeat_entry_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.3076,
+    "median": 0.3438,
+    "low": 0.0,
+    "high": 0.6667
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.3435,
+    "median": 0.3694,
+    "low": 0.1,
+    "high": 0.7619
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.383,
+    "median": 0.3581,
+    "low": 0.1053,
+    "high": 0.6667
+   }
+  },
+  "pickup_entry_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.3798,
+    "median": 0.3333,
+    "low": 0.1852,
+    "high": 0.6667
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.3393,
+    "median": 0.3722,
+    "low": 0.0952,
+    "high": 0.4815
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.2167,
+    "median": 0.2313,
+    "low": 0.0,
+    "high": 0.3684
+   }
+  },
+  "commonest_entry_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.4325,
+    "median": 0.375,
+    "low": 0.3333,
+    "high": 0.6667
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.454,
+    "median": 0.4321,
+    "low": 0.2857,
+    "high": 0.7619
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.4846,
+    "median": 0.4706,
+    "low": 0.3077,
+    "high": 0.6667
+   }
+  },
+  "syncopated_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.1311,
+    "median": 0.1284,
+    "low": 0.0816,
+    "high": 0.2008
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.1285,
+    "median": 0.1412,
+    "low": 0.0484,
+    "high": 0.2
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.1211,
+    "median": 0.1233,
+    "low": 0.0778,
+    "high": 0.1667
+   }
+  },
+  "commonest_spacing_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.634,
+    "median": 0.651,
+    "low": 0.4774,
+    "high": 0.7026
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.6284,
+    "median": 0.6344,
+    "low": 0.51,
+    "high": 0.6933
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.6368,
+    "median": 0.664,
+    "low": 0.4415,
+    "high": 0.7215
+   }
+  },
+  "distinct_bar_rhythm_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.5409,
+    "median": 0.5106,
+    "low": 0.3365,
+    "high": 0.7188
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.5578,
+    "median": 0.487,
+    "low": 0.4141,
+    "high": 0.875
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.5452,
+    "median": 0.5373,
+    "low": 0.3918,
+    "high": 0.7188
+   }
+  },
+  "same_rhythm_four_bars_back_share": {
+   "control": {
+    "takes": 7,
+    "mean": 0.0334,
+    "median": 0.0119,
+    "low": 0.0,
+    "high": 0.1786
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.0833,
+    "median": 0.0536,
+    "low": 0.0116,
+    "high": 0.2679
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.0737,
+    "median": 0.0619,
+    "low": 0.0,
+    "high": 0.1852
+   }
+  },
+  "corpus_model_z": {
+   "control": {
+    "takes": 8,
+    "mean": 0.4163,
+    "median": 0.4,
+    "low": 0.14,
+    "high": 0.84
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.3875,
+    "median": 0.43,
+    "low": 0.18,
+    "high": 0.68
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.3,
+    "median": 0.245,
+    "low": -0.12,
+    "high": 0.82
+   }
+  },
+  "lines": {
+   "control": {
+    "takes": 7,
+    "mean": 24.7143,
+    "median": 27,
+    "low": 9,
+    "high": 32
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 23.75,
+    "median": 23.5,
+    "low": 10,
+    "high": 42
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 24.875,
+    "median": 25.0,
+    "low": 9,
+    "high": 39
+   }
+  },
+  "notes": {
+   "control": {
+    "takes": 8,
+    "mean": 371.125,
+    "median": 403.5,
+    "low": 151,
+    "high": 575
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 346.125,
+    "median": 357.5,
+    "low": 160,
+    "high": 500
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 373.25,
+    "median": 409.0,
+    "low": 167,
+    "high": 516
+   }
+  },
+  "score_calls": {
+   "control": {
+    "takes": 8,
+    "mean": 80.75,
+    "median": 83.0,
+    "low": 57,
+    "high": 96
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 77,
+    "median": 77.5,
+    "low": 69,
+    "high": 85
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 81.875,
+    "median": 79.5,
+    "low": 74,
+    "high": 98
+   }
+  },
+  "score_seconds": {
+   "control": {
+    "takes": 8,
+    "mean": 371.7235,
+    "median": 376.6048,
+    "low": 249.0577,
+    "high": 465.1363
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 339.4655,
+    "median": 364.5915,
+    "low": 216.0562,
+    "high": 435.1295
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 376.9775,
+    "median": 378.0977,
+    "low": 291.0724,
+    "high": 471.1341
+   }
+  },
+  "app_second_half_entry_share": {
+   "control": {
+    "takes": 8,
+    "mean": 0.4927,
+    "median": 0.4733,
+    "low": 0.2642,
+    "high": 0.7436
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.4191,
+    "median": 0.4375,
+    "low": 0.0833,
+    "high": 0.625
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.3264,
+    "median": 0.3235,
+    "low": 0.2857,
+    "high": 0.375
+   }
+  },
+  "app_downbeat_entry_share": {
+   "control": {
+    "takes": 8,
+    "mean": 0.3072,
+    "median": 0.3035,
+    "low": 0.0,
+    "high": 0.6604
+   },
+   "shown": {
+    "takes": 8,
+    "mean": 0.3555,
+    "median": 0.2812,
+    "low": 0.1731,
+    "high": 0.7333
+   },
+   "threshold": {
+    "takes": 8,
+    "mean": 0.4091,
+    "median": 0.4132,
+    "low": 0.3,
+    "high": 0.5686
+   }
+  }
+ },
+ "against_control": {
+  "second_half_entry_share": {
+   "shown": {
+    "difference": -0.0377,
+    "p": 0.7222,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": -0.1599,
+    "p": 0.9769,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "downbeat_entry_share": {
+   "shown": {
+    "difference": 0.0326,
+    "p": 0.3827,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 0.0722,
+    "p": 0.179,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "pickup_entry_share": {
+   "shown": {
+    "difference": -0.0347,
+    "p": 0.6914,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": -0.1573,
+    "p": 0.9722,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "commonest_entry_share": {
+   "shown": {
+    "difference": 0.0339,
+    "p": 0.304,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 0.0645,
+    "p": 0.2037,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "syncopated_share": {
+   "shown": {
+    "difference": -0.006,
+    "p": 0.6188,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": -0.0134,
+    "p": 0.7377,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "commonest_spacing_share": {
+   "shown": {
+    "difference": -0.0078,
+    "p": 0.6296,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 0.0006,
+    "p": 0.4969,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "distinct_bar_rhythm_share": {
+   "shown": {
+    "difference": -0.0054,
+    "p": 0.5679,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": -0.0179,
+    "p": 0.8025,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "same_rhythm_four_bars_back_share": {
+   "shown": {
+    "difference": 0.0317,
+    "p": 0.196,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 0.0222,
+    "p": 0.0787,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "corpus_model_z": {
+   "shown": {
+    "difference": -0.0288,
+    "p": 0.6821,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": -0.1163,
+    "p": 0.885,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "lines": {
+   "shown": {
+    "difference": 1.0,
+    "p": 0.3179,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 2.125,
+    "p": 0.1111,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "notes": {
+   "shown": {
+    "difference": -25.0,
+    "p": 0.8673,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 2.125,
+    "p": 0.4522,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "score_calls": {
+   "shown": {
+    "difference": -3.75,
+    "p": 0.8789,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 1.125,
+    "p": 0.4097,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "score_seconds": {
+   "shown": {
+    "difference": -32.2581,
+    "p": 0.9606,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 5.254,
+    "p": 0.4082,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "app_second_half_entry_share": {
+   "shown": {
+    "difference": -0.0737,
+    "p": 0.8179,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": -0.1663,
+    "p": 0.9977,
+    "directions": 4,
+    "stands": false
+   }
+  },
+  "app_downbeat_entry_share": {
+   "shown": {
+    "difference": 0.0483,
+    "p": 0.2677,
+    "directions": 4,
+    "stands": false
+   },
+   "threshold": {
+    "difference": 0.1019,
+    "p": 0.0887,
+    "directions": 4,
+    "stands": false
+   }
+  }
+ },
+ "decision": "neither arm passes: no rise in the primary measure (one-sided p 0.977 and 0.722)",
+ "exploratory": "app_ measures cut the lines as the application does, at lyric annotations too; they were read after the result",
+ "followup": {
+  "criteria": "entry-followup-v1.json",
+  "measures": {
+   "second_half_entry_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.3172,
+     "median": 0.2443,
+     "low": 0.0169,
+     "high": 0.8103
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.3866,
+     "median": 0.375,
+     "low": 0.1852,
+     "high": 0.6667
+    }
+   },
+   "downbeat_entry_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.5231,
+     "median": 0.5625,
+     "low": 0.1897,
+     "high": 0.7667
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.3076,
+     "median": 0.3438,
+     "low": 0.0,
+     "high": 0.6667
+    }
+   },
+   "pickup_entry_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.2019,
+     "median": 0.1228,
+     "low": 0.0,
+     "high": 0.6667
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.3798,
+     "median": 0.3333,
+     "low": 0.1852,
+     "high": 0.6667
+    }
+   },
+   "commonest_entry_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.6423,
+     "median": 0.6402,
+     "low": 0.4894,
+     "high": 0.8103
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.4325,
+     "median": 0.375,
+     "low": 0.3333,
+     "high": 0.6667
+    }
+   },
+   "syncopated_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.1508,
+     "median": 0.1006,
+     "low": 0.0539,
+     "high": 0.375
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.1311,
+     "median": 0.1284,
+     "low": 0.0816,
+     "high": 0.2008
+    }
+   },
+   "commonest_spacing_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.5892,
+     "median": 0.6013,
+     "low": 0.3094,
+     "high": 0.8333
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.634,
+     "median": 0.651,
+     "low": 0.4774,
+     "high": 0.7026
+    }
+   },
+   "distinct_bar_rhythm_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.1951,
+     "median": 0.151,
+     "low": 0.0357,
+     "high": 0.5161
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.5409,
+     "median": 0.5106,
+     "low": 0.3365,
+     "high": 0.7188
+    }
+   },
+   "same_rhythm_four_bars_back_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.3498,
+     "median": 0.2853,
+     "low": 0.075,
+     "high": 0.7083
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 0.0334,
+     "median": 0.0119,
+     "low": 0.0,
+     "high": 0.1786
+    }
+   },
+   "corpus_model_z": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.7987,
+     "median": 0.835,
+     "low": -0.23,
+     "high": 1.46
+    },
+    "sonnet": {
+     "takes": 8,
+     "mean": 0.4163,
+     "median": 0.4,
+     "low": 0.14,
+     "high": 0.84
+    }
+   },
+   "lines": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 35.625,
+     "median": 31.0,
+     "low": 11,
+     "high": 59
+    },
+    "sonnet": {
+     "takes": 7,
+     "mean": 24.7143,
+     "median": 27,
+     "low": 9,
+     "high": 32
+    }
+   },
+   "notes": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 166.375,
+     "median": 158.0,
+     "low": 91,
+     "high": 286
+    },
+    "sonnet": {
+     "takes": 8,
+     "mean": 371.125,
+     "median": 403.5,
+     "low": 151,
+     "high": 575
+    }
+   },
+   "score_calls": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 78.125,
+     "median": 66.5,
+     "low": 24,
+     "high": 146
+    },
+    "sonnet": {
+     "takes": 8,
+     "mean": 80.75,
+     "median": 83.0,
+     "low": 57,
+     "high": 96
+    }
+   },
+   "score_seconds": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 87.3997,
+     "median": 64.5166,
+     "low": 30.0081,
+     "high": 198.0579
+    },
+    "sonnet": {
+     "takes": 8,
+     "mean": 371.7235,
+     "median": 376.6048,
+     "low": 249.0577,
+     "high": 465.1363
+    }
+   },
+   "app_second_half_entry_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.2932,
+     "median": 0.2106,
+     "low": 0.0213,
+     "high": 0.6714
+    },
+    "sonnet": {
+     "takes": 8,
+     "mean": 0.4927,
+     "median": 0.4733,
+     "low": 0.2642,
+     "high": 0.7436
+    }
+   },
+   "app_downbeat_entry_share": {
+    "gpt-6.1-terra": {
+     "takes": 8,
+     "mean": 0.5074,
+     "median": 0.4947,
+     "low": 0.3286,
+     "high": 0.7667
+    },
+    "sonnet": {
+     "takes": 8,
+     "mean": 0.3072,
+     "median": 0.3035,
+     "low": 0.0,
+     "high": 0.6604
+    }
+   }
+  },
+  "downward_second_half": {
+   "gpt-6.1-terra": {
+    "difference": 0.0628,
+    "p": 0.3302,
+    "directions": 4,
+    "stands": false
+   }
+  }
+ },
+ "followup_opus": {
+  "criteria": "entry-followup-v2.json",
+  "models": [
+   "claude-opus-5-5",
+   "claude-sonnet-5-5"
+  ],
+  "takes": 8,
+  "ended": "seven stopped on entering the arrangement; one ran to its end, its roles unregistered then",
+  "by_direction": {
+   "lines": {
+    "sonnet": {
+     "median_of_directions": 25.0,
+     "mean": 22.5,
+     "low": 8,
+     "high": 32
+    },
+    "opus": {
+     "median_of_directions": 30.25,
+     "mean": 27.5,
+     "low": 10.5,
+     "high": 39
+    },
+    "difference": {
+     "opus_less_sonnet": 5.0,
+     "p_up": 0.0039,
+     "p_down": 0.9985
+    }
+   },
+   "notes": {
+    "sonnet": {
+     "median_of_directions": 399.25,
+     "mean": 371.125,
+     "low": 154.5,
+     "high": 531.5
+    },
+    "opus": {
+     "median_of_directions": 392.5,
+     "mean": 363.5,
+     "low": 172.5,
+     "high": 496.5
+    },
+    "difference": {
+     "opus_less_sonnet": -7.625,
+     "p_up": 0.6829,
+     "p_down": 0.321
+    }
+   },
+   "second_half_entry_share": {
+    "sonnet": {
+     "median_of_directions": 0.3577,
+     "mean": 0.3919,
+     "low": 0.3281,
+     "high": 0.5238
+    },
+    "opus": {
+     "median_of_directions": 0.32,
+     "mean": 0.3389,
+     "low": 0.2833,
+     "high": 0.4323
+    },
+    "difference": {
+     "opus_less_sonnet": -0.0529,
+     "p_up": 0.7222,
+     "p_down": 0.2785
+    }
+   },
+   "downbeat_entry_share": {
+    "sonnet": {
+     "median_of_directions": 0.3702,
+     "mean": 0.3228,
+     "low": 0.0238,
+     "high": 0.5269
+    },
+    "opus": {
+     "median_of_directions": 0.2292,
+     "mean": 0.2341,
+     "low": 0.1868,
+     "high": 0.2909
+    },
+    "difference": {
+     "opus_less_sonnet": -0.0887,
+     "p_up": 0.8719,
+     "p_down": 0.1289
+    }
+   },
+   "pickup_entry_share": {
+    "sonnet": {
+     "median_of_directions": 0.3577,
+     "mean": 0.3859,
+     "low": 0.3281,
+     "high": 0.5
+    },
+    "opus": {
+     "median_of_directions": 0.32,
+     "mean": 0.3216,
+     "low": 0.2625,
+     "high": 0.384
+    },
+    "difference": {
+     "opus_less_sonnet": -0.0643,
+     "p_up": 0.7461,
+     "p_down": 0.2546
+    }
+   },
+   "syncopated_share": {
+    "sonnet": {
+     "median_of_directions": 0.1401,
+     "mean": 0.1345,
+     "low": 0.0931,
+     "high": 0.1648
+    },
+    "opus": {
+     "median_of_directions": 0.1429,
+     "mean": 0.1425,
+     "low": 0.1122,
+     "high": 0.1721
+    },
+    "difference": {
+     "opus_less_sonnet": 0.008,
+     "p_up": 0.3241,
+     "p_down": 0.6775
+    }
+   },
+   "commonest_spacing_share": {
+    "sonnet": {
+     "median_of_directions": 0.6632,
+     "mean": 0.6361,
+     "low": 0.5311,
+     "high": 0.6872
+    },
+    "opus": {
+     "median_of_directions": 0.6913,
+     "mean": 0.6682,
+     "low": 0.5867,
+     "high": 0.7036
+    },
+    "difference": {
+     "opus_less_sonnet": 0.0321,
+     "p_up": 0.0401,
+     "p_down": 0.9614
+    }
+   },
+   "distinct_bar_rhythm_share": {
+    "sonnet": {
+     "median_of_directions": 0.573,
+     "mean": 0.5631,
+     "low": 0.3879,
+     "high": 0.7188
+    },
+    "opus": {
+     "median_of_directions": 0.5129,
+     "mean": 0.5576,
+     "low": 0.4513,
+     "high": 0.7533
+    },
+    "difference": {
+     "opus_less_sonnet": -0.0055,
+     "p_up": 0.5725,
+     "p_down": 0.4306
+    }
+   },
+   "same_rhythm_four_bars_back_share": {
+    "sonnet": {
+     "median_of_directions": 0.0138,
+     "mean": 0.0515,
+     "low": 0.0,
+     "high": 0.1786
+    },
+    "opus": {
+     "median_of_directions": 0.0857,
+     "mean": 0.0863,
+     "low": 0.0074,
+     "high": 0.1666
+    },
+    "difference": {
+     "opus_less_sonnet": 0.0348,
+     "p_up": 0.091,
+     "p_down": 0.912
+    }
+   },
+   "repeated_pitch_share": {
+    "sonnet": {
+     "median_of_directions": 0.2955,
+     "mean": 0.2825,
+     "low": 0.2169,
+     "high": 0.3221
+    },
+    "opus": {
+     "median_of_directions": 0.2474,
+     "mean": 0.2553,
+     "low": 0.2136,
+     "high": 0.3127
+    },
+    "difference": {
+     "opus_less_sonnet": -0.0272,
+     "p_up": 0.7963,
+     "p_down": 0.2052
+    }
+   },
+   "step_share": {
+    "sonnet": {
+     "median_of_directions": 0.2978,
+     "mean": 0.3048,
+     "low": 0.2282,
+     "high": 0.3952
+    },
+    "opus": {
+     "median_of_directions": 0.3632,
+     "mean": 0.3581,
+     "low": 0.3233,
+     "high": 0.3827
+    },
+    "difference": {
+     "opus_less_sonnet": 0.0533,
+     "p_up": 0.0941,
+     "p_down": 0.9074
+    }
+   },
+   "notes_of_a_beat_or_more_share": {
+    "sonnet": {
+     "median_of_directions": 0.2941,
+     "mean": 0.2799,
+     "low": 0.1768,
+     "high": 0.3544
+    },
+    "opus": {
+     "median_of_directions": 0.2744,
+     "mean": 0.2783,
+     "low": 0.227,
+     "high": 0.3374
+    },
+    "difference": {
+     "opus_less_sonnet": -0.0016,
+     "p_up": 0.5309,
+     "p_down": 0.4707
+    }
+   },
+   "score_seconds": {
+    "sonnet": {
+     "median_of_directions": 381.1028,
+     "mean": 371.7235,
+     "low": 273.0664,
+     "high": 451.6221
+    },
+    "opus": {
+     "median_of_directions": 397.4619,
+     "mean": 382.232,
+     "low": 258.184,
+     "high": 475.8201
+    },
+    "difference": {
+     "opus_less_sonnet": 10.5084,
+     "p_up": 0.3187,
+     "p_down": 0.6821
+    }
+   }
+  },
+  "answer": "not shown: median second-half share over directions 0.32, at or over 0.27; downbeat share 0.23, at or under 0.36",
+  "exploratory_by_pass": {
+   "take_1": {
+    "sonnet": 0.4018,
+    "opus": 0.1833
+   },
+   "take_2": {
+    "sonnet": 0.3571,
+    "opus": 0.459
+   }
+  },
+  "note": "each Opus direction's second take is above its first, 0.16-0.23 against 0.40-0.64; the Sonnet takes do not divide so, and nothing here explains it"
+ }
+}

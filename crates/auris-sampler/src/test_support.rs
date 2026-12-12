@@ -79,6 +79,10 @@ const GENERATOR_INSTRUMENT: u16 = 41;
 const GENERATOR_SAMPLE_ID: u16 = 53;
 /// Generator that sets how a sample loops; the value `1` loops it continuously.
 const GENERATOR_SAMPLE_MODES: u16 = 54;
+/// Generator for the volume envelope's decay, in timecents.
+const GENERATOR_DECAY_VOL_ENV: u16 = 36;
+/// Generator for the volume envelope's sustain, as an attenuation in centibels.
+const GENERATOR_SUSTAIN_VOL_ENV: u16 = 37;
 
 /// Frames of sample data per voice.
 ///
@@ -148,6 +152,67 @@ pub(crate) fn two_tone_font(sample_rate: i32) -> Arc<SoundFont> {
         ],
         sample_rate,
     )
+}
+
+/// A font whose one voice is shaped like a piano's: a ten-second decay towards no sustain at all.
+///
+/// The shape that an envelope added to the font's own could not change, which is why the sampler
+/// replaces it instead.
+pub(crate) fn piano_like_font(sample_rate: i32) -> Arc<SoundFont> {
+    let voices = [Voice {
+        name: "Struck Tone",
+        bank: 0,
+        patch: 0,
+        amplitude: 0.5,
+    }];
+    let mut bytes = soundfont_bytes(&voices, sample_rate);
+    // The skeleton's instrument zone names its sample and nothing else. Rebuilt here with the
+    // two envelope generators before it, the sample id last as the format requires.
+    let mut igen = Vec::new();
+    push_u16(&mut igen, GENERATOR_DECAY_VOL_ENV);
+    push_u16(&mut igen, (1200.0 * 10f32.log2()).round() as i16 as u16);
+    push_u16(&mut igen, GENERATOR_SUSTAIN_VOL_ENV);
+    push_u16(&mut igen, 1000); // 100 dB down: silence
+    push_u16(&mut igen, GENERATOR_SAMPLE_ID);
+    push_u16(&mut igen, 0);
+    igen.extend_from_slice(&[0; 4]);
+    let mut ibag = Vec::new();
+    for generator in [0u16, 3] {
+        push_u16(&mut ibag, generator);
+        push_u16(&mut ibag, 0);
+    }
+    bytes = replace_chunk(bytes, b"igen", chunk(b"igen", igen));
+    bytes = replace_chunk(bytes, b"ibag", chunk(b"ibag", ibag));
+    Arc::new(SoundFont::new(&mut Cursor::new(bytes)).expect("the piano-like test font"))
+}
+
+/// `file` with the chunk called `id` swapped for `replacement`, and the sizes around it mended.
+fn replace_chunk(file: Vec<u8>, id: &[u8; 4], replacement: Vec<u8>) -> Vec<u8> {
+    // Searched for inside `pdta` only: the sample data before it could hold any four bytes.
+    let pdta = file
+        .windows(4)
+        .rposition(|window| window == b"pdta")
+        .expect("the pdta list");
+    let at = pdta
+        + file[pdta..]
+            .windows(4)
+            .position(|window| window == id)
+            .expect("the chunk to replace");
+    let old_len = u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()) as usize;
+    let old_len = old_len + old_len % 2;
+    let grown = replacement.len() as i64 - (8 + old_len) as i64;
+    let mut out = Vec::with_capacity(file.len());
+    out.extend_from_slice(&file[..at]);
+    out.extend_from_slice(&replacement);
+    out.extend_from_slice(&file[at + 8 + old_len..]);
+    // The RIFF size, and the size of the `pdta` list that holds every chunk replaced here.
+    let mend = |out: &mut Vec<u8>, offset: usize| {
+        let size = u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap());
+        out[offset..offset + 4].copy_from_slice(&((size as i64 + grown) as u32).to_le_bytes());
+    };
+    mend(&mut out, 4);
+    mend(&mut out, pdta - 4);
+    out
 }
 
 /// A font whose one voice loops a single frame while claiming to have been recorded at

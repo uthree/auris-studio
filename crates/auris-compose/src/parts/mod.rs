@@ -246,6 +246,30 @@ mod tests {
     use crate::theory::pitch::PitchClass;
     use auris_core::Subdivision;
 
+    #[test]
+    fn every_part_writes_over_chords_shorter_than_a_step() {
+        // Resizing a generated clip regenerates it over whatever harmony the window holds, so a
+        // writer meets chords far shorter than the half-beat its figures are built from. The
+        // bass once underflowed on one and aborted the window; every role, on every grid, over
+        // four bars so the second-bar turns and the phrase close are reached, must write.
+        let crowded = "| I ii iii IV V vi vii I bII ".repeat(4) + "|";
+        for role in Role::ALL {
+            for subdivision in Subdivision::ALL {
+                for seed in 0..4 {
+                    let song = Song {
+                        chords: crowded.clone(),
+                        bars: 4,
+                        seed,
+                        ..Song::with_parts([Song::part(role, |spec| {
+                            spec.subdivision = subdivision;
+                        })])
+                    };
+                    let _ = song.draft();
+                }
+            }
+        }
+    }
+
     /// A one-bar kick playing every sixteenth, at a swing of 66 over `groove`.
     fn swung_kick(groove: &str) -> Vec<i64> {
         let mut song = Song::with_parts([Song::part(Role::Kick, |kick| {

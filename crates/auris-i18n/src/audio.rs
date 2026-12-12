@@ -151,11 +151,6 @@ fn lookup<'a>(
 /// Japanese names for the built-in plugins.
 const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Sound Effects", "効果音"),
-    ("Filter", "フィルター"),
-    ("Ring Modulator", "リングモジュレーター"),
-    ("Pitch Shifter", "ピッチシフター"),
-    ("Transient Shaper", "トランジェントシェイパー"),
-    ("Gate", "ゲート"),
     ("Physical Piano", "ピアノ"),
     ("Physical Guitar", "ギター"),
     ("Electric Guitar", "エレキギター"),
@@ -285,6 +280,11 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Equalizer", "イコライザー"),
     ("Gain & Pan", "ゲイン & パン"),
     ("Limiter", "リミッター"),
+    ("Filter", "フィルター"),
+    ("Ring Modulator", "リングモジュレーター"),
+    ("Pitch Shifter", "ピッチシフター"),
+    ("Transient Shaper", "トランジェントシェイパー"),
+    ("Gate", "ゲート"),
     ("Reverb", "リバーブ"),
     ("SoundFont", "サウンドフォント"),
     ("Sampler", "サンプラー"),
@@ -293,10 +293,6 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.
 const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
-    (
-        "One oscillator under a pitch program, sweeps and a crusher, for game sound effects",
-        "ピッチの動き、スイープ、クラッシャーを1つの発振器にかけるゲーム用の効果音",
-    ),
     (
         "A resonant low-pass, high-pass, band-pass or notch filter with a gliding cutoff",
         "カットオフが滑らかに動く、レゾナンス付きのローパス、ハイパス、バンドパス、ノッチのフィルター",
@@ -316,6 +312,10 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Turns the attack and the sustain of each hit up or down, whatever its level",
         "音量にかかわらず、一打ごとのアタックとサステインを上げ下げする",
+    ),
+    (
+        "Retro 8-bit game sound effects (sfxr style): one chiptune oscillator under a pitch program, sweeps and a crusher",
+        "レトロな8ビットゲーム風（sfxr 型）の効果音。チップチューンの発振器1つにピッチの動き、スイープ、クラッシャーをかける",
     ),
     (
         "A steel sheet in a frame: a splash of bending waves, top first, then a bright field",
@@ -562,12 +562,8 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
         "シュレーダー型リバーブ。1 チャンネルあたり減衰コム 8 基とオールパス 4 基",
     ),
     (
-        "Plays an imported SoundFont",
-        "読み込んだサウンドフォントを再生します",
-    ),
-    (
-        "Plays audio files across the keyboard",
-        "オーディオファイルを鍵盤に割り当て、近いルート音のサンプルを音程を変えて鳴らします",
+        "Plays a SoundFont, or recordings across the keyboard",
+        "サウンドフォント、または鍵盤に割り当てた録音を鳴らします",
     ),
     (
         "Plays an audio file on each drum lane",
@@ -584,6 +580,12 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Pitch Jump", "ピッチジャンプ"),
     ("Jump Time", "ジャンプの時刻"),
     ("Retrigger Rate", "リトリガーの速さ"),
+    ("Hold", "ホールド"),
+    ("Frequency", "周波数"),
+    ("Semitones", "半音"),
+    ("Cents", "セント"),
+    ("Window", "窓の長さ"),
+    ("Range", "レンジ"),
     ("One Shot", "ワンショット"),
     ("Cutoff Sweep", "カットオフのスイープ"),
     ("High-pass", "ハイパス"),
@@ -592,12 +594,6 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Flange Sweep", "フランジのスイープ"),
     ("Crush Rate", "クラッシュのレート"),
     ("Seed", "シード"),
-    ("Hold", "ホールド"),
-    ("Frequency", "周波数"),
-    ("Semitones", "半音"),
-    ("Cents", "セント"),
-    ("Window", "窓の長さ"),
-    ("Range", "レンジ"),
     ("Body", "胴"),
     ("Size", "大きさ"),
     ("Tuning", "調弦"),
@@ -640,6 +636,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Breath Noise", "息の雑音"),
     ("Breathing", "息継ぎ"),
     ("Lung Capacity (L)", "肺活量（L）"),
+    ("Key Noise", "キーノイズ"),
     ("Bow Changes", "弓の返し"),
     ("Hammer Hardness", "ハンマーの硬さ"),
     ("Strike Position", "打撃位置"),
@@ -652,6 +649,11 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Pickup Resonance", "ピックアップ共振"),
     ("Pickup Q", "ピックアップQ"),
     ("Decay per Octave", "オクターブごとの減衰"),
+    ("Finger Noise", "フィンガーノイズ"),
+    ("Mute Velocity", "ミュートになるベロシティ"),
+    ("Mute Length", "ミュートになる長さ"),
+    ("Fret Buzz", "フレットのビビり"),
+    ("Hand Noise", "手のノイズ"),
     ("Bass", "低域"),
     ("Middle", "中域"),
     ("Treble", "高域"),
@@ -784,8 +786,11 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Players", "奏者の人数"),
     ("Resonator Tubes", "共鳴管"),
     ("Sympathetic Resonance", "共鳴弦の響き"),
+    ("Damper Noise", "ダンパーノイズ"),
+    ("Pedal Noise", "ペダルノイズ"),
     ("Tremolo", "トレモロ"),
     ("Tremolo Rate", "トレモロ速度"),
+    ("Motor Noise", "モーターノイズ"),
     ("Unison Detune", "ユニゾンの調律差"),
     ("Warble", "うなり"),
     ("Technique", "奏法"),
@@ -920,6 +925,14 @@ const THEORY_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Almost nothing: for intros and ambient sections",
         "ほとんど何も鳴らさない。イントロやアンビエントな場面に",
+    ),
+    (
+        "A kick on every beat, the backbeat, and the open hat on every offbeat",
+        "毎拍のキックとバックビートに、裏拍ごとのオープンハット",
+    ),
+    (
+        "A kick on every beat under a snare roll that doubles towards the section's end",
+        "毎拍のキックの上で、スネアのロールがセクションの終わりに向けて倍々に細かくなる",
     ),
     (
         "Two dotted beats, with the hat counting the eighths between them",

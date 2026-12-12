@@ -1,7 +1,8 @@
 //! Conversational song director and bounded, independently cancellable composers.
 
 use auris_session::workshop::{
-    Candidate, Direction, Document, Message, Preferences, Round, Selection, Store,
+    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, Message, Preferences, Round, Selection,
+    Store,
 };
 use auris_session::{AgentPreferences, Session, SessionOptions, Settings, SongCandidate, SongIdea};
 use serde_json::json;
@@ -85,6 +86,8 @@ pub struct Snapshot {
     pub document: Document,
     /// Completed candidates currently available for preview or adoption.
     pub candidates: BTreeMap<u64, Arc<SongCandidate>>,
+    /// Checkpoint projects available to open or save once the candidate stops.
+    pub checkpoints: BTreeMap<u64, PathBuf>,
     /// Latest in-progress auditions, which cannot be selected or saved as finished songs.
     pub previews: BTreeMap<u64, Preview>,
     /// Nonfatal audition failures; cleared after the next successful audition.
@@ -170,6 +173,7 @@ impl Workshop {
                         threads: Vec::new(),
                         document: Document::default(),
                         candidates: BTreeMap::new(),
+                        checkpoints: BTreeMap::new(),
                         previews: BTreeMap::new(),
                         preview_errors: BTreeMap::new(),
                         progress: BTreeMap::new(),
@@ -658,6 +662,16 @@ impl Owner {
                 Err(e) => error = Some(e),
             }
         }
+        let checkpoints = document
+            .rounds
+            .iter()
+            .flat_map(|round| &round.candidates)
+            .filter(|candidate| !candidate.ready)
+            .filter_map(|candidate| {
+                let path = store.candidate_path(candidate.id).join(CHECKPOINT_DOCUMENT);
+                path.is_file().then_some((candidate.id, path))
+            })
+            .collect();
         Self {
             lease: None,
             prefs: settings.agent.clone(),
@@ -683,6 +697,7 @@ impl Owner {
                 threads,
                 document,
                 candidates,
+                checkpoints,
                 previews: BTreeMap::new(),
                 preview_errors: BTreeMap::new(),
                 progress: BTreeMap::new(),
@@ -732,6 +747,7 @@ impl Owner {
             threads: self.snapshot.threads.clone(),
             document: self.snapshot.document.clone(),
             candidates: self.snapshot.candidates.clone(),
+            checkpoints: self.snapshot.checkpoints.clone(),
             previews: self.snapshot.previews.clone(),
             preview_errors: self.snapshot.preview_errors.clone(),
             progress: self.snapshot.progress.clone(),
@@ -1002,11 +1018,19 @@ impl Owner {
                                     Ok(candidate) => {
                                         entry.ready = true;
                                         entry.error = None;
+                                        self.snapshot.checkpoints.remove(&id);
                                         self.snapshot.previews.remove(&id);
                                         self.snapshot.preview_errors.remove(&id);
                                         self.snapshot.candidates.insert(id, candidate);
                                     }
-                                    Err(e) => entry.error = Some(e),
+                                    Err(e) => {
+                                        let path =
+                                            self.store.candidate_path(id).join(CHECKPOINT_DOCUMENT);
+                                        if path.is_file() {
+                                            self.snapshot.checkpoints.insert(id, path);
+                                        }
+                                        entry.error = Some(e);
+                                    }
                                 }
                             }
                         }
@@ -1741,7 +1765,7 @@ fn keep_record(worker: &crate::Worker, path: &std::path::Path) -> Result<(), Att
 }
 
 fn save_checkpoint(session: &mut Session, folder: &std::path::Path) -> Result<(), AttemptError> {
-    let path = folder.join("checkpoint/checkpoint.auris");
+    let path = folder.join(CHECKPOINT_DOCUMENT);
     if session.path() == Some(path.as_path()) {
         session
             .save(&path)
@@ -1802,6 +1826,10 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
         .with_plugin_paths(settings.plugin_paths.clone());
     if installed {
         options = options
+            // The window's new document carries a master limiter, and a candidate is one. Without
+            // it every composer's first normalize_mix stopped at the loudest peak and asked for a
+            // limiter, costing each song a whole-mix render and two model turns.
+            .with_master_limiter(true)
             .with_soundfont_library(auris_session::config_dir().join("soundfonts.json"))
             .with_performance_presets(
                 auris_session::performance_presets::PerformancePresetBook::path(),
@@ -2035,7 +2063,7 @@ fn compose_guided(
         }
         Ok(())
     };
-    let checkpoint = folder.join("checkpoint/checkpoint.auris");
+    let checkpoint = folder.join(CHECKPOINT_DOCUMENT);
     let checkpoint_exists = checkpoint
         .try_exists()
         .map_err(|e| AttemptError::permanent(e.to_string()))?;
@@ -2101,7 +2129,7 @@ fn compose_guided(
     {
         return Err("Protected track is not present in the parent candidate".into());
     }
-    session.begin_agent_request();
+    session.begin_agent_request(&candidate.direction.instructions);
     let _ = sender.send(JobEvent::Progress(candidate.id, "planning".into()));
     let assignment = json!({"assignment":candidate.direction.instructions,
     "budget":budget_brief(prefs.tool_call_limit()),
@@ -2138,7 +2166,7 @@ fn compose_guided(
         &json!({"say": assignment.to_string(),"policy":prefs.policy,"attachments":references})
             .to_string(),
     )?;
-    let mut deadline = Instant::now() + Duration::from_secs(900);
+    let mut deadline = ComposerDeadline::new(Instant::now());
     let mut denials = 0;
     let mut lint_sends = 0;
     let mut last_failure = String::new();
@@ -2152,7 +2180,7 @@ fn compose_guided(
             log.note("cancelled", json!(null));
             return Err("Cancelled".into());
         }
-        if Instant::now() > deadline {
+        if deadline.expired(Instant::now()) {
             log.note("timed_out", json!(null));
             return Err("Candidate production timed out".into());
         }
@@ -2166,6 +2194,7 @@ fn compose_guided(
             }
             Err(_) => return Err("Candidate worker stopped".into()),
         };
+        deadline.heard(Instant::now());
         observe_tool_event(candidate.id, &event, &mut tool_calls, sender);
         if let Some((input, output)) = turn_tokens(&event) {
             let _ = sender.send(JobEvent::Tokens(candidate.id, input, output));
@@ -2243,6 +2272,8 @@ fn compose_guided(
                     &settings,
                     cancel,
                 );
+                // The tool ran here, holding the loop; its time is work, not silence.
+                deadline.heard(Instant::now());
                 if action == "sing" {
                     sing_failure = result.as_ref().err().cloned();
                 }
@@ -2283,7 +2314,7 @@ fn compose_guided(
                         lint_sends += 1;
                         log.note("send_back", unresolved.clone());
                         let _ = sender.send(JobEvent::Progress(candidate.id, "arrange".into()));
-                        deadline += Duration::from_secs(300);
+                        deadline.sent_back();
                         reply(&worker, &mut log, &json!({"say": send_back(&unresolved).to_string(),"policy":prefs.policy})
                                 .to_string(),)?;
                         continue;
@@ -2371,6 +2402,54 @@ fn budget_brief(limit: usize) -> serde_json::Value {
 /// How many times a composer is sent back to an unfinished song before it is taken as it is.
 const SEND_BACKS: usize = 2;
 
+/// When a composer is given up on and recovered from its last checkpoint.
+///
+/// A composer that has gone quiet is stuck, and one that has run for very long is costing more
+/// than a recovery would. A wall-clock limit alone confused the two: at 900 seconds it cut 45 of
+/// 261 logged songs, every one of them mid-work (a median of four seconds since its last
+/// event), and each recovery started a new conversation that cost a median 261 seconds and
+/// about two million input tokens, while the cut attempt's usage was never reported.
+#[derive(Debug, Clone, Copy)]
+struct ComposerDeadline {
+    started: Instant,
+    heard: Instant,
+    limit: Duration,
+}
+
+impl ComposerDeadline {
+    /// Silence after which a composer is taken to be stuck. A model turn usually takes seconds,
+    /// but a planning turn has been seen thinking for 387 seconds before its first call; a tool
+    /// run inside this loop holds it, so a long render never counts as silence.
+    const QUIET: Duration = Duration::from_secs(600);
+    /// The longest a composer runs before it is recovered regardless.
+    const LIMIT: Duration = Duration::from_secs(1800);
+    /// What a send-back adds to the limit, for the work it asks for.
+    const SEND_BACK: Duration = Duration::from_secs(300);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            heard: now,
+            limit: Self::LIMIT,
+        }
+    }
+
+    /// The composer said something.
+    fn heard(&mut self, now: Instant) {
+        self.heard = now;
+    }
+
+    /// The composer was sent back to its song.
+    fn sent_back(&mut self) {
+        self.limit += Self::SEND_BACK;
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.heard) > Self::QUIET
+            || now.saturating_duration_since(self.started) > self.limit
+    }
+}
+
 /// How many lint findings a send-back lists; the counts by rule cover the rest.
 const LINT_SEND_BACK_FINDINGS: usize = 12;
 
@@ -2421,16 +2500,14 @@ fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>,
 /// [`candidate_withheld`]), because a cheaper model reads an offered tool as a usable one:
 /// Sonnet spent most of its failed calls on `edit_recipe`, every one of them refused.
 pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
-    "phrase_variation",
+    "script_tools",
     "edit_recipe",
     "listen",
     "import_transcription",
     "preview",
     "audio_assets",
     "checkpoints",
-    "candidates",
     "accompaniment",
-    "arrangement",
 ];
 
 /// Tools that run inside a candidate but do nothing for it, so its policy denies them: no person
@@ -2487,6 +2564,7 @@ const CANDIDATE_WORKSPACE_FILES: &[&str] = &[
     "export_midi",
     "export_timeline",
     "import_audio",
+    "load_sample",
     "import_midi",
     "verify_render",
 ];
@@ -2515,6 +2593,21 @@ fn execute(
         let _gate = audio_gate(cancel)?;
         let report = session.audio_inspection_job(&request)?.run(cancel)?;
         return serde_json::to_string(&report).map_err(|e| e.to_string());
+    }
+    if matches!(
+        command,
+        auris_session::live_agent::Command::SoundDesign { .. }
+    ) {
+        let _gate = audio_gate(cancel)?;
+        let result = session
+            .begin_agent_job(command, settings.clone())?
+            .run(cancel)?;
+        return match session.continue_agent_job(result, cancel)? {
+            auris_session::live_agent::AgentStep::Done(report) => Ok(report),
+            auris_session::live_agent::AgentStep::Work(_) => {
+                Err("Unexpected sound design continuation".into())
+            }
+        };
     }
     if workspace_file {
         // Rendering shares the audio budget with the other candidates' inspections.
@@ -3129,6 +3222,35 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn a_composer_that_keeps_talking_runs_past_fifteen_minutes() {
+        let start = Instant::now();
+        let mut deadline = ComposerDeadline::new(start);
+        let mut now = start;
+        // An event every ten seconds for twenty minutes: the old wall-clock limit cut this.
+        for _ in 0..120 {
+            now += Duration::from_secs(10);
+            deadline.heard(now);
+            assert!(!deadline.expired(now));
+        }
+    }
+
+    #[test]
+    fn a_quiet_composer_expires_and_a_long_one_meets_its_limit() {
+        let start = Instant::now();
+        let deadline = ComposerDeadline::new(start);
+        assert!(!deadline.expired(start + ComposerDeadline::QUIET));
+        assert!(deadline.expired(start + ComposerDeadline::QUIET + Duration::from_secs(1)));
+
+        let mut talking = ComposerDeadline::new(start);
+        let end = start + ComposerDeadline::LIMIT + Duration::from_secs(1);
+        talking.heard(end);
+        assert!(talking.expired(end));
+        talking.sent_back();
+        assert!(!talking.expired(end));
+        assert!(talking.expired(end + ComposerDeadline::SEND_BACK));
+    }
 
     #[test]
     fn a_checkpoint_succeeds_while_another_thread_reads_the_record() {
@@ -3860,8 +3982,15 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        let folder = store.candidate_path(1);
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        save_checkpoint(&mut session, &folder).unwrap();
         let (sender, _) = mpsc::channel();
         let mut owner = Owner::new(store, Settings::default(), sender);
+        assert_eq!(
+            owner.snapshot.checkpoints.get(&1),
+            Some(&folder.join(CHECKPOINT_DOCUMENT))
+        );
         let prefs = AgentPreferences {
             provider: "invalid-test-provider".into(),
             ..Default::default()
@@ -4297,6 +4426,7 @@ mod tests {
             threads: Vec::new(),
             document: Document::default(),
             candidates: BTreeMap::new(),
+            checkpoints: BTreeMap::new(),
             previews: BTreeMap::new(),
             preview_errors: BTreeMap::new(),
             progress: BTreeMap::new(),

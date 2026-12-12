@@ -2,8 +2,8 @@
 
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::{
-    AudioExportFormat, AudioPreferences, ExportPreferences, Mp3Bitrate, OfflineOptions, Project,
-    VorbisQuality, WavBitDepth,
+    AudioExportFormat, AudioPreferences, ExportNormalize, ExportPreferences, Mp3Bitrate,
+    OfflineOptions, Project, VorbisQuality, WavBitDepth,
 };
 use auris_session::{RenderJob, stem_tracks};
 
@@ -17,7 +17,6 @@ pub(crate) enum AudioExportTarget {
     /// Each audible non-bus track as a separate file.
     Stems,
     /// Each named section of the arrangement as a separate file.
-    #[cfg(target_os = "android")]
     Sections,
 }
 
@@ -28,7 +27,6 @@ impl AudioExportTarget {
             Self::Mix => Key::CmdExportWav,
             Self::Cycle => Key::CmdExportCycle,
             Self::Stems => Key::CmdExportStems,
-            #[cfg(target_os = "android")]
             Self::Sections => Key::CmdExportSections,
         }
     }
@@ -44,7 +42,6 @@ impl AudioExportTarget {
                 Some(Key::NoCycleToExport)
             }
             Self::Stems if stem_tracks(project).is_empty() => Some(Key::ErrorNothingToStem),
-            #[cfg(target_os = "android")]
             Self::Sections
                 if project
                     .sections
@@ -151,6 +148,17 @@ pub(super) fn rate_label(language: Language, rate: Option<u32>, project_rate: f6
             Key::ProjectRate.get(language),
             messages::rate_single(language, project_rate / 1_000.0)
         ),
+    }
+}
+
+/// The same loudness and peak presets appear in both export dialogs.
+pub(crate) fn normalize_key(preset: ExportNormalize) -> Key {
+    match preset {
+        ExportNormalize::Off => Key::ValueOff,
+        ExportNormalize::PeakMinus1 => Key::NormalizePeak1,
+        ExportNormalize::PeakMinus3 => Key::NormalizePeak3,
+        ExportNormalize::Lufs16 => Key::NormalizeLufs16,
+        ExportNormalize::Lufs23 => Key::NormalizeLufs23,
     }
 }
 

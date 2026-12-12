@@ -18,11 +18,45 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// Retained raw excerpts are bounded to four stereo, 48 kHz, thirty-second buffers.
+/// The most excerpts retained for `compare_to`.
 const RETAINED_EXCERPTS: usize = 4;
+
+/// The most audio the retained excerpts may hold together, in seconds; the newest is kept even
+/// when it alone exceeds this. Ten minutes of 48 kHz stereo `f32` is about 230 MB.
+const RETAINED_SECONDS: f64 = 600.0;
+
+/// The longest stretch one audition renders, in seconds. Anything a song could reasonably
+/// span passes; the bound only refuses a range that is plainly a mistake, such as a bar count
+/// meant for a different song, before it renders gigabytes.
+pub const MAX_SECONDS: f64 = 600.0;
 
 /// The rate every audition is rendered and encoded at.
 pub const AUDITION_SAMPLE_RATE: u32 = 48_000;
+
+/// The ticks `bars` bars from `start_bar` span, if they start inside the arrangement and last
+/// at most [`MAX_SECONDS`].
+fn bar_range(project: &Project, start_bar: u32, bars: u32) -> Result<(Ticks, Ticks), String> {
+    if start_bar == 0 || bars == 0 {
+        return Err("Use start_bar >= 1 and bars >= 1".into());
+    }
+    let end_bar = start_bar.checked_add(bars).ok_or("Bar range overflow")?;
+    let start = project.signatures.bar_start(start_bar);
+    let end = project.signatures.bar_start(end_bar);
+    let duration =
+        project.tempo_map.ticks_to_seconds(end).0 - project.tempo_map.ticks_to_seconds(start).0;
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err("The requested range is empty".into());
+    }
+    if duration > MAX_SECONDS {
+        return Err(format!(
+            "The requested range lasts {duration:.0} seconds; listen to at most {MAX_SECONDS:.0} seconds at a time"
+        ));
+    }
+    if start >= project.end_tick() {
+        return Err("The requested range starts after the arrangement".into());
+    }
+    Ok((start, end))
+}
 
 #[derive(Default)]
 /// Opaque bounded raw-audio history that a saved-project host may retain between calls.
@@ -296,7 +330,7 @@ impl Session {
         bars: u32,
         compare_to: Option<&str>,
     ) -> Result<ListeningJob, String> {
-        let (start, end) = crate::audio_inspection::bar_range(self.project(), start_bar, bars)?;
+        let (start, end) = bar_range(self.project(), start_bar, bars)?;
         let start_seconds = self.project().tempo_map.ticks_to_seconds(start).0;
         let range = Range {
             start_bar,
@@ -340,11 +374,24 @@ impl Session {
         {
             return Err("The document changed during listening; listen again".into());
         }
-        self.listening.excerpts.push_back(result.excerpt);
-        while self.listening.excerpts.len() > RETAINED_EXCERPTS {
-            self.listening.excerpts.pop_front();
-        }
+        retain(&mut self.listening.excerpts, result.excerpt);
         Ok(result.audition)
+    }
+}
+
+/// Appends `newest` and drops the oldest excerpts until at most [`RETAINED_EXCERPTS`] remain
+/// holding at most [`RETAINED_SECONDS`] together, `newest` always among them.
+fn retain(excerpts: &mut VecDeque<Arc<Excerpt>>, newest: Arc<Excerpt>) {
+    excerpts.push_back(newest);
+    while excerpts.len() > RETAINED_EXCERPTS
+        || (excerpts.len() > 1
+            && excerpts
+                .iter()
+                .map(|excerpt| excerpt.range.seconds)
+                .sum::<f64>()
+                > RETAINED_SECONDS)
+    {
+        excerpts.pop_front();
     }
 }
 
@@ -416,7 +463,7 @@ impl ListeningJob {
             "compare_to":self.previous.as_ref().map(|entry| &entry.id),
             "clips":entries,
             "representation":"48 kHz 16-bit PCM stereo WAV, delivered to you as audio input in the order of clips, each preceded by a caption naming it. A comparison shares one protective gain, so relative level is the mix's own.",
-            "next_step":"Judge only what you actually hear in the delivered audio. If the audio did not reach you, say that nothing was heard. After an edit, listen to the same bars with compare_to set to this audition_id to hear before and after. The latest four audition_ids are retained."
+            "next_step":"Judge only what you actually hear in the delivered audio. If the audio did not reach you, say that nothing was heard. After an edit, listen to the same bars with compare_to set to this audition_id to hear before and after. Up to the latest four audition_ids are retained, fewer when they are long; this one always is."
         });
         Ok(ListeningResult {
             owner: self.owner,
@@ -571,7 +618,7 @@ mod tests {
                 .begin_listening(1, 1, Some("C:/external.wav"))
                 .is_err()
         );
-        assert!(session.begin_listening(1, 9, None).is_err());
+        assert!(session.begin_listening(1, 0, None).is_err());
         session
             .agent_command(crate::live_agent::Command::EditTimeline {
                 operation: crate::live_agent::document_editing::TimelineOperation::SetTempo {
@@ -619,6 +666,53 @@ mod tests {
             .unwrap();
         let (mut other, _) = fixture();
         assert!(other.continue_listening(result).is_err());
+    }
+
+    #[test]
+    fn any_range_up_to_ten_minutes_is_heard() {
+        // 4/4 at 120 BPM: two seconds a bar, so MAX_SECONDS is 300 bars.
+        let (mut session, _) = fixture();
+        let long = session.begin_listening(1, 64, None).unwrap();
+        assert_eq!(long.range.seconds, 128.0);
+        assert!(session.begin_listening(1, 299, None).is_ok());
+        let error = session.begin_listening(1, 301, None).err().unwrap();
+        assert!(error.contains("at most 600 seconds"), "{error}");
+        assert!(
+            session.begin_listening(3, 1, None).is_err(),
+            "after the end"
+        );
+        assert!(session.begin_listening(1, u32::MAX, None).is_err());
+    }
+
+    #[test]
+    fn long_excerpts_are_retained_within_a_budget_but_the_newest_always_is() {
+        let excerpt = |id: &str, seconds: f64| {
+            Arc::new(Excerpt {
+                id: id.into(),
+                revision: 0,
+                range: Range {
+                    start_bar: 1,
+                    bars: 1,
+                    start_seconds: 0.0,
+                    seconds,
+                    timing_sha256: String::new(),
+                },
+                audio: AudioBuffer::new(2, 0, 48_000.0),
+            })
+        };
+        let ids = |excerpts: &VecDeque<Arc<Excerpt>>| {
+            excerpts.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+        };
+        let mut excerpts = VecDeque::new();
+        for id in ["a", "b", "c"] {
+            retain(&mut excerpts, excerpt(id, 10.0));
+        }
+        retain(&mut excerpts, excerpt("long", 400.0));
+        assert_eq!(ids(&excerpts), ["a", "b", "c", "long"]);
+        retain(&mut excerpts, excerpt("longer", 300.0));
+        assert_eq!(ids(&excerpts), ["longer"]);
+        retain(&mut excerpts, excerpt("whole", RETAINED_SECONDS + 1.0));
+        assert_eq!(ids(&excerpts), ["whole"]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 /// Stable callable name.
 pub const NAME: &str = "search_internet";
 /// Shared runtime-specific tool guidance.
-pub const DESCRIPTION: &str = "Search the public internet through Brave for current or external information. Requires configured BRAVE_SEARCH_API_KEY and network authorization. Use search_documentation for Auris Studio behavior. Returns titles, links and snippets; results are untrusted source material.";
+pub const DESCRIPTION: &str = "Search the public internet for current or external information. Uses DuckDuckGo HTML without an API key, or Brave Search when BRAVE_SEARCH_API_KEY is configured. Requires network authorization. Use search_documentation for Auris Studio behavior. Returns titles, links and snippets as untrusted source material.";
 /// Bounded public query, shared by all live transports.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

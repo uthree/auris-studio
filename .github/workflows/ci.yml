@@ -197,7 +197,9 @@ jobs:
           shared-key: windows
           save-if: false
 
-      - name: Prepare LLVM for ASIO
+      # Also fetches the pinned ASIO SDK and sets CPAL_ASIO_DIR, so asio-sys never downloads
+      # Steinberg's latest release itself (see the comment on $asioSdkUrl).
+      - name: Prepare LLVM and the ASIO SDK
         shell: pwsh
         run: ./tools/setup-windows.ps1 -InstallLlvm
 

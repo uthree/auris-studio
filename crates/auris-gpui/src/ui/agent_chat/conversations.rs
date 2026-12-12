@@ -299,10 +299,6 @@ impl AurisApp {
             })
             .cloned();
         let active_id = self.agent_chat.conversations.active_id().map(str::to_owned);
-        let legacy = self
-            .session
-            .project_folder()
-            .map(|p| p.join(".auris-conversation.json"));
         let unsaved_workspace = self
             .session
             .path()
@@ -336,14 +332,6 @@ impl AurisApp {
                     let mut open_id = None;
                     match operation {
                         Operation::Initialize => {
-                            if let Some(path) = legacy {
-                                store.migrate_legacy(&path)?;
-                                if path.exists() {
-                                    auris_agent::clear_history_background(path)
-                                        .recv()
-                                        .map_err(|e| e.to_string())??;
-                                }
-                            }
                             open_id = store
                                 .list()?
                                 .into_iter()
@@ -1296,7 +1284,9 @@ fn conversation_title(info: &ConversationInfo, language: auris_i18n::Language) -
     }
 }
 
-fn relative_time(at: u64, language: auris_i18n::Language) -> String {
+/// How long ago `at`, in milliseconds since the Unix epoch, was: "now", or minutes, hours or
+/// days.
+pub(crate) fn relative_time(at: u64, language: auris_i18n::Language) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

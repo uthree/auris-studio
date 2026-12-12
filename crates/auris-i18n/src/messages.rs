@@ -129,6 +129,13 @@ messages! {
         ja: "{create}: ノート追加 · ドラッグ: 移動 · {alt}+ドラッグ: 複製 · 右端: 長さ変更 · {delete}: 削除 · 右クリック: メニュー"
     }
 
+    /// The drum editor's line under its heading: the piano roll's gestures, less the resize a
+    /// hit has no use for, plus the strokes that create and delete carry on into.
+    fn drum_editor_hint(create: &str, delete: &str, alt: &str) {
+        en: "{create}: add hit (drag to repeat) · drag: move · {alt}-drag: copy · {delete}: delete (drag to erase) · right-click: menu",
+        ja: "{create}: 打点追加（ドラッグで連続入力） · ドラッグ: 移動 · {alt}+ドラッグ: 複製 · {delete}: 削除（ドラッグで連続削除） · 右クリック: メニュー"
+    }
+
 
 
 
@@ -137,6 +144,12 @@ messages! {
     fn piano_roll_velocity_hint() {
         en: "drag a note up or down: velocity · right-click: menu",
         ja: "ノートを上下にドラッグ: 強さを変更 · 右クリック: メニュー"
+    }
+
+    /// The same line while the glissando tool is in hand.
+    fn piano_roll_glissando_hint(delete: &str) {
+        en: "drag on empty grid: draw a run · drag a point: move · drag the line: bend · {delete}: delete · right-click: keys and dynamics",
+        ja: "空白をドラッグ: グリッサンドを描く · 点をドラッグ: 移動 · 線をドラッグ: 曲げる · {delete}: 削除 · 右クリック: 音階と強弱"
     }
 
 

@@ -21,7 +21,7 @@ pub mod convert_track_to_audio {
         pub track: u64,
     }
 
-    /// Converts the track and checkpoints the previous saved score.
+    /// Converts the track; the saved score before it stays a version.
     pub fn run(args: &Args) -> Result<String, String> {
         let mut session = opened(&args.project)?;
         let track = TrackId(args.track);
@@ -34,7 +34,7 @@ pub mod convert_track_to_audio {
         let clip = session
             .land_track_conversion(conversion)
             .map_err(|error| error.to_string())?;
-        save_checkpointed(&mut session)?;
+        save_from_tool(&mut session)?;
         Ok(serde_json::json!({"track":track.0, "clip": clip.0, "kind": "audio"}).to_string())
     }
 }
@@ -74,7 +74,7 @@ mod tests {
     }
 
     #[test]
-    fn conversion_tool_saves_audio_with_a_checkpoint_of_the_score() {
+    fn conversion_tool_saves_audio_with_a_version_of_the_score() {
         let fixture = Fixture::new("conversion");
         let mut session = opened(&fixture.path).unwrap();
         let clip = session
@@ -84,6 +84,7 @@ mod tests {
             .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
             .unwrap();
         session.save(std::path::Path::new(&fixture.path)).unwrap();
+        session.wait_for_versions();
         let args = convert_track_to_audio::Args {
             project: fixture.path.clone(),
             track: fixture.lead.0,
@@ -101,7 +102,15 @@ mod tests {
                 .as_audio()
                 .is_some()
         );
-        assert!(!reopened.checkpoints().unwrap().is_empty());
+        let kept = reopened.versions().unwrap();
+        let [.., score, audio] = kept.as_slice() else {
+            panic!("the score and the conversion are both versions: {kept:?}");
+        };
+        assert_eq!(audio.author, auris_session::versions::Author::Tool);
+        let folder = std::path::Path::new(&fixture.path).parent().unwrap();
+        let score = auris_session::versions::load(folder, score).unwrap();
+        let lead = score.track(fixture.lead).unwrap();
+        assert!(lead.kind.as_audio().is_none());
         let saved = std::fs::read(&fixture.path).unwrap();
         assert!(convert_track_to_audio::run(&args).is_err());
         assert_eq!(std::fs::read(&fixture.path).unwrap(), saved);

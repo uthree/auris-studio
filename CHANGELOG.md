@@ -7,6 +7,72 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.26.0 — 2026-12-05
+
+**Sound effects and game cues, and the VOICEVOX Engine started for you.** A sound-effect
+instrument, Ogg delivery with loop points and short game cues join the composer; the physical
+instruments learn to breathe and turn the bow; a song's timeline can be written out for cutting a
+music video to it.
+
+### Game audio and sound effects
+
+* **Add a sound-effect instrument** with a pitch program (slide, jump, retrigger, vibrato), a
+  punchy envelope, swept filters, a flanger and a bitcrusher.
+* **Ogg Vorbis export**, with loop points as Ogg tags and a WAV `smpl` chunk. `auris render` adds
+  `--sections`, `--intro-loop`, `--trim-silence` and `--mono`, and `--sample-rate` renders at
+  88.2, 96 or 192 kHz.
+* **`compose_cue`** writes victory, level-up, item, game-over and stinger cues in the song's key and
+  tempo.
+* Add five effects: filter, ring modulator, pitch shifter, transient shaper and gate. Audio clips
+  can be pitched, stretched, faded and normalised.
+* Loop music written in the workshop loops again.
+
+### Physical instruments
+
+* **Bows end and players breathe.** Strings turn the bow, brass, reeds and whistles can run out of
+  breath (off by default), and the choir's singers breathe in turn so a note goes on. Slurs reach
+  only as far as a player could slur.
+* String sections and brass play chords out of the box: Legato starts off for them, and the solo
+  strings turn it on themselves.
+* Low bowed notes no longer crackle and settle quickly after an attack or a bow turn; soft brass
+  notes keep sounding under a held key.
+* The piano's bass and treble radiate more like the recorded Steinway, and the keybed knocks.
+
+### Singing
+
+* **Auris starts, stops and restarts the VOICEVOX Engine** from Settings → Singing Synthesis, finds
+  it where VOICEVOX installs it, and starts it when a VOICEVOX voice sings. It stops only the
+  Engine it started.
+* Held vowels and 言う are sung as Japanese says them: 行こう is "ikō", 言う is "yū".
+
+### Composing with the agent
+
+* Agents compare sound settings and sound-effect candidates by measurement, find and import audio
+  from the web, and keep reusable Python or Node.js scripts in a shared library.
+* `generate_phrase` chooses and varies a groove, and refuses to write drums for a kit with an
+  unassigned part instead of writing an empty clip.
+* Workshop songs get a limiter on the master, so `normalize_mix` reaches its target in fewer
+  calls; workshop cards show production time and tokens.
+
+### Exporting and projects
+
+* **`auris timeline` and `export_timeline`** write a song's sections, lyrics, cuts, drums and mouth
+  shapes in seconds and frames, with subtitle files and markers for DaVinci Resolve and Premiere Pro.
+* **Imported SoundFonts are kept** in Auris's own `SoundFonts/` folder, so deleting the download no
+  longer silences a song. A render or export that would leave a part silent asks first, and
+  `auris render` refuses without `--allow-silent`.
+* Hosted plugins whose file has moved are relinked by the id they were saved with.
+
+### Interface
+
+* The track grid scrolls, and its tiles are sized with Ctrl+wheel or a slider.
+* On Windows the Japanese IME's own keys switch it on and off in text fields, a plugin editor no
+  longer makes the app log borrow errors, and closing a window no longer logs "window not found".
+* Dragging a generated clip to a chord shorter than half a beat no longer crashes the bass writer.
+
+Projects that never stored the Legato of the physical strings or brass now play overlapping notes
+separately. Lyrics already stored with a held う need writing again to be sung as a long vowel.
+
 ## 0.25.0 — 2026-11-28
 
 **An orchestra of physical instruments, and techniques that MIDI has no message for.** Brass,

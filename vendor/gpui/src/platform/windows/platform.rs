@@ -28,6 +28,9 @@ use windows::{
 
 use crate::*;
 
+/// The platform window's timer for foreground tasks that arrived while the app was borrowed.
+const DEFERRED_TASKS_TIMER_ID: usize = 1;
+
 pub(crate) struct WindowsPlatform {
     inner: Rc<WindowsPlatformInner>,
     raw_window_handles: Arc<RwLock<SmallVec<[SafeHwnd; 4]>>>,
@@ -699,7 +702,8 @@ impl WindowsPlatformInner {
             | WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
-            | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
+            | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
+            WM_TIMER if wparam.0 == DEFERRED_TASKS_TIMER_ID => self.run_foreground_task(handle),
             _ => None,
         };
         if let Some(result) = handled {
@@ -709,7 +713,13 @@ impl WindowsPlatformInner {
         }
     }
 
-    fn handle_gpui_events(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+    fn handle_gpui_events(
+        &self,
+        handle: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
         if wparam.0 != self.validation_number {
             log::error!("Wrong validation number while processing message: {message}");
             return None;
@@ -721,7 +731,7 @@ impl WindowsPlatformInner {
                 }
                 Some(0)
             }
-            WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD => self.run_foreground_task(),
+            WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD => self.run_foreground_task(handle),
             WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam.0 as _),
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
@@ -744,8 +754,24 @@ impl WindowsPlatformInner {
         lock.is_empty()
     }
 
-    #[inline]
-    fn run_foreground_task(&self) -> Option<isize> {
+    fn run_foreground_task(&self, handle: HWND) -> Option<isize> {
+        // A message pump running inside an app update (a hosted plugin's toolkit dispatching
+        // every message of the thread) brings us here with the app borrowed. A task's update
+        // would then panic inside this window procedure, which aborts the process. Leave the
+        // tasks queued and look again shortly; the timer is a low-priority message, so it
+        // cannot keep such a pump spinning.
+        if crate::app::app_is_borrowed() {
+            unsafe {
+                SetTimer(
+                    Some(handle),
+                    DEFERRED_TASKS_TIMER_ID,
+                    USER_TIMER_MINIMUM,
+                    None,
+                )
+            };
+            return Some(0);
+        }
+        unsafe { KillTimer(Some(handle), DEFERRED_TASKS_TIMER_ID).ok() };
         for runnable in self.main_receiver.drain() {
             runnable.run();
         }

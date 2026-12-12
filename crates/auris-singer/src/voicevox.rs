@@ -1204,6 +1204,11 @@ impl SingingBackend for VoicevoxBackend {
         if frames.is_empty() {
             return Ok(crate::SingingRender::default());
         }
+        // Before the cache is checked: telling whether the Engine is still the one that filled
+        // the cache asks the Engine itself. Only a loopback Engine is one Auris could start.
+        if self.automatic_access_safe {
+            crate::wake_voicevox(&self.config.url)?;
+        }
         let hop = self.info.hop_length as usize;
         let count = checked_sample_count(frames.len(), hop, "VOICEVOX rendered audio")?;
         let frame_rate = self.config.frame_rate;

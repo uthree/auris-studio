@@ -275,12 +275,13 @@ cargo test -p auris-agent installed_opencode_lists_models_and_opens_a_live_mcp_s
 
 Install [Antigravity CLI](https://antigravity.google/docs/cli/install/) and run
 `agy` to sign in. Settings > Agent accepts an optional native `agy` / `agy.exe`
-executable path; leaving it empty searches PATH and `.local/bin`. Refresh the
+executable path; leaving it empty searches PATH, `.local/bin` and standard platform
+install directories (`%LOCALAPPDATA%\agy\bin` on Windows, Homebrew paths on macOS). Refresh the
 Agent model menu and select an option labeled **Antigravity CLI**. Model slugs
 come from `agy models`; the rig API URL/key settings are preserved. Default
 reasoning keeps the CLI default; Low, Medium and High are available.
 
-The integration is tested with CLI 1.4.6. It uses the documented
+The integration is tested with CLI 1.5.29. It uses the documented
 [stream-json input and output](https://antigravity.google/docs/cli/headless/)
 and structured output. Unlike Codex and Claude Code, this protocol has no external
 tool approval channel and accepts text blocks only. An ephemeral
@@ -301,16 +302,18 @@ refused before submission, retaining the draft for another backend. Structured
 responses are buffered until validated rather than displaying raw JSON fragments.
 Manual compaction is unavailable. Completed exchanges use Auris conversation
 storage; replacement workers receive historical text and never resume a native
-CLI conversation ID. The CLI may retain its own native transcripts under its
-ordinary profile. Stop closes stdin and terminates the child while Auris cancels
+CLI conversation ID. Native CLI transcripts stay inside the disposable isolated
+profile and are removed on shutdown. Stop closes stdin and terminates the child while Auris cancels
 pending tools and refuses late edits.
 
-The invocation uses a private temporary folder for its agent, schema and log, and
-removes it on shutdown. Authentication stays inside the installed CLI. Because
-the CLI cannot isolate global hooks, MCP servers or plugins per invocation, the
-backend refuses profiles containing those extensions rather than inheriting
-them. It does not edit global CLI configuration or reuse the song folder as a
-CLI workspace. Empty global configuration files are accepted.
+The invocation uses a private temporary folder for its agent, schema, log and
+isolated `--gemini_dir` profile, and removes it on shutdown. Authentication stays
+inside the installed CLI (OS keyring and environment variables remain untouched;
+only non-executable provider-routing keys such as `modelProvider`, `gcp`,
+`customModelsConfig`, `useG1Credits` and `enableAdc` are carried over). Global
+hooks, MCP servers, plugins, rules, skills, status-line scripts and CLI transcripts
+are therefore isolated per invocation without refusing or modifying user settings,
+and the song folder is never reused as a CLI workspace.
 
 `cargo test -p auris-agent antigravity` runs scripted transport, approval, denial
 and Undo tests without an account. The optional signed-in inference check is:

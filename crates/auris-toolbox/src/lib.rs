@@ -35,6 +35,7 @@ pub mod environment;
 pub mod phase_commands;
 pub mod runtime;
 pub mod score_input;
+pub mod script_tools;
 mod session_tools;
 pub mod styles;
 mod tool_exposure;
@@ -44,6 +45,7 @@ pub use tool_exposure::{
 };
 mod project_handles;
 pub mod setup_tracks;
+pub mod sound_design_workflow;
 pub use project_handles::open_project;
 pub mod conversation_recall;
 mod drums;
@@ -70,15 +72,6 @@ pub use track_editing::convert_track_to_audio;
 
 /// Shared composition guidance for writing foreground phrases through any agent transport.
 pub const MELODY_PHRASING_INSTRUCTIONS: &str = "\nFor new foreground melodies, establish a recognizable rhythmic cell and trace its returns and developments in the actual notes. For a pop/song brief without a contrary rhythm, try an eighth-note backbone with selected sixteenth turns and held arrivals; do not fill every subdivision or impose this on sustained ambient lines. For a bold chorus, compare an octave-shifted motif or a smaller/partial register lift within the performer's useful range. Judge a 9th or other colour against the sounding chord and bass, not just key degree or absolute register; more tensions are not a quality score. Plan phrase direction and style-appropriate releases. Preserve a liked on-beat entry and word-group rhythm; do not delay every phrase or enlarge every rest in pursuit of breathing. When an ending needs space, consider a held arrival followed by a gap instead of chopping a newly attacked note. Shortening every note uniformly creates articulation, not phrase breathing. If an ending becomes abrupt, hold the arrival earlier rather than truncating a fresh attack. Inspect the current instrument envelope: let struck/plucked notes decay, and budget wind/bow/synth release before the next entry. Use a scoped dynamic taper only when appropriate, avoid restoring gain into an unfinished tail, and compare through the following entry within the repair limit; lower occupancy is not a musical quality score. Preserve intentional legato, sustained textures, ties and lyric slots. Let accompaniment answer selected gaps without filling all of them, and retain a preferred backing's pulse and voicing during a melody revision. After writing, inspect performed notes and compare the foreground stem and mix; pedal, release, overlapping layers and reverb can mask notated rests. Keep overall, melody/vocal and backing preferences separate. If feedback differs by axis, keep a baseline and make a targeted alternative for the named axis; do not infer a whole-take winner from one improved dimension. For causal comparison, change one intervention while compatible harmony, backing and lyrics stay fixed.\n";
-
-/// Additional workflow only when the arrangement harness is explicitly enabled.
-pub fn arrangement_instructions() -> &'static str {
-    if auris_session::arrangement::enabled() {
-        "\nFor arrangement requests, use arrangement operation kind inspect on the intended bars first. Read verified sound capabilities and actual phrase conditions; unknown MIDI mappings are not support. Choose section-specific performance, scoped parameter motion, complete-clip revoice/layers, transitions or copied local SFX with explicit musical purposes. Preserve authored melody, lyrics, harmony, tempo and length except explicitly previewed breath releases, pickup omissions or held landings replacing exact approach notes. Keep each change purpose to one short clause within 256 UTF-8 bytes. Validate the bounded proposal with the current revision, review every change/warning, then apply the returned plan_id with that original revision. Read back notes/performance/automation independently and inspect_audio/preview the same bars before and after. Revoice requires fresh search_instruments IDs and section clips; split at phrase boundaries using edit_clip before validating when necessary. Native riser is a bowed crescendo, not a noise/reverse-cymbal sample. Use audio_sfx for actual local source recordings and align start/peak/end explicitly. For a foreground melody, plan phrase endings and audible breathing space, not just more attacks. Check direct note writing, performed gate/overlap, sustain and release/effect tails separately. Preserve intentional legato, drones and lyric slots; a uniform gate reduction is not phrase design. Consider rests, call-and-response, gradual layering and send automation as alternatives to constant sound replacement. After writing or regenerating a foreground melody, and when addressing breathing complaints, call arrangement kind inspect_breathing with the confirmed track role, absolute passage ticks, style-appropriate min_rest_ticks and explicit phrase_ends. Compare authored and performed occupancy and longest_without_phrase_rest; incomplete metrics are not verification. For a lead needing space, validate a breath edit with clips, exact rests, min_note_ticks, protected_notes and explicit omit_notes indices from read_notes. Read ending_guidance and native envelope_controls; release seconds are controls, not measured silence. When a short ending sounds clipped, optionally supply landings with note {clip,index}, earlier absolute start_tick and exact replace_notes original indices. This holds the arrival in place of contiguous approach notes, preserving its pitch/velocity; it requires independent clips and refuses protected/vocal/tied notes. Choose rests to allow the actual instrument tail, preserve natural plucked decay, and use scoped dynamics only if needed. Review exact note_changes before apply and independently re-inspect the same phrase and audio range afterward. If sustain, another clip or a performance stage fills a rest, fix that source explicitly; do not keep deleting notes. Performance/revoice proposals preserve authored notes. Restrict local revisions to two attempts; report unresolved conditions. Structural readiness, changed settings and numeric audio differences do not prove musical improvement. Complete local checks and deliver the audio for human feedback.\n"
-    } else {
-        ""
-    }
-}
 
 /// Page structured domain diagnostics without dropping any analyses or prepared changes.
 pub fn present_domain_report(text: &str) -> Result<String, String> {
@@ -112,10 +105,19 @@ are zero-based storage indices. Read again after edits. Use input {kind:inline,e
 Use discover_tools for enabled names and tool_help for exact fields before an unfamiliar call or after an
 argument error. Correct the named field before retrying; never invent tools, IDs, paths or successful results.
 Shared session commands use the same arguments in every backend, with project added for saved execution.
-Changed saved commands create one checkpoint; live commands use one Undo and remain unsaved.
+Changed saved commands keep one version; live commands use one Undo and remain unsaved.
 
-For SFX, audio_assets searches local filenames or Commons audio, inspects clips, imports direct URLs
-with credit metadata and crops/reverses a clip into a new asset using its current revision.
+For online SFX, use search_internet when offered, then audio_assets inspect_page for static audio links
+and credit claims. Use preview_url to measure a direct audio file before import, and pass its sha256
+as expected_sha256 with the confirmed source_page, attribution and license. audio_assets also finds
+local/Commons audio and crops/reverses clips into a new asset using the current revision.
+For procedural SFX with native shell/file tools, use workspace to locate the project workspace.
+Use an already installed interpreter and write the script, arguments/seed, and candidate WAVs there.
+For example, Python math, random and wave can make a decaying sine with a short noise transient.
+Run your own synthesis code through the normal command permission path. Measure candidates with
+sound_design analyze and compare_to, then import_audio or load_sample only the selected WAV.
+Search script_tools before writing a reusable script. Inspect the shared version before running it in the current project.
+For sample edits, request sound_design analyze with profile {} for short-time RMS, quiet regions and band energy over time. Use inspect_join for a cut or loop seam to measure each channel's sample step and find a nearby cut with a smaller step. Use the source_frame and clip_seconds coordinates to align edits.
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
@@ -130,6 +132,7 @@ search_instruments takes one request: name words (all required; omit to browse),
 For a sound described by impression, translate the words yourself into targets {brightness,attack,sustain,noise}, each optional and 0..1 on the sound map's axes: brightness dark to bright, attack slow (10 s) to immediate (1 ms) on a log scale, sustain the held level from fading (-60 dB) to holding at the peak, noise tonal to noise-like. A soft pad is roughly {brightness:0.3,attack:0.3,sustain:0.8}; a pluck {attack:1,sustain:0.1}. For exact times add envelope ranges {attack_ms,decay_ms,sustain_db,release_ms}, each {min,max}, e.g. attack_ms {max:10} for a hard attack or release_ms {min:800} for a long tail; results report each sound's axes and measured envelope (C2/C4/C6, velocity 100). Combine name with targets to rank one family. Continue independent work on status indexing, then retry the same request without refresh. Preserve user-selected sounds unless asked to change them. Render candidate sounds in the intended phrase/mix before adopting; acoustic scores are not listening judgments. Search and audition do not authorize score changes.
 Copy returned sound IDs into set_instrument sound_id. Sound IDs expire after refresh/library changes.
 Use inspect_instrument for control keys/ranges/steps/read_only; set_instrument_params applies a bounded batch. VST3 uses normalized 0..1 values, never Hz/dB from display_unit; CLAP uses native ranges. For steps=N>1, valid values are min+i*(max-min)/(N-1), i=0..N-1. Read back after editing and compare rendered audio when verifying response.
+For a timbre change, sound_design preview_instrument measures dry before/after notes at the same pitch, velocity and duration. Apply the chosen proposed_edits with set_instrument_params and the preview revision. Existing automation can override them. Check the changed sound again in its arrangement with inspect_audio.
 plugin_state reads or replaces a hosted CLAP instrument's whole native state, for sound a plugin keeps outside its parameters (for example a modular patch); write needs the revision from read and a state in the plugin's own documented format.
 diagnose_song checks lyric readings, phrase counts,
 mora counts, closures and fixed-bar capacity. analyze_lyrics shows source-located readings.
@@ -147,6 +150,7 @@ edit_clip moves/copies/splits/resizes by stable ID and absolute ticks; resizing 
 FreezeRecipe drops a recipe; BakePerformance explicitly writes performance into the score and curves.
 edit_clip_curve reads/merges/replaces/clears authored bend or MIDI controllers; sustain is controller 64.
 Writes require the revision returned by the lane read. Controller values are 0..1; bend uses semitones.
+edit_glissando draws a scale-step run on an instrument clip as one line (song bar/beat and MIDI pitch points, steps white/black/chromatic/key or pitch classes); its notes sound but read_notes shows them only after bake.
 edit_timeline reads or edits tempo/meter points without moving existing notes.
 Arrangement bar ranges start at 1. Only notes use bar/beat; clip, timeline and import positions are
 absolute ticks (960 per quarter note), curve points are ticks from 0 relative to their clip.
@@ -179,7 +183,7 @@ Unless the user names other limits, deliver at the song's style level (-14 LUFS 
 under a -1 dBTP ceiling: after the last sound, note or fader change, call normalize_mix (its defaults are those)
 and read what it measured; it can stop
 short at fader/peak limits. New projects end the master in auris.fx.limiter; keep it last. render exports encoded
-WAV or stems (into the workspace unless the user names a place); verify_render checks the actual file against requested loudness, peak and optional ending limits.
+WAV, FLAC, MP3 or Ogg as a mix, stems or one file per section (into the workspace unless the user names a place); verify_render checks the actual file against requested loudness, peak and optional ending limits.
 Treat FAIL as unfinished. Use read_report to page an immutable large report instead of repeating an edit.
 Search documentation for application questions. Preserve unrelated score data and report incomplete work honestly.";
 
@@ -252,14 +256,6 @@ pub mod search_documentation {
             "docs/agent-accompaniment.md",
             include_str!("../../../docs/agent-accompaniment.md"),
         ),
-        (
-            "docs/arrangement-harness.md",
-            include_str!("../../../docs/arrangement-harness.md"),
-        ),
-        (
-            "docs/melody-breathing-plan.md",
-            include_str!("../../../docs/melody-breathing-plan.md"),
-        ),
         ("README.md", include_str!("../../../README.md")),
         ("CHANGELOG.md", include_str!("../../../CHANGELOG.md")),
         (
@@ -273,6 +269,10 @@ pub mod search_documentation {
         (
             "docs/composition-techniques.md",
             include_str!("../../../docs/composition-techniques.md"),
+        ),
+        (
+            "docs/sound-design-techniques.md",
+            include_str!("../../../docs/sound-design-techniques.md"),
         ),
         (
             "docs/development.md",
@@ -545,7 +545,7 @@ pub mod section_gain {
             if !session.clear_automation(target) {
                 return Err(format!("nothing is automated on '{label}'"));
             }
-            save_checkpointed(&mut session)?;
+            save_from_tool(&mut session)?;
             return Ok(format!(
                 "The gain lane on '{}' is gone; the fader rules everywhere again. Saved.",
                 label
@@ -629,7 +629,7 @@ pub mod section_gain {
                 strip.map_or_else(|| "master".to_owned(), |id| format!("track {}", id.0))
             ));
         }
-        save_checkpointed(&mut session)?;
+        save_from_tool(&mut session)?;
         text.push_str(
             "The fader keeps ruling outside the stretch. Saved — `analyze` will show the arc.",
         );
@@ -812,7 +812,7 @@ pub mod accompany {
         let report = session
             .accompany(id, &parts, args.seed.unwrap_or(0))
             .map_err(|error| error.to_string())?;
-        save_checkpointed(&mut session)?;
+        save_from_tool(&mut session)?;
 
         let band: Vec<String> = report
             .parts
@@ -849,11 +849,9 @@ pub mod accompany {
 }
 
 /// Saves one headless edit only after this request wins its cancellation/commit race.
-fn save_checkpointed(session: &mut Session) -> Result<(), String> {
+fn save_from_tool(session: &mut Session) -> Result<(), String> {
     cancellation::begin_commit()?;
-    session
-        .save_with_checkpoint()
-        .map_err(|error| error.to_string())
+    session.save_from_tool().map_err(|error| error.to_string())
 }
 
 /// A session with no audio device and no GPU, with the shipped SoundFonts.
@@ -993,6 +991,54 @@ mod tests {
             !answer.contains("\n3. "),
             "the requested limit is observed: {answer}"
         );
+    }
+
+    #[test]
+    fn every_technique_the_sound_design_skill_names_is_a_heading_search_finds() {
+        const SKILL: &str = include_str!("../../../skills/auris-sound-design/SKILL.md");
+        technique_indexes_resolve("the skill", SKILL);
+        technique_indexes_resolve("/sfx", sound_design_workflow::INSTRUCTIONS);
+    }
+
+    /// Every name a `Techniques: ` index in `text` lists is a heading of the sound design page
+    /// that a search for it answers first, and every heading of that page is in an index.
+    fn technique_indexes_resolve(source: &str, text: &str) {
+        const TECHNIQUES: &str = include_str!("../../../docs/sound-design-techniques.md");
+        let headings: Vec<&str> = TECHNIQUES
+            .lines()
+            .filter_map(|line| line.strip_prefix("### "))
+            .collect();
+        let names: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once("Techniques: ").map(|(_, index)| index))
+            .flat_map(|index| index.trim_end_matches('.').split("; "))
+            .collect();
+        assert!(names.len() >= 20, "{source}: {names:?}");
+        let mut lost = Vec::new();
+        for name in &names {
+            assert!(
+                headings.contains(name),
+                "{source} names {name:?}, not a heading"
+            );
+            let answer = search_documentation::run(&search_documentation::Args {
+                query: (*name).to_string(),
+                limit: Some(1),
+            })
+            .unwrap();
+            if !answer.contains(&format!("docs/sound-design-techniques.md — {name}")) {
+                lost.push(*name);
+            }
+        }
+        assert!(
+            lost.is_empty(),
+            "search answers another page first for {lost:?}"
+        );
+        for heading in &headings {
+            assert!(
+                names.contains(heading),
+                "{heading:?} is in no index of {source}"
+            );
+        }
     }
 
     #[test]

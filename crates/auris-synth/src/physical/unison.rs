@@ -80,6 +80,9 @@ pub(crate) struct Normal {
     /// How a unit blow is heard at the bridge through this motion: a complex weight, real and
     /// imaginary halves. The weights of a unison add up to the blow heard without any coupling.
     pub heard: (f32, f32),
+    /// Magnitude of the collocated force projection before normalising across the unison.
+    #[cfg(feature = "physical-calibration")]
+    pub contact: f32,
 }
 
 /// Most strings one hammer strikes.
@@ -125,6 +128,8 @@ pub(crate) fn normals(
                 decay: 0.0,
                 shift: detune[index] as f32,
                 heard: ((weights[index] * shares[index] / total) as f32, 0.0),
+                #[cfg(feature = "physical-calibration")]
+                contact: shares[index].powi(2) as f32,
             };
         }
         return (out, count);
@@ -145,6 +150,8 @@ pub(crate) fn normals(
             decay: bridge as f32,
             shift: detune[0] as f32,
             heard: ((length * together / total) as f32, 0.0),
+            #[cfg(feature = "physical-calibration")]
+            contact: together.powi(2) as f32,
         };
         return (out, 1);
     }
@@ -168,16 +175,24 @@ pub(crate) fn normals(
         let mut at_bridge = Complex::ZERO;
         let mut struck = Complex::ZERO;
         let mut norm = Complex::ZERO;
+        #[cfg(feature = "physical-calibration")]
+        let mut contact_norm = 0.0;
         for index in 0..count {
             at_bridge = at_bridge.add(part[index].scale(weights[index]));
             struck = struck.add(part[index].scale(shares[index]));
             norm = norm.add(part[index].mul(part[index]));
+            #[cfg(feature = "physical-calibration")]
+            {
+                contact_norm += part[index].abs().powi(2);
+            }
         }
         let heard = at_bridge.mul(struck).div(norm).scale(1.0 / total);
         *slot = Normal {
             decay: (-root.re).max(0.0) as f32,
             shift: root.im as f32,
             heard: (heard.re as f32, heard.im as f32),
+            #[cfg(feature = "physical-calibration")]
+            contact: (struck.abs().powi(2) / contact_norm.max(1.0e-300)) as f32,
         };
     }
     (out, count)

@@ -85,28 +85,6 @@ pub struct PreparedAudioSource {
     waveform: Arc<WaveformPeaks>,
 }
 
-impl PreparedAudioSource {
-    /// Retained sample and peak allocations, counting a shared render buffer only once.
-    pub(super) fn retained_bytes(&self) -> usize {
-        let samples = |buffer: &AudioBuffer| {
-            buffer.channels().iter().fold(0usize, |sum, channel| {
-                sum.saturating_add(channel.capacity())
-            })
-        };
-        let render = if Arc::ptr_eq(&self.buffer, &self.render) {
-            0
-        } else {
-            samples(&self.render)
-        };
-        samples(&self.buffer)
-            .saturating_add(render)
-            .saturating_add(self.waveform.min.capacity())
-            .saturating_add(self.waveform.max.capacity())
-            .saturating_add(self.waveform.rms.capacity())
-            .saturating_mul(std::mem::size_of::<f32>())
-    }
-}
-
 /// Prepare the expensive parts of importing one source without accessing a session.
 pub fn prepare_audio_source(
     buffer: AudioBuffer,
@@ -328,6 +306,40 @@ impl Session {
             }
         }
 
+        missing
+    }
+
+    /// Decodes whatever `project` names that is not loaded yet, without touching the document.
+    ///
+    /// For hearing a version: one that played a file since deleted from the song still names
+    /// it, and the copy the decoded bank holds went when nothing could undo back to it. Nothing
+    /// is relocated, since the reference belongs to the version, not to the document. Returns how
+    /// many named files could not be found or read; their tracks play silence.
+    pub(super) fn load_assets_for(&mut self, project: &Project) -> usize {
+        let rate = self.project.sample_rate;
+        let folder = self.project_folder().map(Path::to_path_buf);
+        let search = self.search_path();
+        let mut missing = 0;
+        for source in project.audio_sources.values() {
+            if self.bank.get(source.id).is_some() {
+                continue;
+            }
+            let found = locate(&source.path, folder.as_deref(), &search, source.byte_size);
+            match found.map(|found| import_audio_file(&found, rate)) {
+                Some(Ok(buffer)) => self.install_source(source.id, Arc::new(buffer)),
+                _ => missing += 1,
+            }
+        }
+        for font in project.soundfonts.values() {
+            if self.fonts.contains(font.id) {
+                continue;
+            }
+            let found = locate(&font.path, folder.as_deref(), &search, font.byte_size);
+            match found.map(|found| load_soundfont(&found)) {
+                Some(Ok(loaded)) => self.fonts.insert(font.id, loaded),
+                _ => missing += 1,
+            }
+        }
         missing
     }
 
@@ -554,7 +566,12 @@ impl Session {
             .keys()
             .copied()
             .filter(|id| {
-                !self.project.audio_sources.contains_key(id) && !self.history.references_source(*id)
+                !self.project.audio_sources.contains_key(id)
+                    && !self.history.references_source(*id)
+                    && !self
+                        .audition
+                        .as_ref()
+                        .is_some_and(|audition| audition.project.audio_sources.contains_key(id))
             })
             .collect();
         for id in stale {
@@ -581,7 +598,7 @@ fn source_users(project: &Project, source: SourceId) -> Vec<TrackId> {
                     .is_some_and(|take| take.source == source);
             }
             track.kind.as_instrument().is_some_and(|instrument| {
-                auris_sampler::plays_project_audio(&instrument.instrument_id)
+                auris_sampler::takes_recordings(&instrument.instrument_id)
                     && auris_sampler::stored_zones(&instrument.instrument_state)
                         .iter()
                         .any(|zone| zone.source == source)

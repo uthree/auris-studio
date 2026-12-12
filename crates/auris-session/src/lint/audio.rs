@@ -32,6 +32,9 @@ pub const FADER_OFF_DB: f32 = -60.0;
 pub const PITCH_TOLERANCE_CENTS: f32 = 50.0;
 /// A note with a pitch in fewer than this share of its frames has none to speak of.
 pub const VOICED_SHARE: f32 = 0.3;
+/// A note written over other notes whose clearest harmonic stays this far under the loudest
+/// partial of its stretch is not sounding. `silent_notes` says how it was set.
+pub const SILENT_NOTE_DB: f32 = -55.0;
 /// Below this, a stretch of the mix loses this much level summed to mono that the left and
 /// right channels are cancelling each other: a phone speaker plays it as a hole.
 pub const MONO_LOSS_DB: f32 = -12.0;
@@ -43,6 +46,19 @@ const PITCH_SHORTEST: f64 = 0.15;
 /// The most notes, and the most seconds of notes, measured per track.
 const PITCH_MAX_NOTES: usize = 160;
 const PITCH_MAX_SECONDS: f64 = 60.0;
+/// The written notes asked whether they sound inside a chord: E1 to C8, every key with a
+/// harmonic below the lint's Nyquist frequency.
+const CHORD_NOTES: (u8, u8) = (28, 108);
+/// Where a chord note's stretch begins, past its attack, and how long it lasts at most. Starting
+/// a little late lets the previous chord's release die down, which is what most often fills a
+/// dropped note's harmonics; stopping at 0.6 s reaches past a pad's slow attack without waiting
+/// for a voice to be stolen.
+const CHORD_SKIP: f64 = 0.12;
+const CHORD_LONGEST: f64 = 0.6;
+/// The shortest stretch read: a tenth of a second resolves ten hertz.
+const CHORD_SHORTEST: f64 = 0.1;
+/// The most chord notes asked about per track.
+const CHORD_MAX_NOTES: usize = 256;
 /// Mono-loss windows are longer than peak windows: cancellation is a property of a sound, not a
 /// click.
 const PHASE_WINDOW_SECONDS: f64 = 0.4;
@@ -85,6 +101,35 @@ struct PitchNote {
     singer: bool,
 }
 
+/// A stretch of one track where several written notes sound together, and the notes asked
+/// whether they are heard in it.
+#[derive(Clone, Debug)]
+struct ChordProbe {
+    /// The stretch, in frames of the render.
+    frames: (usize, usize),
+    targets: Vec<ChordNote>,
+}
+
+/// One note of a [`ChordProbe`].
+#[derive(Clone, Debug)]
+struct ChordNote {
+    note: super::NoteRef,
+    pitch: u8,
+    start: Ticks,
+    end: Ticks,
+    /// The track's other notes sounding over the stretch, which may account for any harmonic
+    /// they share with this one.
+    others: Vec<u8>,
+}
+
+/// What one probe measured: the stretch's peak, and each target's level (see
+/// [`auris_analysis::presence::Window::presence`]).
+#[derive(Clone, Debug, Default)]
+struct ProbeLevels {
+    peak: f32,
+    levels: Vec<Option<f32>>,
+}
+
 /// A render of the mix and every sounding track, captured on the session thread.
 ///
 /// `Send`: run it on a worker, then hand the result to the frontend, which keeps it only if
@@ -99,6 +144,8 @@ pub struct AudioLintJob {
     has_notes: bool,
     /// For each checked track, the notes it plays alone, by start.
     pitched: Vec<Vec<PitchNote>>,
+    /// For each checked track, the stretches where it plays notes together, by start.
+    chords: Vec<Vec<ChordProbe>>,
     /// The loudness range the document's style asks for, lowest and highest in LUFS.
     loudness: Option<(f32, f32)>,
     /// The tracks whose sound is not loaded, which is why they will measure as silent.
@@ -125,16 +172,24 @@ impl Session {
         let tracks = checked_tracks(project, &events);
         let has_notes = !events.is_empty();
         let loudness = crate::session::style_checks::style_checks(project.style).loudness;
-        let pitched = tracks
+        let (pitched, chords) = tracks
             .iter()
             .map(|(track, _, _)| {
                 if self.unpitched_instrument(*track) {
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 } else {
-                    pitch_notes(project, &events, *track, AUDIO_LINT_RATE)
+                    let chords = if self.effect_sound(*track) {
+                        Vec::new()
+                    } else {
+                        chord_probes(project, &events, *track, AUDIO_LINT_RATE)
+                    };
+                    (
+                        pitch_notes(project, &events, *track, AUDIO_LINT_RATE),
+                        chords,
+                    )
                 }
             })
-            .collect();
+            .unzip();
         let unloaded = self
             .silent_tracks()
             .into_iter()
@@ -147,6 +202,7 @@ impl Session {
             tracks,
             has_notes,
             pitched,
+            chords,
             loudness,
             unloaded,
         }
@@ -174,6 +230,17 @@ impl Session {
                 .track(track)
                 .and_then(|t| t.kind.as_instrument())
                 .is_some_and(|i| auris_synth::is_drum_kit(&i.instrument_id))
+    }
+}
+
+impl Session {
+    /// Whether a track plays one of General MIDI's percussive or sound-effect programs (113 to
+    /// 128), whose notes choose a hit or a noise more than a pitch. Their spectra put no energy
+    /// where a written note's harmonics are, sounding or not, so their chords are not asked
+    /// whether every note is heard.
+    fn effect_sound(&self, track: TrackId) -> bool {
+        self.track_preset(track)
+            .is_some_and(|preset| preset.bank == 0 && preset.patch >= 112)
     }
 }
 
@@ -223,6 +290,86 @@ fn pitch_notes(
         });
     }
     notes
+}
+
+/// The stretches where `track`, an instrument, plays a note while others of its own sound, each
+/// with the notes that begin it.
+///
+/// A note alone is [`pitch_notes`]'s, and a stretch with nothing in it is the silent-track
+/// rule's; this is the case neither reaches, where something sounds but not everything written.
+fn chord_probes(
+    project: &Project,
+    events: &[super::score::Event],
+    track: TrackId,
+    rate: f64,
+) -> Vec<ChordProbe> {
+    if !matches!(
+        project.track(track).map(|t| &t.kind),
+        Some(TrackKind::Instrument(_))
+    ) {
+        return Vec::new();
+    }
+    let tempo = &project.tempo_map;
+    let own: Vec<(&super::score::Event, f64, f64)> = events
+        .iter()
+        .filter(|event| event.track == track && !event.drum)
+        .map(|event| {
+            (
+                event,
+                tempo.ticks_to_seconds(event.start).0,
+                tempo.ticks_to_seconds(event.end).0,
+            )
+        })
+        .collect();
+    let mut probes: Vec<ChordProbe> = Vec::new();
+    let mut asked = 0usize;
+    // Notes that may still be sounding, by index into `own`; events come in start order, so a
+    // note whose end has passed one stretch's beginning has passed every later one's.
+    let mut active: Vec<usize> = Vec::new();
+    for (index, (event, start, end)) in own.iter().enumerate() {
+        let from = start + CHORD_SKIP;
+        let to = end.min(start + CHORD_LONGEST);
+        active.retain(|other| own[*other].2 > from);
+        active.push(index);
+        if to - from < CHORD_SHORTEST || !(CHORD_NOTES.0..=CHORD_NOTES.1).contains(&event.pitch) {
+            continue;
+        }
+        let others: Vec<u8> = active
+            .iter()
+            .copied()
+            .chain((index + 1..own.len()).take_while(|later| own[*later].1 < to))
+            .filter(|other| *other != index && own[*other].2 > from && own[*other].1 < to)
+            .map(|other| own[other].0.pitch)
+            .collect();
+        if others.is_empty() {
+            continue;
+        }
+        let frames = ((from * rate) as usize, (to * rate) as usize);
+        let target = ChordNote {
+            note: event.note,
+            pitch: event.pitch,
+            start: event.start,
+            end: event.end,
+            others,
+        };
+        match probes
+            .iter_mut()
+            .rev()
+            .take(8)
+            .find(|probe| probe.frames == frames)
+        {
+            Some(probe) => probe.targets.push(target),
+            None => probes.push(ChordProbe {
+                frames,
+                targets: vec![target],
+            }),
+        }
+        asked += 1;
+        if asked >= CHORD_MAX_NOTES {
+            break;
+        }
+    }
+    probes
 }
 
 /// Returns whether each interval has no overlap with any other interval.
@@ -380,8 +527,21 @@ impl AudioLintJob {
             .iter()
             .map(|notes| notes.iter().map(|_| Vec::new()).collect())
             .collect();
+        // Each chord stretch's samples, mono, measured and let go as soon as the pass is past it.
+        let mut chord_samples: Vec<Vec<Vec<f32>>> = self
+            .chords
+            .iter()
+            .map(|probes| probes.iter().map(|_| Vec::new()).collect())
+            .collect();
+        let mut chord_levels: Vec<Vec<Option<ProbeLevels>>> = self
+            .chords
+            .iter()
+            .map(|probes| probes.iter().map(|_| None).collect())
+            .collect();
         let mut position = vec![0usize; passes.len()];
         let pitched = &self.pitched;
+        let chords = &self.chords;
+        let lint_rate = self.rate;
         let mut progress = RenderProgress::default().cancelled_by(cancelled);
         let rate = self
             .job
@@ -399,6 +559,24 @@ impl AudioLintJob {
                                 .map(|channel| block.channel(channel)[frame - at])
                                 .sum();
                             out.push(sum / channels as f32);
+                        }
+                    }
+                    let end = at + block.frame_count();
+                    let probes = chords[pass - 1].iter().zip(&mut chord_samples[pass - 1]);
+                    for ((probe, out), levels) in probes.zip(&mut chord_levels[pass - 1]) {
+                        if levels.is_some() || probe.frames.0 >= end {
+                            continue;
+                        }
+                        let from = probe.frames.0.max(at);
+                        let to = probe.frames.1.min(end);
+                        for frame in from..to {
+                            let sum: f32 = (0..block.channel_count())
+                                .map(|channel| block.channel(channel)[frame - at])
+                                .sum();
+                            out.push(sum / channels as f32);
+                        }
+                        if probe.frames.1 <= end {
+                            *levels = Some(probe_levels(probe, &std::mem::take(out), lint_rate));
                         }
                     }
                 }
@@ -530,6 +708,24 @@ impl AudioLintJob {
             }
         }
         diagnostics.extend(mono_loss(&mix, rate, &to_ticks));
+        for (((track, _, _), probes), (levels, samples)) in self
+            .tracks
+            .iter()
+            .zip(&self.chords)
+            .zip(chord_levels.iter_mut().zip(&chord_samples))
+        {
+            // A stretch the render ended inside is measured on what it got.
+            for ((probe, level), samples) in probes.iter().zip(levels.iter_mut()).zip(samples) {
+                if level.is_none() {
+                    *level = Some(probe_levels(probe, samples, rate));
+                }
+            }
+            let levels: Vec<ProbeLevels> = levels
+                .iter_mut()
+                .map(|l| l.take().unwrap_or_default())
+                .collect();
+            diagnostics.extend(silent_notes(*track, probes, &levels, silent_gain()));
+        }
         for ((track, _, _), (notes, samples)) in
             self.tracks.iter().zip(self.pitched.iter().zip(&captured))
         {
@@ -620,6 +816,85 @@ fn mono_loss(mix: &AudioBuffer, rate: f64, to_ticks: &dyn Fn(f64) -> Ticks) -> V
             diagnostic
         })
         .collect()
+}
+
+/// Measures one chord stretch: its peak, and how strongly each of its notes shows.
+fn probe_levels(probe: &ChordProbe, samples: &[f32], rate: f64) -> ProbeLevels {
+    let peak = samples.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    let window = auris_analysis::presence::Window::new(samples, rate);
+    let levels = probe
+        .targets
+        .iter()
+        .map(|target| {
+            let others: Vec<f32> = target.others.iter().map(|other| hertz(*other)).collect();
+            window
+                .as_ref()
+                .and_then(|window| window.presence(hertz(target.pitch), &others))
+        })
+        .collect();
+    ProbeLevels { peak, levels }
+}
+
+/// Notes written into a chord that the render leaves out: one finding per moment, naming every
+/// note missing from it.
+///
+/// A stretch quieter than the silence threshold is left to [`Rule::SilentTrack`], and a note
+/// whose first two harmonics other notes can account for is not judged at all.
+///
+/// [`SILENT_NOTE_DB`] was set for precision, by rendering random chords through every built-in
+/// instrument and two General MIDI fonts with one note of each left out of the render but not
+/// the score (`chord_note_levels` in the tests). At -55 dB the only notes that sounded and
+/// still measured under it came from tubular bells, whose partials are not harmonic, and from
+/// the guitar-harmonics preset, which does not play the written pitch; every other note under it
+/// was really missing — the monophonic instruments' chords, and a tuba or baritone saxophone
+/// preset asked for notes above its samples. Three in five of the left-out notes measure above it,
+/// almost all because the previous chord's release or the preset's reverb puts energy where
+/// their harmonics would be; a note left out entirely, with nothing ringing, measures far below.
+fn silent_notes(
+    track: TrackId,
+    probes: &[ChordProbe],
+    levels: &[ProbeLevels],
+    silent: f32,
+) -> Vec<Diagnostic> {
+    let mut found: Vec<Diagnostic> = Vec::new();
+    for (probe, measured) in probes.iter().zip(levels) {
+        if measured.peak < silent {
+            continue;
+        }
+        for (target, level) in probe.targets.iter().zip(&measured.levels) {
+            let Some(level) = level.filter(|level| *level < SILENT_NOTE_DB) else {
+                continue;
+            };
+            let full = found.len() >= MAX_SPANS * 2;
+            match found.iter_mut().find(|found| found.start == target.start) {
+                Some(diagnostic) => {
+                    diagnostic.end = diagnostic.end.max(target.end);
+                    diagnostic.notes.push(target.note);
+                    diagnostic.pitches.push(target.pitch);
+                    diagnostic.value = diagnostic.value.map(|value| value.max(level));
+                }
+                None if !full => {
+                    let mut diagnostic = Diagnostic::new(
+                        Rule::SilentNote,
+                        Severity::Warning,
+                        target.start,
+                        target.end,
+                    );
+                    diagnostic.track = Some(track);
+                    diagnostic.notes = vec![target.note];
+                    diagnostic.pitches = vec![target.pitch];
+                    diagnostic.value = Some(level);
+                    diagnostic.limit = Some(SILENT_NOTE_DB);
+                    found.push(diagnostic);
+                }
+                None => {}
+            }
+        }
+    }
+    for diagnostic in &mut found {
+        diagnostic.pitches.sort_unstable();
+    }
+    found
 }
 
 /// The written pitch of MIDI note `pitch`, in hertz.
@@ -860,10 +1135,18 @@ mod tests {
 
     #[test]
     fn a_track_whose_font_is_not_loaded_is_silent_and_says_why() {
-        let (mut session, track) = session_with_a_phrase();
-        // The sampler with no font behind it: what a track is left with when its file has gone.
+        // The sampler playing a SoundFont with no font behind it: what a track is left with when
+        // its file has gone. Added on the sampler rather than switched to it, because a sampler
+        // chosen by itself waits for recordings instead.
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session
+            .add_instrument_track("Lead", auris_sampler::SAMPLER_ID)
+            .unwrap();
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks(3840))
+            .unwrap();
         session
-            .set_track_instrument(track, auris_sampler::SAMPLER_ID)
+            .replace_notes(clip, vec![Note::new(60, Ticks::ZERO, Ticks(900))])
             .unwrap();
         let result = run(&mut session);
         let silent: Vec<_> = result
@@ -898,5 +1181,284 @@ mod tests {
         assert!(!clipping.is_empty(), "{:?}", result.summary);
         assert!(clipping[0].start < Ticks(3840));
         assert!(result.summary.peak_db >= -0.01);
+    }
+
+    fn chords_on(instrument: &str) -> (Session, TrackId) {
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_instrument_track("Chords", instrument).unwrap();
+        let clip = session
+            .add_midi_clip(track, "Chords", Ticks::ZERO, Ticks(1920 * 4))
+            .unwrap();
+        let notes = [[48, 52, 55], [53, 57, 60], [55, 59, 62], [48, 52, 55]]
+            .iter()
+            .enumerate()
+            .flat_map(|(bar, chord)| {
+                chord
+                    .iter()
+                    .map(move |pitch| Note::new(*pitch, Ticks(bar as i64 * 1920), Ticks(1800)))
+            })
+            .collect();
+        session.replace_notes(clip, notes).unwrap();
+        (session, track)
+    }
+
+    #[test]
+    fn a_one_note_instrument_asked_for_chords_drops_notes_and_says_which() {
+        // The sub-bass is monophonic on purpose: of each triad it plays one note.
+        let (mut session, track) = chords_on("auris.synth.sub_bass");
+        let result = run(&mut session);
+        let dropped: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == Rule::SilentNote)
+            .collect();
+        assert_eq!(dropped.len(), 4, "{:#?}", result.diagnostics);
+        for diagnostic in dropped {
+            assert_eq!(diagnostic.track, Some(track));
+            assert_eq!(diagnostic.severity, Severity::Warning);
+            assert_eq!(diagnostic.notes.len(), diagnostic.pitches.len());
+            assert!(
+                diagnostic.pitches.len() == 2,
+                "one note of three sounds: {diagnostic:?}"
+            );
+            assert!(diagnostic.value.unwrap() < SILENT_NOTE_DB);
+        }
+        // The track as a whole sounds, so it is not a silent track.
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == Rule::SilentTrack),
+            "{:#?}",
+            result.diagnostics
+        );
+    }
+
+    #[test]
+    fn the_same_chords_on_polyphonic_instruments_drop_nothing() {
+        for instrument in [
+            "auris.synth.lead",
+            "auris.synth.chiptune",
+            "auris.physical.piano",
+        ] {
+            let (mut session, _) = chords_on(instrument);
+            let result = run(&mut session);
+            assert!(
+                !result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.rule == Rule::SilentNote),
+                "{instrument}: {:#?}",
+                result.diagnostics
+            );
+        }
+    }
+
+    /// Chords on one track, each with one note written but left out of what is rendered.
+    struct DroppedChords {
+        full: Vec<Note>,
+        rendered: Vec<Note>,
+        dropped: std::collections::HashSet<(Ticks, u8)>,
+    }
+
+    fn dropped_chords(count: usize, seed: u64) -> DroppedChords {
+        const SHAPES: [&[i32]; 10] = [
+            &[0, 4, 7],
+            &[0, 3, 7],
+            &[0, 4, 7, 10],
+            &[0, 4, 7, 11],
+            &[0, 3, 7, 10],
+            &[0, 5, 7],
+            &[0, 4, 7, 14],
+            &[0, 7, 16],
+            &[-12, 0, 4, 7],
+            &[0, 4, 7, 12],
+        ];
+        let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut next = move |range: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % range
+        };
+        let (mut full, mut rendered) = (Vec::new(), Vec::new());
+        let mut dropped = std::collections::HashSet::new();
+        for chord in 0..count {
+            let shape = SHAPES[next(SHAPES.len() as u64) as usize];
+            let root = 40 + next(36) as i32;
+            let start = Ticks(chord as i64 * 1920);
+            let leave_out = chord % shape.len();
+            for (index, interval) in shape.iter().enumerate() {
+                let pitch = (root + interval).clamp(28, 108) as u8;
+                let mut note = Note::new(pitch, start, Ticks(1800));
+                note.velocity = 0.35 + next(66) as f32 / 100.0;
+                full.push(note.clone());
+                if index == leave_out {
+                    dropped.insert((start, pitch));
+                } else {
+                    rendered.push(note);
+                }
+            }
+        }
+        DroppedChords {
+            full,
+            rendered,
+            dropped,
+        }
+    }
+
+    /// Every chord note's level on `track`, split into the notes that were rendered and the ones
+    /// that were left out: `(sounding, dropped, unjudged)`.
+    fn chord_note_levels_on(
+        session: &mut Session,
+        track: TrackId,
+        chords: &DroppedChords,
+    ) -> (Vec<f32>, Vec<f32>, usize) {
+        let clip = session
+            .add_midi_clip(
+                track,
+                "Chords",
+                Ticks::ZERO,
+                Ticks(1920 * chords.full.len() as i64),
+            )
+            .unwrap();
+        session.replace_notes(clip, chords.full.clone()).unwrap();
+        let project = session.project().clone();
+        let events = super::super::score::events(&project);
+        let probes = chord_probes(&project, &events, track, AUDIO_LINT_RATE);
+        session
+            .replace_notes(clip, chords.rendered.clone())
+            .unwrap();
+        let mut job = session.render_job_at(Some(AUDIO_LINT_RATE));
+        let options = OfflineOptions {
+            sample_rate: Some(AUDIO_LINT_RATE),
+            include_tail: false,
+            block_frames: 2_048,
+            ..OfflineOptions::whole_project()
+        };
+        let mut mono = Vec::new();
+        let mut progress = RenderProgress::default();
+        job.render_passes(&[Some(track)], &options, &mut progress, |_, block| {
+            let channels = block.channel_count().max(1) as f32;
+            for frame in 0..block.frame_count() {
+                mono.push(
+                    (0..block.channel_count())
+                        .map(|channel| block.channel(channel)[frame])
+                        .sum::<f32>()
+                        / channels,
+                );
+            }
+        })
+        .unwrap();
+        let (mut sounding, mut dropped, mut unjudged) = (Vec::new(), Vec::new(), 0);
+        for probe in &probes {
+            let from = probe.frames.0.min(mono.len());
+            let to = probe.frames.1.min(mono.len());
+            let measured = probe_levels(probe, &mono[from..to], AUDIO_LINT_RATE);
+            if measured.peak < silent_gain() {
+                continue;
+            }
+            for (target, level) in probe.targets.iter().zip(measured.levels) {
+                match level {
+                    None => unjudged += 1,
+                    Some(level) if chords.dropped.contains(&(target.start, target.pitch)) => {
+                        dropped.push(level)
+                    }
+                    Some(level) => sounding.push(level),
+                }
+            }
+        }
+        (sounding, dropped, unjudged)
+    }
+
+    /// How [`SILENT_NOTE_DB`] was set: chords through every built-in instrument, and through
+    /// every melodic preset of the fonts named in `AURIS_CHORD_FONTS` (paths split by `;`), with
+    /// one note of each chord left out of the render. Prints, per sound, the quietest note that
+    /// sounded and the loudest that did not.
+    ///
+    /// `cargo test -p auris-session --release chord_note_levels -- --ignored --nocapture`
+    #[test]
+    #[ignore = "calibration: renders every instrument"]
+    fn chord_note_levels() {
+        let chords = dropped_chords(40, 7);
+        let mut rows: Vec<(String, Vec<f32>, Vec<f32>, usize)> = Vec::new();
+        let ids: Vec<String> = Session::new(SessionOptions::headless())
+            .unwrap()
+            .registry()
+            .instruments()
+            .map(|descriptor| descriptor.id.to_string())
+            .collect();
+        for id in ids {
+            if auris_synth::is_drum_kit(&id) {
+                continue;
+            }
+            let mut session = Session::new(SessionOptions::headless()).unwrap();
+            let track = session.add_instrument_track("Chords", &id).unwrap();
+            let (sounding, dropped, unjudged) = chord_note_levels_on(&mut session, track, &chords);
+            rows.push((id, sounding, dropped, unjudged));
+        }
+        let fonts = std::env::var("AURIS_CHORD_FONTS").unwrap_or_default();
+        for path in fonts.split(';').filter(|path| !path.is_empty()) {
+            let chords = dropped_chords(16, 11);
+            // The percussive and sound-effect programs are not asked; see `effect_sound`.
+            for patch in 0..112 {
+                let mut session = Session::new(SessionOptions::headless()).unwrap();
+                let font = session
+                    .import_soundfont(std::path::Path::new(path))
+                    .unwrap();
+                let track = session.add_default_instrument_track("Chords").unwrap();
+                if session
+                    .set_track_preset(
+                        track,
+                        auris_core::project::PresetRef {
+                            font,
+                            bank: 0,
+                            patch,
+                        },
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+                let (sounding, dropped, unjudged) =
+                    chord_note_levels_on(&mut session, track, &chords);
+                let name = std::path::Path::new(path)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                rows.push((format!("{name} #{patch}"), sounding, dropped, unjudged));
+            }
+        }
+        let low = |levels: &[f32]| levels.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = |levels: &[f32]| levels.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let (mut false_alarms, mut misses, mut sounding_all, mut dropped_all) = (0, 0, 0, 0);
+        for (name, sounding, dropped, unjudged) in &rows {
+            let alarms = sounding.iter().filter(|l| **l < SILENT_NOTE_DB).count();
+            let missed = dropped.iter().filter(|l| **l >= SILENT_NOTE_DB).count();
+            false_alarms += alarms;
+            misses += missed;
+            sounding_all += sounding.len();
+            dropped_all += dropped.len();
+            println!(
+                "{name:40} sounding {:4} min {:7.1} | dropped {:3} max {:7.1} | unjudged {:3} | false {alarms} missed {missed}",
+                sounding.len(),
+                low(sounding),
+                dropped.len(),
+                high(dropped),
+                unjudged,
+            );
+        }
+        let sounding: Vec<f32> = rows.iter().flat_map(|row| row.1.clone()).collect();
+        let dropped: Vec<f32> = rows.iter().flat_map(|row| row.2.clone()).collect();
+        for edge in (-80..=-20).step_by(5) {
+            println!(
+                "{edge:4} dB: sounding below {:5}  dropped at or above {:5}",
+                sounding.iter().filter(|l| **l < edge as f32).count(),
+                dropped.iter().filter(|l| **l >= edge as f32).count(),
+            );
+        }
+        println!(
+            "false alarms {false_alarms} of {sounding_all}; dropped notes missed {misses} of {dropped_all}"
+        );
     }
 }

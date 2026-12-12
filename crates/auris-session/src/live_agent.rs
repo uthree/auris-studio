@@ -5,6 +5,7 @@ pub mod automation;
 pub mod comments;
 pub mod document_editing;
 pub mod file_jobs;
+pub mod glissando;
 pub mod harmony_suggestions;
 mod jobs;
 pub mod layers;
@@ -16,7 +17,6 @@ pub use jobs::{AgentJob, AgentResult, AgentStep};
 mod harmony;
 pub mod note_editing;
 pub mod performance;
-pub mod phrase_variation;
 
 /// Read or reverse one complete live agent request using the session's ordinary history.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -35,6 +35,13 @@ pub enum HistoryOperation {
     Redo {
         /// Exact available_group from history.redo.
         group: u64,
+        /// Numeric revision returned by history.
+        expected_revision: u64,
+    },
+    /// Return to the end of an undone branch as one new Undo step.
+    Branch {
+        /// An id from history.branches.
+        id: u64,
         /// Numeric revision returned by history.
         expected_revision: u64,
     },
@@ -145,18 +152,6 @@ pub enum Command {
         /// Collection control or cursor read.
         operation: crate::execution_trace::TraceOperation,
     },
-    /// Propose exact local pitch variation with fixed rhythm and protected opening, or cadence pitch/length changes, without editing. Explicit clip-relative range and protected indices are enforced. Returns before/after notes and an equivalent edit_notes patch. Use candidates variation to compare and adopt the exact result; structural validity does not establish musical quality.
-    PhraseVariation {
-        /// Current content revision from read_notes.
-        expected_revision: String,
-        /// Explicit range, protected notes and allowed changes.
-        request: phrase_variation::Request,
-    },
-    /// Compare a baseline and 1..3 exact instrument-note or accompaniment alternatives without editing. Create binds snapshots to this document/revision for fifteen minutes; read returns exact note differences; preview renders the same short range with common gain. Apply adopts the selected snapshot as one Undo without regeneration. Cancel retains the original. At most three rounds per revision and three previews per round; stop and report unresolved choices at the limit. These tools establish no musical preference. Read tool_help for operation fields.
-    Candidates {
-        /// Create, read, preview, apply or cancel a bounded candidate round.
-        operation: crate::session::candidates::Operation,
-    },
     /// Suggest up to three melody-aware chord progressions without changing notes or harmony. Pass request with melody_clips, start_bar, bars and optional key/mood/ending. Keeps a plain alternative; 7th, sus4 and diminished colour needs melodic evidence and appropriate resolution, never a complexity quota. Returns explanations, tensions, a content revision and harmony objects usable by the accompaniment tool where it is offered. Read tool_help for bounds. These are heuristic proposals; compare and audition before claiming musical improvement.
     SuggestHarmony {
         /// Explicit foreground clips and musical intent for one short phrase.
@@ -174,11 +169,6 @@ pub enum Command {
         foreground_clips: Vec<u64>,
         /// Generate configured backing clips or explicitly regenerate selected recipes.
         operation: crate::session::accompaniment::Operation,
-    },
-    /// Inspect a passage's verified instrument capabilities and phrase conditions, validate a bounded arrangement proposal on an immutable snapshot, or apply its exact plan_id as one Undo edit. Requires explicit AURIS_ARRANGEMENT_HARNESS=1. Read first; validation returns changes, warnings and a fifteen-minute process-local plan bound to this document/revision. Only an explicit breath edit may shorten notes or omit named pickups; lyrics, harmony and timeline maps remain intact. Independently read back and compare the same rendered bars; structural readiness is not musical improvement.
-    Arrangement {
-        /// Inspect, validate or apply. Copy stable clip IDs and native parameter addresses from inspection.
-        operation: crate::arrangement::Operation,
     },
     /// Analyze Japanese lyrics into source-located phrases, readings and moras without editing. Each mora's slot is note, hold (a long vowel, ー or the second あ of さあ, that may end the previous note) or rest (っ, sung as a rest after the previous note). Each phrase reports min_notes..max_notes and note_reading, the reading cut into notes with '|' for write_lyrics. Pass fit to check phrases against the note count of their melody (字余り/字足らず). With the dictionary each phrase also reports its Tokyo pitch accent in kana with ＼ after the nucleus (は＼し 箸, はし＼ 橋, はし 端), the speech lyric_accent measures a melody against. readings and fit number phrases from 1: the first line is phrase 1. Explicit kana readings are diagnostic-only; use repair_lyrics to apply a pronunciation to existing note slots.
     AnalyzeLyrics {
@@ -234,22 +224,27 @@ pub enum Command {
         #[schemars(length(min = 1, max = 80))]
         status: String,
     },
-    /// Read or undo/redo one complete user request in the live session. First use operation {"kind":"read"}; then supply its available_group and numeric revision. Human edits and open gestures are boundaries. Use this for "undo that change" instead of rewriting old notes. Does not save. Session-local; unavailable for saved-project calls.
+    /// Read or undo/redo one complete user request in the live session, or return to an undone branch. First use operation {"kind":"read"}; then supply its available_group and numeric revision. Human edits and open gestures are boundaries. Use this for "undo that change" instead of rewriting old notes. Does not save. Session-local; unavailable for saved-project calls.
     History {
         /// Read, undo or redo; reversal requires the exact group and revision.
         operation: HistoryOperation,
     },
-    /// List/create named snapshots, or explicitly restore one as a single Undo edit. Read inspect_project and pass expected_revision for restoration; concurrent edits invalidate worker results. Keeps the current project path. Checkpoints retain asset references, not independent audio copies.
+    /// List the saved project's versions (each save, each agent request before and after, named ones), name the current song, compare two or one with the current song, or restore one as a single Undo edit. Restore needs expected_revision from inspect_project and keeps the project path; concurrent edits invalidate worker results. Versions hold asset references, not audio copies.
     Checkpoints {
-        /// Bounded listing, new snapshot or restoration.
+        /// Listing, naming, comparison or restoration.
         operation: crate::CheckpointOperation,
-        /// Current revision required for restore; omitted for list/create.
+        /// Current revision, required for restore only.
         expected_revision: Option<String>,
     },
-    /// Find audio on Wikimedia Commons or by local filename, inspect a source, import a direct HTTP(S) audio URL, or trim/reverse a clip into a new asset. Original files remain intact; processing is one Undo and rejects stale revisions. EQ uses mixer_graph add_effect with auris.fx.eq, then parameters/set_parameter. search_online needs no API key; download needs an audio URL, not a webpage. Attribution is not verified rights.
+    /// Find local or online audio, inspect web pages for direct audio links, measure URLs before importing, and trim or reverse clips. Use inspect_page on a search result, then preview_url and import_url on the selected audio link. import_url can verify the preview's SHA-256 and store source credits. Processing preserves original files, uses one Undo and checks the revision. Use mixer_graph for track EQ.
     AudioAssets {
         /// Material operation, performed off the UI thread.
         operation: crate::session::audio_assets::Operation,
+    },
+    /// Measure short workspace files or raw clip windows, compare dry instrument settings, or inspect a proposed cut or loop seam per channel. Pass profile for RMS, quiet intervals, and band energy over time.
+    SoundDesign {
+        /// Analyze a source, preview instrument edits, or inspect a join without changing the song.
+        operation: crate::session::sound_design::Operation,
     },
     /// Import a local audio file as a new track at an absolute tick position. Existing music and tempo are preserved. Copy and decode run off the UI thread; cancellation or document changes discard the staged import. One Undo removes it.
     ImportAudio {
@@ -260,7 +255,7 @@ pub enum Command {
         /// Optional track and clip name, up to 256 bytes; otherwise the source stem.
         name: Option<String>,
     },
-    /// Load local audio files into an instrument track's sampler (auris.sampler.audio) as a multisample: each recording is a zone pitched by equal temperament from its root_note, so vocal chops, hits, textures or notes of a real instrument become a playable part. Each note plays the zone whose root is nearest, inside the velocity layer holding the note's velocity (low_velocity..high_velocity, normalized 0..1); give low_key/high_key only for a split other than nearest-root, e.g. one drum hit per key. Zones with the same root and layer alternate note by note (round robin). Pitching a recording far from its root sounds unnatural, so for a real instrument load one recording every few semitones. Each path is relative to the project workspace (samples/kick.wav, no permission prompt) or an absolute local path (asks first). Files are copied into the project's Audio folder, so they survive save and reopen; nothing is placed on the timeline, so write notes with add_clip and edit_notes. Each recording's pitch is measured (YIN): root_note omitted uses a note name in the file name such as Piano_C3, else the nearest key to the measured pitch, else 60, and tune corrects the measured offset so off-key, sung or microtonal recordings play in tune; each zone reports measured_hz. append keeps the current zones; otherwise they are replaced. loop repeats each sample between loop_start and loop_end while held (pads, drones). Afterwards edit_sample_map changes zones, and set_instrument_params reaches tune, key_tracking (off plays every key at the recorded pitch), attack/decay/sustain/release, loop, loop_start and loop_end. A track arriving from another instrument loses that instrument's settings and automation. A drum track goes on the drum sampler (auris.sampler.drums) instead: its drum lanes are kept as pads, every key plays unpitched and nothing loops, so a kit is one hit per lane: give each sample root_note, low_key and high_key all equal to its lane's key and one_shot true (a short drum note then still plays the whole hit), and put the closed and open hats in choke_group 1. A drum track the user put on the audio sampler stays there. One Undo removes it.
+    /// Load local audio files into an instrument track's sampler (auris.sampler) as a multisample: each recording is a zone pitched by equal temperament from its root_note, so vocal chops, hits, textures or notes of a real instrument become a playable part. Each note plays the zone whose root is nearest, inside the velocity layer holding the note's velocity (low_velocity..high_velocity, normalized 0..1); give low_key/high_key only for a split other than nearest-root, e.g. one drum hit per key. Zones with the same root and layer alternate note by note (round robin). Pitching a recording far from its root sounds unnatural, so for a real instrument load one recording every few semitones. Each path is relative to the project workspace (samples/kick.wav, no permission prompt) or an absolute local path (asks first). Files are copied into the project's Audio folder, so they survive save and reopen; nothing is placed on the timeline, so write notes with add_clip and edit_notes. Each recording's pitch is measured (YIN): root_note omitted uses a note name in the file name such as Piano_C3, else the nearest key to the measured pitch, else 60, and tune corrects the measured offset so off-key, sung or microtonal recordings play in tune; each zone reports measured_hz. append keeps the current zones; otherwise they are replaced. loop repeats each sample between loop_start and loop_end while held (pads, drones). Afterwards edit_sample_map changes zones, and set_instrument_params reaches tune, key_tracking (off plays every key at the recorded pitch), attack/decay/sustain/release, loop, loop_start and loop_end. A track arriving from another instrument loses that instrument's settings and automation; a track already on the sampler playing a SoundFont keeps its level, tune and envelope, and the recordings replace the font. A drum track goes on the drum sampler (auris.sampler.drums) instead: its drum lanes are kept as pads, every key plays unpitched and nothing loops, so a kit is one hit per lane: give each sample root_note, low_key and high_key all equal to its lane's key and one_shot true (a short drum note then still plays the whole hit), and put the closed and open hats in choke_group 1. A drum track the user put on the sampler with recordings stays there. One Undo removes it.
     LoadSample {
         /// Stable instrument or drum track ID; audio, singer and bus tracks are refused.
         track: u64,
@@ -272,9 +267,9 @@ pub enum Command {
         #[serde(rename = "loop")]
         looped: Option<bool>,
     },
-    /// Change or remove zones of an audio sampler track's map, as one Undo. Indices are the zone numbers load_sample and inspect_instrument report, before this call, for edits and remove alike. Each zone reports plays, the keys it actually sounds on.
+    /// Change or remove zones of a sampler track's map of recordings, as one Undo. Indices are the zone numbers load_sample and inspect_instrument report, before this call, for edits and remove alike. Each zone reports plays, the keys it actually sounds on.
     EditSampleMap {
-        /// Stable instrument track on auris.sampler.audio.
+        /// Stable instrument track on auris.sampler.
         track: u64,
         /// Changes to existing zones; omitted fields keep their value.
         #[serde(default)]
@@ -337,7 +332,7 @@ pub enum Command {
         #[serde(default)]
         remap_clips: bool,
     },
-    /// Render an immutable snapshot to a new WAV mix or stems, then measure the encoded files. Default delivery mode attenuates only when needed for ceiling_db (default -1 dBTP) before encoding; stems share one gain. Read attenuation_db, source and encoded measurements. Opt into analysis for an exact 1-frame..300-second range at an explicit rate, stereo float32 with zero protective gain, source/state/environment identities and a persistent manifest. Analysis has its own seconds/frame range and optional source/bus, dry routing, causal context or cycle warmup. Destinations relative to the project workspace (renders/mix.wav, stems/v1) need no permission prompt and report workspace_path; absolute paths ask first and must not be in the Audio folder. Existing outputs are never replaced. No save or document edit; cancellation/stale documents discard private stages.
+    /// Render an immutable snapshot to a new mix, stems or one file per section, as WAV, FLAC, MP3 or Ogg Vorbis, then measure the encoded files. For game audio, lay sound effects or cues out one per section (structure lane) and render sections with trim_silence, mono and a normalisation. Default delivery mode attenuates only when needed for ceiling_db (default -1 dBTP) before encoding; stems share one gain. Read attenuation_db, source and encoded measurements. Opt into analysis for an exact 1-frame..300-second range at an explicit rate, stereo float32 with zero protective gain, source/state/environment identities and a persistent manifest. Analysis has its own seconds/frame range and optional source/bus, dry routing, causal context or cycle warmup. Destinations relative to the project workspace (renders/mix.wav, stems/v1) need no permission prompt and report workspace_path; absolute paths ask first and must not be in the Audio folder. Existing outputs are never replaced. No save or document edit; cancellation/stale documents discard private stages.
     Render {
         /// Explicit mix file or stem folder destination.
         destination: file_jobs::AudioDestination,
@@ -353,6 +348,21 @@ pub enum Command {
         ceiling_db: Option<f32>,
         /// Opt into immutable training output, precise timing and a persistent provenance manifest.
         analysis: Option<file_jobs::AnalysisRender>,
+        /// wav, flac, mp3 or ogg. Omit to take a mix path's extension, or wav for a folder.
+        format: Option<file_jobs::RenderFormat>,
+        /// Cut silence under -60 dBFS from both ends of each file, keeping 1 ms before the sound. Mix or sections only.
+        #[serde(default)]
+        trim_silence: bool,
+        /// Fold each file to one channel (the mean of the channels).
+        #[serde(default)]
+        mono: bool,
+        /// Scale each file so its sample peak reaches this level, -40..0 dBFS. Mix or sections only; the true-peak ceiling still applies after it.
+        normalize_peak_db: Option<f32>,
+        /// Scale each file to this integrated loudness, -40..-6 LUFS, holding its true peak under -1 dBTP. Needs 0.4 s of sound; use normalize_peak_db for short effects. Mix or sections only.
+        normalize_lufs: Option<f32>,
+        /// Write game music that loops: the lead-in before the cycle region, then exactly one cycle rendered warm (reverb and releases already ringing), with loop points in the file (Ogg LOOPSTART/LOOPLENGTH, WAV smpl). Needs looping on and a cycle region holding the music; a wav or ogg mix only; never trimmed.
+        #[serde(default)]
+        intro_loop: bool,
     },
     /// Create a protected 24 kHz WAV audition of 1..120 seconds from the current snapshot. Returns a playable file under the document's preview folder. Does not imply listening.
     Preview {
@@ -414,6 +424,15 @@ pub enum Command {
         /// Required for writes, returned by the latest lane read.
         expected_revision: Option<String>,
     },
+    /// Read, draw, reshape, remove or bake glissando lines on an instrument clip. A line is a run written through time and pitch; its notes are struck where it crosses its pitch classes, at playback rather than stored. Each segment strikes the keys from its start up or down to, not including, its end, so the note the run arrives at is written separately with edit_notes. Points are 1-based song bar/beat (not counted from the clip) and a MIDI pitch, which may lie between keys. steps names white, black, chromatic or key (the song key at the line's start, stored as its classes), or lists pitch classes C=0..B=11. read returns each line with how many notes it strikes and the revision writes need. bake writes one line's run into the clip as ordinary notes and removes the line, sounding the same; read_notes lists only written notes, never an unbaked run. Instrument tracks only. One Undo per write.
+    EditGlissando {
+        /// Stable MIDI clip ID on an instrument track.
+        clip: u64,
+        /// read, write, remove or bake.
+        operation: glissando::Operation,
+        /// Required for writes, returned by the latest read or write.
+        expected_revision: Option<String>,
+    },
     /// Discover instrument parameter keys, value_domain, units, steps, read_only flags, values and automation overrides. VST3 values are normalized 0..1, not display units such as Hz/dB. Follow next_offset.
     InspectInstrument {
         /// Stable instrument or drum track ID.
@@ -427,13 +446,20 @@ pub enum Command {
         /// One or more parameter targets; duplicate targets are refused.
         #[schemars(length(min = 1, max = 256))]
         edits: Vec<InstrumentControl>,
+        /// Use the revision returned by sound_design preview_instrument to apply a measured candidate.
+        expected_revision: Option<String>,
     },
-    /// Write a whole game sound-effect patch into a track playing auris.synth.sfx (add or set_instrument it first). generate replaces every control with a draw for a category (pickup, laser, explosion, powerup, hit, jump, blip) from a seed; play the result from middle C (60), since the category's pitch goes into transpose. mutate nudges about half the continuous controls of the current patch by up to amount of their range, keeping waveform, one_shot, seed and level. The values are stored like any knob turn, so the effect survives builds whose recipes change; keep the seed to ask for the same draw again. Returns every control's previous and new value. One Undo step.
+    /// Write a whole game sound-effect patch into a track playing auris.synth.sfx (add or set_instrument it first). The sound is retro 8-bit (sfxr style, chiptune oscillator and noise): use it for chiptune or pixel-art projects, and recorded sounds from audio_assets for realistic or cinematic ones. generate replaces every control with a draw for a category (pickup, laser, explosion, powerup, hit, jump, blip) from a seed; play the result from middle C (60), since the category's pitch goes into transpose. mutate nudges about half the continuous controls of the current patch by up to amount of their range, keeping waveform, one_shot, seed and level. The values are stored like any knob turn, so the effect survives builds whose recipes change; keep the seed to ask for the same draw again. Returns every control's previous and new value. One Undo step.
     DesignSfx {
         /// Stable track ID of an auris.synth.sfx track.
         track: u64,
         /// generate {category, seed} or mutate {seed, amount}.
         design: crate::session::sfx_design::SfxDesign,
+    },
+    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. One Undo step.
+    ComposeCue {
+        /// kind, optional bars or seconds, optional at_bar, the tracks, and a seed.
+        cue: crate::session::cue::CueRequest,
     },
     /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
     PluginState {
@@ -568,7 +594,7 @@ pub enum Command {
     },
     /// Read the current arrangement and stable track/clip IDs. Use read_notes for note data.
     Inspect {},
-    /// Lint the song for mechanical problems with one right answer: too many notes struck at once, bars too dense to hear, held minor seconds, muddy low seconds, held notes outside both the written key and chord, avoid notes, duplicate or inaudible notes, impossible pitches, and bars that sound chords with no chord written (fix: the chords the notes spell, when one per bar is unambiguous). It also flags a singer asked for two notes at once and sung notes with no lyric. audio=true also renders the mix and each sounding track (seconds of work) to find clipping, a mix far too loud or quiet, tracks that play notes but make no sound, single notes that sound off their written pitch or with no pitch, and stretches that cancel when summed to mono. Returns diagnostics with stable ids, ticks/bars, note {clip,index} refs and an obvious fix when one exists; pass those ids to apply_lint_fixes. No edits. Passing lint is not musical quality, and a finding may be deliberate: judge it against the user's intent before changing anything. ignore_rules lists what the user chose to ignore, with their reason when written; never undo or work around those.
+    /// Lint the song for mechanical problems with one right answer: too many notes struck at once, bars too dense to hear, held minor seconds, muddy low seconds, held notes outside both the written key and chord, avoid notes, duplicate or inaudible notes, impossible pitches, and bars that sound chords with no chord written (fix: the chords the notes spell, when one per bar is unambiguous). It also flags a singer asked for two notes at once and sung notes with no lyric. audio=true also renders the mix and each sounding track (seconds of work) to find clipping, a mix far too loud or quiet, tracks that play notes but make no sound, single notes that sound off their written pitch or with no pitch, notes written into a chord that the instrument does not play (a one-note-at-a-time sound, a full voice pool, a preset with no sample there), and stretches that cancel when summed to mono. Returns diagnostics with stable ids, ticks/bars, note {clip,index} refs and an obvious fix when one exists; pass those ids to apply_lint_fixes. No edits. Passing lint is not musical quality, and a finding may be deliberate: judge it against the user's intent before changing anything. ignore_rules lists what the user chose to ignore, with their reason when written; never undo or work around those.
     LintProject {
         /// Also render and measure the audio. Default false.
         #[serde(default)]
@@ -663,13 +689,13 @@ pub enum Command {
         #[serde(default)]
         bands: crate::modulation::Bands,
     },
-    /// Hear the open song yourself: renders 1..8 bars of the unsaved mix (at most 30 seconds, inside the arrangement) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. To hear an edit, call it again on the same bars with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision and exact WAV measurements; four IDs are retained. Judge only what you actually hear. No save or Undo.
+    /// Hear the open song yourself: renders bars of the unsaved mix (as many as fit in ten minutes, starting inside the arrangement) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. To hear an edit, call it again on the same bars with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision and exact WAV measurements; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
     Listen {
         /// First bar, starting at 1.
         #[schemars(range(min = 1))]
         start_bar: u32,
-        /// Number of bars, 1..8, fitting at most thirty seconds.
-        #[schemars(range(min = 1, max = 8))]
+        /// Number of bars, at least 1, fitting at most ten minutes.
+        #[schemars(range(min = 1))]
         bars: u32,
         /// Opaque audition_id from this open document, with the same bars and timing.
         compare_to: Option<String>,
@@ -760,7 +786,7 @@ pub enum Command {
         #[serde(default)]
         pickup_beats: Option<f64>,
     },
-    /// Generate a new MIDI phrase on an existing instrument or drum track using the project's key, chords and meter. Write melodic harmony with edit_harmony first; drum parts use the track's sound assignments. part is lead, chords, pad, arp, bass, drums, kick, snare or hat. A drum part is struck for the section most of it lies in: softer in a verse, harder in a chorus, hardest in the last chorus; edit_recipe's intensity changes it where that tool is offered. Returns clip ID, note count, seed and intensity; zero notes is an empty clip, not a finished phrase. Existing clips are preserved. One Undo removes the new clip; persistence follows the host.
+    /// Generate a new MIDI phrase on an existing instrument or drum track using the project's key, chords and meter. Write melodic harmony with edit_harmony first; drum parts use the track's sound assignments. part is lead, chords, pad, arp, bass, drums, kick, snare or hat. A drum part is struck for the section most of it lies in: softer in a verse, harder in a chorus, hardest in the last chorus; settings.intensity overrides it. settings.groove chooses what a kit plays (four-on-the-floor, half-time, breakbeat and others), so give each section its own. A drum part is refused when the track's sound has no note assigned to its roles. Returns clip ID, note count, seed, intensity and, for a drum or bass part, the groove; zero notes is an empty clip, not a finished phrase. Existing clips are preserved. One Undo removes the new clip; persistence follows the host.
     GeneratePhrase {
         /// Stable instrument or drum track ID from inspect_project or add_track.
         track: u64,
@@ -776,7 +802,8 @@ pub enum Command {
         /// Deterministic take seed; defaults to zero. A different seed selects a different take.
         #[serde(default)]
         seed: u64,
-        /// Optional starting controls: density, pitch range and a grid rhythm. The phrase is
+        /// Optional starting controls: density, pitch range, a grid rhythm, groove, intensity,
+        /// dynamics, syncopation, fill, voices and strum. The phrase is
         /// written straight; swing it with set_performance swing_percent.
         #[serde(default)]
         settings: recipes::PhraseSettings,
@@ -817,11 +844,7 @@ impl Command {
                 analysis,
                 ..
             } => {
-                let destination = match destination {
-                    file_jobs::AudioDestination::Mix { path } => path,
-                    file_jobs::AudioDestination::Stems { folder } => folder,
-                };
-                inside(destination)
+                inside(destination.target())
                     && analysis
                         .as_ref()
                         .is_none_or(|request| inside(&request.manifest_path))
@@ -835,11 +858,6 @@ impl Command {
         match self {
             Self::ImportTranscription { preview, .. } => !preview,
             Self::AudioAssets { operation } => operation.is_mutating(),
-            Self::Candidates { operation } => matches!(
-                operation,
-                crate::session::candidates::Operation::Apply { .. }
-            ),
-            Self::Arrangement { operation } => operation.is_mutating(),
             Self::RepairLyrics { request } => request.apply,
             Self::History { operation } => !matches!(operation, HistoryOperation::Read),
             Self::Checkpoints { operation, .. } => operation.is_mutating(),
@@ -848,6 +866,7 @@ impl Command {
             Self::EditRecipe { operation, .. } => !operation.is_read_only(),
             Self::MixerGraph { operation } => !operation.is_read_only(),
             Self::EditClipCurve { operation, .. } => !operation.is_read_only(),
+            Self::EditGlissando { operation, .. } => operation.is_mutating(),
             Self::EditTimeline { operation } => !operation.is_read_only(),
             Self::Layer { operation } => !operation.is_read_only(),
             Self::PerformancePresets { operation } => operation.is_mutating(),
@@ -862,7 +881,6 @@ impl Command {
             | Self::SuggestIssueReport { .. }
             | Self::OfferChoices { .. }
             | Self::ExecutionTrace { .. }
-            | Self::PhraseVariation { .. }
             | Self::SuggestHarmony { .. }
             | Self::AnalyzeLyrics { .. }
             | Self::DiagnoseSong { .. }
@@ -919,13 +937,7 @@ impl Command {
         matches!(
             self,
             Self::AudioAssets { .. }
-                | Self::Candidates {
-                    operation: crate::session::candidates::Operation::Create { .. }
-                        | crate::session::candidates::Operation::Preview { .. }
-                }
-                | Self::Arrangement {
-                    operation: crate::arrangement::Operation::Validate { .. }
-                }
+                | Self::SoundDesign { .. }
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
                 | Self::SetSingerVoice { .. }
@@ -1131,11 +1143,6 @@ impl Session {
         plugin_paths: &[std::path::PathBuf],
     ) -> Result<String, String> {
         let error = |error: crate::SessionError| error.to_string();
-        if matches!(&command, Command::Arrangement { .. }) && !crate::arrangement::enabled() {
-            return Err(
-                "Arrangement harness is disabled; opt in with AURIS_ARRANGEMENT_HARNESS=1".into(),
-            );
-        }
         match command {
             Command::SuggestIssueReport { suggestion } => {
                 suggestion.validate()?;
@@ -1146,18 +1153,7 @@ impl Session {
                 Ok(serde_json::json!({"shown":true,"multiple":card.multiple,"options":card.options.len(),"next":"The desktop shows the card. End your turn now without choosing for the user; the pick arrives as the user's next message."}).to_string())
             }
             Command::ExecutionTrace { operation } => self.execution_trace(operation),
-            Command::PhraseVariation {
-                expected_revision,
-                request,
-            } => self.agent_phrase_variation(&expected_revision, request),
-            Command::Candidates { operation } => self.agent_candidates(operation),
             Command::SuggestHarmony { request } => self.agent_suggest_harmony(request),
-            Command::Arrangement {
-                operation:
-                    operation @ (crate::arrangement::Operation::Inspect { .. }
-                    | crate::arrangement::Operation::InspectBreathing { .. }
-                    | crate::arrangement::Operation::Apply { .. }),
-            } => self.agent_arrangement(operation),
             Command::AnalyzeLyrics {
                 text,
                 readings,
@@ -1228,6 +1224,11 @@ impl Session {
                 operation,
                 expected_revision,
             } => self.agent_clip_curve(clip, curve, operation, expected_revision),
+            Command::EditGlissando {
+                clip,
+                operation,
+                expected_revision,
+            } => self.agent_edit_glissando(clip, operation, expected_revision),
             Command::InspectInstrument { track, offset } => {
                 let track = TrackId(track);
                 if self
@@ -1261,7 +1262,12 @@ impl Session {
                         .project()
                         .track(track)
                         .and_then(|t| t.kind.as_instrument())
-                        .is_some_and(|i| auris_sampler::plays_project_audio(&i.instrument_id))
+                        .is_some_and(|i| {
+                            auris_sampler::plays_project_recordings(
+                                &i.instrument_id,
+                                &i.instrument_state,
+                            )
+                        })
                 {
                     report["sample_map"] = self.agent_sample_map_report(track)["zones"].take();
                 }
@@ -1272,7 +1278,15 @@ impl Session {
                 edits,
                 remove,
             } => self.agent_edit_sample_map(TrackId(track), edits, remove),
-            Command::SetInstrumentParams { edits } => {
+            Command::SetInstrumentParams {
+                edits,
+                expected_revision,
+            } => {
+                if let Some(expected) = expected_revision
+                    && self.agent_document_revision()? != expected
+                {
+                    return Err("Stale document revision; preview the instrument again before applying edits".into());
+                }
                 let edits: Vec<_> = edits
                     .into_iter()
                     .map(|edit| crate::InstrumentParamEdit {
@@ -1282,6 +1296,10 @@ impl Session {
                     })
                     .collect();
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
+                    .map_err(|e| e.to_string())
+            }
+            Command::ComposeCue { cue } => {
+                serde_json::to_string(&self.compose_cue(&cue).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())
             }
             Command::DesignSfx { track, design } => {
@@ -1427,6 +1445,7 @@ impl Session {
                 section_offset,
             } => self.agent_inspect_singer(TrackId(track), offset, section_offset),
             command @ (Command::AudioAssets { .. }
+            | Command::SoundDesign { .. }
             | Command::Accompaniment { .. }
             | Command::ListVoices { .. }
             | Command::SetSingerVoice { .. }
@@ -1441,10 +1460,7 @@ impl Session {
             | Command::LoadSample { .. }
             | Command::ImportMidi { .. }
             | Command::Checkpoints { .. }
-            | Command::ModulationSpectrum { .. }
-            | Command::Arrangement {
-                operation: crate::arrangement::Operation::Validate { .. },
-            }) => {
+            | Command::ModulationSpectrum { .. }) => {
                 let cancelled = std::sync::atomic::AtomicBool::new(false);
                 let mut job = self.begin_agent_job(command, crate::Settings::load())?;
                 loop {
@@ -1708,9 +1724,11 @@ impl Session {
                     return Err("range is for melodic parts; a drum part has no register".into());
                 }
                 let mut recipe = ClipRecipe::new(preset, seed);
-                settings.apply(&mut recipe)?;
-                let section = preset
-                    .is_drums()
+                let heard = settings.apply(&mut recipe)?;
+                if preset.is_drums() {
+                    self.require_drum_sounds(TrackId(track), preset)?;
+                }
+                let section = (preset.is_drums() && settings.intensity.is_none())
                     .then(|| {
                         crate::session::arrangement_shape::drum_intensity(
                             self.project(),
@@ -1723,17 +1741,16 @@ impl Session {
                     recipe.intensity = *intensity;
                 }
                 let intensity = recipe.intensity;
-                let clip = match range {
-                    Some(range) => self.generate_clip_in_range(
+                let clip = self
+                    .generate_clip_with(
                         TrackId(track),
                         start,
                         end - start,
                         recipe,
                         range,
-                    ),
-                    None => self.generate_clip(TrackId(track), start, end - start, recipe),
-                }
-                .map_err(error)?;
+                        settings.groove.is_some(),
+                    )
+                    .map_err(error)?;
                 let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
                 let notes = written.map_or(0, |clip| clip.notes.len());
                 let pitches = written
@@ -1744,6 +1761,11 @@ impl Session {
                 let mut result = serde_json::json!({"clip":clip.0,"track":track,
                     "part":preset.name(),"start_bar":start_bar,"bars":bars,"seed":seed,
                     "notes":notes,"intensity":intensity,"unsaved":true});
+                if (preset.is_drums() || preset == ClipPreset::Bass)
+                    && let Some(recipe) = written.and_then(|clip| clip.recipe.as_ref())
+                {
+                    result["groove"] = recipe.groove.as_str().into();
+                }
                 if !preset.is_drums()
                     && let Some((low, high)) = pitch_range
                 {
@@ -1759,6 +1781,9 @@ impl Session {
                 }
                 if let Some((label, _)) = section {
                     result["struck_for"] = label.into();
+                }
+                if !heard.is_empty() {
+                    result["notes_on_settings"] = heard.into();
                 }
                 Ok(result.to_string())
             }
@@ -2105,6 +2130,184 @@ mod tests {
                     .all(|track| track.kind.note_clips().is_none_or(|clips| clips.is_empty()))
             );
         }
+    }
+
+    #[test]
+    fn a_generated_kit_plays_the_groove_it_was_asked_for_and_its_bass_follows() {
+        let mut session = session();
+        session
+            .agent_edit_harmony(1, 8, Some("A minor"), Some("| i | VI |"), false, None)
+            .unwrap();
+        let drums = session.add_default_drum_track("Beat").unwrap();
+        let bass = session.add_default_instrument_track("Bass").unwrap();
+        let generate =
+            |session: &mut Session, track: TrackId, part: &str, settings: serde_json::Value| {
+                let command = serde_json::json!({"action":"generate_phrase","track":track.0,
+                "part":part,"start_bar":1,"bars":4,"seed":3,"settings":settings});
+                let text = session.agent_command(serde_json::from_value(command).unwrap())?;
+                let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let clip = ClipId(result["clip"].as_u64().unwrap());
+                let stored = session.project().midi_clip(clip).unwrap().1.clone();
+                Ok::<_, String>((result, stored))
+            };
+        let kicks = |clip: &auris_core::MidiClip| {
+            let mut steps: Vec<_> = clip
+                .notes
+                .iter()
+                .filter(|n| n.drum_voice == "kick" && n.start < Ticks::QUARTER * 4)
+                .map(|n| n.start)
+                .collect();
+            steps.sort();
+            steps
+        };
+        let (_, plain) = generate(&mut session, drums, "drums", serde_json::json!({})).unwrap();
+        session.undo();
+        let (result, floor) = generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"four-on-the-floor","fill":0.0,"intensity":0.9}),
+        )
+        .unwrap();
+        session.undo();
+        assert_eq!(result["groove"], "four-on-the-floor");
+        assert_eq!(
+            kicks(&floor),
+            (0..4).map(|b| Ticks::QUARTER * b).collect::<Vec<_>>()
+        );
+        assert_ne!(kicks(&plain), kicks(&floor));
+        let recipe = floor.recipe.unwrap();
+        assert_eq!((recipe.fill, recipe.intensity), (0.0, 0.9));
+        // A control the part never reads is reported and left out, not a label on the clip; a
+        // value nobody can play is still an error.
+        for (track, part, settings, name) in [
+            (
+                bass,
+                "chords",
+                serde_json::json!({"groove":"half-time"}),
+                "groove",
+            ),
+            (bass, "bass", serde_json::json!({"fill":0.2}), "fill"),
+            (bass, "lead", serde_json::json!({"voices":3}), "voices"),
+            (drums, "drums", serde_json::json!({"strum":32}), "strum"),
+            (
+                bass,
+                "chords",
+                serde_json::json!({"vary_rhythm":true}),
+                "vary_rhythm",
+            ),
+        ] {
+            let (result, stored) = generate(&mut session, track, part, settings.clone())
+                .unwrap_or_else(|e| panic!("{part} {settings}: {e}"));
+            session.undo();
+            let said = result["notes_on_settings"].to_string();
+            assert!(said.contains(&format!("{name} ignored")), "{said}");
+            let fresh = ClipRecipe::new(stored.recipe.as_ref().unwrap().preset, 3);
+            let kept = stored.recipe.unwrap();
+            assert_eq!(
+                (
+                    &kept.groove,
+                    kept.fill,
+                    kept.voices,
+                    kept.strum,
+                    kept.vary_rhythm
+                ),
+                (&fresh.groove, fresh.fill, fresh.voices, fresh.strum, false),
+                "{part} {settings}"
+            );
+        }
+        assert!(
+            generate(
+                &mut session,
+                drums,
+                "drums",
+                serde_json::json!({"groove":"polka"})
+            )
+            .is_err()
+        );
+        // A rhythm on a kit hides its groove, and that is said. A rhythm given here is varied
+        // unless the call asks for it exactly, and only the exact one is remarked on.
+        let (result, stored) = generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"half-time","rhythm":"x...x..."}),
+        )
+        .unwrap();
+        session.undo();
+        let said = result["notes_on_settings"].to_string();
+        assert!(said.contains("groove is not heard"), "{said}");
+        assert!(stored.recipe.unwrap().vary_rhythm);
+        let (result, stored) = generate(
+            &mut session,
+            bass,
+            "bass",
+            serde_json::json!({"rhythm":"x..x..x."}),
+        )
+        .unwrap();
+        session.undo();
+        assert!(result.get("notes_on_settings").is_none(), "{result}");
+        assert!(stored.recipe.unwrap().vary_rhythm);
+        let (result, stored) = generate(
+            &mut session,
+            bass,
+            "bass",
+            serde_json::json!({"rhythm":"x..x..x.","vary_rhythm":false}),
+        )
+        .unwrap();
+        session.undo();
+        let said = result["notes_on_settings"].to_string();
+        assert!(said.contains("played exactly"), "{said}");
+        assert!(!stored.recipe.unwrap().vary_rhythm);
+        // Without a rhythm there is nothing to vary, and the recipe stays at its default.
+        let (_, stored) = generate(&mut session, bass, "bass", serde_json::json!({})).unwrap();
+        session.undo();
+        assert!(!stored.recipe.unwrap().vary_rhythm);
+        // The bass takes the kit's groove unless it was asked for one, the default included.
+        generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"groove":"half-time"}),
+        )
+        .unwrap();
+        for (settings, groove) in [
+            (serde_json::json!({}), "half-time"),
+            (serde_json::json!({"groove":"basic-rock"}), "basic-rock"),
+        ] {
+            let (result, _) = generate(&mut session, bass, "bass", settings).unwrap();
+            assert_eq!(result["groove"], groove);
+            session.undo();
+        }
+    }
+
+    #[test]
+    fn a_drum_part_with_no_assigned_sound_is_refused_and_adds_no_clip() {
+        let mut session = session();
+        let track = session.add_default_drum_track("Beat").unwrap();
+        let command = |part: &str| {
+            serde_json::from_value::<Command>(serde_json::json!({"action":"generate_phrase",
+                "track":track.0,"part":part,"start_bar":1,"bars":2}))
+            .unwrap()
+        };
+        session
+            .set_drum_map(
+                track,
+                auris_core::DrumMap::from_voices([(auris_core::project::DrumRole::Kick, 36)]),
+            )
+            .unwrap();
+        // What is assigned can be written; what is not cannot.
+        assert!(session.agent_command(command("drums")).is_ok());
+        let before = session.project().clone();
+        let refused = session.agent_command(command("snare")).unwrap_err();
+        assert!(refused.contains("set_drum_assignment"), "{refused}");
+        assert_eq!(session.project(), &before);
+        session
+            .set_drum_map(track, auris_core::DrumMap::default())
+            .unwrap();
+        let before = session.project().clone();
+        assert!(session.agent_command(command("drums")).is_err());
+        assert_eq!(session.project(), &before);
     }
 
     #[test]
@@ -2477,7 +2680,7 @@ mod tests {
         let empty = session.project().clone();
         let track = session.add_default_instrument_track("Lead").unwrap();
         let before = session.project().clone();
-        session.begin_agent_request();
+        session.begin_agent_request("");
         session
             .agent_command(Command::RenameTrack {
                 track: track.0,

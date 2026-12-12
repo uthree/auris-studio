@@ -25,6 +25,11 @@
 //! phasors carry no units of their own, and one more number ties them to metres: the force
 //! of a pluck at full velocity.
 //!
+//! A plucked string moves mostly along the board, but not only: some of a hard stroke goes
+//! toward it, and a string played hard enough on a low enough action meets its frets too. That is
+//! fret buzz, and it is the same collision with only that share of the string's motion taking
+//! part — on the guitars as well as the bass, each with its own neck.
+//!
 //! Five numbers here are not a maker's but were set by measurement, against single notes of
 //! three recorded basses each played finger-style, thumbed and popped (the IDMT-SMT-Bass
 //! set): the force of a full pluck, what a fret gives back, the thumb's speed and how much
@@ -58,6 +63,52 @@ const SADDLE: f32 = 4.0e-3;
 const NUT: f32 = 3.0e-4;
 /// Frets on the neck.
 const FRETS: f32 = 20.0;
+/// The most frets any neck has.
+const MOST_FRETS: usize = 24;
+
+/// What a neck is, as far as a string meeting its frets goes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Neck {
+    /// Nut to saddle, in metres.
+    scale: f32,
+    /// Tension of a string, in newtons.
+    tension: f32,
+    /// Force of a pluck at full velocity, in newtons.
+    full_pluck: f32,
+    /// Heights of the strings over the line of the fret tops at the saddle and the nut, in
+    /// metres.
+    saddle: f32,
+    nut: f32,
+    frets: f32,
+    /// Whether the numbers a calibration run sets are this neck's: the bass's, which they were
+    /// measured on.
+    dialled: bool,
+}
+
+/// A bass, as above.
+pub(super) const BASS_NECK: Neck = Neck {
+    scale: SCALE,
+    tension: TENSION,
+    full_pluck: FULL_PLUCK,
+    saddle: SADDLE,
+    nut: NUT,
+    frets: FRETS,
+    dialled: true,
+};
+
+/// A guitar's: twenty-five and a half inches, about seventy-three newtons on a string of a light
+/// set, twenty-two frets, and an action of 1.6 mm at the twelfth fret on the low strings. A
+/// full pluck a sixth of the way along holds a string about two millimetres aside, half a bass's,
+/// as a pick does a lighter string.
+pub(super) const GUITAR_NECK: Neck = Neck {
+    scale: 0.648,
+    tension: 73.0,
+    full_pluck: 1.6,
+    saddle: 3.2e-3,
+    nut: 2.5e-4,
+    frets: 22.0,
+    dialled: false,
+};
 /// Frets a string is held to, of those between the stopping finger and the end of the neck:
 /// the last, the first, and the rest spread evenly between. A string comes down on a stretch
 /// of the neck at a time, and the frets left out lie between ones that stop it. Held to
@@ -193,6 +244,14 @@ pub(super) struct Blow {
     /// Frets the string is held to, from [`frets`].
     pub frets: usize,
     pub rate: f32,
+    /// The neck the string lies over.
+    pub neck: Neck,
+    /// How much of the string's motion is toward the board: all of it for a slap or a pop, and
+    /// for a pluck the share a hard stroke digs in, which is none unless the frets are to be
+    /// heard at all.
+    pub toward: f32,
+    /// The action as a share of the neck's own: lower, and the string meets its frets sooner.
+    pub action: f32,
 }
 
 /// A fret under the sounding string.
@@ -233,6 +292,10 @@ pub(super) struct Slap {
     armed: bool,
     /// Metres, and metres a second, to one unit of a [`Point`]'s displacement and velocity.
     metres: f32,
+    /// The share of the string's motion that is toward the board, and its square, which is how
+    /// much of a fret's knock comes back to the plane the string moves in.
+    toward: f32,
+    returned: f32,
     /// Mass of each of the string's modes, in kilograms.
     mass: f32,
     step: f32,
@@ -249,7 +312,7 @@ impl Slap {
     /// Allocates the frets and the thumb for a pool of `capacity` phasors. The only method
     /// that allocates.
     pub(super) fn prepare(&mut self, capacity: usize) {
-        self.frets = vec![Fret::default(); FRETS as usize + 1];
+        self.frets = vec![Fret::default(); MOST_FRETS + 1];
         for fret in &mut self.frets {
             fret.point.prepare(capacity);
         }
@@ -279,27 +342,36 @@ impl Slap {
     /// Lays the frets out under a string and throws the thumb at it. Each of the string's
     /// partials is then described with [`Slap::partial`].
     pub(super) fn begin(&mut self, blow: &Blow) {
-        if self.frets.is_empty() || !matches!(blow.stroke, Stroke::Thumb | Stroke::Pop) {
+        let reaches = match blow.stroke {
+            Stroke::Thumb | Stroke::Pop => true,
+            Stroke::Pluck => blow.toward > 0.0,
+            Stroke::Harmonic => false,
+        };
+        if self.frets.is_empty() || !reaches {
             self.rest();
             return;
         }
+        let neck = &blow.neck;
+        let dialled = |id, value| if neck.dialled { dial(id, value) } else { value };
         let fret = blow.fret.max(1.0);
         let open = blow.fundamental / fret;
         // A pluck of force F at a fraction p of a string of length L and tension T holds it
         // aside by F L p (1 - p) / T; the same pluck is an amplitude of one here, whose
         // displacement a point reads as π p (1 - p) / (4 f), f being the note's frequency.
-        let pluck = dial(dials::SLAP_PLUCK, FULL_PLUCK);
-        self.metres = 4.0 * open * pluck * SCALE / (PI * TENSION);
+        let pluck = dialled(dials::SLAP_PLUCK, neck.full_pluck);
+        self.metres = 4.0 * open * pluck * neck.scale / (PI * neck.tension);
+        self.toward = blow.toward.clamp(0.0, 1.0);
+        self.returned = self.toward * self.toward;
         // Mass per length from the tension and the open string's pitch; half the sounding
         // string's mass is what each of its modes carries.
-        let density = TENSION / (2.0 * SCALE * open).powi(2);
-        self.mass = density * SCALE / fret * 0.5;
+        let density = neck.tension / (2.0 * neck.scale * open).powi(2);
+        self.mass = density * neck.scale / fret * 0.5;
         self.step = 1.0 / blow.rate;
         // Which fret the finger is at, and the ones spread from the neck's end down to it.
         let stopped = 12.0 * fret.log2();
-        let far_end = if stopped < 0.5 { NUT } else { 0.0 };
-        let saddle = dial(dials::SLAP_SADDLE, SADDLE);
-        let free = (FRETS - stopped).floor().max(0.0) as usize;
+        let far_end = if stopped < 0.5 { neck.nut } else { 0.0 };
+        let saddle = dialled(dials::SLAP_SADDLE, neck.saddle) * blow.action.clamp(0.05, 1.0);
+        let free = (neck.frets - stopped).floor().max(0.0) as usize;
         self.count = free.min(blow.frets).min(self.frets.len());
         for (index, slot) in self.frets.iter_mut().take(self.count).enumerate() {
             let below = if self.count > 1 {
@@ -307,7 +379,7 @@ impl Slap {
             } else {
                 0.0
             };
-            let number = FRETS - below.round();
+            let number = neck.frets - below.round();
             slot.at = (-(number - stopped) / 12.0).exp2();
             slot.gap = saddle * (1.0 - slot.at) + far_end * slot.at;
             slot.point.clear();
@@ -325,13 +397,13 @@ impl Slap {
         let hardness = blow.hardness.clamp(0.0, 1.0);
         let dwell = SOFTEST_THUMB * (HARDEST_THUMB / SOFTEST_THUMB).powf(hardness);
         let turn = PI / dwell;
-        self.thumb.mass = dial(dials::SLAP_THUMB_MASS, THUMB_MASS);
+        self.thumb.mass = dialled(dials::SLAP_THUMB_MASS, THUMB_MASS);
         self.thumb.at = blow.contact;
         self.thumb.place = 0.0;
-        self.thumb.speed = -dial(dials::SLAP_THUMB_SPEED, THUMB_SPEED) * blow.velocity;
+        self.thumb.speed = -dialled(dials::SLAP_THUMB_SPEED, THUMB_SPEED) * blow.velocity;
         self.thumb.stiffness = self.thumb.mass * turn * turn;
-        self.thumb.loss = 2.0 * dial(dials::SLAP_FLESH, FLESH) * self.thumb.mass * turn;
-        self.bounce = dial(dials::SLAP_BOUNCE, BOUNCE);
+        self.thumb.loss = 2.0 * dialled(dials::SLAP_FLESH, FLESH) * self.thumb.mass * turn;
+        self.bounce = dialled(dials::SLAP_BOUNCE, BOUNCE);
         self.thumb.elapsed = 0.0;
         self.thumb.met = false;
         self.thumb.down = blow.stroke == Stroke::Thumb;
@@ -360,20 +432,23 @@ impl Slap {
     /// on the string and the frets under it.
     pub(super) fn ring(&mut self, rotors: &mut Rotors, out: &mut [f32]) {
         let (metres, mass, step, bounce) = (self.metres, self.mass, self.step, self.bounce);
+        // Only the share of the motion toward the board meets a fret, and the knock that turns
+        // it round comes back to the string's plane by the same share again.
+        let (toward, returned) = (self.toward * metres, self.returned * (1.0 + bounce));
         for sample in out.iter_mut() {
             rotors.ring(std::slice::from_mut(sample));
             if self.thumb.down {
                 self.thumb.press(rotors, metres, mass, step);
             }
             for fret in self.frets.iter().take(self.count) {
-                let clearance = rotors.displacement(&fret.point) * metres + fret.gap;
+                let clearance = rotors.displacement(&fret.point) * toward + fret.gap;
                 self.nearest = self.nearest.min(clearance / fret.gap);
                 if clearance >= 0.0 {
                     continue;
                 }
                 let speed = rotors.velocity(&fret.point);
                 if speed < 0.0 {
-                    let stop = -(1.0 + bounce) * speed / fret.point.mobility().max(1.0e-6);
+                    let stop = -returned * speed / fret.point.mobility().max(1.0e-6);
                     rotors.knock(&fret.point, stop);
                 }
             }
@@ -469,6 +544,9 @@ mod tests {
             hardness: 0.5,
             frets,
             rate: 48_000.0,
+            neck: BASS_NECK,
+            toward: 1.0,
+            action: 1.0,
         }
     }
 
@@ -502,8 +580,28 @@ mod tests {
         // Past the end of the neck there is nothing left to hit.
         slap.begin(&blow(Stroke::Pop, 3.5, HELD_FRETS));
         assert_eq!(slap.count, 0);
-        // A plucked note has no business here at all.
-        slap.begin(&blow(Stroke::Pluck, 1.0, HELD_FRETS));
+        // A plucked note moving only along the board has no business here at all; one with
+        // some of its motion toward it, on a lowered action, is held to its frets as well.
+        let pluck = |toward| Blow {
+            toward,
+            action: 0.5,
+            ..blow(Stroke::Pluck, 1.0, HELD_FRETS)
+        };
+        slap.begin(&pluck(0.0));
+        assert!(!slap.is_armed());
+        slap.begin(&pluck(0.4));
+        assert!(slap.is_armed() && !slap.is_striking());
+        // Half the height at the saddle; the nut is cut where it was.
+        assert!(
+            (slap.frets[0].gap - 1.465e-3).abs() < 1.0e-5,
+            "{} m",
+            slap.frets[0].gap
+        );
+        // A harmonic's finger is on the string; nothing reaches the frets under it.
+        slap.begin(&Blow {
+            stroke: Stroke::Harmonic,
+            ..pluck(0.4)
+        });
         assert!(!slap.is_armed());
     }
 

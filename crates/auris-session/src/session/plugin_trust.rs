@@ -72,10 +72,6 @@ impl PluginTrust {
         trust
     }
 
-    pub(super) fn extra(&self) -> &[PathBuf] {
-        &self.extra
-    }
-
     /// Replaces the user's own plugin folders. Answers whether anything changed.
     pub(super) fn set_extra(&mut self, extra: &[PathBuf]) -> bool {
         let roots = canonical_roots(
@@ -92,6 +88,11 @@ impl PluginTrust {
         // reported afresh if it is still refused.
         self.reported.clear();
         true
+    }
+
+    /// The user's own plugin folders and files, as configured.
+    pub(super) fn extra(&self) -> &[PathBuf] {
+        &self.extra
     }
 
     /// Whether `file` lies in a plugin folder.

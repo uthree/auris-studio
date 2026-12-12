@@ -5,11 +5,6 @@
 The live agent and the workshop composers produce a song in three phases: score,
 arrangement and mix. The complete tool catalog is offered in every phase, so a
 model that needs something another phase owns can see it and step back.
-Use `AURIS_COMPOSITION_CANDIDATES=1` to advertise candidate tools. The evaluation
-runner enables it; use `--no-candidate-tools` to test the default application
-catalog instead. Its local-model context defaults to 64k and can be recorded
-explicitly with `--context-tokens`; a larger budget in an experiment does not
-change application defaults.
 
 Unspecified new vocal songs include a second verse and later chorus/ending,
 while explicit short forms and local edits keep their scope. See
@@ -20,7 +15,9 @@ coverage and score readback.
 `mix`), a `reason` and, for the score phase, a `writing_order` (`harmony_first`,
 `melody_first`, `rhythm_first`). The score phase decides form, tempo, chords,
 lyrics, the foreground melody and its voice, and ends in a demo with a plain
-guide part; the arrangement phase chooses sounds and writes backing, drums,
+guide part. A new song goes on from the demo to the arrangement and the mix in
+the same turn, in the Agent panel as in the workshop; only a request for the
+score alone (or `/draft`) or a local fix to the score stops there. The arrangement phase chooses sounds and writes backing, drums,
 performance and transitions around that fixed score; the mix phase balances,
 processes and delivers. `set_roles` registers the foreground tracks and the
 guide tracks (or `no_foreground` with a reason), and is required before
@@ -69,12 +66,10 @@ are compared when their result is written. Returning to the score and coming
 forward again lists, under `phase.review`, the bars that changed and the tracks
 that play over them, so the arrangement can be fixed there first.
 
-The workshop runs in rounds. For a new song the director first dispatches two
-or three demos (`"phase": "score"`), which stop at the score with roles
-registered and are marked as demos on their cards. After the user selects one,
-a `"phase": "finish"` assignment continues it in the arrangement phase, with its
-melody, lyrics and harmony locked, and finishes the mix. Each candidate keeps
-its production record beside its song, so a finish starts from its demo's roles.
+The workshop runs in rounds. Each round the director dispatches one to three
+candidates, and each composer takes its candidate through all three phases in
+one go. A candidate continued in a later round starts from its parent's score
+and its production record, which is kept beside the song.
 
 The score linter's warnings and errors are reported, not left to the prompt
 alone. Every `inspect_project` counts them under `phase_facts.lint`, and the
@@ -91,7 +86,7 @@ The same send-back covers a song that stops short. It lists the structural
 checks unmet in every phase the record reached, read from the live session:
 sections and chords covering the song, roles, lyrics, current takes, drums,
 the guide replaced, and a foreground sounding in at least half of the song's
-bars (`phase_facts.tracks[].bars_with_notes`). Anything but a demo must also
+bars (`phase_facts.tracks[].bars_with_notes`). Every candidate must also
 have reached the mix phase. Listening coverage is left out, since every edit
 makes it stale, and so is a record that never entered a phase.
 
@@ -99,10 +94,8 @@ The shared contract retains exact IDs, tick units, revision checks, source
 preservation, limits on exploration, and the distinction between measurements,
 a model's listening and human listening. Workflow instructions are model guidance;
 the canonical session commands enforce validation and permissions independently.
-Deferred candidate decisions retain the pending round and its IDs across turns
-within its lifetime. Finishing a turn is not a reason to cancel the round.
 
-For a controlled comparison, use the same frozen executable, model, task cohort
-and tool catalog with `composition_quality.py run`. Record failures and elapsed
+For a controlled comparison, compose the same logged direction again with the
+`workshop_trial` example ([evaluation](evaluation.md)), on the same model. Record failures and elapsed
 time alongside backend token counters. Last-reported input context is not
 cumulative billable input; missing usage must not be presented as zero cost.

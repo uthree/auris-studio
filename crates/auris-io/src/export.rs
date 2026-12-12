@@ -29,7 +29,7 @@ pub enum AudioExportFormat {
     Flac,
     /// Lossy MPEG-1 Audio Layer III.
     Mp3,
-    /// Ogg container with lossy Vorbis audio.
+    /// Lossy Vorbis in an Ogg container, the compressed format game engines read.
     Ogg,
 }
 
@@ -55,21 +55,38 @@ impl AudioExportFormat {
 
     /// Whether this format stores PCM at a selectable sample depth.
     pub fn has_bit_depth(self) -> bool {
-        matches!(self, Self::Wav | Self::Flac)
+        !self.is_lossy()
     }
 
-    /// Whether the file can carry loop points for a game engine.
+    /// The format a file name's extension names, ignoring case.
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        [Self::Wav, Self::Flac, Self::Mp3, Self::Ogg]
+            .into_iter()
+            .find(|format| format.extension().eq_ignore_ascii_case(extension))
+    }
+
+    /// Whether the codec is lossy, and so has no bit depth to choose and nothing to dither.
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::Ogg)
+    }
+
+    /// Whether the file carries [`LoopPoints`]: as a WAV `smpl` chunk or as Ogg `LOOPSTART` and
+    /// `LOOPLENGTH` comments. FLAC and MP3 have no convention game engines agree on.
     pub fn carries_loop_points(self) -> bool {
         matches!(self, Self::Wav | Self::Ogg)
     }
 }
 
-/// The frame playback jumps back to and the exclusive frame it jumps from.
+/// Where a file loops: the frame playback jumps back to, and the frame it jumps from.
+///
+/// Written for an engine to read, so a piece with an intro can loop the part after it without a
+/// second file. `end` is exclusive — the frame after the last one that plays — which is what the
+/// Ogg convention's length and the WAV chunk's inclusive last frame are both derived from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LoopPoints {
-    /// First frame of the repeated part.
+    /// First frame of the looped part.
     pub start: u64,
-    /// One past the last repeated frame.
+    /// One past its last frame.
     pub end: u64,
 }
 
@@ -226,7 +243,8 @@ pub struct AudioExportSettings {
     pub mp3_bitrate: Mp3Bitrate,
     /// Variable-bitrate quality for Ogg Vorbis output.
     pub vorbis_quality: VorbisQuality,
-    /// Optional loop metadata for WAV or Ogg.
+    /// Loop points to write into the file, for the formats that
+    /// [carry them](AudioExportFormat::carries_loop_points); the others ignore them.
     pub loop_points: Option<LoopPoints>,
 }
 
@@ -442,9 +460,10 @@ enum AudioEncoder {
         output: BufWriter<File>,
         pending: Vec<Vec<f32>>,
     },
-    Vorbis {
+    Ogg {
         encoder: Box<VorbisEncoder<BufWriter<File>>>,
-        planar: Vec<Vec<f32>>,
+        /// Planar scratch for one chunk, where non-finite samples become silence.
+        scratch: Vec<Vec<f32>>,
     },
 }
 
@@ -546,24 +565,37 @@ impl AudioExportWriter {
                 }
             }
             AudioExportFormat::Ogg => {
-                let rate = NonZeroU32::new(settings.sample_rate).expect("validated export rate");
-                let channels = NonZeroU8::new(channels as u8).expect("validated channel count");
-                let mut builder = VorbisEncoderBuilder::new(rate, channels, BufWriter::new(file))
-                    .map_err(|error| vorbis_error(path, error))?;
+                let rate = NonZeroU32::new(settings.sample_rate)
+                    .ok_or_else(|| IoError::OggWrite("sample rate must not be zero".into()))?;
+                let channel_count = u8::try_from(channels)
+                    .ok()
+                    .and_then(NonZeroU8::new)
+                    .ok_or_else(|| IoError::OggWrite(format!("{channels} channels")))?;
+                // A fixed serial: the bytes of an export depend on the audio and nothing else.
+                let mut builder = VorbisEncoderBuilder::new_with_serial(
+                    rate,
+                    channel_count,
+                    BufWriter::new(file),
+                    0x4155_5249,
+                );
                 builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr {
                     target_quality: f32::from(settings.vorbis_quality.level()) / 10.0,
                 });
                 if let Some(points) = settings.loop_points {
                     builder
                         .comment_tag("LOOPSTART", points.start.to_string())
-                        .map_err(|error| vorbis_error(path, error))?;
+                        .map_err(|error| ogg_error(path, error))?;
                     builder
-                        .comment_tag("LOOPLENGTH", (points.end - points.start).to_string())
-                        .map_err(|error| vorbis_error(path, error))?;
+                        .comment_tag(
+                            "LOOPLENGTH",
+                            points.end.saturating_sub(points.start).to_string(),
+                        )
+                        .map_err(|error| ogg_error(path, error))?;
                 }
-                AudioEncoder::Vorbis {
-                    encoder: Box::new(builder.build().map_err(|error| vorbis_error(path, error))?),
-                    planar: (0..channels.get())
+                let encoder = builder.build().map_err(|error| ogg_error(path, error))?;
+                AudioEncoder::Ogg {
+                    encoder: Box::new(encoder),
+                    scratch: (0..channels)
                         .map(|_| Vec::with_capacity(EXPORT_CHUNK_FRAMES))
                         .collect(),
                 }
@@ -699,14 +731,16 @@ impl AudioExportWriter {
                 }
                 write_complete_mp3_frames(encoder, header, pending, output, &self.path)?;
             }
-            Some(AudioEncoder::Vorbis { encoder, planar }) => {
-                for (channel, plane) in planar.iter_mut().zip(planes) {
+            Some(AudioEncoder::Ogg { encoder, scratch }) => {
+                for (channel, plane) in scratch.iter_mut().zip(planes) {
                     channel.clear();
                     channel.extend(plane[start..end].iter().copied().map(lossy_sample));
                 }
-                encoder
-                    .encode_audio_block(planar)
-                    .map_err(|error| vorbis_error(&self.path, error))?;
+                if frames > 0 {
+                    encoder
+                        .encode_audio_block(&*scratch)
+                        .map_err(|error| ogg_error(&self.path, error))?;
+                }
             }
             None => {
                 return Err(export_error(
@@ -802,9 +836,9 @@ impl AudioExportWriter {
             AudioEncoder::Flac { writer, .. } => writer
                 .finalize()
                 .map_err(|error| flac_error(&self.path, error))?,
-            AudioEncoder::Vorbis { encoder, .. } => encoder
+            AudioEncoder::Ogg { encoder, .. } => encoder
                 .finish()
-                .map_err(|error| vorbis_error(&self.path, error))?
+                .map_err(|error| ogg_error(&self.path, error))?
                 .flush()
                 .map_err(|error| IoError::from_fs(&self.path, error))?,
             AudioEncoder::Mp3 {
@@ -915,6 +949,24 @@ fn validate_export_geometry(
                 )));
             }
         }
+        AudioExportFormat::Ogg => {
+            if !(1..=8).contains(&channels) {
+                return Err(IoError::OggWrite(format!(
+                    "Ogg Vorbis export needs between 1 and 8 channels, got {channels} channels"
+                )));
+            }
+            if !AudioExportFormat::Ogg.supports_sample_rate(settings.sample_rate) {
+                return Err(IoError::OggWrite(format!(
+                    "{} Hz is outside the 8000..192000 Hz Ogg Vorbis export supports",
+                    settings.sample_rate
+                )));
+            }
+            if expected_frames == 0 {
+                return Err(IoError::OggWrite(
+                    "cannot encode a file containing no audio".into(),
+                ));
+            }
+        }
         AudioExportFormat::Mp3 => {
             if !(1..=2).contains(&channels) {
                 return Err(IoError::Mp3Write(format!(
@@ -929,24 +981,6 @@ fn validate_export_geometry(
             }
             if expected_frames == 0 {
                 return Err(IoError::Mp3Write(
-                    "cannot encode a file containing no audio".to_string(),
-                ));
-            }
-        }
-        AudioExportFormat::Ogg => {
-            if !(1..=2).contains(&channels) {
-                return Err(IoError::VorbisWrite(format!(
-                    "Ogg Vorbis export needs mono or stereo audio, got {channels} channels"
-                )));
-            }
-            if !settings.format.supports_sample_rate(settings.sample_rate) {
-                return Err(IoError::VorbisWrite(format!(
-                    "{} Hz is outside the Ogg Vorbis export range of 8000 to 192000 Hz",
-                    settings.sample_rate
-                )));
-            }
-            if expected_frames == 0 {
-                return Err(IoError::VorbisWrite(
                     "cannot encode a file containing no audio".to_string(),
                 ));
             }
@@ -994,7 +1028,7 @@ fn export_error(format: AudioExportFormat, message: String) -> IoError {
         AudioExportFormat::Wav => IoError::WavWrite(message),
         AudioExportFormat::Flac => IoError::FlacWrite(message),
         AudioExportFormat::Mp3 => IoError::Mp3Write(message),
-        AudioExportFormat::Ogg => IoError::VorbisWrite(message),
+        AudioExportFormat::Ogg => IoError::OggWrite(message),
     }
 }
 
@@ -1059,10 +1093,10 @@ fn mp3_error(path: &Path, error: rusty_mp3::Error) -> IoError {
     IoError::Mp3Write(format!("{}: {error}", path.display()))
 }
 
-fn vorbis_error(path: &Path, error: vorbis_rs::VorbisError) -> IoError {
+fn ogg_error(path: &Path, error: vorbis_rs::VorbisError) -> IoError {
     match error {
         vorbis_rs::VorbisError::Io(source) => IoError::from_fs(path, source),
-        other => IoError::VorbisWrite(format!("{}: {other}", path.display())),
+        other => IoError::OggWrite(format!("{}: {other}", path.display())),
     }
 }
 
@@ -1668,6 +1702,78 @@ mod tests {
         assert!(matches!(result, Err(IoError::ExportCancelled)));
         assert_eq!(std::fs::read(&path).unwrap(), b"previous complete export");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ogg_export_decodes_and_carries_its_loop_tags() {
+        let file = TempFile::new("export.ogg");
+        let buffer = tone_buffer(24_000);
+        write_audio(
+            file.path(),
+            &buffer,
+            &AudioExportSettings {
+                format: AudioExportFormat::Ogg,
+                loop_points: Some(LoopPoints {
+                    start: 4_800,
+                    end: 24_000,
+                }),
+                ..AudioExportSettings::default()
+            },
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(file.path()).unwrap();
+        assert_eq!(&bytes[..4], b"OggS");
+        let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"LOOPSTART=4800"), "the loop start tag is written");
+        assert!(
+            contains(b"LOOPLENGTH=19200"),
+            "the loop length tag is written"
+        );
+        let decoded = crate::decode_audio_file(file.path()).unwrap();
+        assert_eq!(decoded.source_sample_rate, 48_000.0);
+        assert_eq!(decoded.channel_count, 2);
+        assert_eq!(decoded.buffer.frame_count(), buffer.frame_count());
+        assert!(decoded.buffer.peak() > 0.3, "the decoded Ogg is not silent");
+    }
+
+    #[test]
+    fn wav_loop_points_are_written_as_an_inclusive_smpl_loop() {
+        let file = TempFile::new("export-loop.wav");
+        write_audio(
+            file.path(),
+            &tone_buffer(4_800),
+            &AudioExportSettings {
+                loop_points: Some(LoopPoints {
+                    start: 480,
+                    end: 4_800,
+                }),
+                ..AudioExportSettings::default()
+            },
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(file.path()).unwrap();
+        let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert_eq!(
+            riff_size + 8,
+            bytes.len(),
+            "the RIFF size covers the new chunk"
+        );
+        let at = bytes
+            .windows(4)
+            .position(|w| w == b"smpl")
+            .expect("a smpl chunk");
+        let word = |offset: usize| {
+            u32::from_le_bytes(bytes[at + 8 + offset..at + 12 + offset].try_into().unwrap())
+        };
+        assert_eq!(word(28), 1, "one loop");
+        assert_eq!(word(44), 480, "loop start");
+        assert_eq!(word(48), 4_799, "loop end is the last frame played");
+        // The audio itself still reads back unchanged.
+        let (spec, samples) = read_int_samples(file.path());
+        assert_eq!(spec.channels, 2);
+        assert_eq!(samples.len(), 4_800 * 2);
     }
 
     #[test]

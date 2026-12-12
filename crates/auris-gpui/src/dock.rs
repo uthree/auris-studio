@@ -79,17 +79,20 @@ pub enum Panel {
     Log,
     /// The conversation with a language model driving this project.
     Agent,
+    /// The song's versions on disk and the edits Undo walked back from.
+    History,
 }
 
 impl Panel {
     /// Every panel, in the order a dock stacks their icons.
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Library,
         Panel::PianoRoll,
         Panel::Mixer,
         Panel::Inspector,
         Panel::Log,
         Panel::Agent,
+        Panel::History,
     ];
 
     /// Where the keyboard is while this panel holds it.
@@ -101,6 +104,7 @@ impl Panel {
             Panel::Inspector => Pane::Inspector,
             Panel::Log => Pane::Log,
             Panel::Agent => Pane::Agent,
+            Panel::History => Pane::History,
         }
     }
 
@@ -113,6 +117,7 @@ impl Panel {
             Panel::Inspector => Key::Inspector,
             Panel::Log => Key::LogPanel,
             Panel::Agent => Key::AgentPanel,
+            Panel::History => Key::HistoryPanel,
         }
     }
 
@@ -129,6 +134,7 @@ impl Panel {
             Panel::Inspector => "view.inspector",
             Panel::Log => "view.log",
             Panel::Agent => "view.agent",
+            Panel::History => "view.history",
         }
     }
 
@@ -145,6 +151,7 @@ impl Panel {
             Panel::Inspector => Icon::Inspector,
             Panel::Log => Icon::Log,
             Panel::Agent => Icon::Agent,
+            Panel::History => Icon::History,
         }
     }
 
@@ -298,13 +305,13 @@ impl TimelineLanes {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelLayout {
     /// Which dock each panel is in, in [`Panel::ALL`] order.
-    docks: [Dock; 6],
+    docks: [Dock; 7],
     /// Whether each panel is showing, in [`Panel::ALL`] order.
     ///
     /// At most one docked panel is open per dock; detached panels are independent.
-    open: [bool; 6],
+    open: [bool; 7],
     /// Panels displayed in separate operating-system windows.
-    detached: [bool; 6],
+    detached: [bool; 7],
     /// How large each dock is drawn, in [`Dock::ALL`] order: a width for the sides, a height for
     /// the bottom.
     sizes: [Pixels; 3],
@@ -329,6 +336,12 @@ pub struct PanelLayout {
     /// Off until asked for, like the curve strips: most editing is done on the grid, and the
     /// list takes a few hundred pixels of it whenever it is open.
     pub event_list: bool,
+    /// Whether the roll draws a singer's sung pitch over the notes.
+    ///
+    /// On until hidden: the curve is how a drawn slide is checked against what the voice does,
+    /// but it runs straight through the lyric written at the head of every note, so reading
+    /// which syllable a note sings means putting it away for a moment.
+    pub sung_pitch: bool,
 }
 
 impl PanelLayout {
@@ -385,6 +398,7 @@ impl Default for PanelLayout {
                 Dock::Right,
                 Dock::Bottom,
                 Dock::Right,
+                Dock::Left,
             ],
             // The mixer starts closed because the piano roll has the dock they share. The library
             // starts open, unlike Logic, which defaults its Library closed: there, a channel
@@ -396,8 +410,10 @@ impl Default for PanelLayout {
             // The agent shares the right dock with the inspector and starts closed, like the
             // log: the panel is interesting on the day somebody wants a conversation, and a
             // model nobody has configured yet has nothing to say.
-            open: [true, true, false, true, false, false],
-            detached: [false; 6],
+            // The history shares the left dock with the library, closed: it is read beside the
+            // song, when somebody wants to go back, and is nothing to look at on every other day.
+            open: [true, true, false, true, false, false, false],
+            detached: [false; 7],
             sizes: [
                 Metrics::LEFT_DOCK_WIDTH,
                 Metrics::BOTTOM_DOCK_HEIGHT,
@@ -408,6 +424,7 @@ impl Default for PanelLayout {
             bend_lane: false,
             controller_lanes: Vec::new(),
             event_list: false,
+            sung_pitch: true,
         }
     }
 }
@@ -685,6 +702,9 @@ struct StoredLayout {
     controller_lanes: Vec<u8>,
     /// Whether it shows its event list.
     event_list: bool,
+    /// Whether it hides a singer's sung pitch: stored inverted, so a file from before the
+    /// switch existed loads with the curve shown, as it was.
+    hide_sung_pitch: bool,
 }
 
 impl From<&PanelLayout> for StoredLayout {
@@ -712,6 +732,7 @@ impl From<&PanelLayout> for StoredLayout {
             bend_lane: layout.bend_lane,
             controller_lanes: layout.controller_lanes.clone(),
             event_list: layout.event_list,
+            hide_sung_pitch: !layout.sung_pitch,
         }
     }
 }
@@ -733,6 +754,7 @@ impl From<StoredLayout> for PanelLayout {
         layout.lanes = stored.lanes;
         layout.bend_lane = stored.bend_lane;
         layout.event_list = stored.event_list;
+        layout.sung_pitch = !stored.hide_sung_pitch;
         // Through the setter, so a file naming the same controller twice, or naming them out of
         // order, still produces the stack the roll draws rather than a duplicate strip.
         for number in stored.controller_lanes {
@@ -803,6 +825,7 @@ mod tests {
                     Panel::Inspector => Key::CmdShowInspector,
                     Panel::Log => Key::CmdShowLog,
                     Panel::Agent => Key::CmdShowAgent,
+                    Panel::History => Key::CmdShowHistory,
                 }),
                 "{panel:?} is wired to another panel's command"
             );
@@ -1142,6 +1165,7 @@ mod tests {
         layout.header_width = px(220.0);
         layout.lanes.chords = false;
         layout.lanes.lyrics = false;
+        layout.sung_pitch = false;
 
         let text = serde_json::to_string(&StoredLayout::from(&layout)).unwrap();
         let restored = PanelLayout::from(serde_json::from_str::<StoredLayout>(&text).unwrap());

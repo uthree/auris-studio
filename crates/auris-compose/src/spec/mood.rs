@@ -101,21 +101,6 @@ impl Mood {
         "neutral", "bright", "dark", "calm", "driving", "epic", "dreamy", "tense", "funky",
     ];
 
-    /// How likely a plain chord is to gain a seventh.
-    pub fn seventh_rate(self) -> f32 {
-        self.tension * 0.8
-    }
-
-    /// How likely a chord that has a seventh is to gain a ninth.
-    pub fn ninth_rate(self) -> f32 {
-        (self.tension - 0.4).max(0.0) * 0.7
-    }
-
-    /// How likely a chord is to be swapped for the parallel mode's.
-    pub fn borrow_rate(self) -> f32 {
-        (self.tension - 0.5).max(0.0) * 0.4
-    }
-
     /// How many notes a bar wants, as a fraction of the available steps.
     pub fn density(self) -> f32 {
         0.15 + self.energy * 0.5

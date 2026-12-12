@@ -34,7 +34,7 @@ auris analyze-chords song.auris --apply
 ```
 
 `--track` also accepts `id:number`; omitting it selects all pitched note tracks.
-`--apply` accepts written harmony and saves a checkpoint. MCP and agent tools expose
+`--apply` accepts written harmony and saves, keeping a version. MCP and agent tools expose
 `analyze_chords` through the same session command. Scores measure template agreement,
 not calibrated probabilities.
 

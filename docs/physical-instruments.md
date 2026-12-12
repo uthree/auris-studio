@@ -25,19 +25,19 @@ that wave sample by sample.
 
 | Instrument | What is modelled | What to turn |
 | --- | --- | --- |
-| Piano | A felt hammer that stiffens as it is driven in, thrown at one, two or three strings that share a bridge; dampers; every other string answering; a soundboard; the knock of the case | Contact hardness, excitation position, unison detune, sympathetic resonance, string stiffness, release (the dampers) |
+| Piano | A felt hammer that stiffens as it is driven in, thrown at one, two or three strings that share a bridge; dampers; every other string answering; a soundboard; the knock of the case | Contact hardness, excitation position, unison detune, sympathetic resonance, string stiffness, release (the dampers), damper noise, pedal noise |
 | Hammered Strings | A light hammer on courses of thin wire over a shallow box | Hammer hardness, strike position, course detune, bridge damping |
 | Guitar | Plucked strings moving in two directions at once, on a box with an air resonance and a top plate; the open strings nobody is playing answer through the bridge | Pick hardness, pluck position, damping, body, pickup blend (box to saddle), technique |
 | Electric Guitar | Steel strings under a magnet, before the amplifier | Pick and pickup position, tone, pickup Q, decay per octave, technique |
 | Bass | Plucked bass strings under a pickup, or on an upright's body; slapped, a thumb thrown at the string and the frets the string comes down on | Hardness, position, body (zero is electric, one is upright), tone, technique |
-| Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes |
-| Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique |
-| Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo |
+| Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes, finger noise |
+| Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique, pedal noise, hand noise |
+| Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo, and on the vibraphone pedal noise and motor noise |
 | Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
-| Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
-| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
-| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity |
+| Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
 
 Every model also has **Level**, **Stereo Width**, **Live Quality** and **Render Quality**.
 
@@ -104,6 +104,20 @@ Some of what these do is worth knowing before you hear it.
 - **Pressing harder is brighter, not louder.** Bow speed is loudness. Pressure sharpens the
   corner that travels round the string, and the top of the spectrum comes up by several
   decibels while the bottom stays where it was.
+- **The corner reaches the bridge as a sweep, not a click.** A stiff string carries its top
+  faster than its bottom, so the instant the string lets go arrives at the bridge spread over a
+  quarter of a period, the highest partials first. Nothing is louder or softer for it; without
+  it a low string's corners came a fifteenth of a second apart as clicks with silence between,
+  and were heard as a crackle over the note.
+- **A gripped string rolls under the hair.** The bow holds the string's surface, and what the
+  stick asks beyond the motion the string is already making partly twists it instead of
+  carrying it, which is soon lost. Helmholtz's motion asks almost nothing of the stick and is
+  untouched; the old stroke's wave after a turn of the bow, and the chatter of a note not yet
+  settled, are what it soaks up. The string does not roll at less than twice the note's
+  frequency, nor before it has first let go, so a note speaks as soon as it did; and it rolls
+  fully at C3 and below, less up to C4 and not at all above, where notes came right within a
+  dozen or two periods anyway. How strongly it rolls is an effective damping, about six times a
+  real string's torsion, chosen because it brings low notes right; see below.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
@@ -120,6 +134,13 @@ Some of what these do is worth knowing before you hear it.
   goes on. A tremolo's strokes are too short to come to an end. Off, the bow has no end. It is
   set for each instrument's own bow: 60 cm of usable hair on a violin and a viola, 57 on a
   cello, 50 on a bass.
+- **The other hand is heard under a slur.** The bow goes on and only a finger moves: going up,
+  a finger comes down on the string and knocks it against the fingerboard; going down, the
+  finger that stopped it comes off and plucks it a little as it goes, most of all onto an open
+  string. Each player of a section moves theirs in their own time, up to eight milliseconds
+  apart. **Finger Noise** is how hard; at its middle a violin's knock is 20 to 35 dB under the
+  note over the thirty milliseconds after it lands. It is a guess, not measured, and a slur to
+  the same note moves no finger.
 - **A clarinet is quiet until it speaks.** Breath is measured from the pressure at which the
   note begins to sound at all, so the softest breath still plays every note, nearly as a
   sine; half-way to shutting the reed it is nearly a square wave. A tongued note starts from
@@ -155,7 +176,19 @@ Some of what these do is worth knowing before you hear it.
   one's, and a line goes on being played by whoever was playing it. Playback that starts in the
   middle of a song starts with everybody rested. It is off until it is turned on, because a part
   written without breaths in it comes out with gaps. What a unit of each model's flow is in litres
-  is set by what playing takes — a tenth of a litre a second to one — and not measured.
+  is set by what playing takes — a tenth of a litre a second to one — and not measured. A breath
+  is heard: a player who has used more than a seventh of the chest draws the next one through the
+  corners of the mouth, a broad hiss around 3 kHz from just after the tongue's gap until the chest
+  is full or the next note comes, as loud as **Breath Noise** makes the air in the tone.
+- **The fingers are heard on the keys.** A change of note moves fingers, and on the clarinet,
+  the double reeds, the flute and the piccolo every finger that moves brings a pad down on its
+  hole or lifts it off: a knock high and short, a few milliseconds of a cup ringing near
+  2.4 kHz. A step moves one finger and a leap up to four, never quite together, and closing holes
+  on the way down is louder than opening them on the way up. A trumpet's, a horn's and a tuba's
+  valves knock lower and duller. **Key Noise** is how loud, from none to what a close microphone
+  hears; the tin whistle, whose holes are under the fingers, and the trombone, whose notes are on
+  its slide, make none. Each player keeps their own fingering, so the notes of a chord move
+  nobody's fingers but their own.
 - **An oboe, a cor anglais and a bassoon are cones, and a cone sounds every harmonic.** A
   clarinet's cylinder, closed at the reed, sounds mostly the odd ones. What makes a cone a cone
   at the reed is its missing tip, cut off where the reed goes, and the model drives a short
@@ -173,7 +206,18 @@ Some of what these do is worth knowing before you hear it.
 - **A harp's notes ring on after the key is let go**, as a harpist leaves them: **Release**
   is a hand laid back on the strings, and at the top of its travel, where it rests, the hand
   stays off. Each note has its own string, plucked near its middle, so its even harmonics are
-  weak and its tone round; low strings ring for ten seconds and the top ones for two or three.
+  weak and its tone round. A string dies away nearly twice as fast for each octave up, as the
+  recorded harp's do: the lowest ring for half a minute and more, the top ones for under a
+  second. A harp has seven strings to the octave and seven pedals that sharpen or flatten
+  every string of one letter, so a note whose pedal is set for another needs a foot to move
+  it, and **Pedal Noise** is how hard that pedal knocks the base. MIDI says which key and not
+  which letter, so a note is spelled on a pedal already set for it where one is, as a natural
+  where a natural will do, and otherwise on whichever letter was played longest ago; a letter's
+  first note is taken to have been set before the piece began. A scale in one key therefore
+  moves nothing, and an F sharp after an F moves the F pedal. With **Release** below its top,
+  each string let go is stopped by a hand, and **Hand Noise** is how hard the string, still
+  swinging, slaps it: a note stopped at once slaps loudly, one that has nearly died away
+  barely. Both noises are guessed, not measured, and peak 26–28 dB under the note.
 - **A timpano is heard at the note, with a fifth and an octave over it.** A membrane's own
   overtones are nowhere near harmonic; the air in the kettle and the room bring the modes with
   one, two, three and four nodal diameters to a fifth, an octave and a tenth over the first.
@@ -211,7 +255,30 @@ CC75, the General MIDI 2 decay-time controller, rests at its middle; below it th
 the bass hear a palm laid on the strings at the bridge. It shortens notes that are held, the
 upper partials first, so at the bottom a note is its pick's click and a short, dark thump. It
 reaches notes already sounding, and the open strings too. Above the middle it does nothing.
-Letting a key go is the fretting hand easing off: the note stops within **Release**.
+Letting a key go is the fretting hand easing off: the note stops within **Release**. On the
+guitars and the bass a note played softer than **Mute Velocity** and let go within **Mute Length** is a
+dead note instead: the finger relaxes onto the string without leaving it, and every partial is
+gone within a couple of hundredths of a second — the chk of a muted strum. A bass's finger
+takes a little longer, a cycle and a half of its low E, so its dead note keeps a thump of
+pitch; a slapped one is stopped the same way. Nothing about such a
+note is decided before its key comes up, since an instrument cannot know how long a note will
+be, so until then it is a soft pluck; write the chk short. **Mute Velocity** at zero turns this
+off. A finger that leaves a fretted note on a wound string (the lowest three of a guitar's, every
+string of a bass, whose heavier winding squeaks lower) may slide off it, and
+crosses the ridges of its winding as it goes: a squeak that rises with the hand's speed, a
+couple of kilohertz at the top, and stops short where the finger comes down. **Finger Noise**
+is how many of those notes squeak; the plain strings, open strings, harmonics and dead notes
+never do. A held note slid along a wound string drags the same finger over the same ridges for
+as long as it moves: a pitch bend that keeps going one way for more than a semitone and a half
+is that slide, and the squeak follows the hand, higher the faster it goes and lower up the neck,
+where a semitone is a shorter move. A vibrato, which turns round inside that, and a bend sent
+all at once are not slides. Slides squeak whenever **Finger Noise** is above zero.
+**Fret Buzz** lowers the action, three quarters of the way at its top: a hard pluck then digs
+the string toward the board far enough to meet its frets, and the note loses a little of its
+level and gains a rattle above 2 kHz. A soft pluck moves the string along the board and still
+clears them. At a half, a guitar's low strings buzz only at full velocity, and a fretted note
+or a bass from about 0.7. It is off by default, since a string held to its frets is worked out
+sample by sample for as long as it reaches them.
 CC74, brightness, also rests at its middle; on the strings it is where the bow is drawn. Above
 the middle the bow is asked nearer the bridge, as near as a third of **Bow Position** (sul
 ponticello). It goes as near as the string still holds its note, which is about where a bow is
@@ -228,6 +295,13 @@ off the bar as fast as the bar throws it back, so there it can only go harder. C
 controller, blows the reeds, whistles and brass beneath the expression pedal. It rests all the way up;
 a wind controller sends it, and in the bottom tenth of its travel the pipe stops speaking. On the
 vibraphone the modulation wheel turns the motor, wherever it is further up than **Tremolo**.
+A vibraphone's damper rail knocks the frame as the pedal moves it, louder as it lands on the
+bars than as it leaves them, and **Pedal Noise** is how hard; at its middle the landing peaks
+35 dB under a mezzo-forte note, as the Iowa vibraphone's damped notes show nothing above the
+room as the damper lands. **Motor Noise** is the motor's hum while it turns the discs, 24 times
+the tremolo rate with a bump once a turn; it is a guess and is off by default. Neither is heard
+on the other bars. The Vibraphone sounds damp a released note at 82 dB a second, as the Iowa
+vibraphone's are: a **Release** of 0.8 seconds, with the bar's own decay on top.
 CC64 is also the damper pedal of the tubular chimes and of the hammered strings, like a
 cimbalom's.
 A technique is not a controller. MIDI has no message for a slap, a plucked violin or a
@@ -236,6 +310,15 @@ instrument's **Technique** control, automated like any other where a part change
 Pitch bend reaches sounding notes, up to two octaves either way. On the piano **Release** is
 the damper: the time it takes to remove 80 dB, longer in the bass, and the keys above F6 have
 none.
+A damper that lands on strings still moving hisses as its felt drags over the wire, for as long
+as they move: a tenth of a second or less, far under the note, and heard mostly above 8 kHz,
+where little of a released note is left. A damper only brushing them under a half pedal rubs
+more lightly for as long as it brushes. **Damper Noise** sets how loud; at its middle the 8–16
+kHz band stands about 60 dB under the note let go, where the unpedalled releases of a recorded
+Steinway C stand (52 to 67 dB on D4, A4, G3 and G2). The sustain pedal knocks the case as it
+goes down and as it comes up, and going down it lifts every damper at once, a brief rush the
+freed strings answer. **Pedal Noise** sets how loud; nothing of the pedal was measured, and at
+its middle it knocks like a soft key. A pedal let go because playback stopped makes no sound.
 
 With **Legato** on, the strings, reeds, whistles and brass play one line: overlapping notes reuse
 the sounding string or pipe without a new attack, and letting the newest key go returns to the
@@ -332,8 +415,8 @@ sound goes on. Watching changes nothing that is heard.
 
 The instruments are checked against recordings of real ones with the tools under `tools/eval`,
 which render through the code the application runs. These are what they read on 2026-11-11,
-and on 2026-11-28 for the winds and the timpani; smaller is closer. The harp is not yet
-measured against recordings.
+on 2026-11-28 for the winds and the timpani, and on 2026-12-10 for the harp; smaller is
+closer.
 
 | Measure | Recorded | Reads | A model fitted to the same recordings |
 | --- | --- | --- | --- |
@@ -347,6 +430,7 @@ measured against recordings.
 | Hammered Strings, mel distance | hammered dulcimer | 0.234 | 0.241 |
 | Brass, first ten harmonics and the octave bands from 2 to 16 kHz | trumpet E3–B5, horn C2–B4, trombone E2–B3, tuba C1–B2, at *pp*, *mf*, *ff*; the middle note of each capture held out | 2.4, 3.0, 3.5, 4.0 dB | — |
 | Timpani, partials over time | five drums struck *forte*, 90–190 Hz | 2.0 dB | — |
+| Harp, decay rate of the fundamental | VSCO-2 harp, 23 notes E1–F7 | a factor of 1.25 (median, either way) | — |
 | Flute and double reeds, first ten harmonics | flute without vibrato, oboe, bassoon at *pp*, *mf*, *ff*; the middle note of each capture held out | 8.0, 10.7, 8.0 dB | — |
 
 The last column is the instruments these replaced, which were fitted to the recordings in the
@@ -396,6 +480,20 @@ kilohertz rising 6 dB less than the recording's as the blow hardened. The speed 
 the same number of decibels for each step of velocity, 32 across the whole range, and over
 twenty-two notes from C2 to C7 a fortissimo stands 11.2 dB over a mezzo-forte, the recording's
 11.3, and a pianissimo 13.6 dB under it, the recording's 12.7.
+
+On 2026-12-11 a soft note was heard as cheap, as if the key had nothing metallic in it. Over
+the same Steinway's notes from C3 to C6, with the recording's hiss taken off, its partials from
+two to fourteen kilohertz stand 61 to 67 dB under its 250 Hz to 1 kHz band at every dynamic.
+The model's fortissimo had them, but its mezzo-forte was 24 dB short above eight kilohertz and
+its pianissimo 22 dB short from four to eight and 47 dB above: a soft blow lasts milliseconds,
+and a force as smooth as the felt's law draws it has next to nothing that high. The hammer's
+force now wavers by three thousandths of itself from sample to sample, the grain of its felt,
+which puts a floor under every blow's spectrum at that level and leaves the softest within
+4 dB of the recording in both bands; the fortissimo moved by 1.4 dB, and no band under two
+kilohertz by more than a tenth of a decibel. Heard blind against the model without it, the
+grain was taken for the instrument, and three times as much was not. The recording has no
+click at the blow and no knock from the key ahead of it: what the soft notes lacked was
+partials, not noise.
 
 The lowest notes, those of one wound string, were given their two decays on 2026-11-26. The
 recorded Steinway's A0 to A1 fall 4 to 10 dB in their first second and then 2 or 3 dB a
@@ -485,6 +583,39 @@ soft note under a flutter-tongue had kept little but its breath, 13 to 28 dB und
 note played plainly, and lies about 6 dB under it. A guitar's harmonics were evened against
 the note of the string they are played on and not the note heard: they are within 1.8 dB rms
 of the harmonics beside them where they were within 2.9.
+
+On 2026-12-04 the low strings were heard to carry a crackle of their own, around C2. A
+recorded cello's C2 (the Iowa *mezzo forte* and *fortissimo*, C string) has its partials around
+three kilohertz and above spread through the period as noise, with a kurtosis near three; a
+solo cello's C2 here had them only when the string let go, as one click a period with a
+kurtosis of 32 to 35. The string itself was in order: once settled it was more periodic than
+the recording. The click is now spread over 0.27 of the period, which leaves every partial's
+level where it was — the level, pitch and centroid of every note in the probe are unchanged and
+only its peaks are 2 to 4 dB lower — and brings that kurtosis to 5 to 8. The guarding test reads
+the bare string between 3 and 6 kHz, where B1 had read 66 and E1, B1, C2 and E2 now read 7 to 9.
+
+The same notes were also slow to come right: half a second to more than a second after the
+attack, and as long again after every turn of the bow, while C4 took a tenth. Read in periods
+the low notes took ten to sixty against C4's two dozen, and no setting of pressure, speed or
+place, nor of how the bow is turned and taken up, shortened the turns. A loss at the stopping
+finger did shorten the attack, by darkening the note. The string's rolling under the hair is
+what did it: in a bare string's period-to-period residual, the time B1, C2 and E2 spend not
+moving as they should over eight seconds fell from 3.6 s to 0.8 s after the attack and from
+9.1 s to 2.4 s after the turns, each turn now 0.14 to 0.28 s, with the centroid and level of a
+single player unchanged.
+
+That rolling is stronger than a real string's, and is kept as an effective damping rather than
+as torsion. Woodhouse's measured cello D string has a sideways impedance of 0.55 kg/s against a
+torsional one of 1.8 kg/s at its surface, which makes the ratio here about 0.31 rather than 2;
+and a real twist travels to the bridge and the finger and comes back, with a Q of 34 (Mansour,
+Woodhouse and Scavone), where here it is simply lost. Modelled that way, with the twist on two
+delay lines of its own, the same measure read 2.6 s after the attacks and 8.4 s after the turns.
+Woodhouse found that a thermal friction model, in which rosin's grip follows the contact's
+temperature, makes starting transients shorter and more regular without torsion; a simplified
+one here, cooled by one pole or by six standing in for diffusion, read 1.6 to 2.6 s and 5.1 to
+8.0 s, and fell apart when its heating was changed by a factor of 1.6. Keeping the bow's weight
+on through a turn, reversing it at a constant acceleration, or starting it at one, read 5.8 to
+16.5 s after the turns. What does this work on a real string is not known.
 
 One thing was found and left: the lowest notes of a bowed bass, E1 and F1, are rougher than a
 recorded one's a third above them.

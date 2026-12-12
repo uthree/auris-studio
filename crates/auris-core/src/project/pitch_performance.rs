@@ -196,7 +196,7 @@ impl MidiClip {
         }
         let base = self.start + offset;
         let mut notes: Vec<Note> = performed_notes(
-            self.playable_notes().collect(),
+            self.source_notes(),
             &self.transforms,
             PerformanceContext {
                 bpm: tempo.bpm_at(self.start),
@@ -410,7 +410,7 @@ impl MidiClip {
         };
         let bpm = tempo.bpm_at(self.start);
         let notes: Vec<Note> = performed_notes(
-            self.playable_notes().collect(),
+            self.source_notes(),
             &self.transforms[..index],
             PerformanceContext {
                 bpm,

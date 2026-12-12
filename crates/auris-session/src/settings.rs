@@ -369,6 +369,9 @@ pub struct ExportPreferences {
 }
 
 /// The levels the export dialog offers to normalise a delivery to.
+///
+/// A short list of presets rather than a free number: a sound effect wants its peak set, a
+/// piece of music its loudness, and the values here are the ones those are delivered at.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportNormalize {
@@ -379,9 +382,9 @@ pub enum ExportNormalize {
     PeakMinus1,
     /// Sample peak at -3 dBFS.
     PeakMinus3,
-    /// Integrated loudness at -16 LUFS.
+    /// Integrated loudness of -16 LUFS, the usual target for game music and streaming.
     Lufs16,
-    /// Integrated loudness at -23 LUFS (EBU R 128).
+    /// Integrated loudness of -23 LUFS (EBU R 128, broadcast).
     Lufs23,
 }
 
@@ -873,6 +876,8 @@ pub struct Settings {
     /// megabytes somebody keeps where they keep it, and registering it in the library means
     /// remembering where it lies, never copying it.
     pub voice_paths: Vec<PathBuf>,
+    /// The local VOICEVOX Engine Auris may start, stop and restart.
+    pub voicevox: crate::voicevox_engine::VoicevoxPreferences,
     /// How the built-in agent dials a language model.
     pub agent: AgentPreferences,
     /// MIDI keyboards, and what a note take does with what they play.
@@ -997,6 +1002,7 @@ impl Default for Settings {
             japanese_dictionary: None,
             singer_acceleration: auris_singer::Acceleration::default(),
             voice_paths: Vec::new(),
+            voicevox: Default::default(),
             agent: AgentPreferences::default(),
             midi: MidiPreferences::default(),
             sound_icons: Default::default(),

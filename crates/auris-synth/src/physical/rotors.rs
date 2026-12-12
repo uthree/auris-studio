@@ -283,13 +283,15 @@ impl Rotors {
         )
     }
 
-    /// What phasor `index` contributes to the output right now.
-    pub(crate) fn heard(&self, index: usize) -> f32 {
+    /// What phasor `index` contributes with the listener's phase rotation removed.
+    pub(crate) fn heard(&self, index: usize, phase_sin: f32, phase_cos: f32) -> f32 {
         let (group, lane) = (index / LANES, index % LANES);
         let (re, im) = self.at(index);
         let listen_re = self.listen_re.get(group).map_or(0.0, |lanes| lanes[lane]);
         let listen_im = self.listen_im.get(group).map_or(0.0, |lanes| lanes[lane]);
-        re * listen_re + im * listen_im
+        let shifted_re = re * phase_cos + im * phase_sin;
+        let shifted_im = im * phase_cos - re * phase_sin;
+        shifted_re * listen_re + shifted_im * listen_im
     }
 
     /// Where the body is at `point`: its displacement there, in the phasors' units times
@@ -367,6 +369,49 @@ impl Rotors {
     /// `force` and `out` are the same length; the shorter decides otherwise.
     pub(crate) fn ring_driven(&mut self, force: &[f32], out: &mut [f32]) {
         self.ring_driven_with(force, out, |_| 0.0);
+    }
+
+    /// Advances the same phasors used for the bridge and returns contact force and displacement.
+    #[cfg(feature = "physical-calibration")]
+    pub(super) fn ring_contact(
+        &mut self,
+        hammer: &mut super::coupled::CoupledHammer,
+        out: &mut f32,
+        watch: impl FnOnce(&[Lane]) -> f32,
+    ) -> (f32, f32) {
+        let groups = self.groups;
+        self.live = groups;
+        let mut string = 0.0;
+        let mut free_string = 0.0;
+        let mut compliance = 0.0;
+        for (group, modes) in hammer.modes.chunks(LANES).take(groups).enumerate() {
+            for (lane, mode) in modes.iter().enumerate() {
+                let re = self.re[group][lane];
+                let im = self.im[group][lane];
+                let cosine = self.cosine[group][lane];
+                let sine = self.sine[group][lane];
+                let free_im = sine * re + cosine * im;
+                self.re[group][lane] = cosine * re - sine * im;
+                self.im[group][lane] = free_im;
+                string += mode.reach * im;
+                free_string += mode.reach * free_im;
+                compliance += mode.reach * mode.push_im;
+            }
+        }
+        let force = hammer.step(string, free_string, compliance);
+        let mut heard = [0.0; LANES];
+        for (group, modes) in hammer.modes.chunks(LANES).take(groups).enumerate() {
+            for (lane, mode) in modes.iter().enumerate() {
+                let re = &mut self.re[group][lane];
+                let im = &mut self.im[group][lane];
+                *re += mode.push_re * force;
+                *im += mode.push_im * force;
+                heard[lane] +=
+                    self.listen_re[group][lane] * *re + self.listen_im[group][lane] * *im;
+            }
+        }
+        *out += heard.iter().sum::<f32>() + watch(&self.im[..groups]);
+        (force, free_string + compliance * force)
     }
 
     /// [`Rotors::ring_driven`], watched as [`Rotors::ring_with`] is.
@@ -454,6 +499,21 @@ mod tests {
             listen_re: 0.0,
             listen_im: 1.0,
         }
+    }
+
+    #[test]
+    fn displacements_can_be_read_before_the_listener_phase_rotation() {
+        let (sin, cos) = 1.3_f32.sin_cos();
+        let (re, im) = (0.2, 0.7);
+        let mut rotors = bank(&[Rotor {
+            listen_re: re * cos + im * sin,
+            listen_im: im * cos - re * sin,
+            ..mode(440.0, 1.0)
+        }]);
+        let (state_re, state_im) = (-0.35, 0.65);
+        rotors.place(0, state_re, state_im);
+        let expected = re * state_re + im * state_im;
+        assert!((rotors.heard(0, sin, cos) - expected).abs() < 1.0e-6);
     }
 
     #[test]

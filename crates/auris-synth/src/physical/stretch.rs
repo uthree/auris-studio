@@ -82,18 +82,19 @@ impl Stretch {
             return;
         }
         for mode in 0..MODES {
-            let hz = first * (mode + 1) as f32;
+            let number = (mode + 1) as f32;
+            let hz = first * number;
             if hz >= rate * 0.45 {
                 break;
             }
             let theta = TAU * hz / rate;
-            let radius = (-PI * hz / (quality.max(1.0) * rate)).exp();
+            // Higher longitudinal modes in a wound string lose energy faster to winding friction
+            // and couple less strongly to the bridge, giving a 1/m^2 roll-off at resonance.
+            let mode_q = (quality / number).max(8.0);
+            let radius = (-PI * hz / (mode_q * rate)).exp();
             self.feedback[mode] = [2.0 * radius * theta.cos(), radius * radius];
-            // The strain at the bridge goes as the mode's number, and alternates in sign from
-            // one mode to the next; the resonator's gain below its peak, `1 / θ²`, is taken out
-            // so that `gain` is the size of the quiet comb the products make.
             let sign = if mode % 2 == 0 { -1.0 } else { 1.0 };
-            self.pull[mode] = sign * gain * (mode + 1) as f32 * theta * theta;
+            self.pull[mode] = sign * gain / number * theta * theta;
             self.modes = mode + 1;
         }
     }
@@ -207,5 +208,22 @@ mod tests {
         // order past three: no mode of the three followed is driven.
         let pulled = pulled((4, 9), (400.0, 900.0), 1_300.0);
         assert!(pulled.iter().all(|sample| sample.abs() < 1.0e-6));
+    }
+
+    #[test]
+    fn higher_longitudinal_modes_ring_softer_than_the_first() {
+        let rate = 48_000.0;
+        // Equal-amplitude transverse pairs tuned onto the first (1.5 kHz) and second (3.0 kHz)
+        // longitudinal modes; winding friction and shorter modal coupling keep the second well
+        // below the first rather than multiplying it up into high-frequency buzz.
+        let first = pulled((10, 11), (700.0, 800.0), 1_500.0);
+        let second = pulled((10, 12), (1_400.0, 1_600.0), 1_500.0);
+        let first_peak = at(&first[4_800..], 1_500.0, rate);
+        let second_peak = at(&second[4_800..], 3_000.0, rate);
+        let ratio = second_peak / first_peak;
+        assert!(
+            ratio < 0.45,
+            "second longitudinal mode too strong: first {first_peak}, second {second_peak}, ratio {ratio}"
+        );
     }
 }

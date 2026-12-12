@@ -78,7 +78,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             session
                 .apply_chord_analysis(&report)
                 .map_err(|e| e.to_string())?;
-            session.save_with_checkpoint().map_err(|e| e.to_string())?;
+            session.save_from_tool().map_err(|e| e.to_string())?;
         }
         serde_json::to_value(report).map_err(|e| e.to_string())?
     };

@@ -119,17 +119,7 @@ impl SpectrumAnalyzer {
     /// holds costs itself nothing.
     pub fn magnitudes(&mut self, out: &mut [f32]) {
         let size = self.ring.len();
-        // Read the ring oldest-first, so the window function lands on the window rather than on
-        // whatever rotation the write cursor happens to be at.
-        for index in 0..size {
-            let sample = self.ring[(self.write + index) % size];
-            self.input[index] = sample * self.window[index];
-        }
-        if self
-            .transform
-            .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
-            .is_err()
-        {
+        if !self.transform_window() {
             out.fill(SILENCE_DB);
             return;
         }
@@ -158,6 +148,52 @@ impl SpectrumAnalyzer {
         for slot in out.iter_mut().skip(bins) {
             *slot = SILENCE_DB;
         }
+    }
+
+    /// One-sided power per bin, normalized for mean-square level rather than peak amplitude.
+    /// Apply the supplied window to the samples before padding the rest of the FFT input.
+    pub(crate) fn mean_square_bins(
+        &mut self,
+        samples: &[f32],
+        window: &[f32],
+        out: &mut [f64],
+    ) -> bool {
+        let (input, padding) = self.input.split_at_mut(samples.len());
+        padding.fill(0.0);
+        for ((value, &sample), &weight) in input.iter_mut().zip(samples).zip(window) {
+            *value = sample * weight;
+        }
+        if !self.transform() {
+            return false;
+        }
+        let size = self.size();
+        let window_power: f64 = window.iter().map(|&weight| f64::from(weight).powi(2)).sum();
+        let scale = (size as f64 * window_power).recip();
+        for (index, (value, power)) in self.spectrum.iter().zip(out).enumerate() {
+            let mirror = if index == 0 || index == size / 2 {
+                1.0
+            } else {
+                2.0
+            };
+            *power = (f64::from(value.re).powi(2) + f64::from(value.im).powi(2)) * mirror * scale;
+        }
+        true
+    }
+
+    fn transform_window(&mut self) -> bool {
+        // Read the ring oldest-first so the window does not depend on the cursor's rotation.
+        let size = self.ring.len();
+        for index in 0..size {
+            let sample = self.ring[(self.write + index) % size];
+            self.input[index] = sample * self.window[index];
+        }
+        self.transform()
+    }
+
+    fn transform(&mut self) -> bool {
+        self.transform
+            .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
+            .is_ok()
     }
 }
 

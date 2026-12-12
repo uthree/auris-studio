@@ -192,8 +192,15 @@ impl AurisApp {
     /// All four or none. Three of them is not an envelope with a piece missing, it is a different
     /// shape — the drum synth has a decay and nothing else, and drawing a ramp with two corners
     /// invented for it would be a picture of something that is not happening.
+    ///
+    /// An instrument is asked for the controls it answers right now, not every control it has: a
+    /// sampler playing a SoundFont with its envelope switch off plays the font's own envelope, and
+    /// a graph of the controls would be a picture of a shape nobody hears.
     pub(crate) fn envelope_of(&mut self, subject: PluginSubject, plugin_id: &str) -> Option<Adsr> {
-        let descriptors = self.session.param_descriptors(plugin_id);
+        let descriptors = match subject {
+            PluginSubject::Instrument(track) => self.session.instrument_controls(track),
+            PluginSubject::Insert { .. } => self.session.param_descriptors(plugin_id),
+        };
         let find = |key: &str| descriptors.iter().find(|entry| entry.key == key);
         let (attack, decay, sustain, release) = (
             find("attack")?,
@@ -239,8 +246,12 @@ impl AurisApp {
         let recorded = self.canvas.envelope.clone();
         let painted = theme.clone();
         div()
+            .debug_selector(|| "pw-envelope".into())
             .h(px(GRAPH_HEIGHT))
-            .w_full()
+            // Stretched by the window's column rather than given `w_full`. A percentage width
+            // came out sixteen pixels wide — the padding and nothing else — in a window with no
+            // sample map below it, which is how a SoundFont sampler is drawn.
+            .min_w_0()
             .flex_shrink_0()
             .px_2()
             .py_1()

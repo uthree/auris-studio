@@ -2,7 +2,7 @@
 
 use super::{SaveReport, Session, SessionOptions};
 use crate::{Edit, SessionError};
-use auris_core::{AssetPath, AudioBuffer, Project};
+use auris_core::{AssetPath, AudioBuffer, Project, project::TrackKind};
 use auris_engine::RenderProgress;
 use std::sync::{
     Arc,
@@ -160,6 +160,52 @@ pub struct SongCandidate {
     _assets: Option<tempfile::TempDir>,
 }
 
+/// A workshop score that can be edited without an audition.
+pub struct WorkshopDraft {
+    project: Project,
+}
+
+impl WorkshopDraft {
+    /// Reads the last saved score, resolving its assets against the checkpoint folder.
+    pub fn load(checkpoint: &std::path::Path) -> Result<Self, SessionError> {
+        let folder = auris_io::project_folder(checkpoint).ok_or(SessionError::NoPath)?;
+        let mut project = auris_io::load_project(checkpoint)?;
+        let resolve = |asset: &mut AssetPath| -> Result<(), SessionError> {
+            *asset = AssetPath::external(asset.resolve(Some(folder)).ok_or(SessionError::NoPath)?);
+            Ok(())
+        };
+        for source in project.audio_sources.values_mut() {
+            resolve(&mut source.path)?;
+        }
+        for font in project.soundfonts.values_mut() {
+            resolve(&mut font.path)?;
+        }
+        for track in &mut project.tracks {
+            if let Some(instrument) = track.kind.as_instrument_mut()
+                && let Some(file) = &mut instrument.file
+            {
+                resolve(file)?;
+            }
+            if let Some(singer) = track.kind.as_singer_mut()
+                && let Some(voice) = &mut singer.voice
+            {
+                resolve(&mut voice.path)?;
+            }
+        }
+        Ok(Self { project })
+    }
+
+    /// Saves a checkpoint to an independent project, collecting owned assets as normal Save As does.
+    pub fn save_checkpoint_as(
+        checkpoint: &std::path::Path,
+        chosen: &std::path::Path,
+    ) -> Result<SaveReport, SessionError> {
+        let mut session = Session::new(SessionOptions::headless())?;
+        session.open(checkpoint)?;
+        session.save_as(chosen)
+    }
+}
+
 impl SongCandidate {
     /// Authored lyrics in song order: the song's lyric lines, which keep the written spelling,
     /// or where there are none the kana the singer clips' notes sing, one phrase per clip in
@@ -208,35 +254,8 @@ impl SongCandidate {
     }
     /// Restore an exact persisted workshop candidate and its audition.
     pub fn load_workshop(folder: &std::path::Path, idea: SongIdea) -> Result<Self, String> {
-        let song = folder.join("song");
-        let mut project =
-            auris_io::load_project(&song.join("song.auris")).map_err(|e| e.to_string())?;
-        let resolve = |asset: &mut AssetPath| -> Result<(), String> {
-            *asset = AssetPath::external(
-                asset
-                    .resolve(Some(&song))
-                    .ok_or("Missing candidate asset")?,
-            );
-            Ok(())
-        };
-        for source in project.audio_sources.values_mut() {
-            resolve(&mut source.path)?;
-        }
-        for font in project.soundfonts.values_mut() {
-            resolve(&mut font.path)?;
-        }
-        for track in &mut project.tracks {
-            if let Some(instrument) = track.kind.as_instrument_mut()
-                && let Some(file) = &mut instrument.file
-            {
-                resolve(file)?;
-            }
-            if let Some(singer) = track.kind.as_singer_mut()
-                && let Some(voice) = &mut singer.voice
-            {
-                resolve(&mut voice.path)?;
-            }
-        }
+        let WorkshopDraft { project } =
+            WorkshopDraft::load(&folder.join("song/song.auris")).map_err(|e| e.to_string())?;
         let audio = auris_io::import_audio_file(&folder.join("audition.wav"), 22_050.0)
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -246,6 +265,13 @@ impl SongCandidate {
             audio: Arc::new(audio),
             _assets: None,
         })
+    }
+
+    /// Copies the editable score independently of its audition.
+    pub fn draft(&self) -> WorkshopDraft {
+        WorkshopDraft {
+            project: self.project.clone(),
+        }
     }
     /// Track names in the retained arrangement, including each selected singer.
     pub fn part_names(&self) -> Vec<String> {
@@ -504,13 +530,18 @@ impl Session {
 
     /// Adopt the exact document that produced an audition, as one undoable edit.
     pub fn adopt_song_candidate(&mut self, candidate: &SongCandidate) -> Result<(), SessionError> {
+        self.adopt_workshop_draft(candidate.draft())
+    }
+
+    /// Adopt a workshop score as one undoable edit while retaining the current save path.
+    pub fn adopt_workshop_draft(&mut self, draft: WorkshopDraft) -> Result<(), SessionError> {
         if self.is_recording() {
             return Err(SessionError::RecordingInProgress);
         }
-        candidate.project.validate_loop_expansion()?;
+        let WorkshopDraft { mut project } = draft;
+        project.validate_loop_expansion()?;
         // Prepare every asset before the undoable document swap. The candidate's
         // temporary directory may disappear immediately after this method returns.
-        let mut project = candidate.project.clone();
         // Source banks also serve Undo. Independent candidates allocate IDs from one,
         // so collision-free IDs are essential before installing their decoded audio.
         let colliding: Vec<_> = project
@@ -539,6 +570,13 @@ impl Session {
             project.audio_sources.insert(new_id, replacement);
             project.audio_sources.remove(&old_id);
             for track in &mut project.tracks {
+                if let TrackKind::Audio(audio) = &mut track.kind {
+                    for clip in &mut audio.clips {
+                        if clip.source == old_id {
+                            clip.source = new_id;
+                        }
+                    }
+                }
                 if let Some(singer) = track.kind.as_singer_mut()
                     && let Some(take) = &mut singer.take
                     && take.source == old_id
@@ -648,6 +686,64 @@ fn remove_copies(copies: &[std::path::PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workshop_draft_adoption_and_save_keep_audio_clips_and_the_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("take.wav");
+        let audio = AudioBuffer::from_planar(vec![vec![0.25; 128]], 48_000.0).unwrap();
+        auris_io::write_wav(
+            &source,
+            &audio,
+            &auris_io::WavExportSettings {
+                sample_rate: 48_000,
+                bit_depth: auris_io::WavBitDepth::Float32,
+                dither: false,
+            },
+        )
+        .unwrap();
+        let mut composer = Session::new(SessionOptions::headless()).unwrap();
+        composer
+            .import_audio(&source, auris_core::Ticks::ZERO)
+            .unwrap();
+        let checkpoint = composer
+            .save_as(&root.path().join("checkpoint.auris"))
+            .unwrap()
+            .document;
+        let unchanged = std::fs::read(&checkpoint).unwrap();
+        let mut editor = Session::new(SessionOptions::headless()).unwrap();
+        editor
+            .import_audio(&source, auris_core::Ticks::ZERO)
+            .unwrap();
+        let original = *editor.project().audio_sources.keys().next().unwrap();
+        editor
+            .adopt_workshop_draft(WorkshopDraft::load(&checkpoint).unwrap())
+            .unwrap();
+        let clip = editor
+            .project()
+            .tracks
+            .iter()
+            .find_map(|track| match &track.kind {
+                TrackKind::Audio(audio) => audio.clips.first(),
+                _ => None,
+            })
+            .unwrap();
+        assert_ne!(clip.source, original);
+        assert!(editor.project().audio_sources.contains_key(&clip.source));
+        editor.undo();
+        assert!(editor.project().audio_sources.contains_key(&original));
+
+        let saved =
+            WorkshopDraft::save_checkpoint_as(&checkpoint, &root.path().join("Draft.auris"))
+                .unwrap();
+        assert!(saved.uncollected.is_empty());
+        let opened = auris_io::load_project(&saved.document).unwrap();
+        let folder = auris_io::project_folder(&saved.document).unwrap();
+        let asset = &opened.audio_sources[&original].path;
+        assert!(asset.is_inside());
+        assert!(asset.resolve(Some(folder)).unwrap().is_file());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), unchanged);
+    }
 
     #[test]
     fn workshop_descendants_keep_parent_notes_and_do_not_modify_parent_files() {

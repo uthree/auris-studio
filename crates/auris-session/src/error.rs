@@ -72,11 +72,17 @@ pub enum SessionError {
     /// An automation batch has an unavailable target or invalid points.
     #[error("invalid automation: {0}")]
     InvalidAutomation(String),
-    /// A checkpoint name is empty, too long, or contains a path separator or punctuation.
+    /// A version name is empty, too long, or contains a space or punctuation.
     #[error(
-        "checkpoint names need 1-80 bytes of letters, digits, hyphens or underscores, with no spaces or punctuation"
+        "version names need 1-80 bytes of letters, digits, hyphens or underscores, with no spaces or punctuation"
     )]
-    InvalidCheckpointName,
+    InvalidVersionName,
+    /// A version of the project already has this name; names are never moved to another.
+    #[error("a version is already called {0}")]
+    VersionNameTaken(String),
+    /// No version of the project has this name or number.
+    #[error("no version is called {0}; list the versions for their names and numbers")]
+    UnknownVersion(String),
     /// Another editor changed the saved document after this session read it.
     #[error("the project changed on disk: {0}; reload its changes or save your work elsewhere")]
     ExternalChanges(PathBuf),
@@ -230,6 +236,14 @@ pub enum SessionError {
     /// A comment with no words was asked for; there is nothing to pin.
     #[error("a comment needs some text")]
     EmptyComment,
+
+    /// The clip holds no glissando with that id.
+    #[error("no glissando with id {0} on that clip")]
+    UnknownGlissando(u64),
+
+    /// A glissando was refused for what it is: a line with nothing to run across.
+    #[error("glissando: {0}")]
+    Glissando(String),
 
     /// Comments are pinned inside note clips only; an audio clip has no piano roll to hold one.
     #[error(

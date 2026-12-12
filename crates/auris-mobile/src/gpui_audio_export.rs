@@ -465,13 +465,7 @@ impl PianoRoll {
                 .into_iter()
                 .enumerate()
                 .map(|(index, preset)| {
-                    let key = match preset {
-                        ExportNormalize::Off => Key::ValueOff,
-                        ExportNormalize::PeakMinus1 => Key::NormalizePeak1,
-                        ExportNormalize::PeakMinus3 => Key::NormalizePeak3,
-                        ExportNormalize::Lufs16 => Key::NormalizeLufs16,
-                        ExportNormalize::Lufs23 => Key::NormalizeLufs23,
-                    };
+                    let key = audio_export_ui::normalize_key(preset);
                     export_choice(
                         ("export-normalize", index),
                         key.get(LANGUAGE),

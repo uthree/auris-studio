@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "name": "tutorial-advice-ja-v1",
+  "frozen": "2026-12-03",
+  "purpose": "Whether advice found in twelve Japanese songwriting tutorials, and not yet in the composer's guidance, changes the melodies the composer writes and brings them nearer the references. The advice: write a section's rhythm first as cells, the first bar's cell returning in the third and the second's in the fourth (CAVePjwYcws, k3QR7RygKgY, jZvkQmYM4tc, GSmVs5FKf-Q, 2t239FWljo4, 8q391GaD9gs); give a chorus an anchor pitch it returns to at a fixed place, with the line between as one run in one direction (2t239FWljo4, qTUKnjY5am0, jZvkQmYM4tc, VMWW47IyNtk); and land an octave leap on the tonic or the fifth, at the chorus's head or middle, then fall (qTUKnjY5am0, jZvkQmYM4tc). Transcripts are YouTube subtitles and kotoba-whisper-v2.0 output kept outside the repository. Written before either arm was composed with, while tutorial-advice-v1 was being composed.",
+  "arms": {
+    "control": "the composer as it is",
+    "rewrite": "in the score phase's guidance (crates/auris-toolbox/src/composition_workflows.rs), after the bullet beginning 'Write each chorus as the song's arrival.', one bullet is added: 'Write a section's rhythm before its pitches, as cells: the rhythm of a line's first bar comes back in its third and the second bar's in its fourth, under new pitches or with one change, so a listener could clap it back after one hearing; give the next section a rhythm of its own. In a chorus choose an anchor pitch the line returns to at a fixed place, such as the strong beat of every second bar, and shape each phrase between anchors as one run in one direction, its turns ornaments. An octave leap lands on the tonic or the fifth, at the chorus's head (or its middle in a ballad) rather than in every line, and the line falls after it.' Nothing else changes.",
+    "build": "the branch at the commit freezing this file, the rewrite one patch on it, workshop_trial in one binary each"
+  },
+  "directions": {
+    "chosen": "the nine of melody-habits-v1, seven requests",
+    "why": "as tutorial-advice-v1"
+  },
+  "takes": {
+    "per_direction_and_arm": 1,
+    "total": 18,
+    "composer": "Claude Code with AURIS_TRIAL_MODEL=sonnet and AURIS_TRIAL_FAST=0, its version recorded with every take",
+    "order": "after tutorial-advice-v1 on the same day, one at a time, the two arms in turn, the first of each direction alternating; its control is composed afresh and not shared with tutorial-advice-v1",
+    "stop": "as rhythm-return-v1",
+    "failures": "as rhythm-return-v1"
+  },
+  "measures": {
+    "tools": "section_cells.py, chorus_form.py and melody_profile.py on the foreground singer at the end of the score phase; melody_corpus.py's z against the PDMX pop-rock model",
+    "primary": "paired_bar_rhythm_share",
+    "secondary": ["lag_two_share", "chorus_run_share"],
+    "reported": ["chorus_anchor_share", "octave_leaps", "octave_leap_to_one_or_five_share", "octave_leap_falls_after_share"],
+    "evaluation": {
+      "reference_distance": "as tutorial-advice-v1; lower is nearer",
+      "corpus_model_z": "as tutorial-advice-v1; higher is more like the PDMX melodies"
+    },
+    "guards": ["reference_distance", "corpus_model_z", "notes_of_a_beat_or_more_share", "step_share", "second_half_entry_share", "lines", "notes"],
+    "reference_values": "lag_two_share over the 315 PDMX pop-rock melodies with lyrics: 25th percentile 0.045, median 0.148, 75th percentile 0.276 (measured 2026-12-03 before composing)",
+    "also": "the seconds and tool calls of the score phase; melody_shape's warnings that lines sing the same onsets and pitches or a section's lines again note for note"
+  },
+  "decision": {
+    "test": "arm_compare.py, one-sided at 0.05, upward except for reference_distance, tested downward",
+    "follows": "the primary measure passes that test with a mean rise of 0.1 or more",
+    "overshoot": "a rewrite whose median lag_two_share is above 0.276 (the PDMX 75th percentile) has made a new habit and does not pass",
+    "improves": "reference_distance falls or corpus_model_z rises, either passing that test; neither is required for adoption, and a song nearer the references is not shown to be a better one",
+    "broken": "the rewrite does not pass when reference_distance or corpus_model_z moves the wrong way by more than the control takes' standard deviation, when a guard among notes_of_a_beat_or_more_share, step_share and second_half_entry_share moves away from the PDMX median by more than the control takes' standard deviation, when the melody_shape warnings of loops come in more rewrite takes than control takes, or when the score phase takes 1.5 times the control's tool calls or more",
+    "adoption": "if it follows and is not broken, the bullet goes into composition_workflows.rs and its sense into crates/auris-agent/src/prompts/musical-design.md. If both this and tutorial-advice-v1 pass, both bullets go in; they are not tested together."
+  },
+  "beside_it": "rhythm-return-v1 (2026-12-02) asked for a line's rhythm to come back later in its section and did not pass; this wording names the bars, and is judged on its own same-day control",
+  "limits": "as tutorial-advice-v1. The machine transcripts are garbled in places and several videos point at a score shown only on screen. chorus_anchor_share read 1.0 on most 2026-12-02 takes, so it cannot rise and is only reported. Octave leaps were absent from most of those takes."
+}

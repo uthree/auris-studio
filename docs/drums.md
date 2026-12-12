@@ -73,9 +73,12 @@ choices. MIDI Learn accepts the next note played through Musical Typing or the n
 in **All 128**. Double-click a lane name to rename it; its full name is also available in a
 tooltip when the fixed-width column truncates it.
 
-Clicking or dragging empty grid cells paints hits at the current grid interval, so one stroke can
-write a repeated pattern. Drag an existing hit to move it. The erase modifier paints an erase
-stroke, while the existing selection, velocity and keyboard commands remain available. Each
+The grid takes the piano roll's gestures and its snap. The create gesture (⌘-click, Ctrl-click on
+Windows, unless the setting says otherwise) adds a hit, and dragging on from it paints one at every
+grid step the pointer passes, so one stroke can write a repeated pattern; when the snap is finer than
+a hit's marker, the stroke skips steps so the markers never pile up. A plain
+drag on empty grid sweeps a selection, a drag on a hit moves it, ⌥-drag (Alt-drag) copies it, and
+the delete gesture removes it — dragging on from empty grid erases every hit the stroke crosses. Each
 stroke, lane reorder or mapping command is one undoable edit.
 
 Changing a lane's MIDI note has two explicit forms. **Mapping only** changes what future input and
@@ -131,7 +134,7 @@ auris analyze-drums /path/to/Song.auris --track Drums --apply --remap-clips
 ```
 
 The first command prints a JSON report. `--apply` saves the computed map for future generation;
-`--remap-clips` also retargets existing generated drum notes, with a checkpoint before saving.
+`--remap-clips` also retargets existing generated drum notes, and the song before stays a version.
 Untagged manually authored notes keep their pitches. If a generated voice requires a role the
 scan did not find, remapping fails without changing the document. MCP and the agent expose
 `analyze_drum_kit` with the same options. Its default report summarizes each audible note's
@@ -141,7 +144,7 @@ musical controls.
 
 MCP and the agent also provide `set_drum_assignment`. Supply a project, drum track, role and
 `note` to add or change an assignment, or `remove: true` to clear it. Each actual change saves
-a checkpoint and preserves existing clips.
+a version and preserves existing clips.
 
 ## Evidence and assignment
 

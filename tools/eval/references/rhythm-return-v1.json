@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "rhythm-return-v1",
+  "frozen": "2026-12-02",
+  "purpose": "Whether rewording the one instruction that asks for a changed rhythm brings back the rhythm of four bars before, which melody-habits-v1 found at 5% (Sonnet) and 1% (Opus) against 18% to 26% in the references. Written before either arm was composed with.",
+  "arms": {
+    "control": "the composer as it is",
+    "rewrite": "in the score phase's guidance (crates/auris-toolbox/src/composition_workflows.rs), the sentence 'Repeat it exactly where the hook must be recognised; elsewhere keep its head and change its tail (rhythm, last interval, register or the chord under it).' becomes 'Repeat it exactly where the hook must be recognised. Elsewhere vary it by pitch more than by rhythm: let a line's rhythm come back later in its section under new pitches (another contour, last interval, register or chord), as a verse's paired lines do, and keep a new rhythm for the line that turns or for a new section.' Nothing else changes; no warning is added, since a warning's threshold became a level to write to in entry-intervention-v1.",
+    "build": "the branch at the commit freezing this file, the rewrite one patch on it, workshop_trial in one binary each"
+  },
+  "directions": {
+    "chosen": "the nine of melody-habits-v1, seven requests",
+    "why": "their control values are known to sit low, and the comparison is within a direction"
+  },
+  "takes": {
+    "per_direction_and_arm": 1,
+    "total": 18,
+    "composer": "Claude Code with AURIS_TRIAL_MODEL=sonnet and AURIS_TRIAL_FAST=0, its version recorded with every take",
+    "order": "one at a time, the two arms in turn, the first of each direction alternating",
+    "stop": "as melody-habits-v1",
+    "failures": "as entry-intervention-v1"
+  },
+  "measures": {
+    "tool": "melody_profile.py on the foreground singer, as melody-habits-v1",
+    "primary": "same_rhythm_four_bars_back_share",
+    "secondary": ["best_rhythm_lag_share", "distinct_bar_rhythm_share"],
+    "guards": ["notes_of_a_beat_or_more_share", "step_share", "second_half_entry_share", "repeated_pitch_share", "commonest_spacing_share", "exactly_repeated_line_share", "corpus_model_z", "lines", "notes"],
+    "also": "the seconds and tool calls of the score phase; melody_shape's warnings that lines sing the same onsets and pitches or a section's lines again note for note"
+  },
+  "decision": {
+    "test": "arm_compare.py: the mean over directions of (rewrite - control) against every exchange of the two takes within a direction; one-sided, upward, at 0.05",
+    "passes": "the primary measure passes that test with a mean rise of 0.05 or more, and best_rhythm_lag_share's mean rises",
+    "overshoot": "a rewrite whose median primary measure is above 0.39 (the 75th percentile of the PDMX songs at 130 beats a minute or more) or whose median commonest_bar_rhythm_share is above 0.25 has made a new habit and does not pass",
+    "broken": "the rewrite does not pass when a guard's mean moves away from the PDMX median by more than the control takes' standard deviation of it, when the melody_shape warnings of loops come in more rewrite takes than control takes, or when the score phase takes 1.5 times the control's tool calls or more",
+    "adoption": "if it passes, the sentence changes in composition_workflows.rs and in crates/auris-agent/src/prompts/musical-design.md alike. If not, neither changes."
+  },
+  "beside_it": ["the same comparison of the rewrite with the Sonnet takes of melody-habits-v1", "the medians against the three references of weakness-selection-v1"],
+  "limits": "nine directions, seven requests by one user, one composer model; the references are not in Japanese, and a melody nearer them is not shown to be a better one. SongEval is not used."
+}

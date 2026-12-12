@@ -267,6 +267,15 @@ pub struct ClipRecipe {
     /// Authored rhythm in the composer's pattern notation; absent means generated rhythm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rhythm: Option<String>,
+    /// Whether a drum or bass part treats [`rhythm`](Self::rhythm) as its basic figure rather
+    /// than as an instruction: thinned and filled by the density, answered every second bar,
+    /// pushed into the next chord and closed with a fill, the way it treats a groove's pattern.
+    ///
+    /// False plays the rhythm exactly as written, bar after bar. Nothing else reads it. A new
+    /// recipe is exact, so a rhythm written in the window stays as written; an agent's
+    /// `generate_phrase` sets it when it hands a drum or bass part a rhythm, unless told not to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vary_rhythm: bool,
     /// What the clip is trying to be.
     pub preset: ClipPreset,
     /// The number every random choice is drawn from. A different one is a different take.
@@ -436,6 +445,7 @@ impl ClipRecipe {
             drum_note: None,
             motif: Vec::new(),
             rhythm: None,
+            vary_rhythm: false,
             preset,
             seed,
             density: 0.5,

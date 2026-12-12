@@ -140,10 +140,10 @@ room at all while everything does. The thumb is as long a share of its track as 
 content; dragging it carries the panel, and pressing the track anywhere jumps there, because with
 forty channel strips the alternative is dragging the whole way.
 
-The piano roll has two tools, and the strip in its header says which one is in hand — as does the
-status line, when the key is used and the roll is not on screen to show it. **T** puts the next
-tool in hand, which with two tools is Logic's press-it-twice-to-swap-back; like every other
-binding it can be changed in the settings window. The pointer
+The piano roll has three tools on an instrument track and two elsewhere, and the strip in its
+header says which one is in hand — as does the status line, when the key is used and the roll is
+not on screen to show it. **T** puts the next tool in hand; like every other binding it can be
+changed in the settings window. The pointer
 selects, moves, resizes and creates — a note's end is a handle, and the pointer turns into a ↔
 over one, the same way a clip's edges do in the arrangement. The velocity tool does one thing:
 drag a note up or down and
@@ -154,6 +154,18 @@ than leaving the whole chord flat against the limit it was pushed into. One drag
 step, and Escape during it puts the notes back. Every note also carries a bar inside it showing
 the same value, because the colour ramp can say roughly where in the range a note sits but not
 the difference between 96 and 100, which is the difference the drag is being made to find.
+
+The glissando tool writes a run as one line rather than as its notes. Drag across empty grid to
+draw a line from one pitch to another; the keys it passes are struck where the line crosses them,
+drawn faintly under it and heard in playback and export, while the clip keeps the line alone. A
+line strikes the key it starts on and stops short of the one it arrives at, which is written as
+an ordinary note. Drag a point to move it, drag the line itself to bend it with a new point — a
+steep stretch runs fast and a shallow one slow — and use the delete gesture on a point or on the
+line to take it away. Right-click a line under any tool to choose which keys it strikes (the
+notes of the song's key, the white keys, the black keys or every key), how long each is held,
+how hard the run is struck, or to write it out as notes. The run goes through the clip's
+performance stack like a written note, so a transposition moves it; freezing the performance
+writes the runs out as well. Drum and singer clips have no glissando tool.
 
 After sweeping a note selection, drag the right edge of any selected note to resize the whole
 selection by the same amount, preserving its differences in length. Each note stops at one tick;
@@ -782,7 +794,7 @@ sounds nearest, and a row is dark where the equal-tempered key nearest its sound
 Dragging a note shows where it sounds, in cents off the nearest equal-tempered note when it is not
 on one. A drum track is never retuned.
 
-Every built-in instrument, the SoundFont player, the audio sampler and the singers play each note
+Every built-in instrument, the sampler, with a SoundFont or with recordings, and the singers play each note
 where the tuning puts it. A CLAP or VST3 plugin is sent each note on the key nearest its pitch,
 with the rest as that note's own tuning; a plugin that ignores the tuning plays the nearest
 semitone. A CLAP plugin that speaks only MIDI 1.0 cannot be told anything finer, and its track
@@ -812,6 +824,31 @@ idea, and a stretch called Bメロ writes something else — the same rule that 
 section recognisable, read off the timeline. It is the difference between clips that happen
 to coexist and clips that belong to the same song.
 
+## Game cues
+
+A cue (an ME, in game-audio terms) is a few bars that resolve and stop: a fanfare over a result
+screen, a jingle for an item, a sting between scenes. The agent tool `compose_cue` writes one in
+the document's key and tempo:
+
+| Kind | Cadence | Default length |
+| --- | --- | --- |
+| `victory` | the bVI–bVII–I fanfare | 4 bars |
+| `level_up` | IV–V–I | 2 bars |
+| `item` | V–I | 2 bars |
+| `game_over` | borrowed minor, falling to i | 4 bars |
+| `stinger` | bVI–bVII into the tonic | 2 bars |
+
+It writes the progression into the harmony lane, marks the cue as a section named after its kind,
+and writes one clip on each of the lead, chords, bass and drums tracks it is given. Every part is
+cut at the final downbeat and the chord struck there is held to the end, and the tune lands on
+the tonic. The length is given in bars or in seconds (rounded to bars at the tempo where it
+starts); by default the cue goes one bar after the last clip.
+
+Its clips are frozen: regenerating them would write the phrase again without the ending. Compose
+again with another seed for another take. Since each cue is its own section,
+`auris render --sections` writes a project full of them as one file each (see
+[Delivering game audio](#delivering-game-audio)).
+
 ## Built-in instruments
 
 Deliberately simple chiptune voices, enough to hear the engine working:
@@ -821,6 +858,7 @@ Deliberately simple chiptune voices, enough to hear the engine working:
 | `auris.synth.chiptune` | Chiptune | Sine / square / saw / triangle / LFSR noise with pulse width, ADSR, glide, vibrato, unison and bit-crush |
 | `auris.synth.fm2` | FM 2-Op | A two-operator FM voice, included to show a different synthesis method dropping in unchanged |
 | `auris.synth.noisedrum` | Noise Drum | Pitch-swept noise through a band-pass, for percussion |
+| `auris.synth.sfx` | Sound Effects | Retro 8-bit game sound effects (sfxr style): one chiptune oscillator under a pitch program, sweeps and a crusher |
 | `auris.synth.drumkit` | Drum Kit | One polyphonic kit with kicks, snares, hats, cymbals and toms; shared hat choking |
 
 Square and saw are PolyBLEP band-limited, so high notes stay clean instead of aliasing.
@@ -875,6 +913,36 @@ cents and its level — beside the **filter**: its response over multiples of th
 cutoff that is set and coloured where the loudest voice's envelope has it now, with the note's
 harmonics standing under it. The waveform lanes show each voice's cycle as it leaves the filter,
 so a pluck is seen closing from a saw to a sine.
+
+### Sound effects
+
+**Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
+explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
+register — under a small program that moves after the key is struck. What it makes is the
+retro, 8-bit sound of sfxr and its descendants: right for chiptune and pixel-art games, wrong
+for realistic or cinematic ones, which want recorded sounds instead.
+
+
+* **Pitch Slide** moves the pitch at a constant rate in semitones per second, with **Slide
+  Acceleration** on top; **Pitch Jump** steps it once by an interval after **Jump Time**, which
+  is the second note of a coin; **Retrigger Rate** restarts the slide and the jump, so a rising
+  slide becomes a stepped power-up.
+* **Pulse Sweep** narrows or widens a square, **Cutoff Sweep** and **High-pass Sweep** move the
+  filters in octaves per second, and **Flange** with **Flange Sweep** combs the sound with a
+  moving delay.
+* The envelope is **Attack**, **Hold** and **Decay**, with **Punch** starting the hold louder. A
+  **One Shot** effect plays its whole envelope however briefly the key is held, because an effect
+  is triggered rather than performed; switched off, the hold lasts as long as the key, for alarms
+  and engines.
+* **Crush Rate** holds samples at a lower rate and **Bit Depth** quantises them.
+
+The noise starts from **Seed** on every note, so a noise effect sounds the same each time it is
+played. Above the knobs, **Generate** writes a whole patch for a kind of effect — pickup, laser,
+explosion, power-up, hit, jump or blip — and **Mutate** nudges about half the controls of the one
+there is. A generated effect is meant to be played from middle C; its pitch is in **Transpose**.
+Each press is one undo step, and what the project keeps is the knob values, not the draw, so the
+effect still sounds the same after the recipes change. Agents reach the same buttons through the
+`design_sfx` tool, which takes the category and the seed.
 
 ### Electronic drums and kick basses
 
@@ -1062,12 +1130,30 @@ happens off the audio thread; what runs on it allocates nothing.
 
 ### Shaping a font
 
-The SoundFont player plays a font exactly as it was authored, its own envelope included; its one
-control is the level. It used to carry an attack, decay, sustain and release of its own, laid over
-the font through per-note MIDI channels, and that cost fourteen-note polyphony and a drum kit's
-choke groups for a fade the synthesiser was never built to take. To give a font sound a different
-attack or release — a piano cut off the moment the key lifts, say — render its notes to audio and
-play them from the audio sampler, whose envelope is its own.
+A SoundFont plays through the **sampler**, the same instrument that plays a song's own recordings,
+and takes the same controls: Level, Fine Tune, and an Attack, Decay, Sustain and Release.
+
+A font plays the envelope its author gave it until the **Envelope** switch is turned on, and the
+envelope graph and its four controls are hidden until then. With the switch on, every note takes
+exactly the shape the controls and the graph show, in place of the font's. That is the only way the
+controls can reach a piano, whose own envelope decays for ten seconds or more towards no sustain
+at all — making the controls add to the font's times and scale its sustain was tried first, and
+the decay and sustain made no audible difference. The cost of the switch is a font's tracking of
+the keyboard: a piano's low notes ring for longer than its high ones, and while the switch is on
+they all take the same decay. A change reaches the next note, not one already sounding.
+
+Key Tracking and the loop are a recording's controls and are hidden while the sampler plays a font,
+which maps its own keys and loops its own samples. Recordings have no envelope of their own, so
+they always play the controls' shape, and the switch is not shown for them. Loading recordings onto a track that plays a
+font replaces the font and keeps the level, tuning and envelope; choosing a font sound for a track
+playing recordings does the same the other way.
+
+The envelope is changed inside the synthesiser, voice by voice, so a font keeps its full polyphony,
+its drum kits' choke groups and its expression controller.
+
+An export ends where the song does, plus whatever tail its effects report: an instrument reports
+none of its own, so a long release on the song's final notes is cut off there unless an effect such
+as a reverb carries the render past it.
 
 ## Built-in effects
 
@@ -1081,6 +1167,14 @@ play them from the audio sampler, whose envelope is its own.
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
+| `auris.fx.filter` | Filter | One resonant low-pass, high-pass, band-pass or notch whose cutoff glides, for automated sweeps |
+| `auris.fx.ring_mod` | Ring Modulator | Multiplies by a sine carrier: every partial becomes a pair either side of it |
+| `auris.fx.pitch_shift` | Pitch Shifter | Two crossfaded delay taps; ±24 semitones and cents, automatable, faintly grainy on sustained tones |
+| `auris.fx.transient` | Transient Shaper | Attack and sustain gains from how fast the level changes, not how loud it is |
+| `auris.fx.gate` | Gate | Threshold, attack, hold, release and a floor; every channel shares one gain |
+
+There is no convolution reverb: an impulse response is a recording, and an effect's settings are
+a list of numbers, so it would need a sample bank of its own the way the sampler has one.
 
 Effects can be chained on any track and on the master bus. A chain that looks ahead — the limiter
 does — hands its audio back late, so every other track is held back to match it and the parts stay
@@ -1303,6 +1397,19 @@ running Auris process are locked and never appear in this list.
 
 Autosave is on by default. **Settings → General → Autosave** turns it off.
 
+## History
+
+**View → History** (⌘⌥Z, or Ctrl+Alt+Z on Windows) opens a panel listing the song's past. At
+the top are the edits an Undo walked back from: a new edit after Undo keeps those steps instead of
+discarding them, and **Restore** returns to them. Below are the saved versions, newest first: one
+at every save, one before and one after every agent request, with the request's words underneath,
+and any you name with **File → Name Version…**. Choosing a version shows what has changed since
+it, in tracks, clips, notes and bars. **Restore** brings it back as a single edit, which Undo takes
+back. **Listen** plays the version in the song's place without changing it, so you can switch
+between the two while the song plays; press it again, or **Hear Current Song**, to go back. Any
+edit, or hiding the panel, also goes back to the song. Before the first save the versions are kept in the session's working folder, and Save As
+carries them into the new project folder.
+
 ## The project folder
 
 A project is a folder, not a lone file. **Save As** creates it: choosing `MySong.auris` writes
@@ -1344,6 +1451,16 @@ platform, and the folders and files you added in the plugin browser. A project t
 anywhere else — beside itself, on the disk image it arrived on — opens with that slot silent, and
 the status line names the file. Add its folder to load it. Opening a project is opening a document,
 and a document from somebody else must not be able to run code they put next to it.
+
+A plugin whose file has gone is looked for by the id it was saved with, which outlives the file:
+a plugin author can rename one or fold several into one, as AmiSynth did when Modular moved into
+`AmiSynth.clap`, and a project opened on another machine names a path under somebody else's home.
+After the project opens, the installed files in the plugin folders are asked which plugins they
+hold — a file of the same name first, then the old folder, then the rest — each in a worker process
+of its own, so the window keeps answering and a plugin that crashes takes nothing with it. Each one
+found is pointed at in the document as a single step that **Undo** takes back, and the status line
+says how many were relinked and names the files nothing installed holds. The change is unsaved
+until you save, like any other edit.
 
 ## Key bindings
 
@@ -1478,7 +1595,7 @@ files are copied across on the first run, never over a file already in the new p
 
 ## Export
 
-The desktop export dialog renders the whole project to WAV, FLAC, MP3 or Ogg Vorbis.
+The export dialog renders the whole project to WAV, FLAC, MP3 or Ogg Vorbis, faster than realtime.
 WAV offers 16-bit PCM, 24-bit PCM and 32-bit float.
 For Ogg Vorbis, choose Q3, Q5 or Q8 to set the variable-bitrate quality, with Q5 as the default.
 The renderer keeps going past the last clip for as long as the effects take to fall
@@ -1525,6 +1642,51 @@ instantiated once — but the rendering itself happens once per track, and a twe
 takes twenty times as long as its mixdown. There is a progress bar and a Cancel; whatever was
 finished before you press it stays on disk.
 
+### Delivering game audio
+
+A sound effect or a jingle handed to a game engine has to start on its first sound, sit at the
+level the rest of the game was set to, and — for music — say where it loops. `auris render` does
+all three:
+
+| Option | What it does |
+| --- | --- |
+| `--format ogg` (or `-o name.ogg`) | Ogg Vorbis at quality 6, the format engines take for both music and effects |
+| `--sections <folder>` | One file per section of the [structure lane](#the-structure-lane), named after its label (numbered when a label repeats) |
+| `--intro-loop` | The lead-in before the cycle region and exactly one warm cycle, with the loop points written in |
+| `--trim-silence` | Cut what lies under -60 dBFS before the first sound and after the last, keeping 1 ms before the attack |
+| `--mono` | Fold to one channel |
+| `--normalize-peak <dBFS>` | Set the sample peak |
+| `--normalize-lufs <LUFS>` | Set the integrated loudness, holding the true peak under -1 dBTP |
+
+Laying effects out one per section, each followed by a gap, and exporting with `--sections
+cues/ --trim-silence --format ogg` turns a project into a folder of finished effects. Each section
+is rendered without the tail that would run into the next one; the last keeps its tail.
+
+Loop points are written as the `LOOPSTART` and `LOOPLENGTH` comments in Ogg and as a `smpl` chunk
+in WAV, both in frames; FLAC and MP3 have no convention engines agree on and carry none. A looping
+file is never trimmed, since that would move the loop. `--intro-loop` needs looping on and a cycle
+region that holds the music, and is refused otherwise rather than writing a file that claims to
+loop and does not.
+
+Loudness needs at least 0.4 s of sound to measure (ITU-R BS.1770 measures whole 400 ms blocks), so
+a short blip is refused with a pointer to `--normalize-peak`. When reaching the loudness target
+would push the true peak past -1 dBTP, the gain stops there and the report says so.
+
+In the window, *File → Export Sections…* writes one file per section into a folder, and the
+export dialog of every audio export but stems offers the shaping: *Trim Silence*, *Mono*, and a
+*Normalize* preset (peak at -1 or -3 dBFS, or -16 or -23 LUFS). The choices are kept for the
+next export, like the format. Stems leave them out, since a stem trimmed or normalised on its
+own no longer lines up with the others.
+
+The mix export's dialog also offers *Intro + Loop* in WAV and Ogg: the same file as
+`--intro-loop`, suggested as `Name (loop).ogg`. It is enabled only while looping is on and the
+cycle region holds the whole song, takes *Trim Silence* away while it is on, and starts off on
+every export, since it belongs to the song rather than to the habit.
+
+Agents get the same through the `render` tool: an `.ogg` path or `format`, a `sections`
+destination, the shaping fields and `intro_loop` (see
+[delivering audio from an agent](agent-audio-delivery.md#game-audio)).
+
 ## GPU acceleration
 
 `auris-gpu` runs the large, embarrassingly parallel offline reductions on the GPU through
@@ -1557,6 +1719,7 @@ auris soundfonts                               # optional libraries and whether 
 auris new song.auris --bpm 128
 auris info song.auris                          # tracks, clips, duration
 auris render song.auris -o song.wav --bit-depth 24   # --force to replace an existing song.wav
+auris render song.auris -o hires.wav --sample-rate 96000   # hi-res: rendered at 96 kHz, not relabelled
 auris collect song.auris                       # gather every file it uses into its folder
 ```
 
@@ -1654,10 +1817,13 @@ unchanged. Both frontends return the absolute local WAV path and measurements; t
 can open the file in a local player or attach it in the panel. Both export paths
 warn when the rendered signal would clip in an integer WAV.
 
-Editing tools preserve the preceding document in `.auris-history/`. The `checkpoints` tool
-lists these snapshots, creates named alternatives and restores one while keeping the current
-version as another snapshot. Snapshots share the project's assets; they do not duplicate audio
-or replace collecting assets for an archive.
+A saved project keeps its versions in `.auris-history/`: one at every save, one on either side
+of every agent request with the words the user typed, and any version someone names. Each
+lists who made it and how many tracks, clips and notes changed. Save As carries the history to
+the new folder. The `checkpoints` tool lists versions, names the current song, compares two
+versions or one with the current song in tracks, clips, notes and bars, and restores one as a
+single Undo step. Versions share the project's assets; they do not duplicate audio or replace
+collecting assets for an archive.
 
 Registering the server with a client is one line:
 

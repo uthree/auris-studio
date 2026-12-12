@@ -203,7 +203,7 @@ impl Session {
 }
 
 /// A position as a reader writes it: 1-based bar and fractional 1-based beat.
-fn musical(project: &auris_core::Project, tick: Ticks) -> (u32, f64) {
+pub(super) fn musical(project: &auris_core::Project, tick: Ticks) -> (u32, f64) {
     let (bar, beat, remainder) = project.signatures.bar_beat_at(tick);
     let per_beat = project
         .signatures
