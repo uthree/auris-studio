@@ -5,6 +5,76 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use auris_session::{AgentPreferences, workshop::Document};
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct Destination {
+    pub(super) provider: String,
+    pub(super) url: String,
+    pub(super) model: String,
+}
+impl From<&AgentPreferences> for Destination {
+    fn from(p: &AgentPreferences) -> Self {
+        Self {
+            provider: p.provider.clone(),
+            url: p.url.clone(),
+            model: p.model.clone(),
+        }
+    }
+}
+
+// Grants deliberately expire at process exit, including for restored conversations.
+#[derive(Default)]
+pub(super) struct HistoryAccess(std::collections::HashMap<String, Destination>);
+impl HistoryAccess {
+    pub(super) fn confirm(&self, doc: &Document, target: &Destination) -> bool {
+        (!doc.messages.is_empty()
+            || !doc.rounds.is_empty()
+            || doc.selected.is_some()
+            || !doc.digest.is_empty())
+            && self.0.get(&doc.thread_id) != Some(target)
+    }
+    pub(super) fn dispatched(&mut self, thread: String, target: Destination) {
+        self.0.insert(thread, target);
+    }
+}
+
+#[test]
+fn history_access_tracks_only_the_last_dispatch_per_thread() {
+    let mut access = HistoryAccess::default();
+    let mut doc = Document::default();
+    let target = Destination {
+        provider: "ollama".into(),
+        url: "http://localhost".into(),
+        model: "one".into(),
+    };
+    assert!(!access.confirm(&doc, &target));
+    doc.digest = "prior messages".into();
+    assert!(access.confirm(&doc, &target));
+    access.dispatched(doc.thread_id.clone(), target.clone());
+    for other in [
+        Destination {
+            provider: "relay".into(),
+            ..target.clone()
+        },
+        Destination {
+            model: "two".into(),
+            ..target.clone()
+        },
+        Destination {
+            url: "https://example.org".into(),
+            ..target.clone()
+        },
+    ] {
+        assert!(access.confirm(&doc, &other));
+        // Cancelling leaves the previous grant intact.
+        assert!(!access.confirm(&doc, &target));
+    }
+    assert!(HistoryAccess::default().confirm(&doc, &target));
+    doc.thread_id = "other".into();
+    assert!(access.confirm(&doc, &target));
+}
+
 #[derive(Default)]
 pub(super) struct Approvals(HashSet<(String, PathBuf)>);
 

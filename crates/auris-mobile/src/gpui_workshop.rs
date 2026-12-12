@@ -17,6 +17,15 @@ use std::{
     time::Duration,
 };
 
+use crate::workshop_files::{Destination, HistoryAccess};
+
+struct Transfer {
+    thread: String,
+    target: Destination,
+    command: Command,
+    revision: (usize, u64, Option<u64>),
+}
+
 struct Picking {
     thread: String,
     directory: Arc<tempfile::TempDir>,
@@ -38,6 +47,8 @@ fn t(key: Key) -> &'static str {
 pub(super) struct State {
     pub(super) open: bool,
     references: References,
+    history: HistoryAccess,
+    transfer: Option<Transfer>,
     saved: Option<String>,
     saving: bool,
     opening: Option<Task<()>>,
@@ -140,7 +151,91 @@ impl PianoRoll {
             editor.mixer_session().stop_output_preview();
         }
     }
+    fn request_model(&mut self, result: Result<Command, String>) {
+        if self.workshop.transfer.is_some() || self.workshop.pending() {
+            return;
+        }
+        let command = match result {
+            Ok(c) => c,
+            Err(e) => {
+                self.workshop.error = Some(e);
+                return;
+            }
+        };
+        let prefs = match &command {
+            Command::SendTo(_, _, p, _)
+            | Command::Select(_, p, _)
+            | Command::Recover(_, p)
+            | Command::Retry(_, p) => p,
+            Command::Stop(_) => {
+                self.workshop.send(Ok(command));
+                return;
+            }
+            _ => return,
+        };
+        let Some(s) = &self.workshop.snapshot else {
+            return;
+        };
+        let doc = &s.document;
+        let target = Destination::from(prefs.as_ref());
+        let confirm = self.workshop.history.confirm(doc, &target);
+        self.workshop.error = None;
+        self.workshop.transfer = Some(Transfer {
+            thread: doc.thread_id.clone(),
+            target,
+            command,
+            revision: (doc.messages.len(), doc.next_id, doc.selected),
+        });
+        if !confirm {
+            self.resolve_transfer(true)
+        }
+    }
+
+    fn resolve_transfer(&mut self, approve: bool) {
+        let Some(request) = self.workshop.transfer.take() else {
+            return;
+        };
+        let Some(s) = &self.workshop.snapshot else {
+            return;
+        };
+        let doc = &s.document;
+        if !self.workshop.open
+            || self.workshop.pending()
+            || doc.thread_id != request.thread
+            || (doc.messages.len(), doc.next_id, doc.selected) != request.revision
+        {
+            self.workshop.error = Some(t(Key::WorkshopThreadUnavailable).into());
+            return;
+        }
+        if !approve {
+            if let Command::SendTo(thread, text, _, files) = request.command {
+                self.workshop
+                    .send(Ok(Command::ThreadDraft(thread, text, files)));
+            }
+            return;
+        }
+        if self
+            .agent
+            .workshop_preferences()
+            .as_ref()
+            .map(Destination::from)
+            .ok()
+            != Some(request.target.clone())
+        {
+            self.workshop.error = Some("Destination changed. Please try again.".into());
+            return;
+        }
+        self.workshop
+            .send(self.agent.workshop_route(request.command));
+        if self.workshop.error.is_none() {
+            self.workshop
+                .history
+                .dispatched(request.thread, request.target)
+        }
+    }
+
     pub(super) fn close_workshop(&mut self) {
+        self.resolve_transfer(false);
         self.stop_workshop_audio();
         self.workshop.menu = None;
         self.workshop.deleting = None;
@@ -171,6 +266,25 @@ impl PianoRoll {
         let Some(s) = &state.snapshot else {
             return frame.child(header);
         };
+        if let Some(request) = &state.transfer {
+            let target = &request.target;
+            let count = s
+                .document
+                .messages
+                .iter()
+                .rev()
+                .find(|m| !m.attachments.is_empty())
+                .map_or(0, |m| m.attachments.len());
+            let body=div().id("workshop-confirm").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().gap(px(10.))
+                .child("Share this conversation with this destination?")
+                .child(format!("{} / {}",target.provider,target.model))
+                .child(target.url.clone())
+                .child(format!("The request may include conversation history, song data and previous attachments ({count})."))
+                .child(row()
+                    .child(button("cancel-transfer",t(Key::Cancel)).on_click(cx.listener(|v,_,_,cx|{v.resolve_transfer(false);cx.notify();})))
+                    .child(button("allow-transfer",t(Key::WorkshopSend)).on_click(cx.listener(|v,_,_,cx|{v.resolve_transfer(true);cx.notify();}))));
+            return frame.child(header).child(body);
+        }
         if let Some(error) = &s.error {
             header = header.child(div().w_full().child(error.clone()));
         }
@@ -233,8 +347,7 @@ impl PianoRoll {
                                     v.workshop_submission(&thread).map(|(prefs, files)| {
                                         Command::SendTo(thread, text.into(), Box::new(prefs), files)
                                     });
-                                v.workshop
-                                    .send(command.and_then(|cmd| v.agent.workshop_route(cmd)));
+                                v.request_model(command);
                                 cx.notify();
                             },
                             cx,
@@ -576,14 +689,7 @@ impl PianoRoll {
                             } else {
                                 v.agent.workshop_preferences()
                             };
-                            v.workshop.send(prefs.and_then(|p| {
-                                let cmd = action.command(p);
-                                if running {
-                                    Ok(cmd)
-                                } else {
-                                    v.agent.workshop_route(cmd)
-                                }
-                            }));
+                            v.request_model(prefs.map(|p| action.command(p)));
                             cx.notify();
                         }),
                     ),
@@ -644,14 +750,11 @@ impl PianoRoll {
                 buttons = buttons.child(
                     button(("workshop-continue", id as usize), t(Key::WorkshopContinue)).on_click(
                         cx.listener(move |v, _, _, cx| {
-                            v.workshop
-                                .send(v.agent.workshop_preferences().and_then(|prefs| {
-                                    v.agent.workshop_route(Command::Select(
-                                        id,
-                                        Box::new(prefs),
-                                        message.clone(),
-                                    ))
-                                }));
+                            v.request_model(
+                                v.agent
+                                    .workshop_preferences()
+                                    .map(|p| Command::Select(id, Box::new(p), message.clone())),
+                            );
                             cx.notify();
                         }),
                     ),
