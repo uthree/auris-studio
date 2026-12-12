@@ -3969,6 +3969,85 @@ mod tests {
     }
 
     #[test]
+    fn agent_mixer_uses_live_ids_rejects_cycles_and_undoes_the_turn() {
+        use auris_session::live_agent::Command;
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let lead = editor.track();
+        editor.add_bus_track("Returns".into());
+        let bus = editor.track();
+        let before = editor.session.project().clone();
+        let apply = |editor: &mut Editor, operation: Value| {
+            let command: Command =
+                serde_json::from_value(json!({"action":"mixer_graph","operation":operation}))
+                    .unwrap();
+            editor
+                .agent_command(command, None)
+                .map(|report| serde_json::from_str::<Value>(&report).unwrap())
+        };
+        editor.begin_agent_request("Balance the lead and send it to Returns");
+        let graph = apply(&mut editor, json!({"action":"read"})).unwrap();
+        let node = |id: TrackId| {
+            graph["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["track_id"] == id.0)
+                .unwrap()["id"]
+                .clone()
+        };
+        let source = node(lead);
+        let target = node(bus);
+        apply(
+            &mut editor,
+            json!({"action":"set_strip","node":source,"gain_db":-6,"pan":-0.25}),
+        )
+        .unwrap();
+        let strip = editor.strip(Some(lead)).unwrap();
+        assert_eq!((strip.gain_db, strip.pan), (-6., -0.25));
+        apply(&mut editor,json!({"action":"add_output","source":source,"target":target,"gain_db":-12,"pre_fader":false})).unwrap();
+        assert_eq!(
+            editor.session.project().track(lead).unwrap().outputs.len(),
+            2
+        );
+        let added = apply(
+            &mut editor,
+            json!({"action":"add_effect","input":target,"effect":"auris.fx.compressor"}),
+        )
+        .unwrap();
+        let effect = &added["result"]["effect"];
+        let parameters = apply(&mut editor, json!({"action":"parameters","node":effect})).unwrap();
+        assert!(!parameters["parameters"].as_array().unwrap().is_empty());
+        apply(
+            &mut editor,
+            json!({"action":"set_sidechain","effect":effect,"source":source}),
+        )
+        .unwrap();
+        let routed = editor.session.project().clone();
+        assert!(
+            apply(
+                &mut editor,
+                json!({"action":"connect","source":target,"target":target})
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &mut editor,
+                json!({"action":"set_strip","node":source,"gain_db":-3,"pan":2})
+            )
+            .is_err()
+        );
+        assert_eq!(editor.session.project(), &routed);
+        editor.end_agent_request();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        assert_eq!(editor.session.project(), &routed);
+    }
+
+    #[test]
     fn agent_sound_performance_and_loop_share_one_undo() {
         use auris_session::live_agent::{
             Command, InstrumentControl, performance::PerformancePatch,

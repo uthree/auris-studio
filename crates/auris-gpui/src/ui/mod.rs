@@ -7,6 +7,7 @@
 //! Self-contained controls such as [`reasoning_picker`] own transient focus and presentation
 //! state, while conversation preferences and the document stay with the application.
 
+mod agent_approval;
 pub mod agent_chat;
 pub(crate) mod agent_components;
 pub mod analyser;

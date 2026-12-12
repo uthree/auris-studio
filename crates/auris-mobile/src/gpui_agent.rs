@@ -18,6 +18,8 @@ use crate::{
     gpui_text_input::{request_secret, request_text},
 };
 
+#[path = "../../auris-gpui/src/ui/agent_approval.rs"]
+mod agent_approval;
 mod attachment_preview;
 mod attachments;
 pub(crate) use attachments::pick_reference;
@@ -55,6 +57,7 @@ const TOOLS: &[&str] = &[
     "inspect_performance",
     "set_performance",
     "set_loop",
+    "mixer_graph",
     "suggest_harmony",
     "edit_harmony",
     "design_sfx",
@@ -73,6 +76,7 @@ enum Input {
 }
 
 struct Approval {
+    operation: auris_session::agent_policy::Operation,
     id: u64,
     label: &'static str,
     summary: String,
@@ -238,6 +242,21 @@ impl Approval {
                     format!("Clip #{clip}{target}: {}", fields.join(", ")),
                 )
             }
+            Command::MixerGraph { operation } => {
+                let args = command["operation"].as_object()?;
+                let fields = args
+                    .iter()
+                    .filter(|(key, value)| key.as_str() != "action" && !value.is_null())
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let summary = if fields.is_empty() {
+                    operation.operation_name().to_owned()
+                } else {
+                    format!("{} · {fields}", operation.operation_name())
+                };
+                ("mixer operation", summary)
+            }
             Command::SetLoop { start_bar, bars } => (
                 "setting the playback loop",
                 format!("Enable looping over {}.", bar_range(*start_bar, *bars)),
@@ -265,6 +284,11 @@ impl Approval {
             _ => return None,
         };
         Some(Self {
+            operation: auris_session::agent_policy::Operation::parse(
+                "edit_project",
+                &event["args"],
+            )
+            .ok()?,
             id: event["id"].as_u64()?,
             label,
             summary,
@@ -699,6 +723,8 @@ impl AgentPanel {
                     "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
+                    "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
+                    "Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
                 ..self.preferences()
@@ -1341,8 +1367,17 @@ impl PianoRoll {
                 .gap(px(6.))
                 .p(px(8.))
                 .bg(rgb(0x292e39))
-                .child(format!("Allow {}?", approval.label))
-                .child(approval.summary.clone())
+                .child(agent_approval::approval_heading(
+                    &approval.operation,
+                    |key| key.get(ui_language()),
+                ))
+                .child(
+                    div()
+                        .id(("approval-description", approval.id as usize))
+                        .max_h(px(88.))
+                        .overflow_y_scroll()
+                        .child(approval.summary.clone()),
+                )
                 .child(
                     div()
                         .flex()

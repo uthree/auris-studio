@@ -82,20 +82,8 @@ pub(super) fn mode_warns(mode: Mode) -> bool {
     matches!(mode, Mode::Bypass)
 }
 
-/// What an operation awaiting approval would do, in words, when its kind says so with
-/// certainty. `None` leaves the card to the operation's own name and arguments.
-pub(super) fn approval_summary(operation: &Operation) -> Option<Key> {
-    match operation.name.as_str() {
-        "cli_command" => Some(Key::AgentApprovalRunCommand),
-        "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
-        "cli_file_read" => Some(Key::AgentApprovalReadOutside),
-        "search_internet" => Some(Key::AgentApprovalInternet),
-        "edit_project.ignore_lint" => Some(Key::AgentApprovalIgnoreLint),
-        _ if operation.mutating && operation.confirm => Some(Key::AgentApprovalReplaces),
-        _ if operation.mutating => Some(Key::AgentApprovalEdits),
-        _ => None,
-    }
-}
+#[cfg(test)]
+use super::super::agent_approval::approval_summary;
 
 /// A read-only turn keeps the user's rules but not their mode: plan mode refuses every change,
 /// even under an allow rule or bypass, and leaves reads and network questions as they were.
@@ -891,21 +879,11 @@ impl AurisApp {
             .text_xs()
             .text_color(theme.text_muted)
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(self.t(Key::AgentApprovalTitle)),
+                super::super::agent_approval::approval_heading(&pending.operation, |key| {
+                    self.t(key)
+                })
+                .text_color(theme.text),
             )
-            .when_some(approval_summary(&pending.operation), |this, summary| {
-                this.child(
-                    div()
-                        .id("agent-approval-summary")
-                        .debug_selector(|| "agent-approval-summary".into())
-                        .text_color(theme.text)
-                        .child(self.t(summary)),
-                )
-            })
             .child(format!(
                 "{} — {}",
                 self.project().name,
