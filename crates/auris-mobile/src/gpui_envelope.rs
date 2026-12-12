@@ -33,10 +33,12 @@ impl Drag {
 }
 
 fn inset(area: Bounds<Pixels>) -> Bounds<Pixels> {
+    // Leave room for Android's back gesture on either edge, including at zero attack.
+    let side = px(32.).min(area.size.width * 0.2);
     Bounds {
-        origin: area.origin + point(px(12.), px(12.)),
+        origin: area.origin + point(side, px(12.)),
         size: size(
-            (area.size.width - px(24.)).max(px(1.)),
+            (area.size.width - side * 2.).max(px(1.)),
             (area.size.height - px(24.)).max(px(1.)),
         ),
     }
@@ -134,4 +136,23 @@ pub(super) fn graph(
             cx.notify();
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn envelope_keeps_both_edges_clear_and_fits_narrow_panels() {
+        for width in [96., 340., 640.] {
+            let bounds = inset(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(width), px(112.)),
+            });
+            assert!(bounds.size.width >= px(width * 0.59));
+            assert!((bounds.origin.x * 2. + bounds.size.width - px(width)).abs() < px(0.01));
+            if width >= 340. {
+                assert!(bounds.origin.x >= px(32.));
+            }
+        }
+    }
 }
