@@ -1770,31 +1770,44 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn set_parameter(&mut self, target: ParamTarget, value: f32) -> Result<()> {
-        if !value.is_finite() {
-            return Err("The parameter value must be finite".into());
+        self.set_parameters(&[(target, value)])
+    }
+
+    /// Validate every axis of a handle before changing either of them.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_parameters(&mut self, changes: &[(ParamTarget, f32)]) -> Result<()> {
+        let mut pending = Vec::new();
+        for &(target, value) in changes {
+            if !value.is_finite() {
+                return Err("The parameter value must be finite".into());
+            }
+            if let ParamTarget::Effect { track, slot, .. } = target {
+                self.insert(track, slot)?;
+            }
+            if let ParamTarget::TrackGain(track) | ParamTarget::TrackPan(track) = target
+                && self.strip(Some(track)).is_none()
+            {
+                return Err("The track is no longer present".into());
+            }
+            let descriptor = match target {
+                ParamTarget::Output { .. } => self.session.automatable(target),
+                _ => self.session.descriptor_for(target),
+            }
+            .filter(|descriptor| !descriptor.read_only)
+            .ok_or("That parameter is unavailable")?;
+            if self.session.is_automated(target) {
+                return Err("This parameter is controlled by automation".into());
+            }
+            let value = descriptor.clamp(value);
+            if self.session.param_value(target, &descriptor) != value {
+                pending.push((target, value));
+            }
         }
-        if let ParamTarget::Effect { track, slot, .. } = target {
-            self.insert(track, slot)?;
-        }
-        if let ParamTarget::TrackGain(track) | ParamTarget::TrackPan(track) = target
-            && self.strip(Some(track)).is_none()
-        {
-            return Err("The track is no longer present".into());
-        }
-        let descriptor = match target {
-            ParamTarget::Output { .. } => self.session.automatable(target),
-            _ => self.session.descriptor_for(target),
-        }
-        .filter(|descriptor| !descriptor.read_only)
-        .ok_or("That parameter is unavailable")?;
-        if self.session.is_automated(target) {
-            return Err("This parameter is controlled by automation".into());
-        }
-        let value = descriptor.clamp(value);
-        if self.session.param_value(target, &descriptor) != value {
-            self.session
-                .begin_transaction(Edit::AdjustParameter(target));
-            self.session.set_param(target, value);
+        if let Some(&(first, _)) = pending.first() {
+            self.session.begin_transaction(Edit::AdjustParameter(first));
+            for (target, value) in pending {
+                self.session.set_param(target, value);
+            }
             self.session.end_transaction();
         }
         Ok(())
@@ -1958,7 +1971,7 @@ impl Editor {
         self.session.soundfont_presets(font)
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn selected_preset(&self) -> Option<auris_session::prelude::PresetRef> {
         self.session.track_preset(self.track())
     }
@@ -1968,7 +1981,7 @@ impl Editor {
         self.session.track_preset_name(self.track())
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn set_soundfont_preset(
         &mut self,
         preset: auris_session::prelude::PresetRef,
@@ -2839,6 +2852,10 @@ fn role_name(role: DrumRole) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "../../auris-session/src/session/test_soundfont.rs"]
+mod test_soundfont;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3602,6 +3619,45 @@ mod tests {
     }
 
     #[test]
+    fn sampler_envelope_is_source_aware_and_two_axes_undo_together() {
+        use auris_session::prelude::SAMPLER_ID;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let track = editor
+            .session
+            .add_instrument_track("Font", SAMPLER_ID)
+            .unwrap();
+        editor.selected = track;
+        editor.selected_clip = None;
+        let control = |editor: &mut Editor, key: &str| {
+            editor
+                .instrument_parameters()
+                .into_iter()
+                .find(|(d, _)| d.key == key)
+                .map(|(d, value)| (ParamTarget::Instrument { track, param: d.id }, value))
+        };
+        assert!(control(&mut editor, "attack").is_none());
+        let switch = control(&mut editor, "envelope").unwrap().0;
+        editor.set_parameter(switch, 1.).unwrap();
+        let (decay, d) = control(&mut editor, "decay").unwrap();
+        let (sustain, s) = control(&mut editor, "sustain").unwrap();
+        assert!(
+            editor
+                .set_parameters(&[(decay, 0.426), (sustain, f32::NAN)])
+                .is_err()
+        );
+        assert_eq!(control(&mut editor, "decay").unwrap().1, d);
+        editor
+            .set_parameters(&[(decay, 0.426), (sustain, 0.37)])
+            .unwrap();
+        assert_ne!(control(&mut editor, "decay").unwrap().1, d);
+        assert_ne!(control(&mut editor, "sustain").unwrap().1, s);
+        editor.undo();
+        assert_eq!(control(&mut editor, "decay").unwrap().1, d);
+        assert_eq!(control(&mut editor, "sustain").unwrap().1, s);
+    }
+
+    #[test]
     fn sampler_import_preserves_the_clip_collects_files_and_undoes_a_replacement() {
         use auris_session::prelude::{SAMPLER_ID, VelocityRange};
         let root = tempfile::tempdir().unwrap();
@@ -3631,9 +3687,22 @@ mod tests {
             let audio = auris_session::decode_audio(&path, rate).unwrap();
             (path, audio)
         };
+        let sf = root.path().join("Tiny.sf2");
+        std::fs::write(&sf, super::test_soundfont::bytes()).unwrap();
+        let font = editor.session.import_soundfont(&sf).unwrap();
+        let preset = auris_session::prelude::PresetRef {
+            font,
+            bank: 0,
+            patch: 0,
+        };
+        editor.set_soundfont_preset(preset).unwrap();
+        assert_eq!(editor.selected_preset(), Some(preset));
+        assert!(!editor.session.track_plays_recordings(track));
         let (one, a) = file("Tone_C3.wav");
         let (two, b) = file("Tone_C5.wav");
         editor.place_recording(track, &one, a, false).unwrap();
+        assert!(editor.session.track_plays_recordings(track));
+        assert!(editor.selected_preset().is_none());
         editor.place_recording(track, &two, b, false).unwrap();
         assert_eq!(editor.current_instrument(), Some(SAMPLER_ID));
         assert_eq!(editor.clip().unwrap().id, clip);
@@ -3663,6 +3732,18 @@ mod tests {
         assert_eq!(map.len(), 2);
         assert!(map.iter().all(|entry| entry.loaded));
         assert_eq!(map[0].zone, low);
+        let mut reopened = reopened;
+        reopened.set_soundfont_preset(preset).unwrap();
+        assert_eq!(reopened.selected_preset(), Some(preset));
+        assert!(reopened.session.track_sample_zones(track).is_empty());
+        assert!(
+            !reopened
+                .instrument_parameters()
+                .iter()
+                .any(|(d, _)| d.key == "attack")
+        );
+        reopened.undo();
+        assert_eq!(reopened.session.track_sample_map(track), map);
     }
 
     #[test]

@@ -131,6 +131,7 @@ impl PianoRoll {
             }
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
+            self.envelope_drag = None;
             self.sample_layers = None;
             self.parameter_preview = None;
             self.parameter_choice = None;
@@ -360,6 +361,13 @@ impl PianoRoll {
                 };
                 let content = content.children(super::sampler::map(editor, self.sample_layers, cx));
                 let parameters = editor.instrument_parameters();
+                let content = content.children(super::envelope::graph(
+                    &parameters,
+                    |param| ParamTarget::Instrument { track, param },
+                    editor.session().revision(),
+                    self.envelope_drag,
+                    cx,
+                ));
                 if parameters.is_empty() {
                     content.child("This instrument has no parameters")
                 } else {
@@ -397,6 +405,7 @@ impl PianoRoll {
                 self.effect_in_editor,
                 mixer_back,
                 self.parameter_preview,
+                self.envelope_drag,
                 cx,
             )),
             #[cfg(target_os = "android")]

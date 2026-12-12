@@ -305,6 +305,7 @@ pub(super) fn effect_editor(
     insert: Option<(Option<TrackId>, EffectSlotId)>,
     back: Panel,
     preview: Option<(ParamTarget, f32)>,
+    envelope_drag: Option<super::envelope::Drag>,
     cx: &Context<PianoRoll>,
 ) -> Div {
     let panel = div().flex().flex_col().gap(px(8.)).child(
@@ -319,7 +320,13 @@ pub(super) fn effect_editor(
     };
     match editor.insert_parameters(track, slot) {
         Ok((name, parameters)) => {
-            let panel = panel.child(name);
+            let panel = panel.child(name).children(super::envelope::graph(
+                &parameters,
+                |param| ParamTarget::Effect { track, slot, param },
+                editor.session().revision(),
+                envelope_drag,
+                cx,
+            ));
             #[cfg(target_os = "android")]
             let panel = panel.children(super::routing::sidechain_button(editor, track, slot, cx));
             panel

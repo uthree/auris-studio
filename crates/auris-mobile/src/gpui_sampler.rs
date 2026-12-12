@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     editor::Editor,
-    gpui::{Context, Div, Stateful, div, prelude::*, px, rgb},
+    gpui::{Context, Div, div, prelude::*, px, rgb},
 };
 use auris_i18n::{Key, Language};
 use auris_session::prelude::{SAMPLER_ID, TrackId, VelocityRange};
@@ -15,7 +15,7 @@ fn text(key: Key) -> &'static str {
 }
 
 #[cfg(target_os = "android")]
-pub(super) fn load_button(replace: bool, cx: &Context<PianoRoll>) -> Stateful<Div> {
+pub(super) fn load_button(replace: bool, cx: &Context<PianoRoll>) -> crate::gpui::Stateful<Div> {
     button(
         if replace {
             "replace-map"

@@ -105,6 +105,12 @@ mod colour_swatch;
 #[cfg(target_os = "android")]
 #[path = "gpui_drum_analysis.rs"]
 mod drum_analysis;
+#[path = "gpui_envelope.rs"]
+mod envelope;
+#[path = "../../auris-gpui/src/ui/envelope_ui.rs"]
+mod envelope_ui;
+#[path = "../../auris-gpui/src/ui/graph_paint.rs"]
+mod graph_paint;
 #[path = "gpui_harmony.rs"]
 mod harmony;
 #[cfg(target_os = "android")]
@@ -265,6 +271,7 @@ pub(super) struct PianoRoll {
     signal_flow: Option<signal_flow::SignalFlow>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
+    envelope_drag: Option<envelope::Drag>,
     sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
@@ -396,6 +403,7 @@ impl PianoRoll {
             signal_flow: None,
             master_mixer: false,
             effect_in_editor: None,
+            envelope_drag: None,
             sample_layers: None,
             parameter_preview: None,
             parameter_choice: None,
