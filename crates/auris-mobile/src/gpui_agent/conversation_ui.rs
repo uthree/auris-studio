@@ -8,6 +8,7 @@ use auris_session::{
 
 use crate::gpui::{Context, Div, div, prelude::*, px, rgb};
 
+use super::attachments::file_name;
 use super::{Input, LANGUAGE, Operation, PianoRoll, Preview, Submission, button};
 
 impl PianoRoll {
@@ -345,6 +346,10 @@ impl PianoRoll {
         if let ConversationContent::Choices { card, picked, .. } = &message.content {
             return self.render_agent_choices(message.id, card, picked, preview, cx);
         }
+        let files = match &message.content {
+            ConversationContent::User { attachments, .. } => attachments.as_slice(),
+            _ => &[],
+        };
         let (key, text, detail) = match &message.content {
             ConversationContent::User { text, .. } => {
                 (Some(Key::AgentTranscriptYou), text.clone(), None)
@@ -411,7 +416,18 @@ impl PianoRoll {
                     )),
                 )
                 .children((expanded == Some(id)).then_some(detail)),
-            None => entry.child(text),
+            None => entry.child(text).children((!files.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(Key::AgentAttachedFiles.get(LANGUAGE))
+                    .children(
+                        files
+                            .iter()
+                            .map(|path| div().text_ellipsis().child(file_name(path))),
+                    )
+            })),
         }
     }
 

@@ -2240,6 +2240,7 @@ AgentSendWaitingHistory = "Loading this project's conversation before sending. S
 AgentRemoveAttachment = "Remove attachment: {{name}}"
 AgentReattachReference = "Reattach {{name}}"
 AgentAttachedFiles = "Attached files"
+AgentAttachmentSendHint = "Sending the message shares these files with the selected model."
 AttachFiles = "Attach files"
 AttachmentClosePreview = "Close preview"
 AgentOpenAttachment = "Preview attachment: {{path}}"

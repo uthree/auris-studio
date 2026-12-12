@@ -23,7 +23,7 @@ static PENDING: Mutex<Option<PendingPick>> = Mutex::new(None);
 
 enum Selection<'a> {
     Import {
-        extensions: &'static [&'static str],
+        extensions: &'a [&'a str],
         limit: i64,
     },
     Export {
@@ -77,7 +77,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishDocumentPick<
 
 pub(super) fn pick_import(
     directory: &Path,
-    extensions: &'static [&'static str],
+    extensions: &[&str],
     byte_limit: Option<usize>,
 ) -> Result<mpsc::Receiver<PickResult>, String> {
     request(

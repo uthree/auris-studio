@@ -1,6 +1,6 @@
 //! Project-local history for the touch agent panel.
 
-use std::{path::PathBuf, sync::mpsc};
+use std::{collections::HashSet, path::PathBuf, sync::mpsc};
 
 use auris_agent::HistorySnapshot;
 use auris_session::{
@@ -11,6 +11,7 @@ use auris_session::{
     },
 };
 
+use super::attachments::StagedAttachment;
 use crate::editor::Editor;
 
 pub(super) enum Location {
@@ -56,21 +57,39 @@ pub(super) enum Operation {
     Archive(bool),
     Delete,
     Enqueue(Submission),
-    EditQueued { index: usize, text: String },
+    EditQueued {
+        index: usize,
+        text: String,
+    },
+    Reattach {
+        index: usize,
+        slot: usize,
+        file: StagedAttachment,
+    },
     RemoveQueued(usize),
     PrioritizeQueued(usize),
     DispatchQueued,
-    ToggleChoice { message: u64, option: usize },
+    ToggleChoice {
+        message: u64,
+        option: usize,
+    },
     Save,
 }
 
 pub(super) enum Submission {
-    Prompt(String),
-    Choice { message: u64, option: Option<usize> },
+    Prompt {
+        text: String,
+        files: Vec<StagedAttachment>,
+    },
+    Choice {
+        message: u64,
+        option: Option<usize>,
+    },
 }
 
 pub(super) struct Prepared {
     pub(super) prompt: String,
+    pub(super) attachments: Vec<PathBuf>,
     pub(super) choice_question: Option<String>,
     pub(super) interrupted_request: Option<String>,
     pub(super) memory: HistorySnapshot,
@@ -90,6 +109,7 @@ struct Reply {
     active: Conversation,
     rows: Vec<ConversationInfo>,
     update: HistoryUpdate,
+    authorized: Vec<PathBuf>,
 }
 
 pub(super) enum Preview {
@@ -112,6 +132,7 @@ pub(super) struct History {
     pub(super) confirm_reload: bool,
     pub(super) search: String,
     pub(super) draft: Option<String>,
+    authorized: HashSet<PathBuf>,
 }
 
 impl History {
@@ -156,6 +177,10 @@ impl History {
             .map_or(&[], |active| &active.transcript.queued)
     }
 
+    pub(super) fn attachment_authorized(&self, path: &std::path::Path) -> bool {
+        self.authorized.contains(path)
+    }
+
     pub(super) fn choice_open(&self, conversation: &str, message: u64) -> bool {
         self.active.as_ref().is_some_and(|active| {
             active.info.id == conversation
@@ -170,11 +195,12 @@ impl History {
         }
         let store = self.store.clone();
         let active = self.active.clone();
+        let authorized = self.authorized.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("auris-mobile-conversations".into())
             .spawn(move || {
-                let _ = sender.send(run(store, active, operation));
+                let _ = sender.send(run(store, active, operation, &authorized));
             })
             .map_err(|error| error.to_string())?;
         self.pending = Some(receiver);
@@ -195,6 +221,7 @@ impl History {
             self.store = Some(reply.store);
             self.active = Some(reply.active);
             self.rows = reply.rows;
+            self.authorized.extend(reply.authorized);
             self.dirty = false;
             reply.update
         }))
@@ -257,13 +284,26 @@ fn open_choice(
     Ok((card, picked, answered))
 }
 
-fn enqueue(active: &mut Conversation, submission: Submission) -> Result<HistoryUpdate, String> {
+fn enqueue(
+    active: &mut Conversation,
+    submission: Submission,
+    store: &ConversationStore,
+    authorized: &mut Vec<PathBuf>,
+) -> Result<HistoryUpdate, String> {
     let wake = active.transcript.queued.is_empty();
     match submission {
-        Submission::Prompt(text) => {
+        Submission::Prompt { text, files } => {
+            let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+            let attachments = if paths.is_empty() {
+                paths
+            } else {
+                store.capture_attachments(&active.info.id, &paths)?
+            };
+            authorized.extend(attachments.iter().cloned());
             active.transcript.draft.clear();
             active.transcript.queued.push(QueuedMessage {
                 text,
+                attachments,
                 ..Default::default()
             });
             Ok(HistoryUpdate::Enqueued {
@@ -321,8 +361,10 @@ fn run(
     store: Option<ConversationStore>,
     active: Option<Conversation>,
     operation: Operation,
+    authorized: &HashSet<PathBuf>,
 ) -> Result<Reply, String> {
     let mut update = HistoryUpdate::ShowLatest;
+    let mut newly_authorized = Vec::new();
     let (store, active) = if let Operation::Initialize(location) = operation {
         let legacy = match &location {
             Location::Project(folder) => Some(folder.join(".auris-conversation.json")),
@@ -377,7 +419,20 @@ fn run(
                 if store.load(&id)?.info.archived {
                     return Err("Restore the conversation before sending messages".into());
                 }
-                update = enqueue(&mut active, submission)?;
+                update = enqueue(&mut active, submission, &store, &mut newly_authorized)?;
+                store.save(&id, &active.transcript)?
+            }
+            Operation::Reattach { index, slot, file } => {
+                let path = active
+                    .transcript
+                    .queued
+                    .get_mut(index)
+                    .and_then(|item| item.attachments.get_mut(slot))
+                    .ok_or("That queued reference no longer exists")?;
+                let captured = store.capture_attachments(&id, std::slice::from_ref(&file.path))?;
+                *path = captured[0].clone();
+                newly_authorized = captured;
+                update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
             Operation::EditQueued { index, text } => {
@@ -399,7 +454,7 @@ fn run(
                 }
                 let item = active.transcript.queued.remove(index);
                 update = if matches!(operation, Operation::PrioritizeQueued(_)) {
-                    if !item.attachments.is_empty() {
+                    if !can_send_attachments(&store, &id, &item, authorized) {
                         return Err(auris_i18n::Key::AgentQueueReattach
                             .get(super::LANGUAGE)
                             .into());
@@ -420,7 +475,7 @@ fn run(
                     .queued
                     .first()
                     .ok_or("The queue is empty")?;
-                if !first.attachments.is_empty() {
+                if !can_send_attachments(&store, &id, first, authorized) {
                     return Err(auris_i18n::Key::AgentQueueReattach
                         .get(super::LANGUAGE)
                         .into());
@@ -430,6 +485,7 @@ fn run(
                     .map_err(|error| error.to_string())??;
                 let queued = active.transcript.queued.remove(0);
                 let prompt = queued.text;
+                let attachments = queued.attachments;
                 let choice_question =
                     serde_json::from_str::<serde_json::Value>(&queued.selection_context)
                         .ok()
@@ -456,13 +512,14 @@ fn run(
                     &mut active,
                     ConversationContent::User {
                         text: prompt.clone(),
-                        attachments: Vec::new(),
+                        attachments: attachments.clone(),
                     },
                     String::new(),
                 );
                 active.transcript.interrupted = true;
                 update = HistoryUpdate::Send(Box::new(Prepared {
                     prompt,
+                    attachments,
                     choice_question,
                     interrupted_request,
                     memory,
@@ -481,5 +538,18 @@ fn run(
         active,
         rows,
         update,
+        authorized: newly_authorized,
     })
+}
+
+fn can_send_attachments(
+    store: &ConversationStore,
+    id: &str,
+    message: &QueuedMessage,
+    authorized: &HashSet<PathBuf>,
+) -> bool {
+    message
+        .attachments
+        .iter()
+        .all(|path| authorized.contains(path) && store.owns_attachment(id, path) && path.is_file())
 }

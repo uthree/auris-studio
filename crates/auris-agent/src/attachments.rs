@@ -83,18 +83,33 @@ pub enum AttachmentKind {
     Text,
 }
 
+impl AttachmentKind {
+    /// Lowercase filename extensions accepted for this kind of reference.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Midi => &["mid", "midi", "auris-midi"],
+            Self::Audio => &["wav", "mp3", "aiff", "aif", "aac", "ogg", "flac", "m4a"],
+            Self::Image => &["png", "jpg", "jpeg", "gif", "webp"],
+            Self::Text => &[
+                "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml",
+                "xml", "html", "css", "rs", "py", "js", "ts", "jsx", "tsx", "log", "srt", "vtt",
+                "lrc",
+            ],
+        }
+    }
+}
+
 /// Recognize supported file extensions without reading from disk or blocking the UI.
 pub fn attachment_kind(path: &Path) -> Option<AttachmentKind> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    Some(match extension.as_str() {
-        "mid" | "midi" | "auris-midi" => AttachmentKind::Midi,
-        "wav" | "mp3" | "aiff" | "aif" | "aac" | "ogg" | "flac" | "m4a" => AttachmentKind::Audio,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" => AttachmentKind::Image,
-        "txt" | "md" | "markdown" | "csv" | "tsv" | "json" | "jsonl" | "yaml" | "yml" | "toml"
-        | "xml" | "html" | "css" | "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "log" | "srt"
-        | "vtt" | "lrc" => AttachmentKind::Text,
-        _ => return None,
-    })
+    [
+        AttachmentKind::Midi,
+        AttachmentKind::Audio,
+        AttachmentKind::Image,
+        AttachmentKind::Text,
+    ]
+    .into_iter()
+    .find(|kind| kind.extensions().contains(&extension.as_str()))
 }
 
 /// Validate count, file types and backend capability without opening files.

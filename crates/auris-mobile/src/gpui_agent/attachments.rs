@@ -1,0 +1,203 @@
+//! User-selected reference files for the Android agent composer.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+};
+
+use auris_agent::{ATTACHMENT_CEILING, ATTACHMENT_COUNT_LIMIT, AttachmentKind};
+use auris_i18n::Key;
+
+use crate::{
+    gpui::{Context, Div, div, prelude::*, px},
+    gpui_document_picker::{self, PickResult},
+};
+
+use super::{AgentPanel, LANGUAGE, Operation, PianoRoll, button};
+
+#[derive(Clone)]
+pub(super) struct StagedAttachment {
+    pub(super) path: PathBuf,
+    _directory: Arc<tempfile::TempDir>,
+}
+
+pub(super) enum Target {
+    Draft,
+    Queued { index: usize, slot: usize },
+}
+
+pub(super) struct AttachmentPicker {
+    conversation: String,
+    target: Target,
+    directory: Arc<tempfile::TempDir>,
+    result: mpsc::Receiver<PickResult>,
+}
+
+pub(super) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl AgentPanel {
+    pub(super) fn draft_attachments(&self) -> &[StagedAttachment] {
+        self.history
+            .active
+            .as_ref()
+            .and_then(|active| self.attachments.get(&active.info.id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn open_attachment_picker(&mut self, target: Target) -> Result<(), String> {
+        if !self.can_compose() {
+            return Ok(());
+        }
+        if matches!(target, Target::Draft)
+            && self.draft_attachments().len() >= ATTACHMENT_COUNT_LIMIT
+        {
+            return Err(Key::AgentAttachmentLimit.get(LANGUAGE).into());
+        }
+        let conversation = self
+            .history
+            .active
+            .as_ref()
+            .ok_or("Choose a conversation first")?
+            .info
+            .id
+            .clone();
+        let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
+        // The current Android route is Ollama, which supports text, scores and vision inputs.
+        let extensions: Vec<_> = [
+            AttachmentKind::Text,
+            AttachmentKind::Midi,
+            AttachmentKind::Image,
+        ]
+        .into_iter()
+        .flat_map(AttachmentKind::extensions)
+        .copied()
+        .collect();
+        let result = gpui_document_picker::pick_import(
+            directory.path(),
+            &extensions,
+            Some(ATTACHMENT_CEILING as usize),
+        )?;
+        self.attachment_picker = Some(AttachmentPicker {
+            conversation,
+            target,
+            directory,
+            result,
+        });
+        self.status = None;
+        Ok(())
+    }
+
+    pub(super) fn poll_attachment_picker(&mut self) -> Result<(), String> {
+        let Some(pick) = &self.attachment_picker else {
+            return Ok(());
+        };
+        let result = match pick.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("The file picker closed unexpectedly".into())
+            }
+        };
+        let pick = self.attachment_picker.take().expect("completed picker");
+        let Some(path) = result? else { return Ok(()) };
+        if !self
+            .history
+            .active
+            .as_ref()
+            .is_some_and(|active| active.info.id == pick.conversation && !active.info.archived)
+        {
+            return Ok(());
+        }
+        let file = StagedAttachment {
+            path,
+            _directory: pick.directory,
+        };
+        match pick.target {
+            Target::Draft => {
+                self.attachments
+                    .entry(pick.conversation)
+                    .or_default()
+                    .push(file);
+                Ok(())
+            }
+            Target::Queued { index, slot } => {
+                self.history
+                    .request(Operation::Reattach { index, slot, file })
+            }
+        }
+    }
+}
+
+impl PianoRoll {
+    pub(super) fn pick_agent_attachment(&mut self, target: Target, cx: &mut Context<Self>) {
+        if let Err(error) = self.agent.open_attachment_picker(target) {
+            self.agent.status = Some(error);
+        } else if self.agent.attachment_picker.is_some() {
+            self.watch_agent_if_needed(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_draft_attachments(&self, cx: &Context<Self>) -> Option<Div> {
+        let active = self.agent.history.active.as_ref()?;
+        let files = self.agent.draft_attachments();
+        if files.is_empty() {
+            return None;
+        }
+        let conversation = active.info.id.clone();
+        let ready = self.agent.can_compose();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(Key::AgentAttachmentSendHint.get(LANGUAGE))
+                .child(
+                    div()
+                        .id("agent-draft-attachments")
+                        .overflow_y_scroll()
+                        .max_h(px(84.))
+                        .children(files.iter().enumerate().map(|(index, file)| {
+                            let conversation = conversation.clone();
+                            let path = file.path.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_ellipsis()
+                                        .child(file_name(&file.path)),
+                                )
+                                .children(ready.then(|| {
+                                    button(
+                                        ("agent-remove-attachment", index),
+                                        Key::MenuRemove.get(LANGUAGE),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            if view.agent.can_compose()
+                                                && view.agent.history.active.as_ref().is_some_and(
+                                                    |active| active.info.id == conversation,
+                                                )
+                                                && let Some(files) =
+                                                    view.agent.attachments.get_mut(&conversation)
+                                            {
+                                                files.retain(|file| file.path != path);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                }))
+                        })),
+                ),
+        )
+    }
+}

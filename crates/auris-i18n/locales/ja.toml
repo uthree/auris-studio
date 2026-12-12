@@ -2240,6 +2240,7 @@ AgentSendWaitingHistory = "送信前にこのプロジェクトの会話を読�
 AgentRemoveAttachment = "添付ファイルを削除：{{name}}"
 AgentReattachReference = "{{name}} を再添付"
 AgentAttachedFiles = "添付ファイル"
+AgentAttachmentSendHint = "メッセージを送信すると、選択中のモデルにこれらのファイルが共有されます。"
 AttachFiles = "ファイルを添付"
 AttachmentClosePreview = "プレビューを閉じる"
 AgentOpenAttachment = "添付ファイルをプレビュー：{{path}}"

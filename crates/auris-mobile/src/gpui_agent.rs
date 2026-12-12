@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::mpsc, time::Duration};
 
 use auris_agent::Worker;
 use auris_i18n::{Key, Language};
@@ -18,9 +18,11 @@ use crate::{
     gpui_text_input::request_text,
 };
 
+mod attachments;
 mod conversation_ui;
 mod conversations;
 mod queue_ui;
+use attachments::{AttachmentPicker, StagedAttachment, Target as AttachmentTarget};
 use conversations::{History, HistoryUpdate, Location, Operation, Prepared, Preview, Submission};
 
 pub(super) fn copy_project_conversations(
@@ -300,6 +302,8 @@ pub(super) struct AgentPanel {
     settings: Connection,
     path: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
+    attachment_picker: Option<AttachmentPicker>,
+    attachments: HashMap<String, Vec<StagedAttachment>>,
     worker: Option<Worker>,
     pending: Option<Approval>,
     approved: Option<(Value, Option<u64>)>,
@@ -326,6 +330,8 @@ impl AgentPanel {
             settings,
             path,
             input: None,
+            attachment_picker: None,
+            attachments: HashMap::new(),
             worker: None,
             pending: None,
             approved: None,
@@ -346,7 +352,11 @@ impl AgentPanel {
         if self.busy {
             return Err(Key::AgentSlashBusy.get(LANGUAGE).into());
         }
-        if self.input.is_some() || self.history.pending() || self.history.dirty {
+        if self.input.is_some()
+            || self.attachment_picker.is_some()
+            || self.history.pending()
+            || self.history.dirty
+        {
             return Err("Finish saving the agent conversation before switching projects.".into());
         }
         Ok(())
@@ -355,6 +365,7 @@ impl AgentPanel {
     fn can_manage_queue(&self) -> bool {
         !self.stop_requested
             && self.input.is_none()
+            && self.attachment_picker.is_none()
             && !self.history.pending()
             && (self.busy || !self.history.dirty)
     }
@@ -444,14 +455,18 @@ impl AgentPanel {
             self.history.search = value.to_owned();
             return Ok(());
         }
-        if value.is_empty() {
+        if value.is_empty()
+            && (!matches!(input, Input::Prompt) || self.draft_attachments().is_empty())
+        {
             return Ok(());
         }
         if matches!(input, Input::Prompt) {
             self.history.draft = Some(value.to_owned());
-            return self
-                .history
-                .request(Operation::Enqueue(Submission::Prompt(value.to_owned())));
+            let files = self.draft_attachments().to_vec();
+            return self.history.request(Operation::Enqueue(Submission::Prompt {
+                text: value.to_owned(),
+                files,
+            }));
         }
         if let Input::EditQueued(index) = input {
             return self.history.request(Operation::EditQueued {
@@ -511,7 +526,8 @@ impl AgentPanel {
             say.push_str("\n\nThe previous request was interrupted and may have made partial changes. Inspect the project before continuing. Previous request (context only): ");
             say.push_str(&json!(previous).to_string());
         }
-        let request = json!({"say":say, "display":prepared.prompt});
+        let request =
+            json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments});
         self.scroll.scroll_to_bottom();
         let worker = Worker::spawn_conversation(
             AgentPreferences {
@@ -769,6 +785,9 @@ impl AgentPanel {
                 Ok(HistoryUpdate::Enqueued { wake, clear_draft }) => {
                     if clear_draft {
                         self.history.draft = None;
+                        if let Some(active) = &self.history.active {
+                            self.attachments.remove(&active.info.id);
+                        }
                     }
                     if wake && !self.stop_requested {
                         self.queue_paused = false;
@@ -805,6 +824,9 @@ impl AgentPanel {
             }
             return;
         }
+        if let Err(error) = self.poll_attachment_picker() {
+            self.status = Some(error);
+        }
         if let Some((input, receiver)) = &self.input {
             let input = *input;
             match receiver.try_recv() {
@@ -840,12 +862,10 @@ impl AgentPanel {
         if !self.busy
             && !self.queue_paused
             && self.can_compose()
-            && let Some(first) = self.history.queued().first()
+            && !self.history.queued().is_empty()
         {
             let result = if self.settings.model.is_empty() {
                 Err("Set the Ollama server and model first.".into())
-            } else if !first.attachments.is_empty() {
-                Err(Key::AgentQueueReattach.get(LANGUAGE).into())
             } else {
                 self.history.request(Operation::DispatchQueued)
             };
@@ -983,6 +1003,7 @@ impl PianoRoll {
                         }
                         cx.notify();
                         if view.agent.input.is_some()
+                            || view.agent.attachment_picker.is_some()
                             || view.agent.busy
                             || view.agent.history.pending()
                             || matches!(view.agent.history.preview, Some(Preview::Loading(_)))
@@ -1127,6 +1148,13 @@ impl PianoRoll {
                         ),
                 )
         });
+        let attach_files = || {
+            self.agent.can_compose().then(|| {
+                button("agent-attach-files", Key::AttachFiles.get(LANGUAGE)).on_click(cx.listener(
+                    |view, _, _, cx| view.pick_agent_attachment(AttachmentTarget::Draft, cx),
+                ))
+            })
+        };
         frame
             .child(setup)
             .child(
@@ -1138,9 +1166,11 @@ impl PianoRoll {
             .children(approval)
             .children(self.agent.status.clone())
             .children(self.render_agent_queue(cx))
+            .children(self.render_draft_attachments(cx))
             .child(if self.agent.busy {
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(6.))
                     .children(self.agent.can_compose().then(|| {
                         button("agent-compose-queued", Key::AgentQueue.get(LANGUAGE)).on_click(
@@ -1163,6 +1193,7 @@ impl PianoRoll {
                             .stop_requested
                             .then(|| Key::AgentInterrupting.get(LANGUAGE)),
                     )
+                    .children(attach_files())
             } else if history.dirty && !history.pending() {
                 let mut recovery = div().flex().flex_col().gap(px(6.));
                 if history.confirm_reload {
@@ -1209,6 +1240,7 @@ impl PianoRoll {
             } else {
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(6.))
                     .children(self.agent.can_compose().then(|| {
                         button("agent-compose", "Write message").on_click(
@@ -1226,6 +1258,7 @@ impl PianoRoll {
                             );
                         })),
                     )
+                    .children(attach_files())
             })
     }
 }

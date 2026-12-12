@@ -928,7 +928,7 @@ fn audio_media_type(path: &std::path::Path) -> Result<rig_core::message::AudioMe
 }
 
 /// Largest image or unconverted audio payload. Larger audio sources are prepared separately.
-const ATTACHMENT_CEILING: u64 = 25 * 1024 * 1024;
+pub const ATTACHMENT_CEILING: u64 = 25 * 1024 * 1024;
 
 /// Reference files retained by one model request. The aggregate byte ceiling below is authoritative;
 /// this count separately rejects a long list of empty files before opening any of them.

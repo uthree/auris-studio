@@ -362,7 +362,8 @@ public final class SketchActivity extends NativeActivity {
                 for (int count; (count = input.read(buffer)) != -1;) {
                     copied += count;
                     if (request.limit >= 0 && copied > request.limit) {
-                        throw new IOException("The SoundFont exceeds " + (request.limit / (1024 * 1024)) + " MiB");
+                        throw new IOException("The selected file exceeds "
+                            + (request.limit / (1024 * 1024)) + " MiB");
                     }
                     output.write(buffer, 0, count);
                 }

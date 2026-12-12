@@ -3,6 +3,7 @@
 use crate::gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 use auris_i18n::Key;
 
+use super::attachments::{Target, file_name};
 use super::{Input, LANGUAGE, Operation, PianoRoll, button};
 
 #[derive(Clone)]
@@ -52,7 +53,12 @@ impl PianoRoll {
                 index,
             };
             let mut actions = div().flex().flex_wrap().gap(px(4.));
-            if enabled && message.attachments.is_empty() {
+            if enabled
+                && message
+                    .attachments
+                    .iter()
+                    .all(|path| self.agent.history.attachment_authorized(path))
+            {
                 let send = target.clone();
                 actions = actions.child(
                     button(
@@ -95,6 +101,46 @@ impl PianoRoll {
                         })),
                     );
             }
+            let references = message.attachments.iter().enumerate().map(|(slot, path)| {
+                let name = file_name(path);
+                let can_reattach =
+                    enabled && (paused || !self.agent.history.attachment_authorized(path));
+                let target = QueueTarget {
+                    conversation: active.info.id.clone(),
+                    revision: active.transcript.revision,
+                    index,
+                };
+                if can_reattach {
+                    button(
+                        (
+                            "agent-queued-reattach",
+                            index * auris_agent::ATTACHMENT_COUNT_LIMIT + slot,
+                        ),
+                        Key::AgentReattachReference
+                            .get(LANGUAGE)
+                            .replace("{name}", &name),
+                    )
+                    .block()
+                    .whitespace_normal()
+                    .h_auto()
+                    .min_h(px(36.))
+                    .py(px(4.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if target.matches(view) {
+                            view.pick_agent_attachment(
+                                Target::Queued {
+                                    index: target.index,
+                                    slot,
+                                },
+                                cx,
+                            );
+                        }
+                    }))
+                    .into_any_element()
+                } else {
+                    div().text_ellipsis().child(name).into_any_element()
+                }
+            });
             let attachments = message.attachments.len();
             let preview = message.text.lines().next().unwrap_or_default();
             div()
@@ -110,6 +156,7 @@ impl PianoRoll {
                         .get(LANGUAGE)
                         .replace("{count}", &attachments.to_string())
                 }))
+                .children(references)
                 .children(enabled.then_some(actions))
         });
         Some(

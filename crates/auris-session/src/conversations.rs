@@ -247,6 +247,12 @@ impl ConversationStore {
         crate::conversation_attachments::capture(&self.folder(id)?, paths)
     }
 
+    /// Check whether a reference belongs to this conversation's private file archive.
+    pub fn owns_attachment(&self, id: &str, path: &Path) -> bool {
+        self.folder(id)
+            .is_ok_and(|folder| crate::conversation_attachments::owns(&folder, path))
+    }
+
     fn info(&self, id: &str) -> Result<ConversationInfo, String> {
         let info: ConversationInfo = read_json(&self.folder(id)?.join("meta.json"))?;
         if info.id != id || info.deleted {
@@ -580,6 +586,13 @@ fn map_attachments(transcript: &mut ConversationTranscript, map: impl Fn(&Path) 
             }
         }
     }
+    for path in transcript
+        .queued
+        .iter_mut()
+        .flat_map(|message| &mut message.attachments)
+    {
+        *path = map(path);
+    }
 }
 
 fn now_millis() -> u64 {
@@ -798,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn sent_attachments_survive_original_deletion_and_save_as() {
+    fn sent_and_queued_attachments_survive_original_deletion_and_save_as() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("reference.txt");
         std::fs::write(&source, "Original reference").unwrap();
@@ -807,6 +820,11 @@ mod tests {
         let attachments = store
             .capture_attachments(&conversation.info.id, std::slice::from_ref(&source))
             .unwrap();
+        conversation.transcript.queued.push(QueuedMessage {
+            text: "Refer to this again".into(),
+            attachments: attachments.clone(),
+            ..Default::default()
+        });
         conversation.transcript.messages.push(ConversationMessage {
             id: 0,
             model: String::new(),
@@ -826,6 +844,9 @@ mod tests {
         else {
             panic!("user message")
         };
+        assert_eq!(&loaded.transcript.queued[0].attachments, attachments);
+        assert!(destination.owns_attachment(&conversation.info.id, &attachments[0]));
+        assert!(!destination.owns_attachment("another-conversation", &attachments[0]));
         assert!(attachments[0].starts_with(destination.root()));
         assert_eq!(
             std::fs::read_to_string(&attachments[0]).unwrap(),
