@@ -200,9 +200,9 @@ const SQUEAK_LEVEL: f32 = 0.05;
 const SQUEAK_SPEED: (f32, f32) = (0.5, 1.6);
 const SQUEAK_TIME: (f32, f32) = (0.04, 0.12);
 /// How far, in cents, a bend must keep going one way before it is a slide rather than a bend
-/// or a vibrato: a wide vibrato swings a semitone from its top to its bottom and turns round,
-/// and a string pushed across its fret is not dragged along it.
-const SLIDE_FROM: f32 = 150.0;
+/// or a vibrato: a full whole-tone string bend (200 cents) stays across its fret rather than
+/// dragging along the windings, while a slide spans more than two and a half semitones.
+const SLIDE_FROM: f32 = 250.0;
 /// Scale lengths, nut to saddle, in metres: twenty-five and a half inches, and thirty-four.
 const GUITAR_SCALE: f32 = 0.648;
 const BASS_SCALE: f32 = 0.864;
@@ -586,6 +586,71 @@ impl Build {
     }
 }
 
+/// Short band-limited contact burst of a pick or fingertip brushing the string on release,
+/// plus the soft mute touch when a fretting finger chokes a dead note.
+#[derive(Clone, Copy, Debug, Default)]
+struct PickTransient {
+    level: f32,
+    decay: f32,
+    hp_pole: f32,
+    lp_pole: f32,
+    hp_state: f32,
+    hp_prev: f32,
+    lp_state: f32,
+    noise: u32,
+}
+
+impl PickTransient {
+    fn trigger(
+        &mut self,
+        level: f32,
+        seconds: f32,
+        low_hz: f32,
+        high_hz: f32,
+        seed: u32,
+        rate: f32,
+    ) {
+        if level <= 0.0 || rate <= 0.0 {
+            *self = Self::default();
+            return;
+        }
+        let tau = std::f32::consts::TAU;
+        *self = Self {
+            level,
+            decay: (-6.9 / (seconds.max(0.000_5) * rate)).exp(),
+            hp_pole: (-tau * low_hz.min(rate * 0.4) / rate).exp(),
+            lp_pole: (-tau * high_hz.min(rate * 0.45) / rate).exp(),
+            hp_state: 0.0,
+            hp_prev: 0.0,
+            lp_state: 0.0,
+            noise: seed.wrapping_mul(0x9E37_79B9) | 1,
+        };
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[inline]
+    fn next(&mut self) -> f32 {
+        if self.level < 1.0e-7 {
+            self.level = 0.0;
+            return 0.0;
+        }
+        self.noise ^= self.noise << 13;
+        self.noise ^= self.noise >> 17;
+        self.noise ^= self.noise << 5;
+        let white = self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        let hp = self.hp_pole * (self.hp_state + white - self.hp_prev);
+        self.hp_prev = white;
+        self.hp_state = hp;
+        self.lp_state += (1.0 - self.lp_pole) * (hp - self.lp_state);
+        let out = self.lp_state * self.level;
+        self.level *= self.decay;
+        out
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Voice {
     rotors: Rotors,
@@ -640,6 +705,8 @@ struct Voice {
     age: u32,
     /// Whether the fretting finger has relaxed onto the string and is stopping it.
     choked: bool,
+    /// Brief pick/fingertip contact transient at the pluck or dead-note mute.
+    pick: PickTransient,
 }
 
 impl Voice {
@@ -821,9 +888,15 @@ impl Plucked {
             return;
         };
         // The palm stays at the saddle while the fretting hand shortens the string, so it lies
-        // further along the sounding one.
-        let palm_at = (palm_at * voice.fret).min(0.5);
-        let gripped = palm * PALM_GRIP * voice.fundamental;
+        // further along the sounding one. Above the middle strings, cap the frequency scaling so
+        // upper notes keep a tight muted thump instead of collapsing into a pure sine.
+        let palm_at = (palm_at * voice.fret.sqrt()).min(0.38);
+        let palm_hz = if voice.fundamental > 180.0 {
+            180.0 + (voice.fundamental - 180.0) * 0.35
+        } else {
+            voice.fundamental
+        };
+        let gripped = palm * PALM_GRIP * palm_hz;
         for n in 0..voice.partials {
             let order = (n + 1) as f32;
             let across = voice.across(n);
@@ -870,7 +943,7 @@ impl Plucked {
 
     fn body_spec(&self) -> &'static body::BodySpec {
         if self.model == Model::Bass {
-            &body::VIOLIN
+            &body::CONTRABASS
         } else {
             &body::GUITAR
         }
@@ -917,7 +990,6 @@ impl Plucked {
 
     fn body_scale(&self) -> f32 {
         match self.model {
-            Model::Bass => 0.23,
             // A harp's soundboard is as long as its longest strings, and rings lower.
             Model::Harp => 0.6,
             _ => 1.0,
@@ -1054,6 +1126,7 @@ impl Engine for Plucked {
             voice.lift = false;
             voice.age = 0;
             voice.choked = false;
+            voice.pick.reset();
         }
         self.squeak.rest();
         self.drag.rest();
@@ -1162,12 +1235,14 @@ impl Engine for Plucked {
         let (string, fret) = fretted(pitch, self.build.strings);
         let stiffness =
             (self.build.stiffness.get(string).copied().unwrap_or(4.0e-5) * fret * fret).min(5.0e-3);
-        // The plucking hand stays where it is while the fretting hand shortens the string, so
-        // a place measured on the open string is further along the sounding one.
+        // The plucking hand stays mostly over the soundhole/pickups while the fretting hand
+        // shortens the string, shifting slightly toward the bridge on high frets so notes above
+        // the twelfth fret do not clamp onto the string's midpoint (0.5), which nulls every even
+        // partial.
         let wobble = 1.0 + 0.08 * (seeded(note.seed, 0) - 0.5);
         let contact = match note.touch {
             Some(at) => touch_position(at),
-            None => (settings.position * fret * wobble).clamp(0.02, 0.5),
+            None => (settings.position * fret.sqrt() * wobble).clamp(0.02, 0.43),
         };
         let pickup = (settings.pickup_position * fret).clamp(0.02, 0.9);
         let hardness = self.performance.hardness(settings.hardness) * (0.55 + 0.45 * note.velocity);
@@ -1270,6 +1345,43 @@ impl Engine for Plucked {
         voice.harmonic = stroke == Stroke::Harmonic;
         voice.age = 0;
         voice.choked = false;
+        if has_fretting_hand(self.model) && stroke == Stroke::Pluck {
+            let upright = self.model == Model::Bass && settings.body > 0.25;
+            let pick_gain = if upright {
+                amplitude * (0.08 + 0.14 * hardness)
+            } else {
+                amplitude * (0.045 + 0.14 * hardness)
+            };
+            let seconds = if upright {
+                0.010 - 0.004 * hardness
+            } else {
+                0.005_5 - 0.003_0 * hardness
+            };
+            let low_hz = if upright {
+                120.0
+            } else if self.model == Model::Bass {
+                450.0
+            } else {
+                1_200.0
+            };
+            let high_hz = if upright {
+                850.0 + 1_200.0 * hardness
+            } else if self.model == Model::Bass {
+                2_400.0 + 2_200.0 * hardness
+            } else {
+                2_800.0 + 4_500.0 * hardness
+            };
+            voice.pick.trigger(
+                pick_gain,
+                seconds,
+                low_hz,
+                high_hz,
+                note.seed.wrapping_add(0x51C4),
+                rate,
+            );
+        } else {
+            voice.pick.reset();
+        }
         voice.slap.begin(&Blow {
             stroke,
             fundamental,
@@ -1371,6 +1483,27 @@ impl Engine for Plucked {
                     settings.mute_velocity,
                     settings.mute_length,
                 );
+                if voice.choked {
+                    let mute_gain = voice.velocity * self.build.drive * 0.12;
+                    let low_hz = if self.model == Model::Bass {
+                        300.0
+                    } else {
+                        800.0
+                    };
+                    let high_hz = if self.model == Model::Bass {
+                        1_800.0
+                    } else {
+                        3_600.0
+                    };
+                    voice.pick.trigger(
+                        mute_gain,
+                        0.004,
+                        low_hz,
+                        high_hz,
+                        voice.seed.wrapping_add(0xDEAD),
+                        self.rate,
+                    );
+                }
                 self.slide_off(index);
             }
             self.leave_string(index);
@@ -1500,7 +1633,8 @@ impl Engine for Plucked {
                 // The finger letting go: the force at the bridge arrives over a moment.
                 voice.attack = (voice.attack + voice.attack_step).min(1.0);
                 let let_go = 0.5 - 0.5 * (PI * voice.attack).cos();
-                let heard = sample * let_go * voice.mute.next() + voice.declick.next();
+                let click = voice.pick.next();
+                let heard = (sample * let_go + click) * voice.mute.next() + voice.declick.next();
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.last = heard;
                 *to_mid += heard;

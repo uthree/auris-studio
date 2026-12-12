@@ -121,9 +121,9 @@ pub struct CueRequest {
     /// Drum track.
     #[serde(default)]
     pub drums: Option<u64>,
-    /// Seed for the phrase writers.
+    /// Seed for the phrase writers. Omitted, one is drawn at random and reported.
     #[serde(default)]
-    pub seed: u64,
+    pub seed: Option<u64>,
 }
 
 /// What [`Session::compose_cue`] wrote.
@@ -141,6 +141,8 @@ pub struct CueReport {
     pub chart: String,
     /// The clips written, one per track asked for.
     pub clips: Vec<u64>,
+    /// The seed the parts were written from: the one asked for, or the one drawn.
+    pub seed: u64,
 }
 
 /// The progression for a cue of `bars` bars: the lead-in cycled to fill, then the cadence.
@@ -207,6 +209,7 @@ impl Session {
     /// Composes a cue: writes its progression into the harmony lane, marks it as a section, writes
     /// one clip on each track named, and ends every part on a held final chord. One undo step.
     pub fn compose_cue(&mut self, request: &CueRequest) -> Result<CueReport, SessionError> {
+        let seed = request.seed.unwrap_or_else(|| self.fresh_seed());
         let parts: Vec<(TrackId, ClipPreset)> = [
             (request.lead, ClipPreset::Lead),
             (request.chords, ClipPreset::Chords),
@@ -276,12 +279,8 @@ impl Session {
             }
             let mut clips = Vec::with_capacity(parts.len());
             for (track, preset) in &parts {
-                let clip = self.generate_clip(
-                    *track,
-                    start,
-                    length,
-                    ClipRecipe::new(*preset, request.seed),
-                )?;
+                let clip =
+                    self.generate_clip(*track, start, length, ClipRecipe::new(*preset, seed))?;
                 if let Some(target) = self.project.midi_clip_mut(clip) {
                     hold_final_downbeat(&mut target.notes, downbeat, length);
                     if *preset == ClipPreset::Lead {
@@ -305,6 +304,7 @@ impl Session {
             key: String::from(key),
             chart: chart_text,
             clips,
+            seed,
         })
     }
 }
@@ -386,9 +386,10 @@ mod tests {
                 chords: None,
                 bass: Some(bass.0),
                 drums: None,
-                seed: 3,
+                seed: Some(3),
             })
             .unwrap();
+        assert_eq!(report.seed, 3);
         assert_eq!(report.start_bar, 4, "two bars of music, then a bar of rest");
         assert_eq!(report.bars, 4);
         assert_eq!(report.clips.len(), 2);
@@ -438,9 +439,10 @@ mod tests {
                 chords: None,
                 bass: None,
                 drums: None,
-                seed: 0,
+                seed: None,
             })
             .unwrap();
+        assert!(report.seed > 0, "a seed left out is drawn, and reported");
         assert_eq!(report.bars, 3);
         assert!((report.seconds - 6.0).abs() < 1e-6);
         assert!(
@@ -456,7 +458,7 @@ mod tests {
                         chords: None,
                         bass: None,
                         drums: None,
-                        seed: 0,
+                        seed: None,
                     }
                 })
                 .is_err()

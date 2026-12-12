@@ -187,6 +187,7 @@ pub fn arrangement_shape(project: &Project) -> Value {
         warnings.extend(borrowed_progressions(project, &spans));
     }
     warnings.extend(flat_drums(project, &spans));
+    warnings.extend(robotic_backing(project));
     let fills = phrase_fills(project, &spans, &parts);
     if let Some(warning) = fills.1 {
         warnings.push(warning);
@@ -226,6 +227,62 @@ pub fn arrangement_shape(project: &Project) -> Value {
 
 /// Sections at or above which one shared main drum bar is reported.
 pub const SHARED_GROOVE_SECTIONS: usize = 3;
+
+/// Melodic/harmonic backing tracks that have neither a performance stage nor any velocity
+/// shading, in genres that are not deliberately machine-tight (chiptune/electronic/dance).
+///
+/// Skipping performance stages entirely leaves piano, guitar and string tracks sounding
+/// mechanically quantized; applying a preset per track via `performance_presets` fixes it in one
+/// call.
+fn robotic_backing(project: &Project) -> Vec<String> {
+    if matches!(
+        project.style.genre,
+        Some(auris_core::style::Genre::Chiptune | auris_core::style::Genre::DanceElectronic)
+    ) {
+        return Vec::new();
+    }
+    let mut flat_tracks = Vec::new();
+    for track in &project.tracks {
+        if track.mixer.mute || track.kind.as_singer().is_some() || track.kind.is_drum() {
+            continue;
+        }
+        let Some(clips) = track.kind.note_clips() else {
+            continue;
+        };
+        let active: Vec<_> = clips
+            .iter()
+            .filter(|c| !c.muted && !c.notes.is_empty())
+            .collect();
+        if active.is_empty() {
+            continue;
+        }
+        let has_performance = active.iter().any(|c| !c.transforms.is_empty());
+        if has_performance {
+            continue;
+        }
+        let mut count = 0usize;
+        let mut min_vel = f32::INFINITY;
+        let mut max_vel = f32::NEG_INFINITY;
+        for clip in &active {
+            for note in clip.playable_notes() {
+                count += 1;
+                min_vel = min_vel.min(note.velocity);
+                max_vel = max_vel.max(note.velocity);
+            }
+        }
+        if count >= 16 && (max_vel - min_vel) < 0.03 {
+            flat_tracks.push(format!("{} (track {})", track.name, track.id.0));
+        }
+    }
+    if flat_tracks.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "Unperformed flat-velocity backing: {} have no performance stages and uniform velocity; apply a preset per track with performance_presets apply (track) or shade note velocities",
+            flat_tracks.join(", ")
+        )]
+    }
+}
 
 /// Groups of three or more sections whose most-played drum bar is the same bar.
 ///
@@ -986,6 +1043,42 @@ mod tests {
         assert_eq!(
             at(&twice, 2),
             Some(("Chorus".into(), LAST_CHORUS_INTENSITY))
+        );
+    }
+
+    #[test]
+    fn robotic_backing_is_warned_on_rock_and_skipped_on_chiptune() {
+        let mut project = Project::default();
+        project.style.genre = Some(auris_core::style::Genre::Rock);
+        let guitar = project.add_instrument_track("Guitar", "auris.synth.fm2");
+        let clip = project
+            .add_midi_clip(guitar, "Riff", Ticks::ZERO, Ticks::QUARTER * 16)
+            .unwrap();
+        for i in 0..24_i64 {
+            let mut note = Note::new(60 + (i % 4) as u8, Ticks(i * 480), Ticks(400));
+            note.velocity = 0.8;
+            project.midi_clip_mut(clip).unwrap().notes.push(note);
+        }
+        let rock = arrangement_shape(&project);
+        let rock_warnings = rock["warnings"].as_array().unwrap();
+        assert!(
+            rock_warnings.iter().any(|w| {
+                let s = w.as_str().unwrap_or_default();
+                s.contains("Guitar") && s.contains("performance_presets")
+            }),
+            "{rock_warnings:?}"
+        );
+
+        // Chiptune is exempt from the robotic backing warning.
+        project.style.genre = Some(auris_core::style::Genre::Chiptune);
+        let chip = arrangement_shape(&project);
+        let chip_warnings = chip["warnings"].as_array().unwrap();
+        assert!(
+            !chip_warnings.iter().any(|w| w
+                .as_str()
+                .unwrap_or_default()
+                .contains("performance_presets")),
+            "{chip_warnings:?}"
         );
     }
 }

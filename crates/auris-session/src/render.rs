@@ -608,7 +608,19 @@ impl RenderJob {
         options: &OfflineOptions,
         progress: &mut RenderProgress<'_>,
     ) -> Result<AudioBuffer, SessionError> {
-        let mut render = self.offline_render(track, options)?;
+        let single = track.map(|id| [id]);
+        self.render_tracks(single.as_ref().map(AsRef::as_ref), options, progress)
+    }
+
+    /// Render the mix, optionally soloing a non-empty subset of tracks through their normal
+    /// bus routing without mutating mixer solo/mute switches.
+    pub(crate) fn render_tracks(
+        &mut self,
+        tracks: Option<&[TrackId]>,
+        options: &OfflineOptions,
+        progress: &mut RenderProgress<'_>,
+    ) -> Result<AudioBuffer, SessionError> {
+        let mut render = self.offline_render_tracks(tracks, options)?;
         let mut audio = render.buffer()?;
         render.render(&mut audio, progress)?;
         Ok(audio)
@@ -618,6 +630,16 @@ impl RenderJob {
     fn offline_render(
         &mut self,
         track: Option<TrackId>,
+        options: &OfflineOptions,
+    ) -> Result<OfflineRender, SessionError> {
+        let single = track.map(|id| [id]);
+        self.offline_render_tracks(single.as_ref().map(AsRef::as_ref), options)
+    }
+
+    /// Builds one render pass with optional multi-track soloing.
+    fn offline_render_tracks(
+        &mut self,
+        tracks: Option<&[TrackId]>,
         options: &OfflineOptions,
     ) -> Result<OfflineRender, SessionError> {
         let rate = options.sample_rate.unwrap_or(self.project.sample_rate);
@@ -635,8 +657,10 @@ impl RenderJob {
             &mut self.instruments,
             options,
         )?;
-        if let Some(track) = track {
-            render.set_audible(&self.project.soloed_alone(track));
+        if let Some(tracks) = tracks
+            && !tracks.is_empty()
+        {
+            render.set_audible(&self.project.soloed_tracks(tracks));
         }
         Ok(render)
     }

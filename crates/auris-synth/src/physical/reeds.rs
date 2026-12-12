@@ -151,7 +151,7 @@ impl Cane {
                 pinch: 0.12,
                 wall: 0.995,
                 loss: 0.0,
-                air_hz: 6_064.0,
+                air_hz: 3_800.0,
                 seed: 0.3,
                 level: 0.486,
                 register_hz: 180.0,
@@ -169,7 +169,7 @@ impl Cane {
                 wall: 0.975,
                 loss: 0.02,
                 air_hz: 7_000.0,
-                level: 1.0,
+                level: 1.07,
                 register_hz: REGISTER_HZ,
                 litres: 3.3,
             },
@@ -652,26 +652,34 @@ impl Reeds {
         if start {
             voice.pitch = target;
         } else {
+            let glide_tau = if performance.portamento { 0.02 } else { 0.003 };
             voice.pitch +=
-                (target - voice.pitch) * (1.0 - (-1.0 / (0.02 * ticks_per_second)).exp());
+                (target - voice.pitch) * (1.0 - (-1.0 / (glide_tau * ticks_per_second)).exp());
         }
         let seconds = voice.spoke as f32 / ticks_per_second;
         let settled = ((seconds - 0.25) / 0.35).clamp(0.0, 1.0);
-        let depth = (settings.vibrato * 20.0 + performance.modulation * 35.0) * settled;
+        // Woodwind vibrato comes largely from diaphragmatic air support (AM + overtone swell),
+        // accompanied by a gentle pitch sway rather than heavy tube-length FM.
+        let pitch_depth = (settings.vibrato * 7.0 + performance.modulation * 16.0) * settled;
+        let vib_amount = (settings.vibrato + performance.modulation * 1.4) * settled;
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
+        let vib_wave = (TAU * voice.vibrato).sin();
         voice.drift += (voice.noise.next() * 2.0 - voice.drift) * 0.02;
-        let cents = voice.drift + depth * (TAU * voice.vibrato).sin();
+        let cents = voice.drift + pitch_depth * vib_wave;
         let fundamental = hertz(voice.pitch + cents / 100.0).max(LOWEST_HZ);
         let cane = settings.cane;
         // The tone holes stop sending sound back near 1.5 kHz, and no lower than a note's own
         // third harmonic, or the top of the instrument would not speak at all.
         let corner = (2_400.0 * cane.corner).max(3.2 * fundamental);
         let pole = lowpass_pole(corner, internal);
-        let breath = settings.pressure
+        let breath_mod = 1.0 + (0.12 * vib_amount).min(0.25) * vib_wave;
+        let breath = (settings.pressure
             * (0.15 + 0.85 * voice.velocity)
             * (0.4 + 0.6 * expression)
             * performance.breath.clamp(0.0, 1.0)
-            * voice.support;
+            * voice.support
+            * breath_mod)
+            .clamp(0.0, 1.0);
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
@@ -706,7 +714,9 @@ impl Reeds {
             // from pp to ff, which takes the lips opening as the square of the breath.
             cane.pinch + (1.0 - cane.pinch) * (2.0 * breath).min(1.0).powi(2)
         } else {
-            1.0
+            // A clarinetist also firms the embouchure for pianissimo without starving the bore
+            // below threshold, giving ~10-12 dB of soft-to-loud dynamic span.
+            0.42 + 0.58 * (2.0 * breath).min(1.0).powf(0.85)
         };
 
         // The walls take a little of every round trip, more of it from a long narrow one.

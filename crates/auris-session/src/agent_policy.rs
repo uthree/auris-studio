@@ -225,6 +225,7 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.arrangement_shape",
     "edit_project.edit_harmony",
     "edit_project.list_voices",
+    "edit_project.measure_voice_range",
     "edit_project.inspect_singer",
     "edit_project.set_singer_voice",
     "edit_project.write_lyrics",
@@ -247,9 +248,12 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.mixer_graph.set_output",
     "edit_project.mixer_graph.parameters",
     "edit_project.mixer_graph.set_parameter",
+    "edit_project.mixer_graph.set_parameters",
     "edit_project.mixer_graph.set_strip",
+    "edit_project.mixer_graph.batch",
     "edit_project.inspect",
     "edit_project.inspect_audio",
+    "edit_project.mix_balance",
     "edit_project.modulation_spectrum",
     "edit_project.lint_project",
     "edit_project.apply_lint_fixes",
@@ -293,6 +297,12 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.compose_cue",
     "edit_project.add_clip",
     "edit_project.generate_phrase",
+    "edit_project.setup_tracks",
+    "edit_project.set_harmony",
+    "edit_project.generate_phrases",
+    "edit_project.edit_clips",
+    "edit_project.write_lyrics_batch",
+    "edit_project.search_instruments_batch",
     "edit_project.inspect_performance",
     "edit_project.suggest_issue_report",
     "edit_project.offer_choices",
@@ -342,6 +352,7 @@ impl Operation {
                 || matches!(&parsed, crate::live_agent::Command::Checkpoints { operation, .. } if operation.is_mutating())
                 || matches!(&parsed, crate::live_agent::Command::History { .. } if mutating)
                 || matches!(&parsed, crate::live_agent::Command::EditClip { operation, .. } if operation.requires_confirmation())
+                || matches!(&parsed, crate::live_agent::Command::EditClips { operations } if operations.iter().any(|item| item.operation.requires_confirmation()))
                 || matches!(&parsed, crate::live_agent::Command::EditComments { operation } if operation.requires_confirmation())
                 || matches!(&parsed, crate::live_agent::Command::PerformancePresets { operation } if operation.requires_confirmation())
                 || matches!(&parsed, crate::live_agent::Command::EditNotes { edits, .. } if edits.iter().any(crate::live_agent::note_editing::NoteEdit::requires_confirmation))
@@ -628,10 +639,13 @@ mod tests {
         "edit_project.load_sample",
         "edit_project.lyric_accent",
         "edit_project.lyric_rhythm",
+        "edit_project.measure_voice_range",
         "edit_project.melody_shape",
+        "edit_project.mix_balance",
         "edit_project.mixer_graph.add_effect",
         "edit_project.mixer_graph.add_output",
         "edit_project.mixer_graph.add_send",
+        "edit_project.mixer_graph.batch",
         "edit_project.mixer_graph.connect",
         "edit_project.mixer_graph.disconnect",
         "edit_project.mixer_graph.enable_effect",
@@ -642,6 +656,7 @@ mod tests {
         "edit_project.mixer_graph.set_output",
         "edit_project.mixer_graph.set_outputs",
         "edit_project.mixer_graph.set_parameter",
+        "edit_project.mixer_graph.set_parameters",
         "edit_project.mixer_graph.set_send",
         "edit_project.mixer_graph.set_sidechain",
         "edit_project.mixer_graph.set_strip",
@@ -678,6 +693,12 @@ mod tests {
         "edit_project.verify_render",
         "edit_project.workspace",
         "edit_project.write_lyrics",
+        "edit_project.write_lyrics_batch",
+        "edit_project.setup_tracks",
+        "edit_project.set_harmony",
+        "edit_project.generate_phrases",
+        "edit_project.edit_clips",
+        "edit_project.search_instruments_batch",
         "export_audio_attachment",
         "instrument_diagnostics",
         "list_instruments",
@@ -906,6 +927,7 @@ mod tests {
         }
         for command in [
             serde_json::json!({"action":"list_voices"}),
+            serde_json::json!({"action":"measure_voice_range","voice":"/v/a.voicevox.json"}),
             serde_json::json!({"action":"inspect_performance","clip":1}),
             serde_json::json!({"action":"inspect_singer","track":1}),
         ] {

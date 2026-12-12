@@ -17,6 +17,8 @@ Tools, which is worth far more than those milliseconds.
 ## Platforms
 
 macOS and Windows both run the desktop application, and CI builds the whole workspace on both.
+A pull request only lints Windows; its tests run on main, so dispatch CI on the branch before
+merging Windows-specific work (`docs/build-performance.md` has the split).
 Development happens on macOS, so the Windows-only paths are the ones that rot; the rules that
 keep them alive:
 

@@ -140,9 +140,36 @@ base-branch caches. This limits duplicate caches for short-lived branches. A com
 profile change starts a new cache generation, so the first CI run can still be expensive.
 Cache retention and repository storage limits also affect reuse.
 
-Every platform uploads the test-build timing reports as `cargo-timings-<OS>-<architecture>`
-artifacts, retained for seven days, including reports available after a failure. The Windows
-ASIO job uploads its own as `cargo-timings-Windows-X64-asio`.
+CI builds have no debug information. Every Rust job appends `.github/ci-cargo-config.toml` to
+Cargo's home configuration before restoring the cache; a configuration profile outranks the
+manifest's, `package."*"` included, so local builds keep their line tables and CI's do not. The
+cache prefix names that choice (`v2-no-debuginfo`), because rust-cache does not read Cargo's home
+configuration and would otherwise restore dependencies built the other way.
+
+Every platform that runs tests uploads the test-build timing reports as
+`cargo-timings-<OS>-<architecture>` artifacts, retained for seven days, including reports
+available after a failure. The Windows ASIO job uploads its own as
+`cargo-timings-Windows-X64-asio`.
+
+### Pull requests and main
+
+A pull request runs macOS in full, the Linux backend, and on Windows Clippy and the VST3 host
+fork's tests, which compile on no other platform and are outside the workspace. A push to `main`
+and a manual dispatch add the Windows tests and the ASIO job. The release workflow accepts only a
+non-pull-request run on the tagged commit, so a Windows-only failure can reach `main` but not a
+release. Dispatch CI on the branch to run the whole set before merging Windows-specific work.
+
+The jobs run side by side, so what a merge waits for is the slowest job, not the number of
+platforms. In December 2026 that was a Windows job as often as macOS: macOS took 33 to 56
+minutes, the default Windows build 26 to 64 and the ASIO build 28 to 61, while Linux took 10 to
+19. Running only one platform would have saved little; removing the Windows tests from the pull
+request is what takes Windows off the critical path.
+
+Test execution was about nine of macOS's minutes, almost all of it three large unit-test
+executables run one after another (`auris-gpui`, `auris-session`, `auris-toolbox`). cargo-nextest
+would overlap them, but it runs each test in a process of its own, and many tests here share a
+process-wide cache behind a lock (`sound_search`'s catalogues among them) that every process
+would then rebuild. It was not adopted.
 
 ### Where the time goes (2026-11-03)
 

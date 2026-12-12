@@ -33,6 +33,108 @@ pub const MAX_SECONDS: f64 = 600.0;
 /// The rate every audition is rendered and encoded at.
 pub const AUDITION_SAMPLE_RATE: u32 = 48_000;
 
+/// The most tracks a single listening solo request may combine.
+pub const MAX_SOLO_TRACKS: usize = 16;
+
+/// What one `listen` call asks to hear.
+///
+/// Every range field is optional: supply `section` (with optional `instance`), `start_bar` and
+/// `bars`, or neither to hear the whole arrangement (up to [`MAX_SECONDS`]). `tracks` solos one
+/// or more tracks non-destructively through their normal buses and master; empty hears the mix.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListeningRequest {
+    /// Section label matching `inspect_project` sections.
+    pub section: Option<String>,
+    /// Occurrence of `section`, from 1 (defaults to 1 when `section` is set).
+    pub instance: Option<usize>,
+    /// First 1-based bar of an explicit range; supplied together with `bars`.
+    pub start_bar: Option<u32>,
+    /// Number of bars in an explicit range.
+    pub bars: Option<u32>,
+    /// Optional track IDs to solo non-destructively; empty hears the full mix.
+    pub tracks: Vec<u64>,
+    /// Include instrument/reverb tail after the range (useful on endings/outros).
+    pub include_tail: bool,
+    /// Opaque `audition_id` from an earlier call on the same bars, tracks and timing.
+    pub compare_to: Option<String>,
+}
+
+impl ListeningRequest {
+    /// Explicit bar range on the full mix, without tail.
+    pub fn bars(start_bar: u32, bars: u32, compare_to: Option<&str>) -> Self {
+        Self {
+            start_bar: Some(start_bar),
+            bars: Some(bars),
+            compare_to: compare_to.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+}
+
+struct ResolvedRegion {
+    start: Ticks,
+    end: Ticks,
+    start_bar: u32,
+    bars: u32,
+    section: Option<String>,
+    instance: Option<usize>,
+}
+
+/// Resolves a [`ListeningRequest`] to ticks and bar bounds, enforcing [`MAX_SECONDS`].
+fn resolve_region(project: &Project, request: &ListeningRequest) -> Result<ResolvedRegion, String> {
+    if request.section.is_none()
+        && request.instance.is_none()
+        && let (Some(start_bar), Some(bars)) = (request.start_bar, request.bars)
+    {
+        let (start, end) = bar_range(project, start_bar, bars)?;
+        return Ok(ResolvedRegion {
+            start,
+            end,
+            start_bar,
+            bars,
+            section: None,
+            instance: None,
+        });
+    }
+    let regions = crate::modulation::select_regions(
+        project,
+        &crate::modulation::RegionQuery {
+            section: request.section.as_deref(),
+            instance: request.instance.or(request.section.as_ref().map(|_| 1)),
+            start_bar: request.start_bar,
+            bars: request.bars,
+            each_section: false,
+            max_bars: u32::MAX,
+        },
+    )?;
+    let region = regions.into_iter().next().ok_or("Nothing to listen to")?;
+    let duration = project.tempo_map.ticks_to_seconds(region.end).0
+        - project.tempo_map.ticks_to_seconds(region.start).0;
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err("The requested range is empty".into());
+    }
+    if duration > MAX_SECONDS {
+        return Err(format!(
+            "The requested range lasts {duration:.0} seconds; listen to at most {MAX_SECONDS:.0} seconds at a time"
+        ));
+    }
+    let start_bar = project.signatures.bar_beat_at(region.start).0;
+    let end_bar = project
+        .signatures
+        .bar_beat_at(Ticks(region.end.raw().saturating_sub(1)).max(region.start))
+        .0
+        + 1;
+    let bars = end_bar.saturating_sub(start_bar).max(1);
+    Ok(ResolvedRegion {
+        start: region.start,
+        end: region.end,
+        start_bar,
+        bars,
+        section: region.section,
+        instance: region.instance,
+    })
+}
+
 /// The ticks `bars` bars from `start_bar` span, if they start inside the arrangement and last
 /// at most [`MAX_SECONDS`].
 fn bar_range(project: &Project, start_bar: u32, bars: u32) -> Result<(Ticks, Ticks), String> {
@@ -72,6 +174,14 @@ struct Range {
     start_seconds: f64,
     seconds: f64,
     timing_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tracks: Vec<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    include_tail: bool,
 }
 
 struct Excerpt {
@@ -87,6 +197,7 @@ pub struct ListeningJob {
     revision: u64,
     render: RenderJob,
     range: Range,
+    solo_tracks: Vec<(TrackId, String)>,
     previous: Option<Arc<Excerpt>>,
 }
 
@@ -171,8 +282,19 @@ impl Audition {
     /// One line naming a clip, placed beside its audio so a listener knows which is which.
     pub fn caption(&self, clip: &AuditionClip) -> String {
         let range = &self.report["range"];
+        let scope = match self.report["solo_tracks"].as_array() {
+            Some(tracks) if !tracks.is_empty() => {
+                let names: Vec<&str> = tracks.iter().filter_map(|t| t["name"].as_str()).collect();
+                format!("solo [{}]", names.join(", "))
+            }
+            _ => "full mix".to_owned(),
+        };
+        let section = range["section"]
+            .as_str()
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
         format!(
-            "Auris audition {} ({}): bars {}..{} of the open song, {:.2} seconds, rendered from revision {}.",
+            "Auris audition {} ({}): {scope}, bars {}..{}{section} of the open song, {:.2} seconds, rendered from revision {}.",
             self.report["audition_id"].as_str().unwrap_or_default(),
             clip.label,
             range["start_bar"],
@@ -330,7 +452,37 @@ impl Session {
         bars: u32,
         compare_to: Option<&str>,
     ) -> Result<ListeningJob, String> {
-        let (start, end) = bar_range(self.project(), start_bar, bars)?;
+        self.begin_listening_request(&ListeningRequest::bars(start_bar, bars, compare_to))
+    }
+
+    /// Snapshots the requested range — by section, explicit bars, or whole song — optionally
+    /// soloing `request.tracks` non-destructively and optionally including the ending tail.
+    pub fn begin_listening_request(
+        &mut self,
+        request: &ListeningRequest,
+    ) -> Result<ListeningJob, String> {
+        if request.tracks.len() > MAX_SOLO_TRACKS {
+            return Err(format!("Solo at most {MAX_SOLO_TRACKS} tracks at once"));
+        }
+        let mut track_ids = request.tracks.clone();
+        track_ids.sort_unstable();
+        track_ids.dedup();
+        let mut solo_tracks = Vec::with_capacity(track_ids.len());
+        for id in &track_ids {
+            let track = self
+                .project()
+                .track(TrackId(*id))
+                .ok_or_else(|| format!("Unknown track ID {id}"))?;
+            solo_tracks.push((track.id, track.name.clone()));
+        }
+        let ResolvedRegion {
+            start,
+            end,
+            start_bar,
+            bars,
+            section,
+            instance,
+        } = resolve_region(self.project(), request)?;
         let start_seconds = self.project().tempo_map.ticks_to_seconds(start).0;
         let range = Range {
             start_bar,
@@ -344,8 +496,14 @@ impl Session {
                         .map_err(|error| error.to_string())?;
                 hex::encode(Sha256::digest(timing))
             },
+            section,
+            instance,
+            tracks: track_ids,
+            include_tail: request.include_tail,
         };
-        let previous = compare_to
+        let previous = request
+            .compare_to
+            .as_deref()
             .map(|id| {
                 self.listening
                     .excerpts
@@ -355,14 +513,21 @@ impl Session {
                     .ok_or("Unknown or expired audition_id; listen again for a new baseline")
             })
             .transpose()?;
-        if previous.as_ref().is_some_and(|entry| entry.range != range) {
-            return Err("Comparison requires the same bars and timing as the baseline; listen again for a new baseline after tempo or meter changes".into());
+        if previous.as_ref().is_some_and(|entry| {
+            entry.range.start_bar != range.start_bar
+                || entry.range.bars != range.bars
+                || entry.range.timing_sha256 != range.timing_sha256
+                || entry.range.tracks != range.tracks
+                || entry.range.include_tail != range.include_tail
+        }) {
+            return Err("Comparison requires the same bars, timing, tracks and include_tail as the baseline; listen again for a new baseline after tempo, meter or scope changes".into());
         }
         Ok(ListeningJob {
             owner: self.listening.owner.clone(),
             revision: self.revision(),
             render: self.render_job_at(Some(f64::from(AUDITION_SAMPLE_RATE))),
             range,
+            solo_tracks,
             previous,
         })
     }
@@ -413,17 +578,20 @@ impl ListeningJob {
                 ((self.range.start_seconds + self.range.seconds) * rate).round() as u64,
             ),
             sample_rate: Some(rate),
-            include_tail: false,
+            include_tail: self.range.include_tail,
             ..Default::default()
         };
+        let solo_ids: Vec<TrackId> = self.solo_tracks.iter().map(|(id, _)| *id).collect();
         let audio = self
             .render
-            .render(
+            .render_tracks(
+                (!solo_ids.is_empty()).then_some(solo_ids.as_slice()),
                 &options,
                 &mut RenderProgress::default().cancelled_by(cancel),
             )
             .map_err(|error| error.to_string())?;
         check_cancel(cancel)?;
+        let metrics = crate::audio_metrics::analyze_audio_metrics(&audio, cancel)?;
         let mut gain = protective_gain(&audio)?;
         if let Some(previous) = &self.previous {
             gain = gain.min(protective_gain(&previous.audio)?);
@@ -458,12 +626,21 @@ impl ListeningJob {
             wav_base64: wav,
         });
         check_cancel(cancel)?;
+        let solo_summary: Vec<serde_json::Value> = self
+            .solo_tracks
+            .iter()
+            .map(|(id, name)| json!({"track": id.0, "name": name}))
+            .collect();
         let report = json!({
             "audition_id":excerpt.id,"revision":excerpt.revision,"range":excerpt.range,
+            "solo_tracks":solo_summary,
             "compare_to":self.previous.as_ref().map(|entry| &entry.id),
             "clips":entries,
+            "spectral":metrics.bands,
+            "stereo":{"correlation":metrics.stereo_correlation,"width_db":metrics.stereo_width_db,"pan_balance":metrics.pan_balance},
+            "crest_factor_db":metrics.crest_factor_db,
             "representation":"48 kHz 16-bit PCM stereo WAV, delivered to you as audio input in the order of clips, each preceded by a caption naming it. A comparison shares one protective gain, so relative level is the mix's own.",
-            "next_step":"Judge only what you actually hear in the delivered audio. If the audio did not reach you, say that nothing was heard. After an edit, listen to the same bars with compare_to set to this audition_id to hear before and after. Up to the latest four audition_ids are retained, fewer when they are long; this one always is."
+            "next_step":"Judge only what you actually hear in the delivered audio. If the audio did not reach you, say that nothing was heard. After an edit, listen to the same bars/section/tracks with compare_to set to this audition_id to hear before and after. Up to the latest four audition_ids are retained, fewer when they are long; this one always is."
         });
         Ok(ListeningResult {
             owner: self.owner,
@@ -696,6 +873,10 @@ mod tests {
                     start_seconds: 0.0,
                     seconds,
                     timing_sha256: String::new(),
+                    section: None,
+                    instance: None,
+                    tracks: Vec::new(),
+                    include_tail: false,
                 },
                 audio: AudioBuffer::new(2, 0, 48_000.0),
             })
@@ -731,5 +912,83 @@ mod tests {
         let back: Audition = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, audition);
         assert_eq!(back.text(), audition.report.to_string());
+    }
+
+    #[test]
+    fn section_multitrack_solo_and_tail_listening_with_strict_compare() {
+        let (mut session, lead) = fixture();
+        let pad = session.add_default_instrument_track("Pad").unwrap();
+        session
+            .set_track_instrument(pad, "auris.synth.fm2")
+            .unwrap();
+        let pad_clip = session
+            .add_midi_clip(pad, "Pad", Ticks::ZERO, Ticks::from_beats(8.0))
+            .unwrap();
+        session
+            .add_note(pad_clip, Note::new(48, Ticks::ZERO, Ticks::from_beats(6.0)))
+            .unwrap();
+        session
+            .agent_command(crate::live_agent::Command::EditHarmony {
+                start_bar: 1,
+                bars: 2,
+                key: Some("C major".into()),
+                clear_key: false,
+                chords: None,
+                clear_chords: false,
+                section: Some("Chorus".into()),
+                clear_section: false,
+            })
+            .unwrap();
+
+        let solo_req = ListeningRequest {
+            section: Some("Chorus".into()),
+            tracks: vec![lead.0],
+            ..Default::default()
+        };
+        let solo = session
+            .begin_listening_request(&solo_req)
+            .unwrap()
+            .run(&AtomicBool::new(false))
+            .and_then(|r| session.continue_listening(r))
+            .unwrap();
+        assert_eq!(solo.report["range"]["section"], "Chorus");
+        assert_eq!(solo.report["solo_tracks"].as_array().unwrap().len(), 1);
+        assert!(solo.report["spectral"].is_object());
+        assert!(solo.report["stereo"].is_object());
+        assert!(solo.report["crest_factor_db"].is_number());
+        assert!(solo.caption(&solo.clips[0]).contains("solo [Lead]"));
+
+        // Comparing full mix against a solo baseline must be refused.
+        let baseline = solo.report["audition_id"].as_str().unwrap().to_owned();
+        let mismatch = ListeningRequest {
+            section: Some("Chorus".into()),
+            compare_to: Some(baseline.clone()),
+            ..Default::default()
+        };
+        assert!(session.begin_listening_request(&mismatch).is_err());
+
+        // Comparing with include_tail changed must be refused too.
+        let tail_mismatch = ListeningRequest {
+            section: Some("Chorus".into()),
+            tracks: vec![lead.0],
+            include_tail: true,
+            compare_to: Some(baseline),
+            ..Default::default()
+        };
+        assert!(session.begin_listening_request(&tail_mismatch).is_err());
+
+        // include_tail without compare_to extends duration beyond dry 2 bars (4.0s at 120 BPM).
+        let with_tail = session
+            .begin_listening_request(&ListeningRequest {
+                section: Some("Chorus".into()),
+                include_tail: true,
+                ..Default::default()
+            })
+            .unwrap()
+            .run(&AtomicBool::new(false))
+            .and_then(|r| session.continue_listening(r))
+            .unwrap();
+        assert_eq!(with_tail.report["range"]["include_tail"], true);
+        assert!(with_tail.report["range"]["seconds"].as_f64().unwrap() >= 4.0);
     }
 }

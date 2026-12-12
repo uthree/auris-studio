@@ -216,8 +216,11 @@ the voice past it is worse than none. A short pivot (the new key's V in the bar 
 
 ### Singable range
 
-Keep the melody inside the voice's useful range, which for most synthesised voices is about an
-octave and a half. Place the verse in the lower part and the chorus in the upper part rather
+Keep the melody inside the voice's comfortable range. `list_voices` and `inspect_singer` show it
+once `measure_voice_range` has measured the voice: *usable* is where the notes come out at the
+written pitch at all, *comfortable* where they also stay clean. A note outside usable is not
+sung as written, whatever the lint says about the rest; choose another voice or move the key.
+For an unmeasured voice, assume about an octave and a half. Place the verse in the lower part and the chorus in the upper part rather
 than spreading every section over all of it; that is what leaves the chorus room to lift.
 Large leaps, rapid syllables and long high notes each need a release after them, and a gate
 that stops at the grid line is not an ending: leave room for the breath, the decay and the

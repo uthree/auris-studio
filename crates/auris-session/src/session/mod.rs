@@ -183,7 +183,8 @@ pub use plugin_relink::{
 };
 pub use readiness::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
 pub use recognition::{
-    AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription,
+    AudioAnalysisJob, AudioChordSummary, AudioTranscriptionReport, ChordAnalysisJob,
+    ChordAnalysisReport, ClipHumTranscription, PitchRegisterSummary, TranscribedNoteView,
 };
 pub use rhythm::{RhythmGrid, RhythmRow};
 pub use singer::{
@@ -296,6 +297,12 @@ pub struct SessionOptions {
     /// Defaults to `performance-presets.json` in the application configuration directory.
     /// Headless tests opt out so they neither read nor change the user's presets.
     pub performance_presets: Option<PathBuf>,
+    /// The measured singing ranges this installation keeps. `None` keeps measurements in memory
+    /// for the session's lifetime only.
+    ///
+    /// Defaults to `voice_ranges.json` in the application configuration directory. Headless
+    /// tests opt out so they neither read nor change the user's measurements.
+    pub voice_ranges: Option<PathBuf>,
 }
 
 impl Default for SessionOptions {
@@ -313,6 +320,7 @@ impl Default for SessionOptions {
             shipped_dictionary: true,
             plugin_paths: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
+            voice_ranges: Some(crate::voice_ranges::VoiceRangeBook::path()),
         }
     }
 }
@@ -329,6 +337,7 @@ impl SessionOptions {
             shipped_fonts: false,
             soundfont_library: None,
             performance_presets: None,
+            voice_ranges: None,
             autosave: false,
             shipped_dictionary: false,
             master_limiter: false,
@@ -352,6 +361,13 @@ impl SessionOptions {
     /// door, including in a headless frontend.
     pub fn with_performance_presets(mut self, path: impl Into<PathBuf>) -> Self {
         self.performance_presets = Some(path.into());
+        self
+    }
+
+    /// Keeps measured singing ranges in the file at `path`, shared with the window and every
+    /// other door, including in a headless frontend.
+    pub fn with_voice_ranges(mut self, path: impl Into<PathBuf>) -> Self {
+        self.voice_ranges = Some(path.into());
         self
     }
 
@@ -463,6 +479,8 @@ pub struct Session {
     soundfont_library: Option<PathBuf>,
     /// Performance presets kept by this installation.
     performance_presets: crate::performance_presets::PresetLibrary,
+    /// Measured singing ranges kept by this installation.
+    voice_ranges: crate::voice_ranges::VoiceRangeLibrary,
     /// Whether a new document starts with a master limiter — see [`SessionOptions::master_limiter`].
     master_limiter: bool,
     registry: Arc<PluginRegistry>,
@@ -511,6 +529,10 @@ pub struct Session {
     /// The last audio lint an agent asked for, kept so its fixes can be applied by id while
     /// the revision it measured is still the document's.
     pub(crate) lint_audio: Option<crate::lint::AudioLintResult>,
+    /// Tracks currently marked as disposable Score-phase guides, whose accompaniment-style lint
+    /// warnings (`harsh_interval`, `crowded_onset`, `avoid_note`, `muddy_low_interval`,
+    /// `dense_notes`) are downgraded to `Info` until Arrangement replaces them.
+    pub(crate) guide_tracks: std::collections::BTreeSet<TrackId>,
     pub(crate) execution_trace: std::cell::RefCell<crate::execution_trace::Recorder>,
     /// What each recently issued agent revision held, so an edit made on an older revision can
     /// still go through when the clips it touches have not changed since.
@@ -838,6 +860,7 @@ impl Session {
             performance_presets: crate::performance_presets::PresetLibrary::new(
                 options.performance_presets,
             ),
+            voice_ranges: crate::voice_ranges::VoiceRangeLibrary::new(options.voice_ranges),
             master_limiter: options.master_limiter,
             registry,
             device: Some(device),
@@ -861,6 +884,7 @@ impl Session {
             transaction: None,
             revision: 0,
             lint_audio: None,
+            guide_tracks: Default::default(),
             execution_trace: Default::default(),
             issued_revisions: Default::default(),
             listening: Default::default(),

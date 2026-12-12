@@ -556,6 +556,12 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
             ),
+            "audio_assets" => Some(
+                "Inspect, collect, convert or clean project audio assets. Fetch tool_help for each audio_assets operation's arguments.",
+            ),
+            "checkpoints" => Some(
+                "Save, list, restore, audition or remove named song checkpoints. Fetch tool_help for each checkpoints operation's arguments.",
+            ),
             toolbox::script_tools::NAME => Some(toolbox::script_tools::DESCRIPTION),
             _ => None,
         };
@@ -2752,6 +2758,18 @@ mod tests {
                 .unwrap();
             let operation_names = match expected.name.as_str() {
                 "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
+                "audio_assets" => Some(
+                    &[
+                        "search_online",
+                        "inspect_page",
+                        "preview_url",
+                        "search",
+                        "inspect",
+                        "import_url",
+                        "process",
+                    ][..],
+                ),
+                "checkpoints" => Some(&["list", "create", "restore", "compare"][..]),
                 toolbox::script_tools::NAME => Some(&["list", "inspect", "register", "run"][..]),
                 _ => None,
             };

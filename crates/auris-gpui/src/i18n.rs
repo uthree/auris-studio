@@ -560,6 +560,9 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         SessionError::NothingToStem => Key::ErrorNothingToStem.get(language).to_string(),
         SessionError::NotOverlapping => Key::ErrorNotOverlapping.get(language).to_string(),
         SessionError::TooManyMonitors { limit } => messages::too_many_monitors(language, *limit),
+        SessionError::TooManyRangeSpeakers { limit, offered } => {
+            messages::too_many_range_speakers(language, *limit, *offered)
+        }
         SessionError::RecordingInProgress => {
             Key::ErrorRecordingInProgress.get(language).to_string()
         }
@@ -1212,6 +1215,10 @@ mod tests {
                 auris_session::performance_presets::KeepRefusal::Exists,
             ),
             SessionError::UnknownComment(4),
+            SessionError::TooManyRangeSpeakers {
+                limit: 64,
+                offered: 90,
+            },
             SessionError::UnknownMixerNode("effect:9".into()),
             SessionError::EmptyComment,
             SessionError::UnknownGlissando(3),

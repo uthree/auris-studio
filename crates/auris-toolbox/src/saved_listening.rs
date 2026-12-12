@@ -1,7 +1,7 @@
 //! Saved-project `listen` keeps opaque audio baselines between calls that each open the file anew.
 
 use crate::*;
-use auris_session::audio_audition::{Audition, ListeningContext};
+use auris_session::audio_audition::{Audition, ListeningContext, ListeningRequest};
 use std::sync::{Mutex, OnceLock};
 
 // Two projects, each with the session's four bounded 30-second excerpts, stay below 128 MiB.
@@ -9,22 +9,12 @@ static CONTEXTS: OnceLock<Mutex<Vec<(PathBuf, ListeningContext)>>> = OnceLock::n
 
 /// Renders the saved project's bars and answers the whole [`Audition`] as JSON, clips included;
 /// the MCP door turns it into a text block and audio blocks.
-pub(crate) fn run(
-    session: &mut Session,
-    start_bar: u32,
-    bars: u32,
-    compare_to: Option<&str>,
-) -> Result<String, String> {
-    let audition = listen(session, start_bar, bars, compare_to)?;
+pub(crate) fn run(session: &mut Session, request: &ListeningRequest) -> Result<String, String> {
+    let audition = listen(session, request)?;
     serde_json::to_string(&audition).map_err(|e| e.to_string())
 }
 
-fn listen(
-    session: &mut Session,
-    start_bar: u32,
-    bars: u32,
-    compare_to: Option<&str>,
-) -> Result<Audition, String> {
+fn listen(session: &mut Session, request: &ListeningRequest) -> Result<Audition, String> {
     let key = session
         .path()
         .ok_or("Missing saved project path")?
@@ -41,7 +31,7 @@ fn listen(
     };
     session.swap_listening_context(&mut context);
     let result = (|| {
-        let job = session.begin_listening(start_bar, bars, compare_to)?;
+        let job = session.begin_listening_request(request)?;
         let result = job.run(crate::cancellation::current().flag())?;
         session.continue_listening(result)
     })();
@@ -76,7 +66,7 @@ mod tests {
             .unwrap();
         session.save(&path).unwrap();
         let original = std::fs::read(&path).unwrap();
-        let first = listen(&mut session, 1, 1, None).unwrap();
+        let first = listen(&mut session, &ListeningRequest::bars(1, 1, None)).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original);
         drop(session);
         // A second call opens the file anew, as every MCP call does.
@@ -84,7 +74,11 @@ mod tests {
         session.set_param(auris_session::ParamTarget::TrackGain(track), -12.0);
         session.save_from_tool().unwrap();
         let edited = std::fs::read(&path).unwrap();
-        let second = listen(&mut session, 1, 1, first.report["audition_id"].as_str()).unwrap();
+        let second = listen(
+            &mut session,
+            &ListeningRequest::bars(1, 1, first.report["audition_id"].as_str()),
+        )
+        .unwrap();
         assert_eq!(second.report["compare_to"], first.report["audition_id"]);
         assert_eq!(std::fs::read(&path).unwrap(), edited);
         assert_eq!(second.clips.len(), 2);

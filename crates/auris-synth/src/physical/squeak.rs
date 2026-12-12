@@ -18,10 +18,10 @@
 use std::f32::consts::TAU;
 
 /// Most harmonics of the knocking that are summed; those past the band edge are left out.
-const HARMONICS: usize = 6;
+const HARMONICS: usize = 3;
 
 /// How much of the squeak is friction hiss rather than the ridges' tone.
-const HISS: f32 = 0.35;
+const HISS: f32 = 0.70;
 
 /// How far the hand's speed wanders while it slides, as a gain on noise smoothed over a few
 /// milliseconds: a couple of percent, for a fingertip does not glide at an even rate.
@@ -60,7 +60,9 @@ impl Grain {
             if cycles * order >= 0.45 {
                 break;
             }
-            tone += (TAU * order * self.phase).sin() / order;
+            // Softer upper-harmonic roll-off keeps the ridge contact sounding like skin on
+            // wire rather than a sawtooth chirp.
+            tone += (TAU * order * self.phase).sin() / (order * order);
         }
         // The rubbing itself: white noise with its low end taken off.
         let hiss = white - self.hiss;

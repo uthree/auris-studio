@@ -1661,7 +1661,7 @@ impl AurisApp {
                 start,
                 preset,
             } => {
-                let recipe = ClipRecipe::new(preset, self.next_seed());
+                let recipe = ClipRecipe::new(preset, self.session.fresh_seed());
                 match self.session.generate_clip_here(track, start, recipe) {
                     Ok(clip) => {
                         self.select_clip(Some(clip));
@@ -1673,7 +1673,7 @@ impl AurisApp {
                 }
             }
             MenuCommand::AccompanyClip(clip) => {
-                let seed = self.next_seed();
+                let seed = self.session.fresh_seed();
                 match self.session.accompany(clip, &DEFAULT_PARTS, seed) {
                     Ok(report) => {
                         // The melody stays selected. What was added is around it, and pointing the

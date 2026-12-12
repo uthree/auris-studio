@@ -252,10 +252,21 @@ impl Rpc {
         prefs: &auris_session::AgentPreferences,
         cwd: &Path,
         mcp: Option<&LiveMcp>,
+        bridge: Option<&Bridge>,
     ) -> Result<Self, String> {
         tokio::time::timeout(STARTUP_TIMEOUT, async {
             let mut rpc = Self::spawn(prefs, cwd, &[], None).await?;
             let configuration = rpc.request("config/read", json!({})).await?;
+            if mcp.is_some()
+                && let Some(bridge) = bridge
+            {
+                // Probe inputModalities before starting the MCP-connected Codex process so
+                // LiveMcp's initial `tools/list` advertises `listen` only for audio-capable models.
+                let hearing = fetch_models(&mut rpc)
+                    .await
+                    .is_ok_and(|models| model_hears(&models, &prefs.model));
+                bridge.set_hearing(hearing);
+            }
             let mut overrides = Vec::new();
             // Empty TOML tables merge with inherited configuration. Disable each inherited
             // server explicitly, then restart before any thread or MCP connection is opened.
@@ -409,7 +420,7 @@ pub(crate) async fn complete(
     prompt: &str,
 ) -> Result<String, String> {
     let cwd = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut rpc = Rpc::connect(prefs, cwd.path(), None).await?;
+    let mut rpc = Rpc::connect(prefs, cwd.path(), None, None).await?;
     let result = async {
         let thread = rpc
             .request(
@@ -484,9 +495,27 @@ pub(crate) async fn complete(
     result
 }
 
-pub(crate) async fn list_models(prefs: &auris_session::AgentPreferences) -> Result<String, String> {
-    let cwd = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut rpc = Rpc::connect(prefs, cwd.path(), None).await?;
+fn model_supports_audio(model: &Value) -> bool {
+    model["inputModalities"]
+        .as_array()
+        .is_some_and(|modalities| modalities.iter().any(|modality| modality == "audio"))
+}
+
+fn model_hears(models: &[Value], selected: &str) -> bool {
+    let selected = selected.trim();
+    models
+        .iter()
+        .find(|model| {
+            if selected.is_empty() {
+                model["isDefault"] == true
+            } else {
+                model["model"].as_str() == Some(selected) || model["id"].as_str() == Some(selected)
+            }
+        })
+        .is_some_and(model_supports_audio)
+}
+
+async fn fetch_models(rpc: &mut Rpc) -> Result<Vec<Value>, String> {
     let mut models = Vec::new();
     let mut cursor = Value::Null;
     for _ in 0..10 {
@@ -494,14 +523,7 @@ pub(crate) async fn list_models(prefs: &auris_session::AgentPreferences) -> Resu
             .request("model/list", json!({"cursor":cursor,"limit":100}))
             .await?;
         if let Some(data) = page["data"].as_array() {
-            models.extend(
-                data.iter()
-                    .filter_map(|model| model["model"].as_str().map(|name| json!({
-                        "name":name,
-                        "display_name":model["displayName"],
-                        "efforts":model["supportedReasoningEfforts"].as_array().map(|efforts| efforts.iter().filter_map(|effort| effort["reasoningEffort"].as_str()).collect::<Vec<_>>())
-                    }))),
-            );
+            models.extend(data.iter().cloned());
         }
         cursor = page["nextCursor"].clone();
         if cursor.is_null() {
@@ -511,7 +533,32 @@ pub(crate) async fn list_models(prefs: &auris_session::AgentPreferences) -> Resu
     if !cursor.is_null() {
         return Err("Codex returned too many model pages".into());
     }
+    Ok(models)
+}
+
+pub(crate) async fn list_models(prefs: &auris_session::AgentPreferences) -> Result<String, String> {
+    let cwd = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut rpc = Rpc::connect(prefs, cwd.path(), None, None).await?;
+    let raw = fetch_models(&mut rpc).await;
     rpc.stop().await;
+    let models: Vec<Value> = raw?
+        .iter()
+        .filter_map(|model| {
+            model["model"].as_str().map(|name| {
+                json!({
+                    "name": name,
+                    "display_name": model["displayName"],
+                    "audio": model_supports_audio(model),
+                    "efforts": model["supportedReasoningEfforts"].as_array().map(|efforts| {
+                        efforts
+                            .iter()
+                            .filter_map(|effort| effort["reasoningEffort"].as_str())
+                            .collect::<Vec<_>>()
+                    })
+                })
+            })
+        })
+        .collect();
     Ok(json!({"models":models}).to_string())
 }
 
@@ -533,7 +580,7 @@ pub(crate) async fn run(
     let mut rpc = tokio::select! {
         biased;
         _ = &mut cancelled => return Ok(()),
-        result = Rpc::connect(prefs, working.path(), Some(&mcp)) => result?,
+        result = Rpc::connect(prefs, working.path(), Some(&mcp), Some(bridge)) => result?,
     };
     let result = tokio::select! {
         biased;
@@ -642,11 +689,13 @@ async fn conversation(
             }
         };
         context.clear();
+        bridge.clear_visual();
         mcp.set_active(true);
         let turn = rpc.request("turn/start", json!({"threadId":thread_id,"input":input,"effort":if prefs.effort == auris_session::ReasoningEffort::Default { Value::Null } else { json!(prefs.effort.as_str()) }})).await?;
         rpc.turn = turn["turn"]["id"].as_str().map(str::to_owned);
         let answer = receive_turn(rpc, bridge, &thread_id).await;
         mcp.set_active(false);
+        bridge.clear_visual();
         rpc.turn = None;
         let display = wire["display"].as_str().unwrap_or(&said);
         match &answer {
@@ -797,24 +846,33 @@ async fn receive_turn(rpc: &mut Rpc, bridge: &Bridge, thread: &str) -> Result<St
                     bridge.emit(json!({"event":"phase","phase":"tool"}));
                     bridge.emit(json!({"event":"call","call_id":item["id"],"tool":item["tool"],"args":item["arguments"]}));
                 } else {
+                    let ok = item["status"] == "completed"
+                        && item["error"].is_null()
+                        && item["result"]["isError"] != true;
                     // Images stay out of the text details; the transcript shows them as pictures.
                     let images = super::result_images(&item["result"]["content"]);
-                    let text = item["error"]["message"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            item["result"]["content"]
-                                .as_array()
-                                .map(|content| {
-                                    content
-                                        .iter()
-                                        .filter_map(|part| part["text"].as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                })
-                                .unwrap_or_default()
-                        });
-                    bridge.emit(json!({"event":"result","call_id":item["id"],"tool":item["tool"],"ok":item["status"] == "completed" && item["error"].is_null() && item["result"]["isError"] != true,"text":text,"images":images}));
+                    // Codex truncates large (>1 MiB) MCP tool notifications to a raw JSON string
+                    // containing base64 audio. When LiveMcp handled `listen`, use the clean
+                    // report text and playable clips queued directly on the bridge instead.
+                    let (text, audio) = if ok && item["tool"] == crate::host::LISTEN {
+                        bridge
+                            .take_mcp_audition()
+                            .unwrap_or_else(|| (mcp_result_text(item), Vec::new()))
+                    } else {
+                        (mcp_result_text(item), Vec::new())
+                    };
+                    let mut event = json!({
+                        "event": "result",
+                        "call_id": item["id"],
+                        "tool": item["tool"],
+                        "ok": ok,
+                        "text": text,
+                        "images": images,
+                    });
+                    if !audio.is_empty() {
+                        event["audio"] = json!(audio);
+                    }
+                    bridge.emit(event);
                 }
             }
             "thread/tokenUsage/updated" => usage.add(&params["tokenUsage"]["last"]),
@@ -839,6 +897,24 @@ async fn receive_turn(rpc: &mut Rpc, bridge: &Bridge, thread: &str) -> Result<St
             _ => {}
         }
     }
+}
+
+fn mcp_result_text(item: &Value) -> String {
+    item["error"]["message"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            item["result"]["content"]
+                .as_array()
+                .map(|content| {
+                    content
+                        .iter()
+                        .filter_map(|part| part["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        })
 }
 
 /// What one turn cost. Codex reports each model response's tokens as `last` in a
@@ -1001,6 +1077,298 @@ mod tests {
         assert!(require_chatgpt(&json!({"account":{"type":"chatgpt"}})).is_ok());
         assert!(require_chatgpt(&json!({"account":{"type":"apiKey"}})).is_err());
         assert!(require_chatgpt(&json!({"account":null})).is_err());
+    }
+
+    #[test]
+    fn model_hears_detects_audio_input_modality() {
+        let models = vec![
+            json!({"model":"gpt-6.3-astra","id":"gpt-6.3-astra","isDefault":true,"inputModalities":["text","image","audio"]}),
+            json!({"model":"gpt-6.2-sol","id":"gpt-6.2-sol","isDefault":false,"inputModalities":["text","image"]}),
+            json!({"model":"legacy","id":"legacy","isDefault":false}),
+        ];
+        assert!(model_hears(&models, "gpt-6.3-astra"));
+        assert!(model_hears(&models, ""));
+        assert!(!model_hears(&models, "gpt-6.2-sol"));
+        assert!(!model_hears(&models, "legacy"));
+        assert!(!model_hears(&models, "unknown-model"));
+    }
+
+    #[tokio::test]
+    async fn codex_hearing_model_uses_listen_mcp_audio_local_audio_and_survives_truncated_notification()
+     {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (bridge, commands, events) = crate::worker::test_bridge();
+            bridge.set_hearing(true);
+            let mcp = LiveMcp::start(ToolHost::new(bridge.clone())).await.unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (reader, writer) = tokio::io::split(client);
+            let mut rpc = Rpc::transport(None, writer, reader);
+            let prefs = auris_session::AgentPreferences {
+                backend: "codex".into(),
+                model: "gpt-6.3-astra".into(),
+                ..Default::default()
+            };
+            let cwd = tempfile::tempdir().unwrap();
+            let audio = cwd.path().join("reference.wav");
+            crate::attachments::tests::reference_wav(&audio);
+            commands
+                .send(
+                    json!({"say":"Listen to bar 1", "attachments":[audio]})
+                        .to_string(),
+                )
+                .unwrap();
+            let drive = async {
+                conversation(
+                    &mut rpc,
+                    &prefs,
+                    &bridge,
+                    &mcp,
+                    cwd.path(),
+                    HistoryInput {
+                        path: None,
+                        fresh: false,
+                        project: false,
+                        snapshot: None,
+                    },
+                )
+                .await
+                .unwrap();
+            };
+            let peer = async {
+                let (reader, mut writer) = tokio::io::split(server);
+                let mut lines = BufReader::new(reader).lines();
+                let mut next = async || {
+                    serde_json::from_str::<Value>(&lines.next_line().await.unwrap().unwrap())
+                        .unwrap()
+                };
+                let request = next().await;
+                assert_eq!(request["method"], "thread/start");
+                reply(
+                    &mut writer,
+                    json!({"id":request["id"],"result":{"thread":{"id":"thread"}}}),
+                )
+                .await;
+                let request = next().await;
+                assert_eq!(request["method"], "mcpServerStatus/list");
+                reply(
+                    &mut writer,
+                    json!({"id":request["id"],"result":{"data":[{"name":"auris_live","tools":{"listen":{}}}]}}),
+                )
+                .await;
+                let request = next().await;
+                assert_eq!(request["method"], "turn/start");
+                let input = request["params"]["input"].as_array().unwrap();
+                assert_eq!(input.len(), 3, "{input:?}");
+                assert_eq!(input[2]["type"], "localAudio");
+                assert!(Path::new(input[2]["path"].as_str().unwrap()).is_file());
+                reply(
+                    &mut writer,
+                    json!({"id":request["id"],"result":{"turn":{"id":"turn"}}}),
+                )
+                .await;
+
+                // Connect over real HTTP MCP: verify `listen` is listed and returns audio/wav.
+                let http = reqwest::Client::new();
+                let mcp_call = |value: Value, session: Option<&str>| {
+                    let mut req = http
+                        .post(&mcp.url)
+                        .bearer_auth(&mcp.token)
+                        .header("Accept", "application/json, text/event-stream");
+                    if let Some(session) = session {
+                        req = req.header("mcp-session-id", session);
+                    }
+                    req.json(&value)
+                };
+                let parse = |body: &str| {
+                    serde_json::from_str::<Value>(body)
+                        .ok()
+                        .or_else(|| {
+                            body.lines()
+                                .filter_map(|line| line.strip_prefix("data: "))
+                                .find_map(|line| serde_json::from_str(line).ok())
+                        })
+                        .expect("MCP JSON or SSE")
+                };
+                let init = mcp_call(
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"codex-fixture","version":"1"}}}),
+                    None,
+                )
+                .send()
+                .await
+                .unwrap();
+                let session = init
+                    .headers()
+                    .get("mcp-session-id")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                mcp_call(
+                    json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                    Some(&session),
+                )
+                .send()
+                .await
+                .unwrap();
+                let listed = parse(
+                    &mcp_call(
+                        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+                        Some(&session),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                );
+                assert!(
+                    listed["result"]["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|tool| tool["name"] == "listen"),
+                    "hearing Codex model must be offered listen"
+                );
+                let listen_reply = parse(
+                    &mcp_call(
+                        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"listen","arguments":{"start_bar":1,"bars":1}}}),
+                        Some(&session),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                );
+                assert_ne!(listen_reply["result"]["isError"], true, "{listen_reply}");
+                let blocks = listen_reply["result"]["content"].as_array().unwrap();
+                assert_eq!(blocks[0]["type"], "text");
+                assert_eq!(blocks[1]["type"], "text");
+                assert_eq!(blocks[2]["type"], "audio");
+                assert_eq!(blocks[2]["mimeType"], "audio/wav");
+                assert!(!blocks[2]["data"].as_str().unwrap().is_empty());
+
+                // Simulate Codex's >1 MiB truncated mcpToolCall notification echoing raw JSON text.
+                reply(
+                    &mut writer,
+                    json!({
+                        "method": "item/completed",
+                        "params": {
+                            "threadId": "thread",
+                            "turnId": "turn",
+                            "item": {
+                                "id": "call-listen-1",
+                                "type": "mcpToolCall",
+                                "tool": "listen",
+                                "status": "completed",
+                                "error": null,
+                                "result": {
+                                    "isError": false,
+                                    "content": [{
+                                        "type": "text",
+                                        "text": "{\"content\":[{\"type\":\"audio\",\"data\":\"UklGR...truncated...\"}]}"
+                                    }]
+                                }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                reply(
+                    &mut writer,
+                    json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","delta":"Heard bar 1 clearly."}}),
+                )
+                .await;
+                reply(
+                    &mut writer,
+                    json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}),
+                )
+                .await;
+            };
+            let owner = async {
+                let mut session =
+                    auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+                let track = session.add_default_instrument_track("Piano").unwrap();
+                let clip = session
+                    .add_midi_clip(
+                        track,
+                        "Bar 1",
+                        auris_session::prelude::Ticks::ZERO,
+                        auris_session::prelude::Ticks::from_beats(4.0),
+                    )
+                    .unwrap();
+                session
+                    .add_note(
+                        clip,
+                        auris_session::prelude::Note::new(
+                            60,
+                            auris_session::prelude::Ticks::ZERO,
+                            auris_session::prelude::Ticks::from_beats(2.0),
+                        ),
+                    )
+                    .unwrap();
+                let mut saw_clean_listen_result = false;
+                loop {
+                    let event = match events.try_recv() {
+                        Ok(event) => event,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                            continue;
+                        }
+                        Err(error) => panic!("{error}"),
+                    };
+                    match event["event"].as_str().unwrap_or_default() {
+                        "permission" => {
+                            commands
+                                .send(
+                                    json!({"event":"permission_result","id":event["id"],"ok":true})
+                                        .to_string(),
+                                )
+                                .unwrap();
+                        }
+                        "edit" => {
+                            assert_eq!(event["command"]["action"], "listen");
+                            let job = session.begin_listening(1, 1, None).unwrap();
+                            let cancel = std::sync::atomic::AtomicBool::new(false);
+                            let rendered = job.run(&cancel).unwrap();
+                            let audition = session.continue_listening(rendered).unwrap();
+                            commands
+                                .send(
+                                    json!({"event":"edit_result","ok":true,"audition":audition})
+                                        .to_string(),
+                                )
+                                .unwrap();
+                        }
+                        "result" if event["tool"] == "listen" => {
+                            assert_eq!(event["ok"], true);
+                            let text = event["text"].as_str().unwrap();
+                            assert!(
+                                !text.contains("UklGR...truncated"),
+                                "must not leak truncated base64 JSON into chat transcript: {text}"
+                            );
+                            assert!(text.contains("audition_id"), "{text}");
+                            let clips = event["audio"].as_array().unwrap();
+                            assert_eq!(clips.len(), 1);
+                            assert_eq!(clips[0]["label"], "excerpt");
+                            assert!(!clips[0]["wav_base64"].as_str().unwrap().is_empty());
+                            saw_clean_listen_result = true;
+                        }
+                        "answer" => {
+                            assert_eq!(event["text"], "Heard bar 1 clearly.");
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(saw_clean_listen_result);
+                drop(commands);
+            };
+            let ((), (), ()) = tokio::join!(drive, peer, owner);
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -1301,7 +1669,9 @@ mod tests {
             ..Default::default()
         };
         let cwd = tempfile::tempdir().unwrap();
-        let mut rpc = Rpc::connect(&prefs, cwd.path(), Some(&mcp)).await.unwrap();
+        let mut rpc = Rpc::connect(&prefs, cwd.path(), Some(&mcp), None)
+            .await
+            .unwrap();
         let thread = rpc.request("thread/start", json!({"cwd":cwd.path(),"ephemeral":true,"sandbox":"read-only","approvalPolicy":"on-request","baseInstructions":crate::preamble()})).await.unwrap();
         // Some CLI versions canonicalize the renamed fast tier to its original API name.
         assert!(matches!(

@@ -12,6 +12,14 @@
 //! Chords are left out on purpose; a chord is louder than a single note on every instrument,
 //! which is the player's doing, not the instrument's.
 //!
+//! Most of the pack answers velocity in proportion, so that one phrase at one velocity is a
+//! fair comparison of all of them. The piano and the brass do not: their touch is the recorded
+//! instruments', and going from *mezzo forte* to [`VELOCITY`] raises them five decibels where
+//! it raises the rest two, so the velocity the phrase is played at decides how loud they come
+//! out against the others. They are measured where most of what is written for them is played, at
+//! [`MEZZO_FORTE`], and held to where an instrument of the pack's own touch stands there:
+//! [`target`] has both. Played harder they rise past the others, as the instruments do.
+//!
 //! ```
 //! use auris_core::Instrument;
 //! use auris_synth::level_reference::{REFERENCE_LUFS, phrase, phrase_loudness};
@@ -35,6 +43,11 @@ const BEAT: usize = 24_000;
 const BARS: usize = 4;
 /// What the phrase is played at: a firm *mezzo forte*, not the top of the range.
 pub const VELOCITY: f32 = 0.8;
+
+/// What an instrument with a recorded instrument's range of touch is measured at: MIDI's 83,
+/// where notation software writes *mf* and where the piano's and the brass's touch is fitted
+/// to the recordings' *mezzo forte*.
+pub const MEZZO_FORTE: f32 = 0.65;
 
 /// The integrated loudness every built-in sound's default patch reads on its [`phrase`].
 ///
@@ -62,14 +75,37 @@ pub fn register(id: &str) -> u8 {
     }
 }
 
-/// Four bars of quarter notes from `root`, each held for most of its beat.
-pub fn melody(root: u8) -> Vec<NoteEvent> {
+/// Whether `id`'s touch is a recorded instrument's, far wider than velocity in proportion:
+/// the instruments [`MEZZO_FORTE`] is for.
+pub fn wide_touch(id: &str) -> bool {
+    matches!(id, "auris.physical.piano" | "auris.physical.brass")
+}
+
+/// The velocity `id`'s [`phrase`] is played at.
+pub fn velocity(id: &str) -> f32 {
+    if wide_touch(id) {
+        MEZZO_FORTE
+    } else {
+        VELOCITY
+    }
+}
+
+/// The integrated loudness `id`'s [`phrase`] is held to: [`REFERENCE_LUFS`], or for an
+/// instrument measured at another [`velocity`], where one whose level is in proportion to
+/// velocity stands there.
+pub fn target(id: &str) -> f32 {
+    REFERENCE_LUFS + 20.0 * (velocity(id) / VELOCITY).log10()
+}
+
+/// Four bars of quarter notes from `root` at `velocity`, each held for most of its beat.
+pub fn melody(root: u8, velocity: f32) -> Vec<NoteEvent> {
     const DEGREES: [u8; 16] = [0, 2, 4, 5, 7, 5, 4, 2, 0, 4, 7, 12, 7, 4, 2, 0];
     events(
         DEGREES
             .iter()
             .enumerate()
             .map(|(beat, degree)| (beat * BEAT, BEAT * 7 / 8, root.saturating_add(*degree))),
+        velocity,
     )
 }
 
@@ -98,26 +134,26 @@ pub fn beat(id: &str) -> Vec<NoteEvent> {
             _ => {}
         }
     }
-    events(hits)
+    events(hits, VELOCITY)
 }
 
 /// The phrase the instrument `id` is measured on: [`beat`] for a kit, otherwise [`melody`] in
-/// its [`register`].
+/// its [`register`] at its [`velocity`].
 pub fn phrase(id: &str) -> Vec<NoteEvent> {
     if is_drum_kit(id) {
         beat(id)
     } else {
-        melody(register(id))
+        melody(register(id), velocity(id))
     }
 }
 
-/// Note-ons and note-offs for `(start, length, key)` notes, in frame order.
-fn events(notes: impl IntoIterator<Item = (usize, usize, u8)>) -> Vec<NoteEvent> {
+/// Note-ons and note-offs for `(start, length, key)` notes at `velocity`, in frame order.
+fn events(notes: impl IntoIterator<Item = (usize, usize, u8)>, velocity: f32) -> Vec<NoteEvent> {
     let mut events: Vec<NoteEvent> = notes
         .into_iter()
         .flat_map(|(at, length, key)| {
             [
-                NoteEvent::note_on(at as u32, key, VELOCITY),
+                NoteEvent::note_on(at as u32, key, velocity),
                 NoteEvent::NoteOff {
                     frame: (at + length) as u32,
                     key,

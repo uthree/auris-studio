@@ -67,7 +67,7 @@ pub use catalog::{ToolDefinition, argument_error_hint, parameter_schema, tool_ca
 pub use drums::analyze_drum_kit;
 pub use editing::{analyze_music, inspect_composition};
 pub use project_files::create_project;
-pub use recognition::analyze_chords;
+pub use recognition::{analyze_chords, transcribe_audio};
 pub use track_editing::convert_track_to_audio;
 
 /// Shared composition guidance for writing foreground phrases through any agent transport.
@@ -119,6 +119,7 @@ sound_design analyze and compare_to, then import_audio or load_sample only the s
 Search script_tools before writing a reusable script. Inspect the shared version before running it in the current project.
 For sample edits, request sound_design analyze with profile {} for short-time RMS, quiet regions and band energy over time. Use inspect_join for a cut or loop seam to measure each channel's sample step and find a nearby cut with a smaller step. Use the source_frame and clip_seconds coordinates to align edits.
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
+For audio transcription, import the audio onto a guide track, run transcribe_audio (profile 'polyphonic' for chords/piano/mixes via bundled Basic Pitch ONNX, 'instrument' for monophonic melodies, or 'voice' for singing) and analyze_chords (works on both audio and note tracks), then refine against the guide using listen overlay when audio listening is available.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
 give render, export_midi, export_timeline, verify_render, load_sample, import_audio and import_midi a relative path such as renders/mix.wav
@@ -167,7 +168,8 @@ set_sidechain replaces or clears a sidechain. Add/remove/move/enable inserts and
 through this tool. All routing must remain a DAG. Parallel effects use bus branches.
 Use automation for parameter curves. Static settings may be overridden by existing automation.
 
-Choose a singer voice with list_voices/set_singer_voice and inspect_singer; write_lyrics then sing creates
+Choose a singer voice with list_voices/set_singer_voice and inspect_singer, by measured range where the
+voices have one (measure_voice_range); write_lyrics then sing creates
 a real take. Confirm take_state current before completion. A guide voice or stale take is unfinished.
 Every song with words must carry the song-wide lyrics annotation (video captions and lyric sheets read it,
 never the clips): write_lyrics writes it for the lines it sets; after editing sung notes or
@@ -785,7 +787,8 @@ pub mod accompany {
         /// The parts to write: lead, chords, pad, arp, bass, drums, kick, snare or hat.
         /// Bass, chords and drums when left out.
         pub parts: Option<Vec<String>>,
-        /// The first part's seed; the rest count up from it. 0 when left out.
+        /// The first part's seed; the rest count up from it. Drawn at random when left out,
+        /// and reported.
         pub seed: Option<u64>,
     }
 
@@ -809,8 +812,9 @@ pub mod accompany {
         };
         let mut session = opened(&args.project)?;
         let id = ClipId(args.clip);
+        let seed = args.seed.unwrap_or_else(|| session.fresh_seed());
         let report = session
-            .accompany(id, &parts, args.seed.unwrap_or(0))
+            .accompany(id, &parts, seed)
             .map_err(|error| error.to_string())?;
         save_from_tool(&mut session)?;
 
@@ -826,13 +830,14 @@ pub mod accompany {
             .collect();
         let mut text = format!(
             "Read the melody in {} — {} bars — and wrote {} chords under it. Key: {}. \
-             Band: {} ({} notes between them). Saved.",
+             Band: {} ({} notes between them), seed {} counting up part by part. Saved.",
             args.clip,
             report.bars,
             report.chords,
             report.key.to_text(),
             band.join(", "),
             report.notes,
+            seed,
         );
         if report.substituted {
             text.push_str(

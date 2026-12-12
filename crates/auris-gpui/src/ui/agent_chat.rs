@@ -3061,21 +3061,16 @@ impl AurisApp {
             return Err("The open document changed; start a new conversation".into());
         }
         self.check_agent_edit(command)?;
-        let auris_session::live_agent::Command::Listen {
-            start_bar,
-            bars,
-            compare_to,
-        } = serde_json::from_value(command.clone()).map_err(|error| error.to_string())?
-        else {
+        let parsed: auris_session::live_agent::Command =
+            serde_json::from_value(command.clone()).map_err(|error| error.to_string())?;
+        let Some(request) = parsed.listening_request() else {
             return Err("Expected listen".into());
         };
         let operation = auris_session::agent_policy::Operation::parse(
             "edit_project",
             &serde_json::json!({"command":command}),
         )?;
-        let job = self
-            .session
-            .begin_listening(start_bar, bars, compare_to.as_deref())?;
+        let job = self.session.begin_listening_request(&request)?;
         let link = self.agent_chat.link.as_mut().ok_or("The agent stopped")?;
         if link.listening.is_some() {
             return Err("A listening operation is already running".into());

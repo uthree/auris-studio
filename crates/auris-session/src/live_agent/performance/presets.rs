@@ -17,10 +17,18 @@ pub enum PresetOperation {
         /// from that instrument and the clip's notes.
         clip: Option<u64>,
     },
-    /// Replace a clip's (or one drum writer's) stages with a preset's. Pitch and octave stages are skipped on drums.
+    /// Replace one clip's, several clips', or every MIDI clip on a track's (or one drum writer's)
+    /// stages with a preset's in one Undo step. Supply exactly one of clip, track or clips. Pitch
+    /// and octave stages are skipped on drums.
     Apply {
-        /// Stable MIDI clip ID.
-        clip: u64,
+        /// Stable MIDI clip ID (omit when targeting track or clips).
+        clip: Option<u64>,
+        /// Stable track ID: applies the preset to every MIDI clip on that track in one Undo step.
+        track: Option<u64>,
+        /// 1..64 MIDI clip IDs to update together in one Undo step.
+        #[serde(default)]
+        #[schemars(length(max = 64))]
+        clips: Vec<u64>,
         /// Exact preset name from list.
         preset: String,
         /// Exact drum writer name; omit for the whole clip.
@@ -144,39 +152,139 @@ impl Session {
             }
             PresetOperation::Apply {
                 clip,
+                track,
+                clips,
                 preset,
                 drum_voice,
             } => {
-                let clip = ClipId(clip);
+                let target_ways = usize::from(clip.is_some())
+                    + usize::from(track.is_some())
+                    + usize::from(!clips.is_empty());
+                if target_ways != 1 {
+                    return Err("Supply exactly one of clip, track or clips".into());
+                }
                 let listed = self.performance_preset(&preset).ok_or_else(|| {
                     format!("No preset is named '{}'; list names them", preset.trim())
                 })?;
-                let skipped = match drum_voice.as_deref() {
-                    None => self
-                        .apply_performance_preset(clip, &preset)
-                        .map_err(|e| e.to_string())?,
-                    Some(voice) => {
-                        self.performance_scope(clip, Some(voice))?;
-                        let (mut stack, skipped) = listed.preset.stack_for(clip.0, false);
-                        stack.retain(|stage| !matches!(stage, NoteTransform::ForDrumVoice { .. }));
-                        let mut outer = self
-                            .clip_transforms(clip)
-                            .map_err(|e| e.to_string())?
-                            .to_vec();
-                        scope_into(&mut outer, Some(voice), stack);
-                        self.begin_transaction(crate::Edit::SetClipTransforms(clip));
-                        let result = self.set_clip_transforms(clip, outer);
-                        self.end_transaction();
-                        result.map_err(|e| e.to_string())?;
-                        skipped
+                if let Some(clip_id) = clip {
+                    let clip = ClipId(clip_id);
+                    let skipped = match drum_voice.as_deref() {
+                        None => self
+                            .apply_performance_preset(clip, &preset)
+                            .map_err(|e| e.to_string())?,
+                        Some(voice) => {
+                            self.performance_scope(clip, Some(voice))?;
+                            let (mut stack, skipped) = listed.preset.stack_for(clip.0, false);
+                            stack.retain(|stage| {
+                                !matches!(stage, NoteTransform::ForDrumVoice { .. })
+                            });
+                            let mut outer = self
+                                .clip_transforms(clip)
+                                .map_err(|e| e.to_string())?
+                                .to_vec();
+                            scope_into(&mut outer, Some(voice), stack);
+                            self.begin_transaction(crate::Edit::SetClipTransforms(clip));
+                            let result = self.set_clip_transforms(clip, outer);
+                            self.end_transaction();
+                            result.map_err(|e| e.to_string())?;
+                            skipped
+                        }
+                    };
+                    let mut report: serde_json::Value = serde_json::from_str(
+                        &self.agent_inspect_performance(clip, drum_voice.as_deref())?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    report["applied_preset"] = listed.preset.name.into();
+                    report["skipped_stages"] = skipped.into();
+                    if let Some(warning) = mixed_swing(self.project()) {
+                        report["swing_warning"] = warning.into();
                     }
+                    return Ok(report.to_string());
+                }
+
+                // Multi-clip or whole-track apply in a single atomic Undo step.
+                let target_clips: Vec<ClipId> = if let Some(track_id) = track {
+                    let t = self
+                        .project()
+                        .track(TrackId(track_id))
+                        .ok_or("Unknown track ID")?;
+                    let list = t
+                        .kind
+                        .note_clips()
+                        .ok_or("Choose an instrument, drum or singer track")?;
+                    if list.is_empty() {
+                        return Err("The track has no MIDI clips".into());
+                    }
+                    list.iter().map(|c| c.id).collect()
+                } else {
+                    if clips.len() > 64 {
+                        return Err("Apply at most 64 clips at once".into());
+                    }
+                    let mut seen = std::collections::BTreeSet::new();
+                    let mut ids = Vec::with_capacity(clips.len());
+                    for id in clips {
+                        if !seen.insert(id) {
+                            return Err(format!("Duplicate clip ID {id}"));
+                        }
+                        if self.project().midi_clip(ClipId(id)).is_none() {
+                            return Err(format!("Unknown MIDI clip ID {id}"));
+                        }
+                        ids.push(ClipId(id));
+                    }
+                    ids
                 };
-                let mut report: serde_json::Value = serde_json::from_str(
-                    &self.agent_inspect_performance(clip, drum_voice.as_deref())?,
-                )
-                .map_err(|e| e.to_string())?;
-                report["applied_preset"] = listed.preset.name.into();
-                report["skipped_stages"] = skipped.into();
+                if let Some(voice) = drum_voice.as_deref() {
+                    for &cid in &target_clips {
+                        self.performance_scope(cid, Some(voice))?;
+                    }
+                }
+                let first = target_clips[0];
+                let mut total_skipped: Vec<&'static str> = Vec::new();
+                self.begin_transaction(crate::Edit::SetClipTransforms(first));
+                for &cid in &target_clips {
+                    let applied = match drum_voice.as_deref() {
+                        None => self
+                            .performance_preset_stack(cid, &listed.preset)
+                            .and_then(|(stack, skipped)| {
+                                self.set_clip_transforms(cid, stack).map(|()| skipped)
+                            })
+                            .map_err(|e| e.to_string()),
+                        Some(voice) => {
+                            let (mut stack, skipped) = listed.preset.stack_for(cid.0, false);
+                            stack.retain(|stage| {
+                                !matches!(stage, NoteTransform::ForDrumVoice { .. })
+                            });
+                            let mut outer = self
+                                .clip_transforms(cid)
+                                .map_err(|e| e.to_string())?
+                                .to_vec();
+                            scope_into(&mut outer, Some(voice), stack);
+                            self.set_clip_transforms(cid, outer)
+                                .map(|()| skipped)
+                                .map_err(|e| e.to_string())
+                        }
+                    };
+                    match applied {
+                        Ok(skipped) => {
+                            for name in skipped {
+                                if !total_skipped.contains(&name) {
+                                    total_skipped.push(name);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            self.revert_transaction();
+                            return Err(err);
+                        }
+                    }
+                }
+                self.end_transaction();
+                let mut report = serde_json::json!({
+                    "applied_preset": listed.preset.name,
+                    "track": track,
+                    "clips_updated": target_clips.iter().map(|c| c.0).collect::<Vec<_>>(),
+                    "skipped_stages": total_skipped,
+                });
                 if let Some(warning) = mixed_swing(self.project()) {
                     report["swing_warning"] = warning.into();
                 }
@@ -381,5 +489,41 @@ mod tests {
             parse(json!({"kind":"save","name":"m","family":"keys","clip":1,"replace":true}))
                 .confirm
         );
+    }
+
+    #[test]
+    fn apply_preset_by_track_and_clips_is_one_undo_step() {
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("Piano").unwrap();
+        let c1 = session
+            .add_midi_clip(track, "Verse", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        let c2 = session
+            .add_midi_clip(track, "Chorus", Ticks::QUARTER * 4, Ticks::QUARTER * 4)
+            .unwrap();
+
+        let applied = run(
+            &mut session,
+            json!({"kind":"apply","track":track.0,"preset":"piano_ballad"}),
+        )
+        .unwrap();
+        assert_eq!(applied["clips_updated"], json!([c1.0, c2.0]));
+        assert!(!session.clip_transforms(c1).unwrap().is_empty());
+        assert!(!session.clip_transforms(c2).unwrap().is_empty());
+
+        // Single undo reverts both clips together.
+        session.undo();
+        assert!(session.clip_transforms(c1).unwrap().is_empty());
+        assert!(session.clip_transforms(c2).unwrap().is_empty());
+
+        // Explicit clips array works in one Undo step too.
+        let by_list = run(
+            &mut session,
+            json!({"kind":"apply","clips":[c1.0, c2.0],"preset":"piano_ballad"}),
+        )
+        .unwrap();
+        assert_eq!(by_list["clips_updated"], json!([c1.0, c2.0]));
+        assert!(!session.clip_transforms(c1).unwrap().is_empty());
+        assert!(!session.clip_transforms(c2).unwrap().is_empty());
     }
 }

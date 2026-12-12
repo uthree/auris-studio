@@ -752,10 +752,23 @@ impl Project {
     /// Every track when `track` is not in the project, for the reason a project with no solo is
     /// entirely audible: nothing was excluded.
     pub fn soloed_alone(&self, track: TrackId) -> Vec<bool> {
-        match self.track_index(track) {
-            Some(only) => self.audible_through(&|index| index == only),
-            None => vec![true; self.tracks.len()],
+        self.soloed_tracks(&[track])
+    }
+
+    /// Which tracks are audible when every track in `tracks` is soloed together, whatever the
+    /// solo switches say.
+    ///
+    /// Keeps every bus each soloed track feeds without dragging in other tracks feeding those
+    /// buses. Every track is audible when none of `tracks` exists in the project.
+    pub fn soloed_tracks(&self, tracks: &[TrackId]) -> Vec<bool> {
+        let indices: Vec<usize> = tracks
+            .iter()
+            .filter_map(|&track| self.track_index(track))
+            .collect();
+        if indices.is_empty() {
+            return vec![true; self.tracks.len()];
         }
+        self.audible_through(&|index| indices.contains(&index))
     }
 
     /// The solo walk, over whichever tracks `soloed` names.
@@ -1150,5 +1163,20 @@ mod tests {
         project.track_mut(b).unwrap().mixer.solo = true;
         assert!(!project.track_is_audible(project.track(a).unwrap()));
         assert!(project.track_is_audible(project.track(b).unwrap()));
+    }
+
+    #[test]
+    fn soloed_tracks_keeps_shared_buses_and_excludes_unsoloed_feeders() {
+        let (project, kick, snare, bus) = bussed_project();
+        let mask = project.soloed_tracks(&[kick]);
+        let index = |id: TrackId| project.tracks.iter().position(|t| t.id == id).unwrap();
+        assert!(mask[index(kick)]);
+        assert!(!mask[index(snare)]);
+        assert!(mask[index(bus)], "bus fed by soloed kick stays audible");
+
+        let both = project.soloed_tracks(&[kick, snare]);
+        assert!(both[index(kick)]);
+        assert!(both[index(snare)]);
+        assert!(both[index(bus)]);
     }
 }

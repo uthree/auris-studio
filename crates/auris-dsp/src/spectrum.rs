@@ -152,12 +152,7 @@ impl SpectrumAnalyzer {
 
     /// One-sided power per bin, normalized for mean-square level rather than peak amplitude.
     /// Apply the supplied window to the samples before padding the rest of the FFT input.
-    pub(crate) fn mean_square_bins(
-        &mut self,
-        samples: &[f32],
-        window: &[f32],
-        out: &mut [f64],
-    ) -> bool {
+    pub fn mean_square_bins(&mut self, samples: &[f32], window: &[f32], out: &mut [f64]) -> bool {
         let (input, padding) = self.input.split_at_mut(samples.len());
         padding.fill(0.0);
         for ((value, &sample), &weight) in input.iter_mut().zip(samples).zip(window) {

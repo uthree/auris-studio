@@ -503,4 +503,106 @@ mod tests {
         reopened.open(&saved.document).unwrap();
         assert_eq!(reopened.mixer_graph(), graph);
     }
+
+    #[test]
+    fn add_effect_params_set_parameters_and_atomic_batch() {
+        use crate::mixer_graph::commands::GraphAction;
+        use serde_json::json;
+
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_audio_track("Guitar");
+        let node = format!("track:{}", track.0);
+
+        // add_effect with initial params sets them in one call and returns parameter list.
+        let added: serde_json::Value = session
+            .apply_mixer_graph(
+                &serde_json::from_value::<GraphAction>(json!({
+                    "action": "add_effect",
+                    "input": node,
+                    "effect": "auris.fx.eq",
+                    "params": {"hp_enabled": 1.0, "hp_freq": 120.0, "hs_gain": -2.5}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(added["changed"], true);
+        assert!(added["result"]["parameters"].as_array().unwrap().len() >= 3);
+        let effect_key = added["result"]["effect"].as_str().unwrap().to_owned();
+
+        // add_effect with an invalid param rolls back atomically (no dangling effect).
+        let before_count = session.project().track(track).unwrap().mixer.effects.len();
+        assert!(
+            session
+                .apply_mixer_graph(
+                    &serde_json::from_value::<GraphAction>(json!({
+                        "action": "add_effect",
+                        "input": node,
+                        "effect": "auris.fx.eq",
+                        "params": {"nonexistent_param": 1.0}
+                    }))
+                    .unwrap(),
+                )
+                .is_err()
+        );
+        assert_eq!(
+            session.project().track(track).unwrap().mixer.effects.len(),
+            before_count
+        );
+
+        // set_parameters updates multiple params atomically.
+        let updated = session
+            .apply_mixer_graph(
+                &serde_json::from_value::<GraphAction>(json!({
+                    "action": "set_parameters",
+                    "node": effect_key,
+                    "params": {"hp_freq": 150.0, "p2_gain": -3.0}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(updated["changed"], true);
+
+        // batch bundles strip + param edits in one Undo step.
+        let batched = session
+            .apply_mixer_graph(
+                &serde_json::from_value::<GraphAction>(json!({
+                    "action": "batch",
+                    "operations": [
+                        {"action": "set_strip", "node": node, "gain_db": -4.0, "pan": -0.6},
+                        {"action": "set_parameters", "node": effect_key, "params": {"hp_freq": 180.0}}
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(batched["changed"], true);
+        assert_eq!(session.project().track(track).unwrap().mixer.gain_db, -4.0);
+        assert_eq!(session.project().track(track).unwrap().mixer.pan, -0.6);
+
+        // Failed batch rolls back earlier operations in the same batch.
+        assert!(
+            session
+                .apply_mixer_graph(
+                    &serde_json::from_value::<GraphAction>(json!({
+                        "action": "batch",
+                        "operations": [
+                            {"action": "set_strip", "node": node, "gain_db": -12.0},
+                            {"action": "set_parameter", "node": effect_key, "param": "nope", "value": 0.0}
+                        ]
+                    }))
+                    .unwrap(),
+                )
+                .is_err()
+        );
+        assert_eq!(
+            session.project().track(track).unwrap().mixer.gain_db,
+            -4.0,
+            "failed batch must not leave partial edits behind"
+        );
+
+        // One Undo reverts the whole successful batch.
+        session.undo();
+        assert_eq!(session.project().track(track).unwrap().mixer.gain_db, 0.0);
+        assert_eq!(session.project().track(track).unwrap().mixer.pan, 0.0);
+    }
 }

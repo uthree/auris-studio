@@ -66,6 +66,7 @@ fn main() -> ExitCode {
         "sing" => sing(&args),
         "frames" => frames(&args),
         "sing-frames" => sing_frames(&args),
+        "voice-range" => voice_range(&args),
         "new" => new_project(&args),
         "collect" => with_path(&args, collect),
         "help" | "-h" | "--help" => {
@@ -327,9 +328,11 @@ fn headless() -> Result<Session, String> {
         .with_shipped_fonts(true)
         .with_soundfont_library(auris_session::config_dir().join("soundfonts.json"))
         .with_shipped_dictionary(true)
-        .with_plugin_paths(auris_session::Settings::load().plugin_paths);
+        .with_plugin_paths(auris_session::Settings::load().plugin_paths)
+        .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path());
     if cfg!(test) {
         options.soundfont_library = None;
+        options.voice_ranges = None;
     }
     Session::new(options).map_err(|error| error.to_string())
 }
@@ -559,6 +562,76 @@ fn list_plugins() -> Result<(), String> {
         Ok(())
     })();
     printed(print)
+}
+
+/// Measures where a voice sings, speaker by speaker, and keeps the answer for every door.
+///
+/// One line per speaker: its name, the span it sings in tune and the span it also sings clean.
+fn voice_range(args: &[String]) -> Result<(), String> {
+    let voice = args
+        .get(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .ok_or_else(|| Key::CliNeedsPath.get(LANGUAGE).to_string())?;
+    let voice = std::path::absolute(voice).map_err(|error| error.to_string())?;
+    let mut speakers = Vec::new();
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--speaker" => {
+                index += 1;
+                speakers.push(
+                    args.get(index)
+                        .ok_or_else(|| {
+                            messages::option_needs_value(
+                                LANGUAGE,
+                                "--speaker",
+                                Key::CliNeedsValue.get(LANGUAGE),
+                            )
+                        })?
+                        .clone(),
+                );
+            }
+            other => return Err(messages::unknown_option(LANGUAGE, other)),
+        }
+        index += 1;
+    }
+    let mut session = headless()?;
+    let entries = session
+        .measure_voice_range(
+            &voice,
+            (!speakers.is_empty()).then_some(speakers.as_slice()),
+        )
+        .map_err(|error| error.to_string())?;
+    let span = |range: Option<(u8, u8)>| {
+        range.map_or_else(
+            || "-".to_string(),
+            |(low, high)| {
+                format!(
+                    "{}-{}",
+                    auris_session::prelude::midi_name(low.into()),
+                    auris_session::prelude::midi_name(high.into())
+                )
+            },
+        )
+    };
+    let width = entries
+        .iter()
+        .map(|entry| display_width(&entry.speaker))
+        .max()
+        .unwrap_or(0);
+    let mut stdout = std::io::stdout().lock();
+    printed((|| {
+        for entry in &entries {
+            writeln!(
+                stdout,
+                "{}  {:<8} {}",
+                pad(&entry.speaker, width),
+                span(entry.range.usable),
+                span(entry.range.comfortable)
+            )?;
+        }
+        Ok(())
+    })())
 }
 
 /// Renders a singer track through its voice model and keeps the take in the project.

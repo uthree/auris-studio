@@ -132,6 +132,142 @@ fn mixer_summary(mixer: &auris_core::project::MixerStrip) -> serde_json::Value {
     })
 }
 
+/// One empty clip created alongside a track in [`Command::SetupTracks`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveSetupClip {
+    /// Exact clip name; must contain non-whitespace text.
+    #[schemars(length(min = 1, max = 160))]
+    pub name: String,
+    /// First bar, starting at 1.
+    #[schemars(range(min = 1))]
+    pub start_bar: u32,
+    /// Duration in bars, 1..1024.
+    #[schemars(range(min = 1, max = 1024))]
+    pub bars: u32,
+    /// Optional pickup beats before start_bar, in the meter's beat.
+    #[serde(default)]
+    pub pickup_beats: Option<f64>,
+}
+
+/// One drum-role key mapping passed inside [`LiveSetupTrack`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveDrumAssignment {
+    /// kick, snare, closed_hat, open_hat, crash or tom.
+    #[schemars(extend("enum"=["kick","snare","closed_hat","open_hat","crash","tom"]))]
+    pub role: String,
+    /// MIDI key 0..127.
+    #[schemars(range(max = 127))]
+    pub note: u8,
+}
+
+/// One track created by [`Command::SetupTracks`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveSetupTrack {
+    /// Nonempty track name.
+    #[schemars(length(min = 1, max = 160))]
+    pub name: String,
+    /// One string: instrument, drum, singer, audio or bus.
+    pub kind: TrackKind,
+    /// Optional exact sound_id from search_instruments (instrument or drum tracks only).
+    #[serde(default)]
+    pub sound_id: Option<String>,
+    /// Optional drum-role assignments (drum tracks only).
+    #[serde(default)]
+    #[schemars(length(max = 12))]
+    pub drum_assignments: Vec<LiveDrumAssignment>,
+    /// Optional initial empty MIDI clips on this track (instrument, drum or singer tracks only).
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub clips: Vec<LiveSetupClip>,
+}
+
+/// One section entry in [`Command::SetHarmony`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HarmonySectionSpec {
+    /// First bar, 1-based.
+    #[schemars(range(min = 1))]
+    pub start_bar: u32,
+    /// Duration in bars, 1..4096.
+    #[schemars(range(min = 1, max = 4096))]
+    pub bars: u32,
+    /// Optional key such as D major or A minor.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Bar-per-entry chord array such as ["I","IV V","vi","V"] or pipe-delimited chart.
+    #[serde(default, deserialize_with = "harmony::deserialize_chords")]
+    #[schemars(with = "Option<harmony::ChordChartInput>")]
+    pub chords: Option<String>,
+    /// Optional section label, e.g. Intro, Verse 1, Chorus.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// Clear chords in this range instead of supplying chords.
+    #[serde(default)]
+    pub clear_chords: bool,
+    /// Clear key changes in this range instead of supplying key.
+    #[serde(default)]
+    pub clear_key: bool,
+    /// Clear section labels in this range instead of supplying section.
+    #[serde(default)]
+    pub clear_section: bool,
+}
+
+/// One phrase request in [`Command::GeneratePhrases`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhraseSpec {
+    /// Stable instrument, drum or singer track ID.
+    pub track: u64,
+    /// lead, chords, pad, arp, bass, drums, kick, snare or hat.
+    #[schemars(extend("enum" = ["lead", "chords", "pad", "arp", "bass", "drums", "kick", "snare", "hat"]))]
+    pub part: String,
+    /// First bar, starting at 1.
+    #[schemars(range(min = 1))]
+    pub start_bar: u32,
+    /// Duration in bars, 1..1024.
+    #[schemars(range(min = 1, max = 1024))]
+    pub bars: u32,
+    /// Optional deterministic take seed.
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// Optional starting controls: density, range, rhythm, groove, intensity, dynamics, syncopation, fill, voices, strum (same fields as generate_phrase settings).
+    #[serde(default)]
+    #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
+    pub settings: recipes::PhraseSettings,
+}
+
+/// One clip operation in [`Command::EditClips`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchClipEdit {
+    /// Stable clip ID.
+    pub clip: u64,
+    /// Requested clip operation (same schema as edit_clip operation).
+    #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
+    pub operation: document_editing::ClipOperation,
+}
+
+/// One lyric assignment in [`Command::WriteLyricsBatch`].
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchLyricWrite {
+    /// Stable singer clip ID.
+    pub clip: u64,
+    /// Original nonempty written phrase.
+    #[schemars(length(min = 1, max = 16384))]
+    pub text: String,
+    /// Optional nonempty kana pronunciation (with '|' between notes from analyze_lyrics note_reading).
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 16384))]
+    pub reading: Option<String>,
+    /// Optional zero-based storage index from read_notes.
+    #[serde(default)]
+    pub from: Option<usize>,
+}
+
 /// A validated session operation; the frontend owns project selection and persistence.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -198,10 +334,13 @@ pub enum Command {
         /// List, or restore named clips from one source.
         operation: crate::session::source_material::Operation,
     },
-    /// Measure a melody section by section — register, range, leaps — and check that every chorus lifts above the section leading into it: at least a minor third higher on average, a higher peak, and at least one leap of a fourth or more. Also reports the bars of intro before the melody and of outro after it, and warns under eight, while the form is still easy to change. lines reports each section's line form (A A' B ...), where each line enters, its syncopated notes, the degree it ends on and how predictable it is from the song so far, and warns at extremes: a section of identical lines, every line entering at one point, no syncopation, one note value, no tonic ending, a run of lines that only repeat. Read it after writing the melody and before lyrics are sung, and act on its warnings; it measures the written notes, not how they sound.
+    /// Measure a melody section by section (register, range, leaps, chorus lift, intro/outro bars, line form, entries, syncopation, cadence and development warnings). Set score=true to also include score lint, lyric_rhythm, lyric_accent and ready_to_sing in one call.
     MelodyShape {
-        /// The track holding the melody, usually the lead singer.
+        /// Track holding the melody (lead or singer).
         track: u64,
+        /// When true, also return score lint, lyric_rhythm, lyric_accent and ready_to_sing.
+        #[serde(default)]
+        score: bool,
     },
     /// Measure how a singer track's melody moves against the spoken Tokyo pitch accent of its Japanese lyric, section by section. Of the places where speech rises or falls between two notes, it counts the steps the melody takes the same way (followed), repeats (same_pitch) or takes the opposite way (opposed). Songs follow the accent as a tendency, not a rule: a section with too many opposed steps is a warning, listing the widest steps against speech with clip and note for edit_notes, because listeners mishear and dislike melodies far from their words; a section that follows almost everything is only a note, since departing from speech is a composer's choice. Single lines are never judged. Each line shows the dictionary's accent in kana with ＼ after the nucleus (は＼し 箸, はし＼ 橋, はし 端); when it is wrong for the intended reading or dialect, pass accents to correct that line and measure again. Read it after the lyrics are written onto the melody. Needs the Japanese dictionary; changes nothing.
     LyricAccent {
@@ -456,7 +595,7 @@ pub enum Command {
         /// generate {category, seed} or mutate {seed, amount}.
         design: crate::session::sfx_design::SfxDesign,
     },
-    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. One Undo step.
+    /// Compose a short game cue (ME) that ends on a held cadence: victory (bVI-bVII-I fanfare), level_up (IV-V-I), item (V-I), game_over (minor, falling to i) or stinger. It keeps the document's key and tempo where it starts, writes its progression into the harmony lane, marks it as a section named after the kind (so render --sections exports it as its own file), writes one clip on each of the lead, chords, bass and drums tracks named (at least one), cuts every part at the final downbeat and holds the chord struck there, and lands the lead on the tonic. Length is bars (counting the held last bar) or seconds rounded to bars; default 4 bars for victory and game_over, 2 otherwise. Default position is one bar of rest after the last clip; at_bar is 1-based. The clips are frozen so the ending survives; compose again with another seed for another take. An omitted seed is drawn at random and returned. One Undo step.
     ComposeCue {
         /// kind, optional bars or seconds, optional at_bar, the tracks, and a seed.
         cue: crate::session::cue::CueRequest,
@@ -525,11 +664,18 @@ pub enum Command {
         /// add, edit or remove.
         operation: comments::Operation,
     },
-    /// Discover installed singing voices in pages of 16 without loading their models. Copy a returned voice path into set_singer_voice. Discovery is not validation; no models are downloaded.
+    /// Discover installed singing voices in pages of 16 without loading their models. Copy a returned voice path into set_singer_voice. Each voice lists the measured ranges of its speakers (ranges; empty until measure_voice_range has run): usable is where the voice sings in tune, comfortable where it also stays clean. Choose a voice and speaker whose comfortable range holds the melody, or set the key so it does. Discovery is not validation; no models are downloaded.
     ListVoices {
         /// Zero-based page offset; follow next_offset.
         #[serde(default)]
         offset: usize,
+    },
+    /// Measure where an installed voice sings, once per installation: each speaker sings a held note on every semitone from C2 to C6 on three vowels, and pitch analysis reads where the notes come out in tune (usable) and also clean (comfortable). A note outside usable does not sound as written. Costs about 15 s of synthesis per speaker on VOICEVOX and more on CPU models, so measure the candidates you are choosing between rather than a whole shelf. Results are kept and shown by list_voices and inspect_singer. Does not edit the project.
+    MeasureVoiceRange {
+        /// Absolute local voice entry path returned by list_voices.
+        voice: String,
+        /// Exact speaker names to measure; omit for every speaker of the voice (at most 64).
+        speakers: Option<Vec<String>>,
     },
     /// Read voice, speakers, take state and section_coverage of note/lyric onsets. Follow next_section_offset and compare later sung sections with the plan. Read-only; no model loading.
     InspectSinger {
@@ -667,6 +813,26 @@ pub enum Command {
         #[schemars(range(min = 100.0, max = 20_000.0))]
         high_hz: Option<f64>,
     },
+    /// Measure per-track balance, 6-band spectral profile, stereo width/panning and vocal/foreground masking in one read-only call. Renders the mix and active tracks (at 24 kHz, up to 30 seconds) through their inserts, faders, pans and bus sends, reporting warnings first: 1–4 kHz presence masking against the foreground, buried/detached foreground, 2–5 kHz upper-mid harshness, 150–400 Hz low-mid buildup, centered backing crowding, mono collapse and flat chorus-vs-verse dynamics. Omit section and start_bar/bars to automatically analyze a chorus (or main section) and compare against a verse. Measurement, not listening; changes nothing.
+    MixBalance {
+        /// Primary section label as inspect_project lists it (e.g. サビ or Chorus); omit for auto-selection.
+        section: Option<String>,
+        /// Which occurrence of section, from 1; default the first.
+        #[schemars(range(min = 1))]
+        instance: Option<usize>,
+        /// First bar of an explicit range, from 1; give bars with it.
+        #[schemars(range(min = 1))]
+        start_bar: Option<u32>,
+        /// Number of bars in the explicit range, 1..32.
+        #[schemars(range(min = 1, max = 32))]
+        bars: Option<u32>,
+        /// Optional second section label (e.g. Verse 1 or Aメロ) to compare loudness and spectrum against.
+        compare_section: Option<String>,
+        /// Optional explicit foreground track IDs; inferred from singer/lead tracks when omitted.
+        #[serde(default)]
+        #[schemars(length(max = 16))]
+        foreground_tracks: Vec<u64>,
+    },
     /// Measure how each register's loudness repeats, in beats: a modulation spectrogram of the rendered mix (or one track), each octave band's envelope resampled onto the score's beat grid and Fourier-transformed again. Peaks say what pulses and how often: 1 cycle per beat is a hit on every beat, 2 eighths in 4/4, 4 sixteenths, 3 triplets, per_bar once a bar. Depth is the envelope's swing as a fraction of its mean (0.1 faint, 0.5 clear, above 1 separated hits); short hits also show at whole multiples of their rate, so the slowest strong peak is the pulse. Choose the region: section (every occurrence, or one with instance), each_section to compare all sections from one render, start_bar with bars, or nothing for the whole song; at most 240 seconds per region. Returns a picture (bands low to high, beat rates on a log axis) and per-band peaks and rhythm depths. Measurement, not listening; changes nothing.
     ModulationSpectrum {
         /// A section label exactly as inspect_project lists it, such as サビ.
@@ -689,15 +855,27 @@ pub enum Command {
         #[serde(default)]
         bands: crate::modulation::Bands,
     },
-    /// Hear the open song yourself: renders bars of the unsaved mix (as many as fit in ten minutes, starting inside the arrangement) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. To hear an edit, call it again on the same bars with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision and exact WAV measurements; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
+    /// Hear the open song yourself: renders a section, explicit bar range, or the whole unsaved mix (up to ten minutes) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. Supply tracks to solo one or more tracks non-destructively (e.g. [vocal, guitar] to hear masking, [drums, bass] for groove) without changing mixer switches; set include_tail true to hear ending reverb/release decay. To hear an edit, call it again on the same bars/section/tracks with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision, exact WAV measurements, spectral bands and stereo image; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
     Listen {
-        /// First bar, starting at 1.
+        /// A section label exactly as inspect_project lists it, such as サビ or Chorus.
+        section: Option<String>,
+        /// Which occurrence of section, from 1; default the first.
         #[schemars(range(min = 1))]
-        start_bar: u32,
-        /// Number of bars, at least 1, fitting at most ten minutes.
+        instance: Option<usize>,
+        /// First bar of an explicit range, starting at 1; give bars with it. Omit section and start_bar/bars for the whole song.
         #[schemars(range(min = 1))]
-        bars: u32,
-        /// Opaque audition_id from this open document, with the same bars and timing.
+        start_bar: Option<u32>,
+        /// Number of bars in an explicit range, at least 1, fitting at most ten minutes.
+        #[schemars(range(min = 1))]
+        bars: Option<u32>,
+        /// Optional track IDs (1..16) to solo non-destructively through their buses/master; omit for the full mix.
+        #[serde(default)]
+        #[schemars(length(max = 16))]
+        tracks: Vec<u64>,
+        /// Include instrument/reverb tail after the range (useful for endings/outros); default false.
+        #[serde(default)]
+        include_tail: bool,
+        /// Opaque audition_id from this open document, with the same bars, timing, tracks and include_tail.
         compare_to: Option<String>,
     },
 
@@ -799,9 +977,10 @@ pub enum Command {
         /// Duration in bars, 1 through 1024.
         #[schemars(range(min = 1, max = 1024))]
         bars: u32,
-        /// Deterministic take seed; defaults to zero. A different seed selects a different take.
+        /// Deterministic take seed; a different seed selects a different take. Omitted, an
+        /// unused one is drawn at random and returned, so the take can be asked for again.
         #[serde(default)]
-        seed: u64,
+        seed: Option<u64>,
         /// Optional starting controls: density, pitch range, a grid rhythm, groove, intensity,
         /// dynamics, syncopation, fill, voices and strum. The phrase is
         /// written straight; swing it with set_performance swing_percent.
@@ -817,6 +996,72 @@ pub enum Command {
         /// Loop duration in bars, 1 through 1024.
         #[schemars(range(min = 1, max = 1024))]
         bars: u32,
+    },
+
+    /// Create 1..16 tracks atomically: {name, kind, sound_id?, drum_assignments?, clips?: [{name, start_bar, bars, pickup_beats?}]}. Returns IDs and revision.
+    SetupTracks {
+        /// Track specs, 1..16.
+        #[schemars(
+            with = "Vec<serde_json::Map<String, serde_json::Value>>",
+            length(min = 1, max = 16)
+        )]
+        tracks: Vec<LiveSetupTrack>,
+    },
+
+    /// Write song key and 1..32 section harmony entries: {start_bar, bars, key?, chords?, section?, clear_*?}.
+    SetHarmony {
+        /// Optional song starting key at bar 1.
+        #[serde(default)]
+        key: Option<String>,
+        /// Section entries, 1..32.
+        #[schemars(
+            with = "Vec<serde_json::Map<String, serde_json::Value>>",
+            length(min = 1, max = 32)
+        )]
+        sections: Vec<HarmonySectionSpec>,
+    },
+
+    /// Generate 1..64 MIDI phrases atomically: {track, part, start_bar, bars, seed?, settings?}.
+    GeneratePhrases {
+        /// Phrase specs, 1..64.
+        #[schemars(
+            with = "Vec<serde_json::Map<String, serde_json::Value>>",
+            length(min = 1, max = 64)
+        )]
+        phrases: Vec<PhraseSpec>,
+    },
+
+    /// Edit 1..32 clips atomically: {clip, operation} (edit_clip shape).
+    EditClips {
+        /// Clip operations, 1..32.
+        #[schemars(
+            with = "Vec<serde_json::Map<String, serde_json::Value>>",
+            length(min = 1, max = 32)
+        )]
+        operations: Vec<BatchClipEdit>,
+    },
+
+    /// Write lyrics across 1..16 singer clips atomically: {clip, text, reading?, from?}.
+    WriteLyricsBatch {
+        /// Lyric writes, 1..16.
+        #[schemars(
+            with = "Vec<serde_json::Map<String, serde_json::Value>>",
+            length(min = 1, max = 16)
+        )]
+        writes: Vec<BatchLyricWrite>,
+    },
+
+    /// Run 1..8 instrument searches in one call (search_instruments shape).
+    SearchInstrumentsBatch {
+        /// Search requests, 1..8.
+        #[schemars(
+            with = "Vec<serde_json::Map<String, serde_json::Value>>",
+            length(min = 1, max = 8)
+        )]
+        requests: Vec<crate::SoundSearch>,
+        /// Rescan before first search.
+        #[serde(default)]
+        refresh: bool,
     },
 }
 
@@ -887,12 +1132,15 @@ impl Command {
             | Self::InspectInstrument { .. }
             | Self::InspectPerformance { .. }
             | Self::ListVoices { .. }
+            | Self::MeasureVoiceRange { .. }
             | Self::InspectSinger { .. }
             | Self::InspectAudio { .. }
+            | Self::MixBalance { .. }
             | Self::ModulationSpectrum { .. }
             | Self::Listen { .. }
             | Self::ReadNotes { .. }
             | Self::SearchInstruments { .. }
+            | Self::SearchInstrumentsBatch { .. }
             | Self::InstrumentDiagnostics { .. }
             | Self::Render { .. }
             | Self::Preview { .. }
@@ -931,6 +1179,30 @@ impl Command {
             high_hz: *high_hz,
         })
     }
+    /// The audition a `listen` command asks for; `None` for every other command.
+    pub fn listening_request(&self) -> Option<crate::audio_audition::ListeningRequest> {
+        let Self::Listen {
+            section,
+            instance,
+            start_bar,
+            bars,
+            tracks,
+            include_tail,
+            compare_to,
+        } = self
+        else {
+            return None;
+        };
+        Some(crate::audio_audition::ListeningRequest {
+            section: section.clone(),
+            instance: *instance,
+            start_bar: *start_bar,
+            bars: *bars,
+            tracks: tracks.clone(),
+            include_tail: *include_tail,
+            compare_to: compare_to.clone(),
+        })
+    }
 
     /// Whether execution requires detached work and an owner-side continuation.
     pub fn needs_worker(&self) -> bool {
@@ -940,6 +1212,7 @@ impl Command {
                 | Self::SoundDesign { .. }
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
+                | Self::MeasureVoiceRange { .. }
                 | Self::SetSingerVoice { .. }
                 | Self::Sing { .. }
                 | Self::Render { .. }
@@ -952,6 +1225,7 @@ impl Command {
                 | Self::LoadSample { .. }
                 | Self::ImportMidi { .. }
                 | Self::Checkpoints { .. }
+                | Self::MixBalance { .. }
                 | Self::ModulationSpectrum { .. }
         )
     }
@@ -1402,13 +1676,13 @@ impl Session {
                     .unwrap_or(0);
                 let indices = &indices[first..];
                 self.begin_transaction(crate::Edit::WriteLyrics);
-                let filled = match self.write_lyrics_with_reading(
+                let written = match self.write_lyrics_with_sokuon_rests(
                     ClipId(clip),
                     indices,
                     &text,
                     reading.as_deref(),
                 ) {
-                    Ok(filled) => filled,
+                    Ok(written) => written,
                     Err(failure) => {
                         self.end_transaction();
                         return Err(error(failure));
@@ -1418,7 +1692,7 @@ impl Session {
                 // lyric sheet never depends on the agent remembering a second call.
                 let lines = self.written_lyric_lines(
                     ClipId(clip),
-                    &indices[..filled.min(indices.len())],
+                    &written.filled_indices,
                     &text,
                     reading.as_deref(),
                 );
@@ -1429,12 +1703,20 @@ impl Session {
                     let _ = self.rename_clip(ClipId(clip), name);
                 }
                 self.end_transaction();
-                Ok(
-                    serde_json::json!({"filled":filled,"available":indices.len(),"clip_name":self.midi_clip(ClipId(clip)).map(|clip| &clip.name),
-                        "lyric_annotation":lines.iter().map(|line| serde_json::json!({"text":line.text,"start_tick":line.start.raw(),"end_tick":line.end.raw()})).collect::<Vec<_>>(),
-                        "unsaved":true})
-                        .to_string(),
-                )
+                let mut answer = serde_json::json!({
+                    "filled": written.filled,
+                    "available": indices.len(),
+                    "clip_name": self.midi_clip(ClipId(clip)).map(|clip| &clip.name),
+                    "lyric_annotation": lines.iter().map(|line| serde_json::json!({"text":line.text,"start_tick":line.start.raw(),"end_tick":line.end.raw()})).collect::<Vec<_>>(),
+                    "unsaved": true
+                });
+                if written.sokuon_rests > 0 {
+                    answer["sokuon_rests"] = written.sokuon_rests.into();
+                }
+                if let Some(warnings) = self.singer_score_warnings(track) {
+                    answer["score_warnings"] = warnings;
+                }
+                Ok(answer.to_string())
             }
             Command::EditLyrics { operation } => self.agent_edit_lyrics(operation),
             Command::EditComments { operation } => self.agent_edit_comments(operation),
@@ -1448,6 +1730,7 @@ impl Session {
             | Command::SoundDesign { .. }
             | Command::Accompaniment { .. }
             | Command::ListVoices { .. }
+            | Command::MeasureVoiceRange { .. }
             | Command::SetSingerVoice { .. }
             | Command::Sing { .. }
             | Command::Render { .. }
@@ -1460,6 +1743,7 @@ impl Session {
             | Command::LoadSample { .. }
             | Command::ImportMidi { .. }
             | Command::Checkpoints { .. }
+            | Command::MixBalance { .. }
             | Command::ModulationSpectrum { .. }) => {
                 let cancelled = std::sync::atomic::AtomicBool::new(false);
                 let mut job = self.begin_agent_job(command, crate::Settings::load())?;
@@ -1556,9 +1840,13 @@ impl Session {
             Command::LyricRhythm { track } => self
                 .lyric_rhythm(TrackId(track))
                 .and_then(|report| serde_json::to_string(&report).map_err(|e| e.to_string())),
-            Command::MelodyShape { track } => {
-                crate::session::melody_shape::melody_shape(self.project(), TrackId(track))
-                    .map(|report| report.to_string())
+            Command::MelodyShape { track, score } => {
+                if score {
+                    self.agent_check_score(TrackId(track))
+                } else {
+                    crate::session::melody_shape::melody_shape(self.project(), TrackId(track))
+                        .map(|report| report.to_string())
+                }
             }
             Command::ReportStatus { status } => report_status(&status)
                 .map(|status| serde_json::json!({ "shown": status }).to_string()),
@@ -1597,14 +1885,11 @@ impl Session {
                     .run(&std::sync::atomic::AtomicBool::new(false))?;
                 serde_json::to_string(&report).map_err(|e| e.to_string())
             }
-            Command::Listen {
-                start_bar,
-                bars,
-                compare_to,
-            } => {
+            Command::Listen { .. } => {
                 // The whole `Audition`, clips included: the door that delivers the audio
                 // parses it back, and a text-only door must not call this at all.
-                let job = self.begin_listening(start_bar, bars, compare_to.as_deref())?;
+                let request = command.listening_request().ok_or("Expected listen")?;
+                let job = self.begin_listening_request(&request)?;
                 let result = job.run(&std::sync::atomic::AtomicBool::new(false))?;
                 serde_json::to_string(&self.continue_listening(result)?).map_err(|e| e.to_string())
             }
@@ -1657,8 +1942,17 @@ impl Session {
                     }
                     (false, false) => "",
                 };
+                let guidance = if (reached - target_lufs).abs() <= 0.8
+                    && report.after.true_peak_db <= ceiling_db + 0.1
+                {
+                    " Within target tolerance; do not call normalize_mix again unless you change sounds or faders."
+                } else if report.offset_db.abs() < 0.05 && target_lufs - reached > 0.8 {
+                    " Ceiling-limited (0 dB headroom left); calling normalize_mix again will move 0 dB — tame loud track peaks or adjust the limiter first."
+                } else {
+                    ""
+                };
                 Ok(format!(
-                    "Moved source faders {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{off_style} Inspect_audio again before judging the sound.",
+                    "Moved source faders {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{guidance}{off_style} Inspect_audio again before judging the sound.",
                     report.offset_db,
                     report.before.lufs.unwrap_or(f32::NEG_INFINITY),
                     reached,
@@ -1718,6 +2012,7 @@ impl Session {
                 if range.is_some() && preset.is_drums() {
                     return Err("range is for melodic parts; a drum part has no register".into());
                 }
+                let seed = seed.unwrap_or_else(|| self.fresh_seed());
                 let mut recipe = ClipRecipe::new(preset, seed);
                 let heard = settings.apply(&mut recipe)?;
                 if preset.is_drums() {
@@ -1792,7 +2087,504 @@ impl Session {
                 self.set_agent_loop_region(start, end);
                 Ok("Set playback loop".into())
             }
+            Command::SetupTracks { tracks } => {
+                if !(1..=16).contains(&tracks.len()) {
+                    return Err("tracks must contain 1..16 items".into());
+                }
+                for (index, item) in tracks.iter().enumerate() {
+                    if item.name.trim().is_empty() || item.name.chars().count() > 160 {
+                        return Err(format!(
+                            "tracks[{index}]: track name must be 1..160 characters"
+                        ));
+                    }
+                    if item.sound_id.is_some()
+                        && !matches!(item.kind, TrackKind::Instrument | TrackKind::Drum)
+                    {
+                        return Err(format!(
+                            "tracks[{index}]: sound_id requires an instrument or drum track"
+                        ));
+                    }
+                    if !item.drum_assignments.is_empty() && !matches!(item.kind, TrackKind::Drum) {
+                        return Err(format!(
+                            "tracks[{index}]: drum_assignments requires a drum track"
+                        ));
+                    }
+                    if !item.clips.is_empty()
+                        && matches!(item.kind, TrackKind::Audio | TrackKind::Bus)
+                    {
+                        return Err(format!(
+                            "tracks[{index}]: audio or bus track cannot hold MIDI clips"
+                        ));
+                    }
+                    for (cidx, clip) in item.clips.iter().enumerate() {
+                        if clip.name.trim().is_empty()
+                            || clip.start_bar == 0
+                            || !(1..=1024).contains(&clip.bars)
+                            || clip.start_bar.checked_add(clip.bars).is_none()
+                        {
+                            return Err(format!(
+                                "tracks[{index}].clips[{cidx}]: use a name, start_bar >= 1 and bars 1..1024"
+                            ));
+                        }
+                    }
+                }
+                self.begin_transaction(crate::Edit::AddInstrumentTrack);
+                let built = (|| -> Result<Vec<serde_json::Value>, String> {
+                    let mut out = Vec::with_capacity(tracks.len());
+                    for item in tracks {
+                        let id = match item.kind {
+                            TrackKind::Instrument => self
+                                .add_default_instrument_track(&item.name)
+                                .map_err(error)?,
+                            TrackKind::Drum => {
+                                self.add_default_drum_track(&item.name).map_err(error)?
+                            }
+                            TrackKind::Singer => self.add_singer_track(&item.name),
+                            TrackKind::Audio => self.add_audio_track(&item.name),
+                            TrackKind::Bus => self.add_bus_track(&item.name),
+                        };
+                        if let Some(sound) = &item.sound_id {
+                            self.use_library_sound(id, sound, plugin_paths)?;
+                        }
+                        for mapping in item.drum_assignments {
+                            if mapping.note > 127 {
+                                return Err("drum note must be 0..127".into());
+                            }
+                            let role = serde_json::from_value::<auris_core::project::DrumRole>(
+                                mapping.role.into(),
+                            )
+                            .map_err(|_| "Unknown drum role")?;
+                            self.set_drum_assignment(id, role, Some(mapping.note))
+                                .map_err(error)?;
+                        }
+                        let mut created_clips = Vec::with_capacity(item.clips.len());
+                        for clip in item.clips {
+                            let end = clip
+                                .start_bar
+                                .checked_add(clip.bars)
+                                .ok_or("Bar range overflow")?;
+                            let signatures = &self.project().signatures;
+                            let pickup =
+                                clip_pickup(signatures, clip.start_bar, clip.pickup_beats)?;
+                            let start = signatures.bar_start(clip.start_bar) - pickup;
+                            let length = signatures.bar_start(end) - start;
+                            let cid = self
+                                .add_midi_clip(id, &clip.name, start, length)
+                                .map_err(error)?;
+                            created_clips.push(serde_json::json!({
+                                "clip": cid.0,
+                                "name": clip.name,
+                                "start_tick": start.raw(),
+                                "length_ticks": length.raw(),
+                            }));
+                        }
+                        out.push(serde_json::json!({
+                            "track": id.0,
+                            "name": item.name,
+                            "sound_id": item.sound_id,
+                            "clips": created_clips,
+                        }));
+                    }
+                    Ok(out)
+                })();
+                match built {
+                    Ok(created) => {
+                        self.end_transaction();
+                        Ok(serde_json::json!({"tracks": created, "unsaved": true}).to_string())
+                    }
+                    Err(err) => {
+                        self.revert_transaction();
+                        Err(err)
+                    }
+                }
+            }
+            Command::SetHarmony { key, sections } => {
+                self.agent_edit_harmony_batch(key.as_deref(), &sections)
+            }
+            Command::GeneratePhrases { phrases } => {
+                if !(1..=64).contains(&phrases.len()) {
+                    return Err("phrases must contain 1..64 items".into());
+                }
+                self.begin_transaction(crate::Edit::GenerateClip);
+                let built = (|| -> Result<Vec<serde_json::Value>, String> {
+                    let mut out = Vec::with_capacity(phrases.len());
+                    for (index, spec) in phrases.into_iter().enumerate() {
+                        if spec.start_bar == 0 || !(1..=1024).contains(&spec.bars) {
+                            return Err(format!(
+                                "phrases[{index}]: use start_bar >= 1 and bars 1..1024"
+                            ));
+                        }
+                        let range = spec
+                            .settings
+                            .range()
+                            .map_err(|e| format!("phrases[{index}]: {e}"))?;
+                        let preset = ClipPreset::parse(&spec.part).ok_or_else(|| {
+                            format!(
+                                "phrases[{index}]: unknown part '{}'; use lead, chords, pad, arp, bass, drums, kick, snare or hat",
+                                spec.part
+                            )
+                        })?;
+                        let after = spec
+                            .start_bar
+                            .checked_add(spec.bars)
+                            .ok_or("Bar range overflow")?;
+                        let start = self.project().signatures.bar_start(spec.start_bar);
+                        let end = self.project().signatures.bar_start(after);
+                        if !preset.is_drums()
+                            && self
+                                .project()
+                                .harmony
+                                .events_in(start, end, &self.project().signatures)
+                                .is_empty()
+                        {
+                            return Err(format!(
+                                "phrases[{index}]: no chords in bars {}..{}; use set_harmony or edit_harmony first",
+                                spec.start_bar, after
+                            ));
+                        }
+                        if range.is_some() && preset.is_drums() {
+                            return Err(format!(
+                                "phrases[{index}]: range is for melodic parts; a drum part has no register"
+                            ));
+                        }
+                        let seed = spec.seed.unwrap_or_else(|| self.fresh_seed());
+                        let mut recipe = ClipRecipe::new(preset, seed);
+                        let heard = spec
+                            .settings
+                            .apply(&mut recipe)
+                            .map_err(|e| format!("phrases[{index}]: {e}"))?;
+                        if preset.is_drums() {
+                            self.require_drum_sounds(TrackId(spec.track), preset)
+                                .map_err(|e| format!("phrases[{index}]: {e}"))?;
+                        }
+                        let section = (preset.is_drums() && spec.settings.intensity.is_none())
+                            .then(|| {
+                                crate::session::arrangement_shape::drum_intensity(
+                                    self.project(),
+                                    start,
+                                    end,
+                                )
+                            })
+                            .flatten();
+                        if let Some((_, intensity)) = &section {
+                            recipe.intensity = *intensity;
+                        }
+                        let intensity = recipe.intensity;
+                        let clip = self
+                            .generate_clip_with(
+                                TrackId(spec.track),
+                                start,
+                                end - start,
+                                recipe,
+                                range,
+                                spec.settings.groove.is_some(),
+                            )
+                            .map_err(|e| format!("phrases[{index}]: {e}"))?;
+                        let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
+                        let notes = written.map_or(0, |clip| clip.notes.len());
+                        let mut item = serde_json::json!({
+                            "clip": clip.0,
+                            "track": spec.track,
+                            "part": preset.name(),
+                            "start_bar": spec.start_bar,
+                            "bars": spec.bars,
+                            "seed": seed,
+                            "notes": notes,
+                            "intensity": intensity,
+                        });
+                        if (preset.is_drums() || preset == ClipPreset::Bass)
+                            && let Some(recipe) = written.and_then(|clip| clip.recipe.as_ref())
+                        {
+                            item["groove"] = recipe.groove.as_str().into();
+                        }
+                        if let Some((label, _)) = section {
+                            item["struck_for"] = label.into();
+                        }
+                        if !heard.is_empty() {
+                            item["notes_on_settings"] = heard.into();
+                        }
+                        out.push(item);
+                    }
+                    Ok(out)
+                })();
+                match built {
+                    Ok(clips) => {
+                        self.end_transaction();
+                        Ok(serde_json::json!({"clips": clips, "count": clips.len(), "unsaved": true}).to_string())
+                    }
+                    Err(err) => {
+                        self.revert_transaction();
+                        Err(err)
+                    }
+                }
+            }
+            Command::EditClips { operations } => {
+                let pairs = operations
+                    .into_iter()
+                    .map(|item| (item.clip, item.operation))
+                    .collect();
+                self.agent_edit_clips_batch(pairs)
+            }
+            Command::WriteLyricsBatch { writes } => {
+                if !(1..=16).contains(&writes.len()) {
+                    return Err("writes must contain 1..16 lyric entries".into());
+                }
+                self.begin_transaction(crate::Edit::WriteLyrics);
+                let mut out = Vec::with_capacity(writes.len());
+                let mut errors: Vec<String> = Vec::new();
+                let mut singer_tracks: Vec<TrackId> = Vec::new();
+                for (index, item) in writes.into_iter().enumerate() {
+                    if item.text.trim().is_empty() || item.text.len() > 16384 {
+                        errors.push(format!(
+                            "writes[{index}]: text must contain lyrics within 16384 UTF-8 bytes"
+                        ));
+                        continue;
+                    }
+                    if item
+                        .reading
+                        .as_ref()
+                        .is_some_and(|reading| reading.len() > 16384)
+                    {
+                        errors.push(format!(
+                            "writes[{index}]: reading must fit within 16384 UTF-8 bytes"
+                        ));
+                        continue;
+                    }
+                    let Some((track, target)) = self.project().midi_clip(ClipId(item.clip)) else {
+                        errors.push(format!(
+                            "writes[{index}]: Unknown MIDI clip ID {}",
+                            item.clip
+                        ));
+                        continue;
+                    };
+                    if !self
+                        .project()
+                        .track(track)
+                        .is_some_and(|t| t.kind.is_singer())
+                    {
+                        errors.push(format!(
+                            "writes[{index}]: write_lyrics requires a singer clip"
+                        ));
+                        continue;
+                    }
+                    if !singer_tracks.contains(&track) {
+                        singer_tracks.push(track);
+                    }
+                    if target.notes.is_empty()
+                        || item.from.is_some_and(|from| from >= target.notes.len())
+                    {
+                        errors.push(format!(
+                            "writes[{index}]: from must be a current zero-based note index"
+                        ));
+                        continue;
+                    }
+                    let mut indices: Vec<_> = (0..target.notes.len()).collect();
+                    indices.sort_by_key(|i| (target.notes[*i].start, *i));
+                    let first = match item.from {
+                        Some(from) => match indices.iter().position(|i| *i == from) {
+                            Some(pos) => pos,
+                            None => {
+                                errors.push(format!("writes[{index}]: Unknown note index"));
+                                continue;
+                            }
+                        },
+                        None => 0,
+                    };
+                    let indices = &indices[first..];
+                    let written = match self.write_lyrics_with_sokuon_rests(
+                        ClipId(item.clip),
+                        indices,
+                        &item.text,
+                        item.reading.as_deref(),
+                    ) {
+                        Ok(written) => written,
+                        Err(err) => {
+                            let mut detail = format!(
+                                "writes[{index}] (clip {}, available={}): {err}",
+                                item.clip,
+                                indices.len()
+                            );
+                            let readings: Vec<_> = item
+                                .reading
+                                .iter()
+                                .map(|kana| crate::lyric_harness::PhraseReading {
+                                    phrase: 1,
+                                    kana: kana.clone(),
+                                })
+                                .collect();
+                            let fit = (1..=256).contains(&indices.len()).then_some(
+                                crate::lyric_harness::PhraseFit {
+                                    phrase: 1,
+                                    notes: indices.len(),
+                                },
+                            );
+                            if let Some(fit) = fit
+                                && let Ok(analysis) =
+                                    self.analyze_lyrics_fitted(&item.text, &readings, &[fit])
+                                && analysis.phrases.len() == 1
+                                && let Some(phrase) = analysis.phrases.first()
+                            {
+                                if let Some(nr) = &phrase.note_reading {
+                                    detail.push_str(&format!("; suggested note_reading: {nr}"));
+                                } else if let Some(fit) = &phrase.fit
+                                    && !fit.melody_options.is_empty()
+                                    && let Ok(opts) = serde_json::to_string(&fit.melody_options)
+                                {
+                                    detail.push_str(&format!("; melody_options: {opts}"));
+                                }
+                            }
+                            errors.push(detail);
+                            continue;
+                        }
+                    };
+                    let lines = self.written_lyric_lines(
+                        ClipId(item.clip),
+                        &written.filled_indices,
+                        &item.text,
+                        item.reading.as_deref(),
+                    );
+                    self.annotate_written_lines(&lines);
+                    if let Some(name) = self.written_clip_name(ClipId(item.clip), &item.text) {
+                        let _ = self.rename_clip(ClipId(item.clip), name);
+                    }
+                    let mut entry = serde_json::json!({
+                        "clip": item.clip,
+                        "filled": written.filled,
+                        "available": indices.len(),
+                        "clip_name": self.midi_clip(ClipId(item.clip)).map(|c| &c.name),
+                    });
+                    if written.sokuon_rests > 0 {
+                        entry["sokuon_rests"] = written.sokuon_rests.into();
+                    }
+                    out.push(entry);
+                }
+                if !errors.is_empty() {
+                    self.revert_transaction();
+                    return Err(errors.join("\n"));
+                }
+                self.end_transaction();
+                let mut response = serde_json::json!({
+                    "results": out,
+                    "count": out.len(),
+                    "unsaved": true,
+                });
+                let warnings: Vec<_> = singer_tracks
+                    .into_iter()
+                    .filter_map(|track| {
+                        self.singer_score_warnings(track)
+                            .map(|w| serde_json::json!({"track": track.0, "warnings": w}))
+                    })
+                    .collect();
+                if !warnings.is_empty() {
+                    response["score_warnings"] = warnings.into();
+                }
+                Ok(response.to_string())
+            }
+            Command::SearchInstrumentsBatch { requests, refresh } => {
+                if !(1..=8).contains(&requests.len()) {
+                    return Err("requests must contain 1..8 search entries".into());
+                }
+                let mut results = Vec::with_capacity(requests.len());
+                for (index, request) in requests.into_iter().enumerate() {
+                    let raw = self
+                        .sound_library_job(plugin_paths)
+                        .run(request, refresh && index == 0)?;
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!(raw));
+                    results.push(parsed);
+                }
+                Ok(serde_json::json!({"results": results, "count": results.len()}).to_string())
+            }
         }
+    }
+
+    /// Runs `melody_shape`, score `lint_project`, and (for a singer track) `lyric_rhythm` and
+    /// `lyric_accent` in one call, plus a `ready_to_sing` summary.
+    fn agent_check_score(&self, track: TrackId) -> Result<String, String> {
+        let is_singer = self
+            .project()
+            .track(track)
+            .ok_or("Unknown track ID")?
+            .kind
+            .is_singer();
+        let melody = crate::session::melody_shape::melody_shape(self.project(), track)?;
+        let lint = self.unresolved_lint(16).unwrap_or_else(
+            || serde_json::json!({"warnings_and_errors": 0, "by_rule": {}, "diagnostics": []}),
+        );
+        let mut response = serde_json::json!({
+            "revision": self.agent_document_revision()?,
+            "track": track.0,
+            "is_singer": is_singer,
+            "melody_shape": melody,
+            "lint": lint,
+        });
+        if is_singer {
+            let rhythm = self.lyric_rhythm(track)?;
+            let accent = self.lyric_accent(track, &[])?;
+            let mut blockers =
+                crate::session::melody_form::development_warnings(self.project(), track);
+            for d in self.lint_score().diagnostics {
+                if d.track == Some(track)
+                    && matches!(
+                        d.rule,
+                        crate::lint::Rule::SingerOverlap
+                            | crate::lint::Rule::MissingLyric
+                            | crate::lint::Rule::ExtremePitch
+                            | crate::lint::Rule::NoBreath
+                    )
+                {
+                    let (bar, beat, _) = self.project().signatures.bar_beat_at(d.start);
+                    blockers.push(format!(
+                        "{}: bar {bar} beat {beat} — {}",
+                        d.rule.name(),
+                        d.describe()
+                    ));
+                }
+            }
+            for s in &rhythm.sections {
+                if s.sokuon_issues > 0 {
+                    blockers.push(format!(
+                        "sokuon_issues in {}: {} sokuon note/rest issue(s)",
+                        s.section, s.sokuon_issues
+                    ));
+                }
+            }
+            response["ready_to_sing"] = blockers.is_empty().into();
+            if !blockers.is_empty() {
+                response["blockers"] = blockers.into();
+            }
+            response["lyric_rhythm"] = serde_json::to_value(&rhythm).map_err(|e| e.to_string())?;
+            response["lyric_accent"] = serde_json::to_value(&accent).map_err(|e| e.to_string())?;
+        }
+        Ok(response.to_string())
+    }
+
+    /// Compact inline warnings returned after writing lyrics so issues are caught before `sing`.
+    fn singer_score_warnings(&self, track: TrackId) -> Option<serde_json::Value> {
+        let mut out = serde_json::Map::new();
+        let dev = crate::session::melody_form::development_warnings(self.project(), track);
+        if !dev.is_empty() {
+            out.insert("melody_develops".into(), dev.into());
+        }
+        let report = self.lint_score();
+        let mut overlaps = 0usize;
+        let mut missing_lyrics = 0usize;
+        for d in &report.diagnostics {
+            if d.track == Some(track) {
+                match d.rule {
+                    crate::lint::Rule::SingerOverlap => overlaps += 1,
+                    crate::lint::Rule::MissingLyric => missing_lyrics += 1,
+                    _ => {}
+                }
+            }
+        }
+        if overlaps > 0 {
+            out.insert("singer_overlap".into(), overlaps.into());
+        }
+        if missing_lyrics > 0 {
+            out.insert("missing_lyric".into(), missing_lyrics.into());
+        }
+        (!out.is_empty()).then_some(serde_json::Value::Object(out))
     }
 }
 
@@ -2338,7 +3130,7 @@ mod tests {
                 part: preset.name().into(),
                 start_bar: 3,
                 bars: 2,
-                seed: 42,
+                seed: Some(42),
             };
             let result: serde_json::Value =
                 serde_json::from_str(&session.agent_command(command()).unwrap()).unwrap();
@@ -2401,7 +3193,7 @@ mod tests {
                         part: part.into(),
                         start_bar,
                         bars,
-                        seed: 0
+                        seed: Some(0)
                     })
                     .is_err()
             );
@@ -2412,7 +3204,7 @@ mod tests {
     }
 
     #[test]
-    fn drum_phrase_generation_needs_no_harmony_and_defaults_its_seed() {
+    fn drum_phrase_generation_needs_no_harmony_and_draws_and_reports_its_seed() {
         let mut session = session();
         let track = session.add_default_drum_track("Beat").unwrap();
         let command = serde_json::from_value(serde_json::json!({"action":"generate_phrase",
@@ -2420,7 +3212,18 @@ mod tests {
         .unwrap();
         let result: serde_json::Value =
             serde_json::from_str(&session.agent_command(command).unwrap()).unwrap();
-        assert_eq!(result["seed"], 0);
+        let seed = result["seed"].as_u64().unwrap();
+        let clip = ClipId(result["clip"].as_u64().unwrap());
+        assert_eq!(
+            session
+                .midi_clip(clip)
+                .unwrap()
+                .recipe
+                .as_ref()
+                .unwrap()
+                .seed,
+            seed
+        );
         assert!(result["notes"].as_u64().unwrap() > 0);
         assert!(session.project().harmony.is_empty());
     }
@@ -2448,7 +3251,7 @@ mod tests {
                     part: "drums".into(),
                     start_bar: index * 8 + 1,
                     bars: 8,
-                    seed: take * 31 + u64::from(index) * 7,
+                    seed: Some(take * 31 + u64::from(index) * 7),
                 };
                 let result: serde_json::Value =
                     serde_json::from_str(&session.agent_command(command).unwrap()).unwrap();
@@ -2526,7 +3329,7 @@ mod tests {
                         part: part.into(),
                         start_bar: 1,
                         bars: 4,
-                        seed: 0
+                        seed: Some(0)
                     })
                     .is_err()
             );

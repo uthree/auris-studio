@@ -413,7 +413,7 @@ mod tests {
                 part: "lead".into(),
                 start_bar: 1,
                 bars: 2,
-                seed: 0,
+                seed: Some(0),
             },
             &settings,
             &cancel,

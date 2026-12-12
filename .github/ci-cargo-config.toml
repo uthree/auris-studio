@@ -1,0 +1,14 @@
+# Appended to Cargo's home configuration by every Rust job in `ci.yml`.
+#
+# The development profile keeps line-table debug information for local backtraces, on the
+# workspace and on every dependency. CI reads no backtrace with line numbers, and paid for them
+# twice: every test executable links that information for the whole dependency graph, and each
+# platform's cache carried it, which put the repository past the Actions cache limit (10.7 GB of
+# 10, so caches were being evicted). A configuration profile outranks the manifest's, its
+# `package."*"` override included, so this one file turns it off without touching `Cargo.toml`.
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+debug = 0

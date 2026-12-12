@@ -7,10 +7,13 @@
 
 pub mod transcription;
 
+pub mod audio_chords;
+pub mod basic_pitch;
 pub mod chords;
 pub mod hum;
 pub mod pitch;
 pub mod presence;
+pub mod voice_range;
 
 use std::sync::{
     Arc,

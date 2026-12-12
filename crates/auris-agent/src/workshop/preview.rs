@@ -1,6 +1,6 @@
 //! Bounded draft auditions; the composer never waits for a render.
 
-use super::{JobEvent, Preview, audio_gate};
+use super::{JobEvent, Preview, foreground_audio_waiting, try_audio_gate_for_preview};
 use auris_session::{RenderJob, Session, prelude::RenderProgress};
 use std::{
     sync::{
@@ -10,6 +10,21 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+/// Minimum interval between background draft renders so audition updates do not saturate CPU.
+const PREVIEW_INTERVAL: Duration = Duration::from_secs(20);
+
+fn wait_for_preview_gate(cancel: &AtomicBool) -> Option<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(gate) = try_audio_gate_for_preview() {
+            return Some(gate);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
 
 type Capture = (
     u64,
@@ -37,23 +52,40 @@ impl Renderer {
             .name(format!("auris-draft-audio-{id}"))
             .spawn(move || {
                 while let Ok((revision, mut job, sections, tracks)) = receiver.recv() {
-                    let Ok(_gate) = audio_gate(&cancel) else {
+                    let Some(_gate) = wait_for_preview_gate(&cancel) else {
+                        rendering.store(false, Ordering::Release);
                         break;
                     };
                     if cancel.load(Ordering::Acquire) {
+                        rendering.store(false, Ordering::Release);
                         break;
                     }
+                    // Yield immediately if a foreground audio tool (sing, inspect_audio,
+                    // mix_balance, normalize_mix, audio lint) needs the audio gate so draft
+                    // auditions never stall composition.
+                    let job_cancel = AtomicBool::new(false);
+                    let mut check_preempt = |_fraction: f32| {
+                        if cancel.load(Ordering::Acquire) || foreground_audio_waiting() {
+                            job_cancel.store(true, Ordering::Release);
+                        }
+                    };
                     // A loop song's draft is auditioned as a loop too, so what is heard while it
                     // is being written is what the finished candidate will do.
                     let result = job
                         .render_audition(
                             22_050.0,
                             false,
-                            &mut RenderProgress::default().cancelled_by(&cancel),
+                            &mut RenderProgress::reporting(&mut check_preempt)
+                                .cancelled_by(&job_cancel),
                         )
                         .map_err(|e| e.to_string());
                     if cancel.load(Ordering::Acquire) {
+                        rendering.store(false, Ordering::Release);
                         break;
+                    }
+                    if job_cancel.load(Ordering::Acquire) {
+                        rendering.store(false, Ordering::Release);
+                        continue;
                     }
                     match result {
                         // No playable content yet is normal while a draft is being assembled.
@@ -94,8 +126,9 @@ impl Renderer {
     pub(super) fn capture(&mut self, session: &mut Session) {
         let revision = session.revision();
         if self.busy.load(Ordering::Acquire)
+            || foreground_audio_waiting()
             || self.captured.is_some_and(|(previous, time)| {
-                previous == revision || time.elapsed() < Duration::from_secs(10)
+                previous == revision || time.elapsed() < PREVIEW_INTERVAL
             })
             || session.project().duration_seconds() > 330.0
             || !session.project().tracks.iter().any(|t| {

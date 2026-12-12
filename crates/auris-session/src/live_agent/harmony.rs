@@ -35,6 +35,35 @@ pub(super) fn deserialize_chords<'de, D: Deserializer<'de>>(
     }
 }
 
+/// Parses a pipe-delimited chart whose symbols may mix Roman numerals and absolute chord names
+/// (such as `D`, `G`, `A`, `Bm7`) resolved against `key`.
+fn parse_chart_in_key(text: &str, key: MusicalKey) -> Option<Chart> {
+    let text = text.trim();
+    if text.starts_with('@') || text.is_empty() {
+        return None;
+    }
+    let mut pieces: Vec<&str> = text.split('|').collect();
+    if pieces.first().is_some_and(|p| p.trim().is_empty()) {
+        pieces.remove(0);
+    }
+    if pieces.last().is_some_and(|p| p.trim().is_empty()) {
+        pieces.pop();
+    }
+    let mut bars = Vec::with_capacity(pieces.len());
+    for bar in pieces {
+        let bar = bar.trim();
+        if bar.is_empty() {
+            return None;
+        }
+        let mut chords = Vec::new();
+        for symbol in bar.split_whitespace() {
+            chords.push(Numeral::parse_in_key(symbol, key)?);
+        }
+        bars.push(chords);
+    }
+    (!bars.is_empty()).then(|| Chart::new(bars, auris_core::theory::chart::ChartOrigin::Given))
+}
+
 /// What one `edit_harmony` call writes or clears over its bar range.
 pub(super) struct HarmonyWrite<'a> {
     pub key: Option<&'a str>,
@@ -78,6 +107,79 @@ impl Session {
         bars: u32,
         write: HarmonyWrite<'_>,
     ) -> Result<String, String> {
+        self.begin_transaction(crate::Edit::StampProgression);
+        match self.agent_edit_harmony_inner(start_bar, bars, write) {
+            Ok(value) => {
+                self.end_transaction();
+                Ok(value.to_string())
+            }
+            Err(error) => {
+                self.revert_transaction();
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn agent_edit_harmony_batch(
+        &mut self,
+        song_key: Option<&str>,
+        sections: &[super::HarmonySectionSpec],
+    ) -> Result<String, String> {
+        if !(1..=32).contains(&sections.len()) {
+            return Err("sections must contain 1..32 entries".into());
+        }
+        self.begin_transaction(crate::Edit::StampProgression);
+        if let Some(key) = song_key {
+            let max_end = sections
+                .iter()
+                .map(|s| s.start_bar.saturating_add(s.bars).saturating_sub(1))
+                .max()
+                .unwrap_or(1)
+                .clamp(1, 4096);
+            if let Err(error) = self.agent_edit_harmony_inner(
+                1,
+                max_end,
+                HarmonyWrite {
+                    key: Some(key),
+                    chords: None,
+                    section: None,
+                    clear_chords: false,
+                    clear_key: false,
+                    clear_section: false,
+                },
+            ) {
+                self.revert_transaction();
+                return Err(format!("key: {error}"));
+            }
+        }
+        let mut results = Vec::with_capacity(sections.len());
+        for (index, item) in sections.iter().enumerate() {
+            let write = HarmonyWrite {
+                key: item.key.as_deref(),
+                chords: item.chords.as_deref(),
+                section: item.section.as_deref(),
+                clear_chords: item.clear_chords,
+                clear_key: item.clear_key,
+                clear_section: item.clear_section,
+            };
+            match self.agent_edit_harmony_inner(item.start_bar, item.bars, write) {
+                Ok(value) => results.push(value),
+                Err(error) => {
+                    self.revert_transaction();
+                    return Err(format!("sections[{index}]: {error}"));
+                }
+            }
+        }
+        self.end_transaction();
+        Ok(serde_json::json!({"sections": results, "count": results.len(), "unsaved": true, "notes_preserved": true}).to_string())
+    }
+
+    fn agent_edit_harmony_inner(
+        &mut self,
+        start_bar: u32,
+        bars: u32,
+        write: HarmonyWrite<'_>,
+    ) -> Result<serde_json::Value, String> {
         let HarmonyWrite {
             key,
             chords,
@@ -134,18 +236,16 @@ impl Session {
             .filter(|point| point.tick > start && point.tick < end)
             .map(|point| point.tick)
             .collect::<Vec<_>>();
+        let effective_key = key.unwrap_or_else(|| self.project().harmony.key_at(start));
         let chart = chords
             .map(|text| {
                 Chart::parse(text)
                     .filter(|chart| !chart.bars.is_empty())
-                    .map(|chart| {
-                        chart
-                            .spelled_in(key.unwrap_or_else(|| self.project().harmony.key_at(start)))
-                    })
-                    .ok_or_else(|| format!("invalid Roman-numeral chord chart: {text}"))
+                    .map(|chart| chart.spelled_in(effective_key))
+                    .or_else(|| parse_chart_in_key(text, effective_key))
+                    .ok_or_else(|| format!("invalid chord chart: {text}; use Roman numerals (I, IV, V, vi) or chord names (C, F, G, Am) in a bar array such as [\"I\",\"IV V\",\"vi\",\"V\"]"))
             })
             .transpose()?;
-        self.begin_transaction(crate::Edit::StampProgression);
         self.write_bounded_harmony(
             start_bar,
             bars,
@@ -166,7 +266,6 @@ impl Session {
             self.coalesce_section_change(end);
             self.coalesce_section_change(start);
         }
-        self.end_transaction();
         let chord_changes = self
             .project()
             .harmony
@@ -175,7 +274,9 @@ impl Session {
             .iter()
             .filter(|point| point.tick >= start && point.tick < end && point.chord.is_some())
             .count();
-        Ok(serde_json::json!({"start_bar":start_bar,"bars":bars,"chart_bars":chart.as_ref().map(|chart| chart.bars.len()),"chord_changes":chord_changes,"key":self.project().harmony.key_at(start).to_text(),"section":self.project().sections.label_at(start),"unsaved":true,"notes_preserved":true,"usage":"inspect_project reads the current harmony and section maps. Each chords array entry is one bar; spaces inside an entry divide that bar."}).to_string())
+        Ok(
+            serde_json::json!({"start_bar":start_bar,"bars":bars,"chart_bars":chart.as_ref().map(|chart| chart.bars.len()),"chord_changes":chord_changes,"key":self.project().harmony.key_at(start).to_text(),"section":self.project().sections.label_at(start),"unsaved":true,"notes_preserved":true}),
+        )
     }
 }
 
@@ -669,5 +770,30 @@ mod tests {
         assert_eq!(s.project(), &after);
         s.undo();
         assert_eq!(s.project(), &before);
+    }
+
+    #[test]
+    fn absolute_chord_symbols_resolve_in_key() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        edit(
+            &mut s,
+            serde_json::json!({
+                "start_bar": 1,
+                "bars": 4,
+                "key": "D major",
+                "chords": ["D", "G", "A", "Bm"]
+            }),
+        )
+        .unwrap();
+        for (bar, expected) in ["D", "G", "A", "Bm"].iter().enumerate() {
+            assert_eq!(
+                s.project()
+                    .harmony
+                    .chord_at(Ticks::QUARTER * (bar * 4) as i64)
+                    .unwrap()
+                    .to_string(),
+                *expected
+            );
+        }
     }
 }

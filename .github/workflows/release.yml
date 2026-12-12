@@ -463,13 +463,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Not a pull request's run, which skips the Windows tests and the ASIO build (see ci.yml): a
+      # branch merged without a merge commit shares its last commit with main, and its run would
+      # otherwise answer for the release.
       - name: Require successful CI for the release commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           commit="$(git rev-parse HEAD)"
-          run=$(gh run list --workflow ci.yml --commit "$commit" --limit 1 \
-            --json databaseId --jq '.[0].databaseId // empty')
+          run=$(gh run list --workflow ci.yml --commit "$commit" --limit 20 \
+            --json databaseId,event \
+            --jq '[.[] | select(.event != "pull_request")][0].databaseId // empty')
           if [ -z "$run" ]; then
             echo "No source CI run found for $commit" >&2
             exit 1

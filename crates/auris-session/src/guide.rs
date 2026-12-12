@@ -666,7 +666,10 @@ pub mod architecture {
     //! Agent chord arrays give one explicit bar per entry, with whitespace inside an entry
     //! dividing that bar. String charts use explicit `|` bar groups or a catalogue name;
     //! unbarred multi-chord lists are refused before editing rather than guessed into one bar.
-    //! `list_voices`, `inspect_singer`, `set_singer_voice` and `sing` complete the vocal workflow.
+    //! `list_voices`, `measure_voice_range`, `inspect_singer`, `set_singer_voice` and `sing`
+    //! complete the vocal workflow. A voice's range is measured rather than declared — see
+    //! [`crate::voice_ranges`] — and the measurement is the installation's, not the document's:
+    //! the linter holds a measured singer to it and a sung phrase is written inside it.
     //! Voice discovery, local-access model loading, synthesis and WAV staging run on cancellable
     //! workers through `live_agent::VocalJob`. Only the UI continues a job against the original
     //! document revision, applies a validated voice/speaker or publishes its staged take, and

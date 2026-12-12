@@ -173,29 +173,29 @@ impl Bore {
             2 => Self {
                 bell_hz: 628.0,
                 bell_q: 0.632,
-                air_hz: 5_185.0,
-                steepening: 5.8e-4,
+                air_hz: 3_600.0,
+                steepening: 4.6e-4,
                 loss: 0.03,
                 softest: 0.098,
                 hardest: 1.32,
                 lip_tuning: 0.665,
                 lip_q: 7.69,
                 lip_area: 0.668,
-                level: 1.567,
+                level: 1.862,
                 litres: 2.5,
             },
             3 => Self {
                 bell_hz: 471.0,
                 bell_q: 1.83,
-                air_hz: 15_488.0,
-                steepening: 4.1e-4,
+                air_hz: 1_900.0,
+                steepening: 3.3e-4,
                 loss: 0.035,
                 softest: 0.099,
                 hardest: 0.998,
                 lip_tuning: 0.66,
                 lip_q: 6.04,
                 lip_area: 1.01,
-                level: 1.370,
+                level: 1.600,
                 litres: 6.0,
             },
             _ => Self {
@@ -743,15 +743,19 @@ impl Brass {
         if start {
             voice.pitch = target;
         } else {
+            let glide_tau = if performance.portamento { 0.02 } else { 0.003 };
             voice.pitch +=
-                (target - voice.pitch) * (1.0 - (-1.0 / (0.02 * ticks_per_second)).exp());
+                (target - voice.pitch) * (1.0 - (-1.0 / (glide_tau * ticks_per_second)).exp());
         }
         let seconds = voice.spoke as f32 / ticks_per_second;
         let settled = ((seconds - 0.3) / 0.4).clamp(0.0, 1.0);
-        let depth = (settings.vibrato * 20.0 + performance.modulation * 30.0) * settled;
+        // Brass vibrato blends breath-pressure/timbre warmth with a controlled lip pitch sway.
+        let pitch_depth = (settings.vibrato * 9.0 + performance.modulation * 18.0) * settled;
+        let vib_amount = (settings.vibrato + performance.modulation * 1.4) * settled;
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
+        let vib_wave = (TAU * voice.vibrato).sin();
         voice.drift += (voice.noise.next() * 1.5 - voice.drift) * 0.02;
-        let cents = voice.drift + depth * (TAU * voice.vibrato).sin();
+        let cents = voice.drift + pitch_depth * vib_wave;
         let fundamental = hertz(voice.pitch + cents / 100.0).clamp(LOWEST_HZ, internal * 0.1);
         // The lips pull the note; the player hears by how much and lips it back.
         if voice.level > 1.0e-4 {
@@ -764,11 +768,13 @@ impl Brass {
         voice.ear.tune(fundamental, 0.5, internal);
         // The Breath Pressure control's middle plays a full velocity at the breath the
         // instrument is voiced for; its top blows past that.
+        let breath_mod = 1.0 + (0.10 * vib_amount).min(0.22) * vib_wave;
         let breath = 2.0
             * settings.pressure
             * (0.15 + 0.85 * voice.velocity)
             * (0.4 + 0.6 * expression)
-            * performance.breath.clamp(0.0, 1.0);
+            * performance.breath.clamp(0.0, 1.0)
+            * breath_mod;
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
             (

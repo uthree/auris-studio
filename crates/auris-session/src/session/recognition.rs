@@ -3,15 +3,17 @@
 use crate::{Edit, Session, SessionError};
 use auris_analysis::{
     AnalysisControl,
+    audio_chords::{self, KeyCandidate},
     chords::{self, ChordOptions, ChordState, SymbolicChordSegment},
+    hum::TranscribeProfile,
     transcription::TranscribedNote,
 };
 use auris_core::{
     AudioBuffer, AudioClip, ClipId, Note, TrackId,
     harmony::{ChordMap, ChordPoint},
     project::loop_passes,
-    theory::{chord::Chord, numeral::Numeral},
-    time::{Seconds, Ticks},
+    theory::{chord::Chord, numeral::Numeral, pitch::PitchClass},
+    time::{Seconds, SignatureMap, TempoMap, Ticks},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -21,10 +23,24 @@ fn failure(error: impl ToString) -> SessionError {
     SessionError::MusicAnalysis(error.to_string())
 }
 
-/// A bounded selection of immutable written notes ready for a worker.
+/// Sample rate used for audio-domain chord/chroma analysis (24 kHz covers up to 12 kHz).
+const AUDIO_CHORD_RATE: f64 = 24_000.0;
+
+#[derive(Clone, Debug)]
+struct AudioChordClip {
+    clip: AudioClip,
+    audio: Arc<AudioBuffer>,
+    gain: f32,
+    stretch: f64,
+    content_ticks: Ticks,
+}
+
+/// A bounded selection of immutable written notes and/or audio clips ready for a worker.
 #[derive(Clone, Debug)]
 pub struct ChordAnalysisJob {
     notes: Vec<Note>,
+    audio_clips: Vec<AudioChordClip>,
+    tempo_map: TempoMap,
     from: Ticks,
     to: Ticks,
     options: ChordOptions,
@@ -51,11 +67,119 @@ pub struct ChordAnalysisReport {
 impl ChordAnalysisJob {
     /// Computes the report on a worker, leaving the session untouched.
     pub fn run(&self, control: &AnalysisControl) -> Result<ChordAnalysisReport, SessionError> {
-        let segments =
-            chords::analyze_notes(&self.notes, self.from, self.to, self.options, control)
+        if !self.notes.is_empty() || self.audio_clips.is_empty() {
+            let segments =
+                chords::analyze_notes(&self.notes, self.from, self.to, self.options, control)
+                    .map_err(failure)?;
+            return Ok(ChordAnalysisReport {
+                algorithm: "cpu-chord-templates-v1",
+                from: self.from,
+                to: self.to,
+                window: self.options.window,
+                segments,
+                fingerprint: self.fingerprint.clone(),
+            });
+        }
+
+        // Audio-domain chroma and bass root chord recognition.
+        check_cancel(control)?;
+        let from_sec = self.tempo_map.ticks_to_seconds(self.from).0;
+        let to_sec = self.tempo_map.ticks_to_seconds(self.to).0;
+        let duration = (to_sec - from_sec).max(0.0);
+        if duration > 1800.0 {
+            return Err(failure(
+                "select at most thirty minutes for audio chord analysis",
+            ));
+        }
+        let total_frames = (duration * AUDIO_CHORD_RATE).ceil() as usize;
+        let mut mix = vec![0.0f32; total_frames.max(1)];
+
+        for item in &self.audio_clips {
+            check_cancel(control)?;
+            let clip_from = item.clip.offset_frames.min(item.audio.frame_count() as u64) as usize;
+            let clip_to = item
+                .clip
+                .offset_frames
+                .saturating_add(item.clip.length_frames)
+                .min(item.audio.frame_count() as u64) as usize;
+            if clip_to <= clip_from {
+                continue;
+            }
+            let trimmed = AudioBuffer::from_planar(
+                item.audio
+                    .iter_channels()
+                    .map(|c| c[clip_from..clip_to].to_vec())
+                    .collect(),
+                item.audio.sample_rate(),
+            )?;
+            let resampled = auris_io::resample_buffer(&trimmed, AUDIO_CHORD_RATE)?;
+            let channels: Vec<&[f32]> = resampled.iter_channels().collect();
+            let ch_count = channels.len().max(1) as f32;
+            let mono: Vec<f32> = (0..resampled.frame_count())
+                .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() / ch_count * item.gain)
+                .collect();
+            if mono.is_empty() || item.content_ticks.raw() <= 0 {
+                continue;
+            }
+            for (offset, span) in loop_passes(item.content_ticks, item.clip.loop_end) {
+                let pass_start = item.clip.start + offset;
+                let pass_end = pass_start + span;
+                if pass_end <= self.from || pass_start >= self.to {
+                    continue;
+                }
+                let pass_start_sec = self.tempo_map.ticks_to_seconds(pass_start).0;
+                let pass_end_sec = self.tempo_map.ticks_to_seconds(pass_end).0;
+                let overlap_start = pass_start_sec.max(from_sec);
+                let overlap_end = pass_end_sec.min(to_sec);
+                if overlap_end <= overlap_start {
+                    continue;
+                }
+                let dst_start = ((overlap_start - from_sec) * AUDIO_CHORD_RATE).floor() as usize;
+                let dst_end = ((overlap_end - from_sec) * AUDIO_CHORD_RATE)
+                    .ceil()
+                    .min(mix.len() as f64) as usize;
+                let stretch = item.stretch.max(1e-4);
+                for (dst_idx, slot) in mix[dst_start..dst_end].iter_mut().enumerate() {
+                    let t_abs = from_sec + (dst_start + dst_idx) as f64 / AUDIO_CHORD_RATE;
+                    let src_sec = (t_abs - pass_start_sec) / stretch;
+                    if src_sec >= 0.0 {
+                        let src_idx = (src_sec * AUDIO_CHORD_RATE) as usize;
+                        if let Some(&s) = mono.get(src_idx) {
+                            *slot += s;
+                        }
+                    }
+                }
+            }
+        }
+
+        let count =
+            ((self.to.raw() - self.from.raw() - 1) / self.options.window.raw() + 1) as usize;
+        let mut tick_bounds = Vec::with_capacity(count);
+        let mut sec_windows = Vec::with_capacity(count);
+        for i in 0..count {
+            let start = self.from + self.options.window * i as i64;
+            let end = Ticks(start.raw().saturating_add(self.options.window.raw())).min(self.to);
+            let a = (self.tempo_map.ticks_to_seconds(start).0 - from_sec).max(0.0);
+            let b = (self.tempo_map.ticks_to_seconds(end).0 - from_sec).max(a);
+            tick_bounds.push((start, end));
+            sec_windows.push((a, b));
+        }
+
+        let readings =
+            audio_chords::analyze_audio_chords(&mix, AUDIO_CHORD_RATE, &sec_windows, control)
                 .map_err(failure)?;
+        let segments = tick_bounds
+            .into_iter()
+            .zip(readings)
+            .map(|((start, end), reading)| SymbolicChordSegment {
+                start,
+                end,
+                reading,
+            })
+            .collect();
+
         Ok(ChordAnalysisReport {
-            algorithm: "cpu-chord-templates-v1",
+            algorithm: "cpu-audio-chroma-chords-v1",
             from: self.from,
             to: self.to,
             window: self.options.window,
@@ -70,6 +194,8 @@ impl ChordAnalysisJob {
 pub struct AudioAnalysisJob {
     clip: AudioClip,
     audio: Arc<AudioBuffer>,
+    tempo_map: TempoMap,
+    signatures: SignatureMap,
     fingerprint: String,
 }
 
@@ -84,6 +210,96 @@ pub struct ClipHumTranscription {
     job: AudioAnalysisJob,
 }
 
+/// One detected note with both musical grid coordinates and source seconds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TranscribedNoteView {
+    /// MIDI pitch, 0..=127.
+    pub pitch: u8,
+    /// Human-readable pitch name with octave (e.g. `"E4"`).
+    pub note_name: String,
+    /// 1-based song bar where the note begins.
+    pub bar: u32,
+    /// 1-based beat within the bar (fractional for subdivisions).
+    pub beat: f64,
+    /// Note length in quarter-note beats.
+    pub length_beats: f64,
+    /// Inclusive source time in seconds relative to the clip start.
+    pub start_seconds: f64,
+    /// Exclusive source time in seconds relative to the clip start.
+    pub end_seconds: f64,
+    /// Relative note strength in 0..=1.
+    pub strength: f32,
+}
+
+/// Pitch register summary anchoring exact octave placement for models.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PitchRegisterSummary {
+    /// Lowest detected MIDI pitch.
+    pub min_pitch: u8,
+    /// Highest detected MIDI pitch.
+    pub max_pitch: u8,
+    /// Median detected MIDI pitch.
+    pub median_pitch: u8,
+    /// Lowest pitch name with octave (e.g. `"G3"`).
+    pub min_name: String,
+    /// Highest pitch name with octave (e.g. `"F#4"`).
+    pub max_name: String,
+    /// Median pitch name with octave (e.g. `"B3"`).
+    pub median_name: String,
+}
+
+/// One harmonic window summary over an analyzed audio clip.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AudioChordSummary {
+    /// 1-based song bar where the window begins.
+    pub bar: u32,
+    /// 1-based beat within the bar.
+    pub beat: f64,
+    /// Inclusive start in project ticks.
+    pub start_tick: i64,
+    /// Exclusive end in project ticks.
+    pub end_tick: i64,
+    /// Top recognized chord symbol, or `None` when silent/ambiguous.
+    pub chord: Option<String>,
+    /// Recognition state (`recognized`, `unknown`, or `no_chord`).
+    pub state: ChordState,
+    /// Top candidate chord symbols and agreement scores.
+    pub candidates: Vec<auris_analysis::chords::ChordCandidate>,
+    /// Dominant bass pitch class in `40..196 Hz`, when detected.
+    pub bass: Option<String>,
+    /// Strongest pitch classes in this window, ordered by energy.
+    pub top_pitch_classes: Vec<String>,
+}
+
+/// Combined deterministic DSP transcription and harmonic report for an audio clip.
+#[derive(Clone, Debug, Serialize)]
+pub struct AudioTranscriptionReport {
+    /// Recognition algorithm identifier.
+    pub algorithm: &'static str,
+    /// Analyzed audio clip ID.
+    pub clip: ClipId,
+    /// Tuning profile used for monophonic note tracking.
+    pub profile: TranscribeProfile,
+    /// Analyzed clip duration in seconds.
+    pub duration_seconds: f64,
+    /// Top musical key candidates estimated from aggregate chroma.
+    pub estimated_keys: Vec<KeyCandidate>,
+    /// Detected pitch register and octave anchor, when notes were found.
+    pub pitch_register: Option<PitchRegisterSummary>,
+    /// Detected monophonic notes in song coordinates and source seconds.
+    pub notes: Vec<TranscribedNoteView>,
+    /// Per-window chord and chroma summaries across the clip.
+    pub chords: Vec<AudioChordSummary>,
+    #[serde(skip)]
+    hum: ClipHumTranscription,
+}
+
+fn midi_note_name(pitch: u8) -> String {
+    let pc = PitchClass::new(i32::from(pitch % 12));
+    let octave = i32::from(pitch / 12) - 1;
+    format!("{pc}{octave}")
+}
+
 /// The rate a clip is resampled to before it is followed as a voice: what
 /// [`auris_analysis::hum`] would decimate to anyway, so the resampler's filter is the only one.
 const HUM_RATE: f64 = 16_000.0;
@@ -93,19 +309,182 @@ impl AudioAnalysisJob {
     ///
     /// The channels are averaged: a voice recorded in stereo is the same voice twice.
     pub fn run_hum(&self, control: &AnalysisControl) -> Result<ClipHumTranscription, SessionError> {
+        self.run_hum_with_profile(TranscribeProfile::Voice, control)
+    }
+
+    /// Follows the trimmed first pass with the selected [`TranscribeProfile`].
+    pub fn run_hum_with_profile(
+        &self,
+        profile: TranscribeProfile,
+        control: &AnalysisControl,
+    ) -> Result<ClipHumTranscription, SessionError> {
         check_cancel(control)?;
-        let prepared = self.prepared(HUM_RATE)?;
-        let channels: Vec<&[f32]> = prepared.iter_channels().collect();
-        let count = channels.len().max(1) as f32;
-        let mono: Vec<f32> = (0..prepared.frame_count())
-            .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() / count)
-            .collect();
-        let notes = auris_analysis::hum::transcribe(&mono, prepared.sample_rate(), control)
-            .map_err(failure)?;
+        let notes = if profile == TranscribeProfile::Polyphonic {
+            let prepared = self.prepared(auris_analysis::basic_pitch::SAMPLE_RATE)?;
+            let mono = downmix_mono(&prepared);
+            auris_analysis::basic_pitch::transcribe(
+                &mono,
+                prepared.sample_rate(),
+                auris_analysis::basic_pitch::BasicPitchOptions::default(),
+                control,
+            )
+            .map_err(failure)?
+        } else {
+            let prepared = self.prepared(HUM_RATE)?;
+            let mono = downmix_mono(&prepared);
+            auris_analysis::hum::transcribe_with_profile(
+                &mono,
+                prepared.sample_rate(),
+                profile,
+                control,
+            )
+            .map_err(failure)?
+        };
         Ok(ClipHumTranscription {
             clip: self.clip.id,
             notes,
             job: self.clone(),
+        })
+    }
+
+    /// Runs deterministic monophonic pitch transcription plus audio chroma key/chord estimation.
+    pub fn run_transcription(
+        &self,
+        profile: TranscribeProfile,
+        chord_window: Ticks,
+        control: &AnalysisControl,
+    ) -> Result<AudioTranscriptionReport, SessionError> {
+        check_cancel(control)?;
+        if chord_window.raw() <= 0 {
+            return Err(failure("chord_window must be positive"));
+        }
+        let prepared_24k = self.prepared(AUDIO_CHORD_RATE)?;
+        let mono_24k = downmix_mono(&prepared_24k);
+        let duration_seconds = mono_24k.len() as f64 / AUDIO_CHORD_RATE;
+
+        // Track monophonic notes with YIN using the requested profile.
+        let hum = self.run_hum_with_profile(profile, control)?;
+
+        // Map detected notes to song bar/beat coordinates using clip placement and stretch.
+        let stretch = self.clip.stretch_in(&self.tempo_map);
+        let origin_sec = self.tempo_map.ticks_to_seconds(self.clip.start).0;
+        let note_views: Vec<TranscribedNoteView> = hum
+            .notes
+            .iter()
+            .map(|n| {
+                let abs_start = self
+                    .tempo_map
+                    .seconds_to_ticks(Seconds(origin_sec + n.start * stretch));
+                let abs_end = self
+                    .tempo_map
+                    .seconds_to_ticks(Seconds(origin_sec + n.end * stretch));
+                let bar = self.signatures.bar_of(abs_start);
+                let bar_start = self.signatures.bar_start(bar);
+                let beat = 1.0 + (abs_start - bar_start).raw() as f64 / Ticks::QUARTER.raw() as f64;
+                let length_beats =
+                    (abs_end - abs_start).raw().max(1) as f64 / Ticks::QUARTER.raw() as f64;
+                TranscribedNoteView {
+                    pitch: n.pitch,
+                    note_name: midi_note_name(n.pitch),
+                    bar,
+                    beat: (beat * 1000.0).round() / 1000.0,
+                    length_beats: (length_beats * 1000.0).round() / 1000.0,
+                    start_seconds: (n.start * 10_000.0).round() / 10_000.0,
+                    end_seconds: (n.end * 10_000.0).round() / 10_000.0,
+                    strength: (n.strength * 1000.0).round() / 1000.0,
+                }
+            })
+            .collect();
+
+        let pitch_register = if hum.notes.is_empty() {
+            None
+        } else {
+            let mut pitches: Vec<u8> = hum.notes.iter().map(|n| n.pitch).collect();
+            pitches.sort_unstable();
+            let min_pitch = pitches[0];
+            let max_pitch = *pitches.last().unwrap_or(&min_pitch);
+            let median_pitch = pitches[pitches.len() / 2];
+            Some(PitchRegisterSummary {
+                min_pitch,
+                max_pitch,
+                median_pitch,
+                min_name: midi_note_name(min_pitch),
+                max_name: midi_note_name(max_pitch),
+                median_name: midi_note_name(median_pitch),
+            })
+        };
+
+        // Partition the clip span into musical windows for chroma, key and chord estimation.
+        let end_tick = self
+            .tempo_map
+            .seconds_to_ticks(Seconds(origin_sec + duration_seconds * stretch))
+            .max(self.clip.start + Ticks(1));
+        let span_ticks = (end_tick - self.clip.start).raw();
+        let count = ((span_ticks - 1) / chord_window.raw() + 1).clamp(1, 1024) as usize;
+        let mut tick_bounds = Vec::with_capacity(count);
+        let mut sec_windows = Vec::with_capacity(count);
+        for i in 0..count {
+            let start = self.clip.start + chord_window * i as i64;
+            let end = Ticks(start.raw().saturating_add(chord_window.raw())).min(end_tick);
+            let a = ((self.tempo_map.ticks_to_seconds(start).0 - origin_sec) / stretch.max(1e-4))
+                .clamp(0.0, duration_seconds);
+            let b = ((self.tempo_map.ticks_to_seconds(end).0 - origin_sec) / stretch.max(1e-4))
+                .clamp(a, duration_seconds);
+            tick_bounds.push((start, end));
+            sec_windows.push((a, b));
+        }
+
+        let chroma_windows = audio_chords::extract_chroma_windows(
+            &mono_24k,
+            AUDIO_CHORD_RATE,
+            &sec_windows,
+            control,
+        )
+        .map_err(failure)?;
+        let estimated_keys = audio_chords::estimate_keys_from_chroma(&chroma_windows, 3);
+        let chord_readings =
+            audio_chords::analyze_chroma_windows(&chroma_windows, control).map_err(failure)?;
+
+        let chords = tick_bounds
+            .into_iter()
+            .zip(chroma_windows.iter().zip(chord_readings))
+            .map(|((start, end), (cw, reading))| {
+                let bar = self.signatures.bar_of(start);
+                let bar_start = self.signatures.bar_start(bar);
+                let beat = 1.0 + (start - bar_start).raw() as f64 / Ticks::QUARTER.raw() as f64;
+                let chord = (reading.state == ChordState::Recognized)
+                    .then(|| reading.candidates.first().map(|c| c.symbol.clone()))
+                    .flatten();
+                AudioChordSummary {
+                    bar,
+                    beat: (beat * 1000.0).round() / 1000.0,
+                    start_tick: start.raw(),
+                    end_tick: end.raw(),
+                    chord,
+                    state: reading.state,
+                    candidates: reading.candidates,
+                    bass: cw.bass.map(|b| b.to_string()),
+                    top_pitch_classes: audio_chords::top_pitch_classes(&cw.chroma, 4),
+                }
+            })
+            .collect();
+
+        let algorithm = if profile == TranscribeProfile::Polyphonic {
+            "cpu-basic-pitch-chroma-v1"
+        } else {
+            "cpu-yin-chroma-v1"
+        };
+
+        Ok(AudioTranscriptionReport {
+            algorithm,
+            clip: self.clip.id,
+            profile,
+            duration_seconds: (duration_seconds * 1000.0).round() / 1000.0,
+            estimated_keys,
+            pitch_register,
+            notes: note_views,
+            chords,
+            hum,
         })
     }
 
@@ -125,6 +504,14 @@ impl AudioAnalysisJob {
         )?;
         Ok(auris_io::resample_buffer(&trimmed, rate)?)
     }
+}
+
+fn downmix_mono(buffer: &AudioBuffer) -> Vec<f32> {
+    let channels: Vec<&[f32]> = buffer.iter_channels().collect();
+    let count = channels.len().max(1) as f32;
+    (0..buffer.frame_count())
+        .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() / count)
+        .collect()
 }
 
 fn check_cancel(control: &AnalysisControl) -> Result<(), SessionError> {
@@ -168,11 +555,38 @@ impl Session {
             self.require_track(*track)?;
         }
         let mut notes = Vec::new();
+        let mut audio_clips = Vec::new();
         for track in &self.project.tracks {
             if (!tracks.is_empty() && !tracks.contains(&track.id))
                 || track.mixer.mute
                 || track.kind.is_drum()
             {
+                continue;
+            }
+            if let Some(audio_track) = track.kind.as_audio() {
+                let gain = 10f32.powf(track.mixer.gain_db / 20.0);
+                for clip in &audio_track.clips {
+                    if clip.muted || clip.length_frames == 0 {
+                        continue;
+                    }
+                    let Some(audio) = self.bank.get(clip.source) else {
+                        continue;
+                    };
+                    let content_ticks = self.audio_clip_length_ticks(clip);
+                    if content_ticks.raw() <= 0
+                        || clip.loop_end.raw() / content_ticks.raw() > 16_384
+                    {
+                        continue;
+                    }
+                    let stretch = clip.stretch_in(&self.project.tempo_map);
+                    audio_clips.push(AudioChordClip {
+                        clip: clip.clone(),
+                        audio: Arc::clone(audio),
+                        gain,
+                        stretch,
+                        content_ticks,
+                    });
+                }
                 continue;
             }
             if self.track_preset(track.id).is_some_and(|p| p.bank == 128)
@@ -220,6 +634,8 @@ impl Session {
         }
         Ok(ChordAnalysisJob {
             notes,
+            audio_clips,
+            tempo_map: self.project.tempo_map.clone(),
             from,
             to,
             options,
@@ -355,6 +771,8 @@ impl Session {
         Ok(AudioAnalysisJob {
             clip: clip.clone(),
             audio: Arc::clone(audio),
+            tempo_map: self.project.tempo_map.clone(),
+            signatures: self.project.signatures.clone(),
             fingerprint: self.recognition_fingerprint()?,
         })
     }
@@ -367,6 +785,16 @@ impl Session {
                 .bank
                 .get(report.job.clip.source)
                 .is_some_and(|b| Arc::ptr_eq(b, &report.job.audio))
+    }
+
+    /// Writes an [`AudioTranscriptionReport`]'s detected notes onto a new instrument track
+    /// under the analyzed audio clip, in one undo step.
+    pub fn import_audio_transcription(
+        &mut self,
+        report: &AudioTranscriptionReport,
+        name: &str,
+    ) -> Result<(TrackId, ClipId), SessionError> {
+        self.import_hum_transcription(&report.hum, name)
     }
 
     /// Writes a hummed clip's notes onto a new instrument track under it, as one undo step.
