@@ -29,7 +29,7 @@ use crate::ui::widgets::{ButtonStyle, button};
 
 const ROW_HEIGHT: f32 = 28.0;
 const LABEL_WIDTH: f32 = 220.0;
-const HIT_WIDTH: f32 = 12.0;
+use super::roll_drum::{HIT_WIDTH, paint_hit, paint_step, stroke_cell, stroke_cells, swept};
 const PERFORMANCE_OVERLAY_ALPHA: f32 = 0.28;
 
 /// Which lanes the drum editor presents.
@@ -135,36 +135,6 @@ fn sample_badge(names: &[String]) -> String {
         [] => String::new(),
         [only] => format!("♪ {only}"),
         [first, rest @ ..] => format!("♪ {first} +{}", rest.len()),
-    }
-}
-
-/// How far apart the hits of one painting stroke fall: the snap grid, or the smallest multiple of
-/// it that keeps a hit's marker clear of the next.
-///
-/// The piano roll's Smart grid follows the zoom down to seven pixels, which is fine for where a
-/// note *starts* and too fine for a stroke: every line it crossed would take a hit, and the
-/// markers would pile on top of one another.
-fn paint_step(grid: Ticks, pixels_per_tick: f32) -> Ticks {
-    let grid = grid.raw().max(1);
-    let width = grid as f32 * pixels_per_tick;
-    if width.is_nan() || width <= 0.0 {
-        return Ticks(grid);
-    }
-    let multiple = ((HIT_WIDTH + 2.0) / width).ceil().max(1.0) as i64;
-    Ticks(grid * multiple)
-}
-
-/// The cell of a painting stroke nearest `at`: a whole number of steps from where it began.
-fn stroke_cell(anchor: Ticks, step: Ticks, at: Ticks) -> Ticks {
-    (anchor + (at - anchor).snap_nearest(step)).max_zero()
-}
-
-/// The span a stroke has crossed since its last position, in order.
-fn swept(previous: Option<Ticks>, current: Ticks) -> (Ticks, Ticks) {
-    match previous {
-        Some(previous) if previous > current => (current, previous),
-        Some(previous) => (previous, current),
-        None => (current, current),
     }
 }
 
@@ -1134,56 +1104,32 @@ impl AurisApp {
                                                     + view.tick_to_x(clip_start + note.start);
                                                 let y = bounds.origin.y
                                                     + px(row as f32 * ROW_HEIGHT - scroll + 4.0);
-                                                let hit = Bounds {
-                                                    origin: point(x + px(1.0), y),
-                                                    size: size(px(HIT_WIDTH), px(ROW_HEIGHT - 8.0)),
-                                                };
-                                                let color = if selected.contains(&index) {
-                                                    theme.accent
-                                                } else {
-                                                    Theme::translucent(
-                                                        theme.accent,
-                                                        0.4 + 0.6 * note.velocity.clamp(0.0, 1.0),
-                                                    )
-                                                };
-                                                paint::rounded_rect(window, hit, px(3.0), color);
-                                                let velocity = (ROW_HEIGHT - 12.0)
-                                                    * note.velocity.clamp(0.0, 1.0);
-                                                paint::rect(
+                                                paint_hit(
                                                     window,
                                                     Bounds {
-                                                        origin: point(
-                                                            x + px(5.0),
-                                                            y + px(ROW_HEIGHT - 10.0 - velocity),
-                                                        ),
-                                                        size: size(px(3.0), px(velocity)),
+                                                        origin: point(x, y - px(4.)),
+                                                        size: size(px(HIT_WIDTH), px(ROW_HEIGHT)),
                                                     },
+                                                    note.velocity,
+                                                    selected.contains(&index),
+                                                    theme.accent,
                                                     theme.text,
                                                 );
-                                                if selected.contains(&index) {
-                                                    paint::rounded_outline(
+                                                if selected.contains(&index) && note.velocity.is_finite() {
+                                                    paint::label(
                                                         window,
-                                                        hit,
-                                                        px(3.0),
-                                                        px(1.0),
-                                                        theme.text,
+                                                        cx,
+                                                        point(x + px(HIT_WIDTH + 4.0), y),
+                                                        format!(
+                                                            "{}",
+                                                            (note.velocity.clamp(0.0, 1.0)
+                                                                * 127.0)
+                                                                .round()
+                                                                as u8
+                                                        ),
+                                                        px(10.0),
+                                                        theme.text_muted,
                                                     );
-                                                    if note.velocity.is_finite() {
-                                                        paint::label(
-                                                            window,
-                                                            cx,
-                                                            point(x + px(HIT_WIDTH + 4.0), y),
-                                                            format!(
-                                                                "{}",
-                                                                (note.velocity.clamp(0.0, 1.0)
-                                                                    * 127.0)
-                                                                    .round()
-                                                                    as u8
-                                                            ),
-                                                            px(10.0),
-                                                            theme.text_muted,
-                                                        );
-                                                    }
                                                 }
                                             }
                                             for note in performance_overlay.iter() {
@@ -1447,20 +1393,7 @@ impl AurisApp {
         let step = paint_step(snap.grid, self.roll_timeline.pixels_per_tick());
         let anchor = anchor.unwrap_or_else(|| (snap.position(tick) - clip_start).max_zero());
         let current = stroke_cell(anchor, step, local);
-        let cells = match previous {
-            Some(previous) => {
-                let (from, to) = swept(Some(previous), current);
-                let mut cells = Vec::new();
-                let mut at = from;
-                while at <= to {
-                    cells.push(at);
-                    at += step;
-                }
-                cells
-            }
-            None => vec![current],
-        };
-        for start in cells {
+        for start in stroke_cells(previous, current, step) {
             let seen = matches!(
                 &self.drag,
                 Some(Drag::DrumPaint { visited, .. }) if visited.contains(&(pitch, start))

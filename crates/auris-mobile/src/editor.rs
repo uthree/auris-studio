@@ -777,6 +777,48 @@ impl Editor {
         Ok(())
     }
 
+    /// One stroke is one undo step, including when a later hit fails validation.
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn add_drum_hits(
+        &mut self,
+        clip: ClipId,
+        hits: &std::collections::BTreeSet<(u8, Ticks)>,
+        step: Ticks,
+    ) -> Result<()> {
+        if self.roll_clip() != Some(clip) || !self.is_drum() {
+            return Err("Select a drum clip".into());
+        }
+        let rows = self.drum_rows();
+        let length = self.length();
+        let existing: std::collections::BTreeSet<_> =
+            self.roll_notes().map(|n| (n.pitch, n.start)).collect();
+        let pending: Vec<_> = hits.difference(&existing).copied().collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if step <= Ticks::ZERO
+            || pending.iter().any(|(pitch, start)| {
+                *start < Ticks::ZERO
+                    || *start >= length
+                    || !rows.iter().any(|row| row.pitch == *pitch)
+            })
+        {
+            return Err("The drum lanes or clip length changed".into());
+        }
+        self.session.begin_transaction(Edit::AddNote);
+        for (pitch, start) in pending {
+            if let Err(err) = self
+                .session
+                .add_note(clip, Note::new(pitch, start, step.min(length - start)))
+            {
+                self.session.revert_transaction();
+                return Err(err.into());
+            }
+        }
+        self.session.end_transaction();
+        Ok(())
+    }
+
     /// Commit a finished pointer gesture once, rejecting a stale preview.
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn commit_run(

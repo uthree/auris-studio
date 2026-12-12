@@ -137,6 +137,8 @@ mod recording;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/recording_ui.rs"]
 mod recording_ui;
+#[path = "../../auris-gpui/src/ui/roll_drum.rs"]
+mod roll_drum;
 #[path = "../../auris-gpui/src/ui/roll_glissando.rs"]
 mod roll_glissando;
 #[path = "../../auris-gpui/src/ui/roll_grid.rs"]

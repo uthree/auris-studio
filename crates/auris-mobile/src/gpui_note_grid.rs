@@ -1,9 +1,11 @@
+use super::roll_drum::{HIT_WIDTH, paint_hit, paint_step, stroke_cell, stroke_cells, swept};
 use super::roll_glissando::{DYNAMICS, HOLDS, step_choices};
 use super::roll_glissando::{
     GlissandoHit, hit_at, is_silent_stub, moved_point, with_point_inserted, without_point,
 };
 use auris_i18n::{Key, Language};
 use auris_session::prelude::{Glissando, GlissandoId, PitchClasses};
+use std::collections::BTreeSet;
 use std::{ops::RangeInclusive, rc::Rc, time::Duration};
 
 use auris_session::{
@@ -153,12 +155,99 @@ impl RunDrag {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrumTool {
+    Paint,
+    Erase,
+}
+
+#[derive(Clone)]
+struct DrumStroke {
+    clip: ClipId,
+    tool: DrumTool,
+    anchor: Ticks,
+    step: Ticks,
+    last: Option<(u8, Ticks)>,
+    hits: BTreeSet<(u8, Ticks)>,
+    erased: Vec<RollNote>,
+}
+
+impl DrumStroke {
+    fn begin(clip: ClipId, tool: DrumTool, grid: Grid<'_>, x: Pixels, clip_start: Ticks) -> Self {
+        let step = paint_step(
+            grid.cell,
+            f32::from(grid.area.size.width) / grid.length.raw() as f32,
+        );
+        let anchor = ((grid.tick(x) + clip_start).snap_nearest(grid.cell) - clip_start).max_zero();
+        Self {
+            clip,
+            tool,
+            anchor,
+            step,
+            last: None,
+            hits: BTreeSet::new(),
+            erased: Vec::new(),
+        }
+    }
+
+    fn sample(
+        &mut self,
+        grid: Grid<'_>,
+        position: Point<Pixels>,
+        length: Ticks,
+        notes: &[RollNote],
+    ) {
+        let Some(pitch) = grid.pitch(position.y) else {
+            return;
+        };
+        let local = grid.tick(position.x);
+        let previous = self.last.filter(|(row, _)| *row == pitch).map(|(_, at)| at);
+        let current = match self.tool {
+            DrumTool::Erase => {
+                let (from, to) = swept(previous, local);
+                let reach = grid.hit_reach();
+                for &note in notes {
+                    if note.pitch == pitch
+                        && note.start <= to
+                        && note.start + reach >= from
+                        && !self.erased.contains(&note)
+                    {
+                        self.erased.push(note);
+                    }
+                }
+                local
+            }
+            DrumTool::Paint => {
+                let at = stroke_cell(self.anchor, self.step, local);
+                for start in stroke_cells(previous, at, self.step) {
+                    if start < length && !notes.iter().any(|n| n.pitch == pitch && n.start == start)
+                    {
+                        self.hits.insert((pitch, start));
+                    }
+                }
+                at
+            }
+        };
+        self.last = Some((pitch, current));
+    }
+
+    fn commit(self, editor: &mut Editor) -> crate::editor::Result<()> {
+        match self.tool {
+            DrumTool::Paint => editor.add_drum_hits(self.clip, &self.hits, self.step),
+            DrumTool::Erase if !self.erased.is_empty() => editor.remove_roll_notes(&self.erased),
+            DrumTool::Erase => Ok(()),
+        }
+    }
+}
+
 pub(super) struct GridState {
     pub(super) bar: usize,
     octave: i8,
     division: PianoRollGrid,
     menu: Option<RollMenu>,
     velocity: bool,
+    drum_tool: Option<DrumTool>,
+    drum_stroke: Option<DrumStroke>,
     run_tool: Option<RunTool>,
     run_menu: Option<(ClipId, Glissando)>,
     run_drag: Option<RunDrag>,
@@ -180,6 +269,8 @@ impl Default for GridState {
             division: PianoRollGrid::Sixteenth,
             menu: None,
             velocity: false,
+            drum_tool: None,
+            drum_stroke: None,
             run_tool: None,
             run_menu: None,
             run_drag: None,
@@ -210,6 +301,7 @@ impl GridState {
     pub(super) fn forget_notes(&mut self) {
         self.selected.clear();
         self.run_menu = None;
+        self.drum_stroke = None;
         self.run_drag = None;
         self.note_drag = None;
         self.hold = None;
@@ -334,6 +426,13 @@ impl Grid<'_> {
         self.area.origin.x + self.area.size.width * fraction
     }
 
+    fn hit_reach(self) -> Ticks {
+        Ticks(
+            ((HIT_WIDTH + 2.) * self.length.raw() as f32 / f32::from(self.area.size.width).max(1.))
+                .ceil() as i64,
+        )
+    }
+
     fn note_bounds(self, note: RollNote) -> Option<Bounds<Pixels>> {
         let row = self.pitches.iter().position(|pitch| *pitch == note.pitch)?;
         let x = self.x(note.start);
@@ -350,6 +449,7 @@ impl Grid<'_> {
     fn notes_in_band(
         self,
         notes: &[RollNote],
+        drum: bool,
         a: Point<Pixels>,
         b: Point<Pixels>,
     ) -> Vec<RollNote> {
@@ -366,7 +466,12 @@ impl Grid<'_> {
             .iter()
             .copied()
             .filter(|note| {
-                pitches.contains(&note.pitch) && spans_overlap(note.start, note.length, ticks)
+                pitches.contains(&note.pitch)
+                    && spans_overlap(
+                        note.start,
+                        if drum { self.hit_reach() } else { note.length },
+                        ticks,
+                    )
             })
             .collect()
     }
@@ -509,6 +614,12 @@ impl PianoRoll {
         let dark: Vec<_> = rows.iter().map(|row| row.dark).collect();
         let hit_pitches = pitches.clone();
         let hit_notes = notes.clone();
+        let stroke = self
+            .grid
+            .drum_stroke
+            .as_ref()
+            .filter(|s| drum && s.clip == clip)
+            .cloned();
         let track = editor.track();
         let keys = (!drum).then(|| editor.harmony().keys.clone());
 
@@ -606,7 +717,39 @@ impl PianoRoll {
                             }
                             _ => None,
                         };
+                        let draw_hit = |window: &mut Window, note: RollNote, selected: bool| {
+                            if let Some(mut row) = grid.note_bounds(note) {
+                                row.size.width = px(HIT_WIDTH);
+                                paint_hit(
+                                    window,
+                                    row,
+                                    note.velocity,
+                                    selected,
+                                    rgb(0x64c8ff).into(),
+                                    rgb(0xf0f4fa).into(),
+                                );
+                            }
+                        };
+                        if let Some(stroke) = &stroke {
+                            for &(pitch, start) in &stroke.hits {
+                                draw_hit(
+                                    window,
+                                    RollNote {
+                                        clip,
+                                        index: 0,
+                                        pitch,
+                                        start,
+                                        length: stroke.step,
+                                        velocity: AUDITION_VELOCITY,
+                                    },
+                                    true,
+                                );
+                            }
+                        }
                         for &note in notes.iter() {
+                            if stroke.as_ref().is_some_and(|s| s.erased.contains(&note)) {
+                                continue;
+                            }
                             let chosen = drawn_selection.contains(&note);
                             let drawn = if let Some((delta, pitch)) = translation.filter(|_| chosen)
                             {
@@ -630,7 +773,11 @@ impl PianoRoll {
                                             visible.pitch,
                                         )))
                                 });
-                                paint_note(window, grid, visible, chosen, outside_scale);
+                                if drum {
+                                    draw_hit(window, visible, chosen)
+                                } else {
+                                    paint_note(window, grid, visible, chosen, outside_scale);
+                                }
                             }
                         }
                         if let Some(drag) =
@@ -657,6 +804,32 @@ impl PianoRoll {
                     cell,
                     pitches: &hit_pitches,
                 };
+                if drum && let Some(tool) = view.grid.drum_tool {
+                    if matches!(phase, Pointer::Cancel) {
+                        view.grid.drum_stroke = None;
+                    } else {
+                        if matches!(phase, Pointer::Start) {
+                            view.grid.drum_stroke = (Ticks::ZERO..clip_length)
+                                .contains(&grid.tick(position.x))
+                                .then(|| {
+                                    DrumStroke::begin(clip, tool, grid, position.x, clip_start)
+                                });
+                        }
+                        if let Some(stroke) =
+                            view.grid.drum_stroke.as_mut().filter(|s| s.clip == clip)
+                        {
+                            stroke.sample(grid, position, clip_length, &hit_notes);
+                        }
+                        if matches!(phase, Pointer::End)
+                            && let Some(stroke) = view.grid.drum_stroke.take()
+                            && stroke.clip == clip
+                        {
+                            view.edit(|editor| stroke.commit(editor), cx);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 if can_draw && let Some(tool) = view.grid.run_tool {
                     match phase {
                         Pointer::Start => {
@@ -717,7 +890,9 @@ impl PianoRoll {
                             .find(|note| {
                                 note.pitch == pitch
                                     && tick >= note.start
-                                    && tick < note.start + note.length
+                                    && tick
+                                        < note.start
+                                            + if drum { grid.hit_reach() } else { note.length }
                             })
                             .copied();
                         if let Some(note) = held
@@ -730,7 +905,9 @@ impl PianoRoll {
                                 DragAction::Velocity(note)
                             } else {
                                 let end = grid.x((note.start + note.length).min(clip_length));
-                                if position.x >= end - px(resize_grab(end - grid.x(note.start))) {
+                                if !drum
+                                    && position.x >= end - px(resize_grab(end - grid.x(note.start)))
+                                {
                                     DragAction::Resize(note)
                                 } else {
                                     DragAction::Move(note)
@@ -777,7 +954,7 @@ impl PianoRoll {
                         match drag.action {
                             DragAction::Band => {
                                 view.grid.selected =
-                                    grid.notes_in_band(&hit_notes, drag.origin, position);
+                                    grid.notes_in_band(&hit_notes, drum, drag.origin, position);
                             }
                             DragAction::Pan => {
                                 let mut moved = timeline.clone();
@@ -815,7 +992,7 @@ impl PianoRoll {
                             }
                         } else if matches!(drag.action, DragAction::Band) {
                             view.grid.selected =
-                                grid.notes_in_band(&hit_notes, drag.origin, position);
+                                grid.notes_in_band(&hit_notes, drum, drag.origin, position);
                         } else if let Some((note, operation)) = drag.note_edit(grid) {
                             view.apply_roll_edit(note, operation, drum, cx);
                         } else if matches!(drag.action, DragAction::Create)
@@ -1125,6 +1302,29 @@ impl PianoRoll {
                     .gap(px(6.))
                     .children(page_controls)
                     .when(
+                        self.editor.as_ref().is_ok_and(|editor| editor.is_drum()),
+                        |mut bar| {
+                            for (id, label, tool) in [
+                                ("paint-hits", "Paint", DrumTool::Paint),
+                                ("erase-hits", "Erase", DrumTool::Erase),
+                            ] {
+                                let active = self.grid.drum_tool == Some(tool);
+                                bar = bar.child(
+                                    button(id, label)
+                                        .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.grid.forget_notes();
+                                            view.grid.velocity = false;
+                                            view.grid.menu = None;
+                                            view.grid.drum_tool = (!active).then_some(tool);
+                                            cx.notify();
+                                        })),
+                                );
+                            }
+                            bar
+                        },
+                    )
+                    .when(
                         self.editor.as_ref().is_ok_and(|editor| {
                             !editor.is_drum() && editor.current_instrument().is_some()
                         }),
@@ -1216,7 +1416,9 @@ impl PianoRoll {
             .when(!can_paste_notes, |button| button.opacity(0.45))
             .when(can_paste_notes, |button| {
                 button.on_click(cx.listener(|view, _, _, cx| {
+                    view.grid.drum_tool = None;
                     view.grid.run_tool = None;
+                    view.grid.drum_stroke = None;
                     view.grid.run_drag = None;
                     view.grid.paste_into = view.editor.as_ref().ok().and_then(Editor::roll_clip);
                     view.grid.menu = None;
@@ -1426,7 +1628,9 @@ impl PianoRoll {
                         button("velocity", "Velocity")
                             .bg(rgb(if velocity_mode { 0x26635f } else { 0x354760 }))
                             .on_click(cx.listener(|view, _, _, cx| {
+                                view.grid.drum_tool = None;
                                 view.grid.run_tool = None;
+                                view.grid.drum_stroke = None;
                                 view.grid.run_drag = None;
                                 view.grid.velocity = !view.grid.velocity;
                                 cx.notify();
@@ -1577,6 +1781,7 @@ fn pinch_input(
             match event.phase {
                 TouchPhase::Started if area.contains(&event.position) => {
                     view.grid.pinch_center = Some(event.position.x);
+                    view.grid.drum_stroke = None;
                     view.grid.run_drag = None;
                     view.grid.note_drag = None;
                     view.grid.hold.take();
@@ -1714,6 +1919,49 @@ fn paint_note(
 #[cfg(test)]
 mod run_tests {
     use super::*;
+
+    #[test]
+    fn drum_strokes_fill_skipped_cells_switch_lanes_and_undo_once() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let rows = editor.octave_rows(4);
+        let pitches = [rows[0].pitch, rows[1].pitch];
+        let grid = Grid {
+            area: Bounds {
+                origin: point(px(10.), px(10.)),
+                size: size(px(480.), px(80.)),
+            },
+            start: Ticks(120),
+            length: Ticks(960),
+            cell: Ticks(120),
+            pitches: &pitches,
+        };
+        let at = |tick, row| point(grid.x(Ticks(tick)), px(30. + row as f32 * 40.));
+        let mut stroke = DrumStroke::begin(clip, DrumTool::Paint, grid, at(240, 0).x, Ticks::ZERO);
+        for pos in [at(240, 0), at(720, 0), at(360, 0), at(720, 1)] {
+            stroke.sample(grid, pos, editor.length(), &[]);
+        }
+        assert_eq!(stroke.hits.len(), 6);
+        assert!(editor.roll_notes().next().is_none());
+        stroke.clone().commit(&mut editor).unwrap();
+        stroke.commit(&mut editor).unwrap();
+        let notes = editor.roll_notes().collect::<Vec<_>>();
+        assert_eq!(notes.len(), 6);
+        let mut erase = DrumStroke::begin(clip, DrumTool::Erase, grid, at(720, 0).x, Ticks::ZERO);
+        for pos in [at(720, 0), at(240, 0)] {
+            erase.sample(grid, pos, editor.length(), &notes);
+        }
+        erase.commit(&mut editor).unwrap();
+        assert_eq!(editor.roll_notes().count(), 1);
+        assert_eq!(editor.roll_notes().next().unwrap().pitch, pitches[1]);
+        editor.undo();
+        assert_eq!(editor.roll_notes().count(), 6);
+        editor.undo();
+        assert_eq!(editor.roll_notes().count(), 0);
+    }
 
     #[test]
     fn glissando_drag_bend_and_erase_use_the_scrolled_grid() {

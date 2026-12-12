@@ -80,6 +80,7 @@ pub(crate) mod reasoning_picker;
 pub(crate) mod reference_piano_roll;
 pub(crate) mod resonance_view;
 pub(crate) mod rhythm_grid;
+mod roll_drum;
 mod roll_glissando;
 mod roll_grid;
 mod roll_note;
