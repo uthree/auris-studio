@@ -288,14 +288,7 @@ impl AurisApp {
         let Some(diagnostic) = self.lint.report.find(id).cloned() else {
             return;
         };
-        let text = self
-            .t(Key::ProblemsAgentPrompt)
-            .replace("{problem}", &self.lint_message(&diagnostic))
-            .replace("{where}", &self.lint_location(&diagnostic))
-            .replace("{rule}", diagnostic.rule.name())
-            .replace("{id}", &diagnostic.id())
-            .replace("{start}", &diagnostic.start.raw().to_string())
-            .replace("{end}", &diagnostic.end.raw().to_string());
+        let text = self.problems_ui().agent_prompt(&diagnostic);
         self.show_panel(crate::dock::Panel::Agent);
         let length = self.agent_chat.input.content().len();
         self.agent_chat.input.replace(0..length, &text);

@@ -2147,6 +2147,31 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn begin_agent_check(
+        &mut self,
+        command: auris_session::live_agent::Command,
+    ) -> std::result::Result<auris_session::live_agent::file_jobs::FileJob, String> {
+        if !matches!(
+            command,
+            auris_session::live_agent::Command::LintProject { audio: true, .. }
+        ) {
+            return Err("Expected an audio check".into());
+        }
+        self.session.begin_agent_file_job(command)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn finish_agent_check(
+        &mut self,
+        result: auris_session::live_agent::file_jobs::FileResult,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<String, String> {
+        let reply = self.session.continue_agent_file_job(result, cancel)?;
+        self.problems = None;
+        Ok(reply)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn agent_command(
         &mut self,
         command: auris_session::live_agent::Command,
@@ -4134,6 +4159,47 @@ mod tests {
                 .iter()
                 .all(|d| d.rule != auris_session::lint::Rule::DuplicateNote)
         );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn agent_checks_audio_fixes_one_problem_and_undoes_the_turn() {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        let clip = editor.clip().unwrap().id;
+        editor
+            .session
+            .replace_notes(clip, vec![Note::new(60, Ticks::ZERO, Ticks::QUARTER); 2])
+            .unwrap();
+        let before = editor.session.project().clone();
+        editor.begin_agent_request("Check a duplicate");
+        let command = |args| serde_json::from_value(args).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let job = editor
+            .begin_agent_check(command(json!({"action":"lint_project","audio":true})))
+            .unwrap();
+        let result = job.run(&cancel).unwrap();
+        let response = editor.finish_agent_check(result, &cancel).unwrap();
+        let report: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(report["audio_checked"], true);
+        assert!(editor.score_problems().1.audio.is_some());
+        let duplicate = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["rule"] == "duplicate_note")
+            .unwrap();
+        editor
+            .agent_command(
+                command(json!({"action":"apply_lint_fixes","ids":[duplicate["id"]]})),
+                None,
+            )
+            .unwrap();
+        assert_eq!(editor.clip().unwrap().notes.len(), 1);
+        assert!(editor.score_problems().1.audio.is_none());
+        editor.end_agent_request();
         editor.undo();
         assert_eq!(editor.session.project(), &before);
     }

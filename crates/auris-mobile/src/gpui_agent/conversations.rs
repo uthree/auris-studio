@@ -78,6 +78,7 @@ pub(super) enum Operation {
 }
 
 pub(super) enum Submission {
+    Problem(String),
     Prompt {
         text: String,
         files: Vec<StagedAttachment>,
@@ -301,6 +302,17 @@ fn enqueue(
 ) -> Result<HistoryUpdate, String> {
     let wake = active.transcript.queued.is_empty();
     match submission {
+        Submission::Problem(text) => {
+            // A diagnostic is independent of the user's draft and staged references.
+            active.transcript.queued.push(QueuedMessage {
+                text,
+                ..Default::default()
+            });
+            Ok(HistoryUpdate::Enqueued {
+                wake,
+                clear_draft: false,
+            })
+        }
         Submission::Prompt { text, files } => {
             let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
             let attachments = if paths.is_empty() {

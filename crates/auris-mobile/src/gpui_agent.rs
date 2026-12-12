@@ -46,6 +46,9 @@ pub(super) fn copy_project_conversations(
 
 const TOOLS: &[&str] = &[
     "inspect_project",
+    "lint_project",
+    "apply_lint_fixes",
+    "ignore_lint",
     "read_notes",
     "edit_notes",
     "add_track",
@@ -118,6 +121,60 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::LintProject {
+                audio,
+                start_bar,
+                bars,
+                ..
+            } => (
+                "checking problems",
+                format!(
+                    "{} · {}",
+                    if *audio {
+                        Key::ProblemsAnalyzeAudio
+                    } else {
+                        Key::ProblemsTab
+                    }
+                    .get(ui_language()),
+                    start_bar.map_or_else(
+                        || editor.session().project().name.clone(),
+                        |start| match bars {
+                            Some(count) => bar_range(start, *count),
+                            None => format!("bar {start}…"),
+                        }
+                    )
+                ),
+            ),
+            Command::ApplyLintFixes { ids } => {
+                let report = editor.session().current_lint();
+                let ui = crate::gpui_roll::problems_ui::Problems {
+                    project: editor.session().project(),
+                    language: ui_language(),
+                };
+                let fixes = ids
+                    .iter()
+                    .map(|id| match report.find(id) {
+                        Some(d) => format!(
+                            "{} · {} · {}",
+                            ui.lint_location(d),
+                            ui.lint_message(d),
+                            d.fix
+                                .as_ref()
+                                .map(|f| ui.lint_fix_label(f))
+                                .unwrap_or_else(|| "—".into())
+                        ),
+                        None => format!("{} · {id}", Key::ErrorLintStale.get(ui_language())),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(
+                        "
+",
+                    );
+                ("fixing problems", fixes)
+            }
+            Command::IgnoreLint { id, scope, reason } => {
+                ("ignoring a problem", format!("{scope:?} · {id} · {reason}"))
+            }
             Command::Inspect { .. } => (
                 "project inspection",
                 "Read the sketch structure and clip IDs.".into(),
@@ -561,7 +618,21 @@ fn note_edit_summary(edits: &[NoteEdit]) -> String {
     )
 }
 
+struct SoundCheck {
+    command: Value,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    receiver: mpsc::Receiver<Result<auris_session::live_agent::file_jobs::FileResult, String>>,
+}
+
+impl Drop for SoundCheck {
+    fn drop(&mut self) {
+        self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub(super) struct AgentPanel {
+    check: Option<SoundCheck>,
+    pending_problem: Option<String>,
     settings: Connection,
     choosing_provider: bool,
     path: Option<PathBuf>,
@@ -594,6 +665,8 @@ impl AgentPanel {
             .unwrap_or_default();
         Self {
             settings,
+            check: None,
+            pending_problem: None,
             choosing_provider: false,
             path,
             input: None,
@@ -615,6 +688,21 @@ impl AgentPanel {
             preview_expanded: None,
             resume_conversation: None,
         }
+    }
+
+    pub(super) fn can_ask_problem(&self) -> bool {
+        self.settings.check_ready().is_ok()
+            && self.can_switch_conversation()
+            && self
+                .history
+                .active
+                .as_ref()
+                .is_none_or(|active| !active.info.archived)
+    }
+
+    fn queue_problem(&mut self, text: String) -> Result<(), String> {
+        self.history
+            .request(Operation::Enqueue(Submission::Problem(text)))
     }
 
     pub(super) fn can_leave_project(&self) -> Result<(), String> {
@@ -911,6 +999,8 @@ impl AgentPanel {
                 withheld_tools,
                 system_prompt: concat!(
                     "Help the user edit the open Auris sketch. Inspect the project before editing. ",
+                    "For a reported problem use lint_project, apply_lint_fixes only for the requested current ids, then lint again. ",
+                    "Pass audio=true to measure sound. Only use ignore_lint if asked to ignore a finding, with the user’s reason. ",
                     "Use inline edit_notes with its expected revision. ",
                     "Use suggest_harmony to propose chords from pitched melody clips. ",
                     "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
@@ -996,6 +1086,7 @@ impl AgentPanel {
             editor.end_agent_request();
         }
         self.busy = false;
+        self.check = None;
         self.pending = None;
         self.approved = None;
         self.worker = None;
@@ -1006,6 +1097,7 @@ impl AgentPanel {
         if !self.busy {
             return;
         }
+        self.check = None;
         // Cancel immediately, but record the stop after any in-flight queue snapshot returns.
         self.worker = None;
         self.pending = None;
@@ -1049,6 +1141,55 @@ impl AgentPanel {
         self.save_history();
     }
 
+    fn start_sound_check(
+        &mut self,
+        editor: &mut Editor,
+        command: Command,
+        args: Value,
+    ) -> Result<(), String> {
+        let job = editor.begin_agent_check(command)?;
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = flag.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("agent-sound-check".into())
+            .spawn(move || {
+                let _ = sender.send(job.run(&cancel));
+            })
+            .map_err(|e| e.to_string())?;
+        self.check = Some(SoundCheck {
+            flag,
+            receiver,
+            command: args,
+        });
+        Ok(())
+    }
+
+    fn reply_tool(&mut self, args: &Value, result: Result<String, String>) -> Result<(), String> {
+        let ok = result.is_ok();
+        let detail = result.unwrap_or_else(|error| error);
+        let line = detail
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+
+        self.history.push(
+            ConversationContent::Tool {
+                name: "edit_project".into(),
+                args: args.to_string(),
+                ok,
+                line,
+                detail: detail.clone(),
+            },
+            self.settings.profile().model.clone(),
+        );
+
+        self.send(json!({"event":"edit_result","ok":ok,"text":detail}))
+    }
+
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
@@ -1080,6 +1221,12 @@ impl AgentPanel {
                         let command: Result<Command, _> = serde_json::from_value(command);
                         let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
                         match (command, lock) {
+                            (Ok(command @ Command::LintProject{audio:true,..}),Ok(_))=>{
+                                match self.start_sound_check(editor,command,event["command"].clone()){
+                                    Ok(())=>return Ok(()),
+                                    Err(error)=>Err(error),
+                                }
+                            }
                             (Ok(command), Ok(lock)) => {
                                 if let Command::OfferChoices { card } = &command {
                                     offered_choice = Some(card.clone());
@@ -1091,41 +1238,21 @@ impl AgentPanel {
                     }
                     None => Err("This operation has no matching approval.".into()),
                 };
-                let ok = result.is_ok();
-                let detail = result.unwrap_or_else(|error| error);
-                let line = detail
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(160)
-                    .collect();
-                let choice = offered_choice.filter(|_| ok);
-                if let Some(card) = choice.as_ref() {
-                    self.history.push(
-                        ConversationContent::Choices {
-                            card: card.clone(),
-                            picked: Vec::new(),
-                            answered: false,
-                        },
-                        self.settings.profile().model.clone(),
-                    );
-                    self.scroll.scroll_to_bottom();
-                } else {
-                    self.history.push(
-                        ConversationContent::Tool {
-                            name: "edit_project".into(),
-                            args: event["command"].to_string(),
-                            ok,
-                            line,
-                            detail: detail.clone(),
-                        },
-                        self.settings.profile().model.clone(),
-                    );
-                }
-                self.send(json!({"event":"edit_result", "ok":ok, "text":detail}))?;
-                if choice.is_some() {
-                    self.save_history();
+                match (offered_choice, result) {
+                    (Some(card), Ok(detail)) => {
+                        self.history.push(
+                            ConversationContent::Choices {
+                                card,
+                                picked: Vec::new(),
+                                answered: false,
+                            },
+                            self.settings.profile().model.clone(),
+                        );
+                        self.scroll.scroll_to_bottom();
+                        self.send(json!({"event":"edit_result","ok":true,"text":detail}))?;
+                        self.save_history();
+                    }
+                    (_, result) => self.reply_tool(&event["command"], result)?,
                 }
             }
             "answer" => {
@@ -1171,6 +1298,11 @@ impl AgentPanel {
                     }
                 }
                 Ok(HistoryUpdate::Opened) => {
+                    if let Some(text) = self.pending_problem.take()
+                        && let Err(error) = self.queue_problem(text)
+                    {
+                        self.status = Some(error);
+                    }
                     self.history.preview = None;
                     self.resume_conversation = None;
                     self.expanded_message = None;
@@ -1202,6 +1334,7 @@ impl AgentPanel {
                 Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
                 Err(error) => {
                     self.pending_music_attachment = None;
+                    self.pending_problem = None;
                     self.resume_conversation = None;
                     self.queue_paused = true;
                     self.status = Some(error);
@@ -1243,9 +1376,26 @@ impl AgentPanel {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if let Some(check) = self.check.take() {
+            let result = match check.receiver.try_recv() {
+                Ok(result) => {
+                    result.and_then(|report| editor.finish_agent_check(report, &check.flag))
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.check = Some(check);
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => Err("Sound check interrupted".into()),
+            };
+            if let Err(error) = self.reply_tool(&check.command, result) {
+                self.fail_turn(editor, error);
+                return;
+            }
+        }
         // A queue write owns a snapshot of the transcript. Leave worker events in the
         // channel until that snapshot is installed so they cannot be lost or applied twice.
         while !self.history.pending()
+            && self.check.is_none()
             && let Some(worker) = &self.worker
         {
             match worker.try_recv() {
@@ -1323,6 +1473,23 @@ impl PianoRoll {
             self.watch_agent_if_needed(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn ask_problem(&mut self, text: String, cx: &mut Context<Self>) {
+        if !self.agent.can_ask_problem() {
+            return;
+        }
+        self.close_agent_file_preview();
+        self.agent.history.browser = false;
+        self.agent.history.preview = None;
+        self.open_agent_history(cx);
+        if self.agent.history.active.is_some() {
+            self.agent.status = self.agent.queue_problem(text).err();
+        } else if self.agent.history.pending() {
+            self.agent.pending_problem = Some(text);
+        }
+        self.watch_agent_if_needed(cx);
+        cx.notify();
     }
 
     pub(super) fn open_agent_history(&mut self, cx: &mut Context<Self>) {

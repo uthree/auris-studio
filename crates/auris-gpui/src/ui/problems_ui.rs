@@ -59,6 +59,17 @@ impl Problems<'_> {
         }
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn agent_prompt(&self, diagnostic: &Diagnostic) -> String {
+        self.t(Key::ProblemsAgentPrompt)
+            .replace("{problem}", &self.lint_message(diagnostic))
+            .replace("{where}", &self.lint_location(diagnostic))
+            .replace("{rule}", diagnostic.rule.name())
+            .replace("{id}", &diagnostic.id())
+            .replace("{start}", &diagnostic.start.raw().to_string())
+            .replace("{end}", &diagnostic.end.raw().to_string())
+    }
+
     pub(crate) fn audio_status(
         &self,
         report: &LintReport,

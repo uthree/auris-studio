@@ -351,14 +351,50 @@ impl PianoRoll {
                 );
             }
             let id = d.id();
-            list = list.child(entry.child(row().child(
+            let actions = row().child(
                 button(("ignore-problem", index), t(Key::ProblemsIgnore)).on_click(cx.listener(
                     move |view, _, _, cx| {
                         view.ignore_menu = Some((revision, id.clone()));
                         cx.notify();
                     },
                 )),
-            )));
+            );
+            #[cfg(target_os = "android")]
+            let actions = if self.agent.can_ask_problem() {
+                let text = ui.agent_prompt(d);
+                actions.child(
+                    button(("ask-problem", index), t(Key::ProblemsAskAgent)).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            let Ok(editor) = &view.editor else { return };
+                            let document = editor.document().to_owned();
+                            view.request_text_with_mode(
+                                t(Key::ProblemsAskAgent),
+                                &text,
+                                true,
+                                move |view, value, cx| {
+                                    if value.trim().is_empty() {
+                                        return;
+                                    }
+                                    if !view.editor.as_ref().is_ok_and(|editor| {
+                                        editor.document() == document
+                                            && editor.session().revision() == revision
+                                    }) {
+                                        view.message = Some(t(Key::ErrorLintStale).into());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    view.ask_problem(value.trim().to_owned(), cx);
+                                    view.show_panel(Panel::Agent, cx);
+                                },
+                                cx,
+                            );
+                        },
+                    )),
+                )
+            } else {
+                actions
+            };
+            list = list.child(entry.child(actions));
         }
         div()
             .flex()
