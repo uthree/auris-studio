@@ -1599,6 +1599,8 @@ pub struct AurisApp {
     pub(crate) soundfont_download: Option<crate::startup_soundfonts::SoundFontDownload>,
     /// Audio-export choices being edited before the destination picker opens.
     pub(crate) export_dialog: Option<ExportDialog>,
+    /// Keeps the focused group of export settings visible in short windows.
+    pub(crate) export_scroll: gpui::ScrollHandle,
     pub(crate) export: Option<ExportState>,
     /// Each singer track's take freshness, cached under the document revision it was read at.
     ///
@@ -2267,6 +2269,7 @@ impl AurisApp {
             disk_watch_task_generation: 0,
             soundfont_download: None,
             export_dialog: None,
+            export_scroll: gpui::ScrollHandle::new(),
             export: None,
             sung_badges: std::collections::HashMap::new(),
             sung_badges_revision: 0,
