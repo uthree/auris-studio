@@ -1,3 +1,9 @@
+use super::roll_glissando::{DYNAMICS, HOLDS, step_choices};
+use super::roll_glissando::{
+    GlissandoHit, hit_at, is_silent_stub, moved_point, with_point_inserted, without_point,
+};
+use auris_i18n::{Key, Language};
+use auris_session::prelude::{Glissando, GlissandoId, PitchClasses};
 use std::{ops::RangeInclusive, rc::Rc, time::Duration};
 
 use auris_session::{
@@ -44,12 +50,118 @@ enum RollMenu {
     Edit,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunTool {
+    Settings,
+    Draw,
+    Erase,
+}
+
+struct RunDrag {
+    clip: ClipId,
+    before: Option<Glissando>,
+    preview: Option<Glissando>,
+    index: usize,
+    origin: Point<Pixels>,
+    moved: bool,
+}
+
+impl RunDrag {
+    fn begin(
+        editor: &Editor,
+        clip: ClipId,
+        grid: Grid<'_>,
+        pos: Point<Pixels>,
+        tool: RunTool,
+        touch: bool,
+    ) -> Option<Self> {
+        let lines = editor.roll_glissandi(clip);
+        let reach = if touch { 14. } else { 5. };
+        let hit = hit_at(
+            lines,
+            pos,
+            |p| point(grid.x(p.at), grid.run_y(p.value)),
+            reach,
+            reach * 0.8,
+        );
+        let (at, pitch) = grid.run_point(pos, editor.length())?;
+        let (before, preview, index) = if let Some(hit) = hit {
+            let line = lines.iter().find(|l| l.id == hit.id())?;
+            let (preview, index) = match (tool, hit) {
+                (RunTool::Settings, _) => (Some(line.clone()), 0),
+                (RunTool::Erase, GlissandoHit::Point { index, .. }) => {
+                    (without_point(line, index), index)
+                }
+                (RunTool::Erase, GlissandoHit::Line { .. }) => (None, 0),
+                (RunTool::Draw, GlissandoHit::Point { index, .. }) => (Some(line.clone()), index),
+                (RunTool::Draw, GlissandoHit::Line { after, .. }) => {
+                    let (bent, index) = with_point_inserted(line, after, at, pitch)?;
+                    (Some(bent), index)
+                }
+            };
+            (Some(line.clone()), preview, index)
+        } else {
+            if tool != RunTool::Draw || at >= editor.length() {
+                return None;
+            }
+            let steps = PitchClasses::of_key(editor.harmony().key_at(editor.clip_start() + at));
+            (
+                None,
+                Some(Glissando::new(
+                    GlissandoId::default(),
+                    (at, pitch),
+                    (at + Ticks(1), pitch),
+                    steps,
+                )),
+                1,
+            )
+        };
+        Some(Self {
+            clip,
+            before,
+            preview,
+            index,
+            origin: pos,
+            moved: false,
+        })
+    }
+
+    fn update(&mut self, grid: Grid<'_>, pos: Point<Pixels>, length: Ticks) {
+        if !self.moved
+            && (pos.x - self.origin.x)
+                .abs()
+                .max((pos.y - self.origin.y).abs())
+                < px(3.)
+        {
+            return;
+        }
+        self.moved = true;
+        let Some((at, pitch)) = grid.run_point(pos, length) else {
+            return;
+        };
+        if let Some(line) = &self.preview {
+            let (next, index) = moved_point(line, self.index, at, pitch);
+            if next
+                .path
+                .iter()
+                .all(|p| p.at >= Ticks::ZERO && p.at <= length)
+            {
+                self.preview = Some(next);
+                self.index = index;
+            }
+        }
+    }
+}
+
 pub(super) struct GridState {
     pub(super) bar: usize,
     octave: i8,
     division: PianoRollGrid,
     menu: Option<RollMenu>,
     velocity: bool,
+    run_tool: Option<RunTool>,
+    run_menu: Option<(ClipId, Glissando)>,
+    run_drag: Option<RunDrag>,
     selected: Vec<RollNote>,
     paste_into: Option<ClipId>,
     note_drag: Option<NoteDrag>,
@@ -68,6 +180,9 @@ impl Default for GridState {
             division: PianoRollGrid::Sixteenth,
             menu: None,
             velocity: false,
+            run_tool: None,
+            run_menu: None,
+            run_drag: None,
             selected: Vec::new(),
             paste_into: None,
             note_drag: None,
@@ -94,6 +209,8 @@ impl GridState {
 
     pub(super) fn forget_notes(&mut self) {
         self.selected.clear();
+        self.run_menu = None;
+        self.run_drag = None;
         self.note_drag = None;
         self.hold = None;
         self.cancel_paste();
@@ -175,6 +292,21 @@ fn tick_in_bar(area: Bounds<Pixels>, x: Pixels, length: Ticks) -> Ticks {
 }
 
 impl Grid<'_> {
+    fn run_y(self, pitch: f32) -> Pixels {
+        self.area.origin.y
+            + self.row_height()
+                * (self.pitches.first().copied().unwrap_or_default() as f32 - pitch + 0.5)
+    }
+
+    fn run_point(self, pos: Point<Pixels>, length: Ticks) -> Option<(Ticks, f32)> {
+        Some((
+            self.tick(pos.x)
+                .snap_nearest(self.cell)
+                .clamp(Ticks::ZERO, length),
+            self.pitch(pos.y)? as f32,
+        ))
+    }
+
     fn row_height(self) -> Pixels {
         self.area.size.height / self.pitches.len().max(1) as f32
     }
@@ -347,11 +479,25 @@ impl PianoRoll {
             .into();
         let drawn_selection = selected.clone();
         let drag = self.grid.note_drag;
-        let lines = if drum {
+        if let Some((target, line)) = &self.grid.run_menu
+            && *target == clip
+            && editor.roll_glissandi(clip).contains(line)
+        {
+            return self.run_settings(editor, clip, line, cx);
+        }
+        let can_draw = !drum && editor.current_instrument().is_some();
+        let active = can_draw && self.grid.run_tool.is_some();
+        let mut lines = if drum {
             Vec::new()
         } else {
             editor.roll_glissandi(clip).to_vec()
         };
+        if active && let Some(drag) = self.grid.run_drag.as_ref().filter(|d| d.clip == clip) {
+            if let Some(old) = &drag.before {
+                lines.retain(|l| l.id != old.id);
+            }
+            lines.extend(drag.preview.clone());
+        }
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
         let local_start = start - clip_start;
@@ -417,18 +563,19 @@ impl PianoRoll {
                             pitches: &pitches,
                         };
                         paint_grid(window, grid, &dark, &drawn_beats, clip_start, playhead);
-                        if let Some(&top) = grid.pitches.first() {
+                        if !lines.is_empty() {
+                            let accent = rgb(0x64c8ff).into();
                             super::roll_glissando::paint_runs(
                                 window,
                                 &lines,
                                 clip_length,
                                 grid.row_height(),
-                                rgb(0x64c8ff).into(),
-                                |tick| grid.x(tick),
-                                |pitch| {
-                                    grid.area.origin.y
-                                        + grid.row_height() * (top as f32 - pitch + 0.5)
+                                super::roll_glissando::RunStyle {
+                                    accent,
+                                    handles: active.then_some((px(10.), rgb(0x20242c).into())),
                                 },
+                                |tick| grid.x(tick),
+                                |pitch| grid.run_y(pitch),
                             );
                         }
                         let mask = rgb(0x20242c).into();
@@ -510,6 +657,45 @@ impl PianoRoll {
                     cell,
                     pitches: &hit_pitches,
                 };
+                if can_draw && let Some(tool) = view.grid.run_tool {
+                    match phase {
+                        Pointer::Start => {
+                            view.grid.run_drag = view.editor.as_ref().ok().and_then(|editor| {
+                                RunDrag::begin(editor, clip, grid, position, tool, touch)
+                            });
+                        }
+                        Pointer::Move | Pointer::End => {
+                            if tool == RunTool::Draw
+                                && let Some(drag) = &mut view.grid.run_drag
+                            {
+                                drag.update(grid, position, clip_length);
+                            }
+                            if matches!(phase, Pointer::End)
+                                && let Some(drag) = view.grid.run_drag.take()
+                                && drag.clip == clip
+                            {
+                                if tool == RunTool::Settings {
+                                    view.grid.run_menu = drag.before.map(|line| (clip, line));
+                                } else {
+                                    let after = drag.preview.filter(|line| {
+                                        tool == RunTool::Erase || !is_silent_stub(line)
+                                    });
+                                    if drag.before.is_some() || after.is_some() {
+                                        view.edit(
+                                            |editor| {
+                                                editor.commit_run(clip, drag.before.as_ref(), after)
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Pointer::Cancel => view.grid.run_drag = None,
+                    }
+                    cx.notify();
+                    return;
+                }
                 match phase {
                     Pointer::Start => {
                         let Some(pitch) = grid.pitch(position.y) else {
@@ -754,6 +940,119 @@ impl PianoRoll {
             .child(shift("octave-up", "+", octave + 1))
     }
 
+    fn run_settings(
+        &self,
+        editor: &Editor,
+        clip: ClipId,
+        line: &Glissando,
+        cx: &Context<Self>,
+    ) -> Div {
+        let label = |key: Key| key.get(Language::English);
+        let row = || div().flex().flex_wrap().gap(px(6.));
+        let option = |key: Key, enabled: bool, next: Glissando| {
+            let old = line.clone();
+            button(label(key), label(key))
+                .bg(rgb(if enabled { 0x26635f } else { 0x354760 }))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(
+                        |editor| editor.commit_run(clip, Some(&old), Some(next.clone())),
+                        cx,
+                    );
+                    if view.message.is_none() {
+                        view.grid.run_menu = Some((clip, next.clone()));
+                    }
+                }))
+        };
+        let key = line.path.first().map_or(PitchClasses::WHITE, |pt| {
+            PitchClasses::of_key(editor.harmony().key_at(editor.clip_start() + pt.at))
+        });
+        let steps = row().children(step_choices(key).map(|(key, steps)| {
+            option(
+                key,
+                line.steps == steps,
+                Glissando {
+                    steps,
+                    ..line.clone()
+                },
+            )
+        }));
+        let holds = row().children(HOLDS.map(|(key, legato)| {
+            option(
+                key,
+                (line.legato - legato).abs() < 1e-3,
+                Glissando {
+                    legato,
+                    ..line.clone()
+                },
+            )
+        }));
+        let dynamics = row().children(DYNAMICS.map(|(key, velocity, velocity_end)| {
+            option(
+                key,
+                (line.velocity - velocity).abs() < 1e-3
+                    && (line.velocity_end - velocity_end).abs() < 1e-3,
+                Glissando {
+                    velocity,
+                    velocity_end,
+                    ..line.clone()
+                },
+            )
+        }));
+        let actions = row().children(
+            [Key::MenuGlissandoBake, Key::MenuGlissandoRemove]
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| {
+                    let old = line.clone();
+                    button(label(key), label(key)).on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(
+                            |editor| {
+                                if index == 0 {
+                                    editor.bake_run(clip, &old)
+                                } else {
+                                    editor.commit_run(clip, Some(&old), None)
+                                }
+                            },
+                            cx,
+                        );
+                        view.grid.run_menu = None;
+                        view.grid.run_tool = Some(RunTool::Draw);
+                    }))
+                }),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(
+                row()
+                    .child(button("close-run-menu", "Back").on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.grid.run_menu = None;
+                            view.grid.run_tool = Some(RunTool::Draw);
+                            cx.notify();
+                        },
+                    )))
+                    .child(label(Key::MenuGlissando)),
+            )
+            .child(
+                div()
+                    .id("run-menu")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(px(12.))
+                    .child(steps)
+                    .child(holds)
+                    .child(dynamics)
+                    .child(actions),
+            )
+    }
+
     fn roll_tools(
         &self,
         page_controls: Option<Div>,
@@ -825,6 +1124,36 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(page_controls)
+                    .when(
+                        self.editor.as_ref().is_ok_and(|editor| {
+                            !editor.is_drum() && editor.current_instrument().is_some()
+                        }),
+                        |bar| {
+                            let mut bar = bar;
+                            for (id, label, tool) in [
+                                ("glissando", "Glissando", RunTool::Draw),
+                                ("run-settings", "Gliss. settings", RunTool::Settings),
+                                ("erase-run", "Erase gliss.", RunTool::Erase),
+                            ] {
+                                if tool != RunTool::Draw && self.grid.run_tool.is_none() {
+                                    continue;
+                                }
+                                let active = self.grid.run_tool == Some(tool);
+                                bar = bar.child(
+                                    button(id, label)
+                                        .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.grid.forget_notes();
+                                            view.grid.velocity = false;
+                                            view.grid.menu = None;
+                                            view.grid.run_tool = (!active).then_some(tool);
+                                            cx.notify();
+                                        })),
+                                );
+                            }
+                            bar
+                        },
+                    )
                     .child(
                         button("grid-division", format!("Grid {grid_label}"))
                             .px(px(9.))
@@ -887,6 +1216,8 @@ impl PianoRoll {
             .when(!can_paste_notes, |button| button.opacity(0.45))
             .when(can_paste_notes, |button| {
                 button.on_click(cx.listener(|view, _, _, cx| {
+                    view.grid.run_tool = None;
+                    view.grid.run_drag = None;
                     view.grid.paste_into = view.editor.as_ref().ok().and_then(Editor::roll_clip);
                     view.grid.menu = None;
                     view.message = Some("Tap the grid where the notes should start".into());
@@ -1095,6 +1426,8 @@ impl PianoRoll {
                         button("velocity", "Velocity")
                             .bg(rgb(if velocity_mode { 0x26635f } else { 0x354760 }))
                             .on_click(cx.listener(|view, _, _, cx| {
+                                view.grid.run_tool = None;
+                                view.grid.run_drag = None;
                                 view.grid.velocity = !view.grid.velocity;
                                 cx.notify();
                             })),
@@ -1244,6 +1577,7 @@ fn pinch_input(
             match event.phase {
                 TouchPhase::Started if area.contains(&event.position) => {
                     view.grid.pinch_center = Some(event.position.x);
+                    view.grid.run_drag = None;
                     view.grid.note_drag = None;
                     view.grid.hold.take();
                 }
@@ -1374,5 +1708,58 @@ fn paint_note(
             );
         }
         paint_velocity_bar(window, bounds, note.velocity, rgb(0x171b24).into());
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    #[test]
+    fn glissando_drag_bend_and_erase_use_the_scrolled_grid() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let grid = Grid {
+            area: Bounds {
+                origin: point(px(42.), px(70.)),
+                size: size(px(480.), px(240.)),
+            },
+            start: Ticks(120),
+            length: Ticks(960),
+            cell: Ticks(120),
+            pitches: &[71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60],
+        };
+        let pos = |tick, pitch| point(grid.x(Ticks(tick)), grid.run_y(pitch));
+        let mut drag =
+            RunDrag::begin(&editor, clip, grid, pos(240, 60.), RunTool::Draw, true).unwrap();
+        assert!(is_silent_stub(drag.preview.as_ref().unwrap()));
+        drag.update(grid, pos(720, 68.), editor.length());
+        assert!(editor.roll_glissandi(clip).is_empty());
+        editor.commit_run(clip, None, drag.preview).unwrap();
+        let original = editor.roll_glissandi(clip)[0].clone();
+        assert_eq!(original.path[0].at, Ticks(240));
+        assert_eq!(original.path[1].value, 68.);
+        let mut bend =
+            RunDrag::begin(&editor, clip, grid, pos(480, 64.), RunTool::Draw, true).unwrap();
+        bend.update(grid, pos(480, 69.), editor.length());
+        editor
+            .commit_run(clip, bend.before.as_ref(), bend.preview)
+            .unwrap();
+        assert_eq!(editor.roll_glissandi(clip)[0].path[1].value, 69.);
+        let erase =
+            RunDrag::begin(&editor, clip, grid, pos(480, 69.), RunTool::Erase, true).unwrap();
+        assert_eq!(erase.preview, Some(original.clone()));
+        editor
+            .commit_run(clip, erase.before.as_ref(), erase.preview)
+            .unwrap();
+        editor.bake_run(clip, &original).unwrap();
+        assert!(editor.roll_glissandi(clip).is_empty());
+        assert!(editor.roll_notes().count() > 1);
+        editor.undo();
+        assert_eq!(editor.roll_glissandi(clip), &[original]);
+        assert_eq!(editor.roll_notes().count(), 1);
     }
 }

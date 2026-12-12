@@ -763,6 +763,51 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn bake_run(
+        &mut self,
+        clip: ClipId,
+        line: &auris_session::prelude::Glissando,
+    ) -> Result<()> {
+        if self.clip().map(|c| c.id) != Some(clip)
+            || self.session.glissando(clip, line.id) != Some(line)
+        {
+            return Err("The glissando changed".into());
+        }
+        self.session.bake_glissando(clip, line.id)?;
+        Ok(())
+    }
+
+    /// Commit a finished pointer gesture once, rejecting a stale preview.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn commit_run(
+        &mut self,
+        clip: ClipId,
+        before: Option<&auris_session::prelude::Glissando>,
+        after: Option<auris_session::prelude::Glissando>,
+    ) -> Result<()> {
+        if self.clip().map(|c| c.id) != Some(clip) {
+            return Err("The selected clip changed".into());
+        }
+        if let Some(old) = before {
+            if self.session.glissando(clip, old.id) != Some(old) {
+                return Err("The glissando changed".into());
+            }
+            match after {
+                Some(line) if line != *old => self.session.set_glissando(clip, line)?,
+                None => self.session.remove_glissando(clip, old.id)?,
+                _ => {}
+            }
+        } else if let Some(line) = after {
+            let [a, b] = line.path.as_slice() else {
+                return Err("Expected two endpoints".into());
+            };
+            self.session
+                .add_glissando(clip, (a.at, a.value), (b.at, b.value), line.steps)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_glissandi(&self, clip: ClipId) -> &[auris_session::prelude::Glissando] {
         self.session.glissandi(clip)
     }
@@ -2825,6 +2870,38 @@ mod tests {
                 .iter()
                 .any(|sample| *sample != 0)
         );
+    }
+
+    #[test]
+    fn glissando_gestures_are_individual_edits_and_reject_stale_previews() {
+        use auris_session::prelude::{Glissando, GlissandoId, PitchClasses};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.clip().unwrap().id;
+        let line = Glissando::new(
+            GlissandoId::default(),
+            (Ticks(0), 60.),
+            (Ticks(480), 67.),
+            PitchClasses::WHITE,
+        );
+        editor.commit_run(clip, None, Some(line)).unwrap();
+        let original = editor.session.glissandi(clip)[0].clone();
+        let mut moved = original.clone();
+        moved.path[1].value = 69.;
+        editor
+            .commit_run(clip, Some(&original), Some(moved.clone()))
+            .unwrap();
+        assert!(editor.commit_run(clip, Some(&original), None).is_err());
+        editor.commit_run(clip, Some(&moved), None).unwrap();
+        assert!(editor.session.glissandi(clip).is_empty());
+        editor.undo();
+        assert_eq!(editor.session.glissandi(clip), &[moved]);
+        editor.undo();
+        assert_eq!(editor.session.glissandi(clip), &[original]);
+        editor.undo();
+        assert!(editor.session.glissandi(clip).is_empty());
+        assert_eq!(editor.roll_notes().count(), 1);
     }
 
     #[test]
