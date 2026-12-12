@@ -600,6 +600,8 @@ impl PianoRoll {
         self.soundfonts = Default::default();
         self.lane_page = None;
         self.grid = Default::default();
+        self.event_list = Default::default();
+        self.curve_lane = Default::default();
         self.arrangement = Default::default();
         self.signal_flow = None;
         self.master_mixer = false;

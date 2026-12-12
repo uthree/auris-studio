@@ -81,6 +81,13 @@ impl Default for GridState {
 }
 
 impl GridState {
+    #[cfg(target_os = "android")]
+    pub(super) fn is_event_note_selected(&self, clip: ClipId, index: usize) -> bool {
+        self.selected
+            .iter()
+            .any(|note| note.clip == clip && note.index == index)
+    }
+
     pub(super) fn cancel_paste(&mut self) {
         self.paste_into = None;
     }
@@ -234,6 +241,47 @@ impl Grid<'_> {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(super) fn follow_event_in_grid(&mut self, clip: ClipId, event: auris_session::ClipEvent) {
+        let Ok(editor) = &self.editor else {
+            return;
+        };
+        let Some(bars) = editor
+            .roll_bars()
+            .filter(|_| editor.roll_clip() == Some(clip))
+        else {
+            return;
+        };
+        let number = editor
+            .signatures()
+            .bar_of(editor.clip_start() + event.at)
+            .clamp(*bars.start(), *bars.end());
+        self.grid.bar = (number - bars.start()) as usize;
+        if let Some((active, timeline)) = &mut self.grid.timeline
+            && *active == clip
+        {
+            timeline.scroll_ticks = editor.clip_start() + event.at;
+        }
+        self.grid.forget_notes();
+        if let auris_session::EventRef::Curve { curve, at } = event.event {
+            self.curve_lane.focus(clip, curve, at);
+        }
+        if let auris_session::EventRef::Note(index) = event.event
+            && let Some(note) = editor.roll_notes().nth(index)
+        {
+            self.grid.selected.push(note);
+            self.grid.octave =
+                ((note.pitch / 12) as i8 - 1).clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end());
+            if editor.is_drum() {
+                self.lane_page = editor
+                    .octave_rows(self.grid.octave)
+                    .iter()
+                    .position(|row| row.pitch == note.pitch)
+                    .map(|index| (editor.track(), index / 12));
+            }
+        }
+    }
+
     pub(super) fn render_grid(&self, width: Pixels, cx: &Context<Self>) -> Div {
         let Ok(editor) = &self.editor else {
             return div();
@@ -606,11 +654,27 @@ impl PianoRoll {
                 cx.notify();
             });
 
+        #[cfg(target_os = "android")]
+        let curve = self.render_curve_lane(
+            super::curve_lane::LaneWindow {
+                clip,
+                clip_start,
+                clip_length,
+                start,
+                end,
+                grid: cell,
+                gutter: key_width,
+            },
+            cx,
+        );
+        #[cfg(not(target_os = "android"))]
+        let curve = None::<Div>;
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .gap(px(4.))
             .child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
             .child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
@@ -639,6 +703,7 @@ impl PianoRoll {
                     .child(keyboard)
                     .child(grid),
             )
+            .children(curve)
     }
 
     fn octave_controls(octave: i8, cx: &Context<Self>) -> Div {
@@ -944,6 +1009,10 @@ impl PianoRoll {
         let lyric = super::singer::lyric_button(self.editor.as_ref().ok(), &selected, cx);
         #[cfg(not(target_os = "android"))]
         let lyric = None::<crate::gpui::AnyElement>;
+        #[cfg(target_os = "android")]
+        let midi_list = [self.event_list_button(cx), self.curve_menu_button(cx)];
+        #[cfg(not(target_os = "android"))]
+        let midi_list: [crate::gpui::AnyElement; 0] = [];
         div()
             .flex()
             .flex_col()
@@ -994,7 +1063,8 @@ impl PianoRoll {
                             }
                             cx.notify();
                         })),
-                    ),
+                    )
+                    .children(midi_list),
             )
             .child(
                 div()

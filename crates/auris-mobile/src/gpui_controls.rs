@@ -108,6 +108,7 @@ impl PianoRoll {
             {
                 self.watch_signal_flow(panel == Panel::SignalFlow);
                 self.leave_graph_mixer_subpanel(panel);
+                self.curve_lane.cancel_drag();
             }
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;

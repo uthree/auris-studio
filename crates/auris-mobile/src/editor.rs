@@ -713,6 +713,53 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn edit_roll_event(
+        &mut self,
+        clip: ClipId,
+        event: auris_session::EventRef,
+        edit: auris_session::EventEdit,
+    ) -> Result<auris_session::EventRef> {
+        Ok(self.session.edit_clip_event(clip, event, edit)?)
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn edit_roll_curve(
+        &mut self,
+        clip: ClipId,
+        which: auris_session::prelude::ClipCurve,
+        from: Option<Ticks>,
+        point: auris_session::prelude::CurvePoint,
+    ) -> Result<()> {
+        if let Some(from) = from {
+            self.session
+                .move_curve_point(clip, which, from, point.at, point.value)
+                .ok_or("The curve point is no longer available")?;
+        } else {
+            self.session
+                .set_curve_point(clip, which, point.at, point.value);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn erase_roll_curve(
+        &mut self,
+        clip: ClipId,
+        which: auris_session::prelude::ClipCurve,
+        at: Option<Ticks>,
+    ) -> Result<()> {
+        if self.roll_clip() != Some(clip) {
+            return Err("The MIDI clip changed. Select the curve again.".into());
+        }
+        if let Some(at) = at {
+            self.session.remove_curve_point(clip, which, at);
+        } else {
+            self.session.clear_curve(clip, which);
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_clip(&self) -> Option<ClipId> {
         self.clip().map(|clip| clip.id)

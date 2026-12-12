@@ -41,7 +41,7 @@ fn main() {
             },
             |window, cx| {
                 window.set_window_title("Auris Shared Piano Roll");
-                cx.new(|cx| gpui_roll::PianoRoll::new(editor, || (0., 0., 0., 0.), window, cx))
+                cx.new(|cx| gpui_roll::PianoRoll::new(editor, window, cx))
             },
         )
         .expect("open shared piano roll");

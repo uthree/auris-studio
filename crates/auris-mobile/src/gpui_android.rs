@@ -59,7 +59,7 @@ fn android_main(app: android_activity::AndroidApp) {
             Err(error) => (Err(error), None),
         };
         cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| PianoRoll::new(editor, projects, safe_area, window, cx))
+            cx.new(|cx| PianoRoll::new(editor, projects, window, cx))
         })
         .expect("open Android piano roll");
     });
@@ -94,10 +94,4 @@ fn bundled_vst3_files() -> Result<Vec<PathBuf>> {
     }
     plugins.sort_unstable();
     Ok(plugins)
-}
-
-fn safe_area() -> (f32, f32, f32, f32) {
-    let (top, bottom, left, right) = gpui_mobile::safe_area_insets();
-    // Android can deliver the window insets after the first frame.
-    (top.max(24.), bottom, left, right)
 }

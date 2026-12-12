@@ -64,6 +64,12 @@ mod media;
 
 #[path = "gpui_controls.rs"]
 mod controls;
+#[cfg(target_os = "android")]
+#[path = "gpui_curve_lane.rs"]
+mod curve_lane;
+#[cfg(target_os = "android")]
+#[path = "gpui_event_list.rs"]
+mod event_list;
 #[path = "../../auris-gpui/src/ui/meter_widget.rs"]
 mod meter_widget;
 #[path = "gpui_mixer.rs"]
@@ -184,7 +190,6 @@ pub(super) struct PianoRoll {
     hum_analysis: music_analysis::HumAnalysis,
     #[cfg(target_os = "android")]
     singer: singer::SingerPanel,
-    insets: fn() -> (f32, f32, f32, f32),
     message: Option<SharedString>,
     audio: audio::AudioState,
     #[cfg(target_os = "android")]
@@ -198,6 +203,10 @@ pub(super) struct PianoRoll {
     soundfonts: soundfonts::SoundFontBrowser,
     lane_page: Option<(TrackId, usize)>,
     grid: note_grid::GridState,
+    #[cfg(target_os = "android")]
+    event_list: event_list::EventList,
+    #[cfg(target_os = "android")]
+    curve_lane: curve_lane::CurveLane,
     arrangement: arrangement::ArrangementState,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
@@ -212,7 +221,6 @@ impl PianoRoll {
     pub(super) fn new(
         editor: Result<Editor>,
         #[cfg(target_os = "android")] projects: Option<crate::projects::ProjectLibrary>,
-        insets: fn() -> (f32, f32, f32, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -283,7 +291,6 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             projects,
             editor,
-            insets,
             #[cfg(target_os = "android")]
             message,
             #[cfg(not(target_os = "android"))]
@@ -298,6 +305,10 @@ impl PianoRoll {
             soundfonts: soundfonts::SoundFontBrowser::default(),
             lane_page: None,
             grid: note_grid::GridState::default(),
+            #[cfg(target_os = "android")]
+            event_list: Default::default(),
+            #[cfg(target_os = "android")]
+            curve_lane: Default::default(),
             arrangement: arrangement::ArrangementState::default(),
             #[cfg(target_os = "android")]
             signal_flow: None,
@@ -378,7 +389,14 @@ impl PianoRoll {
 
 impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (top, bottom, left, right) = (self.insets)();
+        #[cfg(target_os = "android")]
+        let (top, bottom, left, right) = {
+            let safe = window.insets().safe_area;
+            // Android can deliver the status bar inset after the first frame.
+            (safe.top.max(px(24.)), safe.bottom, safe.left, safe.right)
+        };
+        #[cfg(not(target_os = "android"))]
+        let (top, bottom, left, right) = (px(0.), px(0.), px(0.), px(0.));
         let panel = div()
             .size_full()
             .relative()
@@ -386,10 +404,10 @@ impl Render for PianoRoll {
             .flex_col()
             .bg(rgb(0x171b24))
             .text_color(rgb(0xe0e8f5))
-            .pt(px(top + 12.))
-            .pb(px(bottom + 12.))
-            .pl(px(left + 10.))
-            .pr(px(right + 10.));
+            .pt(top + px(12.))
+            .pb(bottom + px(12.))
+            .pl(left + px(10.))
+            .pr(right + px(10.));
         #[cfg(target_os = "android")]
         self.video_export.release_previews(window);
         #[cfg(target_os = "android")]
@@ -437,6 +455,54 @@ impl Render for PianoRoll {
                 .children(self.message.clone());
         }
 
+        let width = window.viewport_size().width - left - right - px(20.);
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.curve_lane.menu {
+            return panel
+                .child(self.render_curve_menu(cx))
+                .children(self.message.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.event_list.open && width < px(900.) {
+            return panel
+                .child(self.render_event_list(width, true, cx))
+                .children(self.message.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll
+            && self.curve_lane.shown.is_some()
+            && window.viewport_size().height < px(450.)
+        {
+            let tools = div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .pb(px(4.))
+                .child(
+                    button("curve-projects", "Projects")
+                        .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(auris_i18n::Key::PianoRoll.get(auris_i18n::Language::English)),
+                )
+                .child(
+                    button(
+                        "curve-transport",
+                        if self.audio.playing { "Stop" } else { "Play" },
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
+                )
+                .child(
+                    button("curve-save", "Save")
+                        .on_click(cx.listener(|view, _, _, cx| view.save_current_project(cx))),
+                );
+            return panel
+                .child(tools)
+                .child(self.render_grid(width, cx))
+                .children(self.message.clone());
+        }
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
         #[cfg(target_os = "android")]
         let title = button("agent-panel", "Agent")
@@ -554,8 +620,28 @@ impl Render for PianoRoll {
                 .child(self.controls(cx))
                 .children(self.render_parameter_choice(cx));
         }
+        #[cfg(target_os = "android")]
+        if self.event_list.open {
+            let table = self
+                .render_event_list(px(370.), false, cx)
+                .flex_none()
+                .w(px(370.));
+            return panel
+                .child(
+                    div().relative().flex_1().min_h_0().child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.render_grid(width - px(378.), cx))
+                            .child(table),
+                    ),
+                )
+                .children(self.message.clone());
+        }
         panel
-            .child(self.render_grid(window.viewport_size().width - px(left + right + 20.), cx))
+            .child(self.render_grid(width, cx))
             .children(self.message.clone())
     }
 }
