@@ -879,9 +879,11 @@ impl AurisApp {
             .text_xs()
             .text_color(theme.text_muted)
             .child(
-                super::super::agent_approval::approval_heading(&pending.operation, |key| {
-                    self.t(key)
-                })
+                super::super::agent_approval::approval_heading(
+                    &pending.operation,
+                    &pending.args["command"],
+                    |key| self.t(key),
+                )
                 .text_color(theme.text),
             )
             .child(format!(
@@ -1560,7 +1562,10 @@ mod tests {
             ("edit_project.render", false, true, None),
         ] {
             assert_eq!(
-                approval_summary(&operation(name, mutating, confirm)),
+                approval_summary(
+                    &operation(name, mutating, confirm),
+                    &serde_json::Value::Null
+                ),
                 expected,
                 "{name}"
             );

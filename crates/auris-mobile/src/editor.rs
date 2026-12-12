@@ -3969,6 +3969,62 @@ mod tests {
     }
 
     #[test]
+    fn agent_automation_merges_replaces_and_clears_only_the_requested_lane() {
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        editor.set_volume(-8).unwrap();
+        let before = editor.session.project().clone();
+        let call = |editor: &mut Editor, target: &str, operation: Value, revision: &Value| {
+            let command=serde_json::from_value(json!({"action":"automation","target":{"kind":target,"track":track.0},"operation":operation,"expected_revision":revision})).unwrap();
+            editor
+                .agent_command(command, None)
+                .map(|r| serde_json::from_str::<Value>(&r).unwrap())
+        };
+        let read = |editor: &mut Editor, target| {
+            call(editor, target, json!({"kind":"read"}), &Value::Null).unwrap()
+        };
+        let gain = "track_gain";
+        let pan = "track_pan";
+        editor.begin_agent_request("Ride the volume and pan");
+        let start = read(&mut editor, gain);
+        let set = json!({"kind":"set","curve":"linear","points":[{"at_tick":0,"value":-12},{"at_tick":960,"value":-6}]});
+        let first = call(&mut editor, gain, set, &start["revision"]).unwrap();
+        let merge = json!({"kind":"set","points":[{"at_tick":480,"value":-9}]});
+        call(&mut editor, gain, merge, &first["revision"]).unwrap();
+        let merged = read(&mut editor, gain);
+        assert_eq!(merged["total"], 3);
+        assert_eq!(merged["points"][1]["at_tick"], 480);
+        let clear = json!({"kind":"clear"});
+        assert!(call(&mut editor, gain, clear.clone(), &first["revision"]).is_err());
+        let invalid = json!({"kind":"set","replace":true,"points":[{"at_tick":0,"value":-1},{"at_tick":720,"value":999}]});
+        assert!(call(&mut editor, gain, invalid, &merged["revision"]).is_err());
+        assert_eq!(read(&mut editor, gain), merged);
+        let replace = json!({"kind":"set","curve":"hold","replace":true,"points":[{"at_tick":240,"value":-10}]});
+        call(&mut editor, gain, replace, &merged["revision"]).unwrap();
+        let replaced = read(&mut editor, gain);
+        assert_eq!(replaced["total"], 1);
+        assert_eq!(replaced["curve"], "Hold");
+        let position = read(&mut editor, pan);
+        call(
+            &mut editor,
+            pan,
+            json!({"kind":"set","points":[{"at_tick":120,"value":0.25}]}),
+            &position["revision"],
+        )
+        .unwrap();
+        let fresh = read(&mut editor, gain);
+        call(&mut editor, gain, clear, &fresh["revision"]).unwrap();
+        assert_eq!(read(&mut editor, gain)["total"], 0);
+        assert_eq!(read(&mut editor, pan)["points"][0]["value"], 0.25);
+        assert_eq!(editor.strip(Some(track)).unwrap().gain_db, -8.);
+        editor.end_agent_request();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
     fn agent_arrangement_and_lanes_require_fresh_reads_and_undo_together() {
         use auris_session::live_agent::Command;
         use serde_json::{Value, json};

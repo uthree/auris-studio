@@ -7,20 +7,42 @@ use gpui::{Div, div, prelude::*};
 
 /// What an operation awaiting approval would do, in words, when its kind says so with
 /// certainty. `None` leaves the card to the operation's own name and arguments.
-pub(crate) fn approval_summary(operation: &Operation) -> Option<Key> {
+pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Value) -> Option<Key> {
+    // Keep the warning separate from policy. The caller already determined
+    // whether this operation requires a decision.
+    let edit = &command["operation"];
+    let kind = edit["kind"].as_str();
+    let replaces = match operation.name.as_str() {
+        "edit_project.automation" => {
+            kind == Some("clear") || (kind == Some("set") && edit["replace"] == true)
+        }
+        "edit_project.edit_clip_curve" => matches!(kind, Some("replace" | "clear")),
+        "edit_project.edit_glissando" => matches!(kind, Some("remove" | "bake")),
+        "edit_project.edit_timeline" => {
+            matches!(kind, Some("remove_meter" | "remove_tempo" | "set_style"))
+        }
+        "edit_project.edit_clip" => kind == Some("join"),
+        _ => false,
+    };
     match operation.name.as_str() {
         "cli_command" => Some(Key::AgentApprovalRunCommand),
         "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
         "cli_file_read" => Some(Key::AgentApprovalReadOutside),
         "search_internet" => Some(Key::AgentApprovalInternet),
         "edit_project.ignore_lint" => Some(Key::AgentApprovalIgnoreLint),
-        _ if operation.mutating && operation.confirm => Some(Key::AgentApprovalReplaces),
+        _ if operation.mutating && (operation.confirm || replaces) => {
+            Some(Key::AgentApprovalReplaces)
+        }
         _ if operation.mutating => Some(Key::AgentApprovalEdits),
         _ => None,
     }
 }
 
-pub(crate) fn approval_heading(operation: &Operation, t: impl Fn(Key) -> &'static str) -> Div {
+pub(crate) fn approval_heading(
+    operation: &Operation,
+    command: &serde_json::Value,
+    t: impl Fn(Key) -> &'static str,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -32,7 +54,7 @@ pub(crate) fn approval_heading(operation: &Operation, t: impl Fn(Key) -> &'stati
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(t(Key::AgentApprovalTitle)),
         )
-        .when_some(approval_summary(operation), |this, summary| {
+        .when_some(approval_summary(operation, command), |this, summary| {
             this.child(
                 div()
                     .id("agent-approval-summary")
@@ -40,4 +62,30 @@ pub(crate) fn approval_heading(operation: &Operation, t: impl Fn(Key) -> &'stati
                     .child(t(summary)),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn automation_warning_distinguishes_a_merge_from_a_replacement() {
+        for (edit, expected) in [
+            (json!({"kind":"read"}), None),
+            (
+                json!({"kind":"set","points":[{"at_tick":0,"value":-6}]}),
+                Some(Key::AgentApprovalEdits),
+            ),
+            (
+                json!({"kind":"set","replace":true,"points":[{"at_tick":0,"value":-6}]}),
+                Some(Key::AgentApprovalReplaces),
+            ),
+            (json!({"kind":"clear"}), Some(Key::AgentApprovalReplaces)),
+        ] {
+            let args = json!({"command":{"action":"automation","operation":edit,"target":{"kind":"master_gain"}}});
+            let op = Operation::parse("edit_project", &args).unwrap();
+            assert_eq!(approval_summary(&op, &args["command"]), expected);
+        }
+    }
 }

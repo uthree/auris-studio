@@ -58,6 +58,7 @@ const TOOLS: &[&str] = &[
     "set_performance",
     "set_loop",
     "mixer_graph",
+    "automation",
     "edit_timeline",
     "edit_clip",
     "edit_clip_curve",
@@ -242,6 +243,15 @@ impl Approval {
                     format!("Clip #{clip}{target}: {fields}"),
                 )
             }
+            Command::Automation { .. } => (
+                "parameter automation",
+                format!(
+                    "{} · {} · {}",
+                    Key::HistoryAutomation.get(ui_language()),
+                    crate::agent_arguments::arrangement(&command["target"])?,
+                    crate::agent_arguments::arrangement(&command["operation"])?
+                ),
+            ),
             Command::EditTimeline { .. } => (
                 "timeline operation",
                 format!(
@@ -749,6 +759,8 @@ impl AgentPanel {
                     "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
+                    "For automation read the target first, use absolute song ticks and native units with its current expected_revision. ",
+                    "Merge unless asked to replace the whole lane. Use hold for discrete controls. ",
                     "Read edit_timeline before tempo or meter changes. Use edit_clip with stable clip IDs and absolute ticks. ",
                     "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
                     "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
@@ -1403,6 +1415,7 @@ impl PianoRoll {
                 .bg(rgb(0x292e39))
                 .child(agent_approval::approval_heading(
                     &approval.operation,
+                    &approval.command,
                     |key| key.get(ui_language()),
                 ))
                 .child(
