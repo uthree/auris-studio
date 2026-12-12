@@ -41,6 +41,9 @@ impl PianoRoll {
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.agent.history.browser = !view.agent.history.browser;
                             view.agent.history.confirm_delete = false;
+                            if !view.agent.history.browser {
+                                view.watch_agent_if_needed(cx);
+                            }
                             cx.notify();
                         }))
                     }))
@@ -337,11 +340,7 @@ impl PianoRoll {
             .map_or("", |active| &active.info.id)
             .to_owned();
         let open = history.choice_open(&conversation, id);
-        let ready = open
-            && !self.agent.busy
-            && !history.dirty
-            && !history.pending()
-            && self.agent.input.is_none();
+        let ready = open && self.agent.can_manage_queue();
         let mut view = div()
             .flex()
             .flex_col()
@@ -411,7 +410,7 @@ impl PianoRoll {
                             option: index,
                         }
                     } else {
-                        Operation::Begin(Submission::Choice {
+                        Operation::Enqueue(Submission::Choice {
                             message: id,
                             option: Some(index),
                         })
@@ -434,7 +433,7 @@ impl PianoRoll {
                     view.agent_choice_operation(
                         &conversation,
                         id,
-                        Operation::Begin(Submission::Choice {
+                        Operation::Enqueue(Submission::Choice {
                             message: id,
                             option: None,
                         }),

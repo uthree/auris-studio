@@ -1,0 +1,153 @@
+//! Touch controls for the conversation's unsent messages.
+
+use crate::gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use auris_i18n::Key;
+
+use super::{Input, LANGUAGE, Operation, PianoRoll, button};
+
+#[derive(Clone)]
+struct QueueTarget {
+    conversation: String,
+    revision: u64,
+    index: usize,
+}
+
+impl QueueTarget {
+    fn matches(&self, view: &PianoRoll) -> bool {
+        view.agent.can_compose()
+            && view.agent.history.active.as_ref().is_some_and(|active| {
+                active.info.id == self.conversation
+                    && active.transcript.revision == self.revision
+                    && self.index < active.transcript.queued.len()
+            })
+    }
+}
+
+impl PianoRoll {
+    pub(super) fn render_agent_queue(&self, cx: &Context<Self>) -> Option<Div> {
+        let active = self.agent.history.active.as_ref()?;
+        let messages = &active.transcript.queued;
+        if messages.is_empty() {
+            return None;
+        }
+        let paused = self.agent.queue_paused;
+        let key = if paused {
+            Key::AgentQueuePaused
+        } else {
+            Key::AgentQueued
+        };
+        let heading = key
+            .get(LANGUAGE)
+            .replace("{count}", &messages.len().to_string());
+        let enabled = self.agent.can_compose();
+        let pause = if paused {
+            Key::AgentQueueResume
+        } else {
+            Key::AgentQueuePause
+        };
+        let rows = messages.iter().enumerate().map(|(index, message)| {
+            let target = QueueTarget {
+                conversation: active.info.id.clone(),
+                revision: active.transcript.revision,
+                index,
+            };
+            let mut actions = div().flex().flex_wrap().gap(px(4.));
+            if enabled && message.attachments.is_empty() {
+                let send = target.clone();
+                actions = actions.child(
+                    button(
+                        ("agent-queued-send-now", index),
+                        Key::AgentSendNow.get(LANGUAGE),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if send.matches(view) {
+                            view.agent_queue_operation(Operation::PrioritizeQueued(send.index), cx);
+                        }
+                    })),
+                );
+            }
+            if enabled {
+                let edit = target.clone();
+                actions = actions
+                    .child(
+                        button(
+                            ("agent-queued-edit", index),
+                            Key::AgentQueueEditShort.get(LANGUAGE),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if edit.matches(view) {
+                                view.agent_input(Input::EditQueued(edit.index), cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
+                            ("agent-queued-remove", index),
+                            Key::MenuDelete.get(LANGUAGE),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if target.matches(view) {
+                                view.agent_queue_operation(
+                                    Operation::RemoveQueued(target.index),
+                                    cx,
+                                );
+                            }
+                        })),
+                    );
+            }
+            let attachments = message.attachments.len();
+            let preview = message.text.lines().next().unwrap_or_default();
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(4.))
+                .p(px(6.))
+                .bg(rgb(0x292e39))
+                .child(div().text_ellipsis().child(SharedString::from(preview)))
+                .children((attachments > 0).then(|| {
+                    Key::AgentQueuedAttachments
+                        .get(LANGUAGE)
+                        .replace("{count}", &attachments.to_string())
+                }))
+                .children(enabled.then_some(actions))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(heading)
+                        .children(enabled.then(|| {
+                            button("agent-queue-pause", pause.get(LANGUAGE)).on_click(cx.listener(
+                                |view, _, _, cx| {
+                                    if view.agent.can_compose() {
+                                        view.agent.queue_paused = !view.agent.queue_paused;
+                                        view.agent.status = None;
+                                        view.watch_agent_if_needed(cx);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        })),
+                )
+                .child(
+                    div()
+                        .id("agent-queue-list")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(112.))
+                        .overflow_y_scroll()
+                        .gap(px(4.))
+                        .children(rows),
+                ),
+        )
+    }
+}

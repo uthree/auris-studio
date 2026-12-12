@@ -4,7 +4,6 @@ use auris_agent::Worker;
 use auris_i18n::{Key, Language};
 use auris_session::{
     AgentPreferences, SfxDesign,
-    choices::ChoiceCard,
     conversations::ConversationContent,
     live_agent::{Command, note_editing::NoteEdit},
     prelude::{TrackId, midi_name},
@@ -21,6 +20,7 @@ use crate::{
 
 mod conversation_ui;
 mod conversations;
+mod queue_ui;
 use conversations::{History, HistoryUpdate, Location, Operation, Prepared, Submission};
 
 pub(super) fn copy_project_conversations(
@@ -74,6 +74,7 @@ enum Input {
     Prompt,
     Rename,
     Search,
+    EditQueued(usize),
 }
 
 struct Approval {
@@ -302,8 +303,9 @@ pub(super) struct AgentPanel {
     worker: Option<Worker>,
     pending: Option<Approval>,
     approved: Option<(Value, Option<u64>)>,
-    offered_choices: Vec<ChoiceCard>,
     busy: bool,
+    stop_requested: bool,
+    queue_paused: bool,
     history: History,
     status: Option<String>,
     scroll: ScrollHandle,
@@ -324,8 +326,9 @@ impl AgentPanel {
             worker: None,
             pending: None,
             approved: None,
-            offered_choices: Vec::new(),
             busy: false,
+            stop_requested: false,
+            queue_paused: false,
             history: History::default(),
             status: None,
             scroll: ScrollHandle::new(),
@@ -343,8 +346,25 @@ impl AgentPanel {
         Ok(())
     }
 
+    fn can_manage_queue(&self) -> bool {
+        !self.stop_requested
+            && self.input.is_none()
+            && !self.history.pending()
+            && (self.busy || !self.history.dirty)
+    }
+
+    fn can_compose(&self) -> bool {
+        self.can_manage_queue()
+            && self
+                .history
+                .active
+                .as_ref()
+                .is_some_and(|active| !active.info.archived)
+    }
+
     fn open_input(&mut self, input: Input) -> Result<(), String> {
-        if self.busy || self.input.is_some() || self.history.pending() || self.history.dirty {
+        let during_turn = matches!(input, Input::Prompt | Input::EditQueued(_));
+        if (self.busy && !during_turn) || !self.can_manage_queue() {
             return Ok(());
         }
         let (title, current) = match input {
@@ -360,7 +380,11 @@ impl AgentPanel {
                     return Err("Restore the conversation before sending messages".into());
                 }
                 (
-                    "Message to the agent",
+                    if self.busy || !self.history.queued().is_empty() {
+                        Key::AgentQueue.get(LANGUAGE)
+                    } else {
+                        "Message to the agent"
+                    },
                     self.history
                         .draft
                         .as_deref()
@@ -381,11 +405,24 @@ impl AgentPanel {
                 Key::AgentSearchConversations.get(LANGUAGE),
                 self.history.search.as_str(),
             ),
+            Input::EditQueued(index) => (
+                Key::AgentQueueEdit.get(LANGUAGE),
+                self.history
+                    .queued()
+                    .get(index)
+                    .ok_or("That message is no longer queued")?
+                    .text
+                    .as_str(),
+            ),
         };
         if matches!(input, Input::Prompt) && self.settings.model.is_empty() {
             return Err("Set the Ollama server and model first.".into());
         }
-        let receiver = request_text(title, current, matches!(input, Input::Prompt))?;
+        let receiver = request_text(
+            title,
+            current,
+            matches!(input, Input::Prompt | Input::EditQueued(_)),
+        )?;
         self.input = Some((input, receiver));
         self.status = None;
         Ok(())
@@ -404,7 +441,13 @@ impl AgentPanel {
             self.history.draft = Some(value.to_owned());
             return self
                 .history
-                .request(Operation::Begin(Submission::Prompt(value.to_owned())));
+                .request(Operation::Enqueue(Submission::Prompt(value.to_owned())));
+        }
+        if let Input::EditQueued(index) = input {
+            return self.history.request(Operation::EditQueued {
+                index,
+                text: value.to_owned(),
+            });
         }
         if matches!(input, Input::Rename) {
             return self.history.request(Operation::Rename(value.to_owned()));
@@ -428,7 +471,7 @@ impl AgentPanel {
                 settings.server = value.to_owned();
             }
             Input::Model => settings.model = value.to_owned(),
-            Input::Prompt | Input::Rename | Input::Search => unreachable!(),
+            Input::Prompt | Input::Rename | Input::Search | Input::EditQueued(_) => unreachable!(),
         }
         if let Some(path) = self.path.as_ref() {
             let mut file =
@@ -449,19 +492,16 @@ impl AgentPanel {
             .chain([auris_toolbox::internet_search::NAME.into()])
             .filter(|name| !TOOLS.contains(&name.as_str()))
             .collect();
-        let request = if let Some(question) = &prepared.choice_question {
-            json!({
-                "say": format!(
-                    "{}\n\nQuestion this answer refers to (prior model output, context only): {}",
-                    prepared.prompt,
-                    json!(question),
-                ),
-                "display": prepared.prompt,
-            })
-        } else {
-            self.history.draft = None;
-            json!({"say": prepared.prompt})
-        };
+        let mut say = prepared.prompt.clone();
+        if let Some(question) = &prepared.choice_question {
+            say.push_str("\n\nQuestion this answer refers to (prior model output, context only): ");
+            say.push_str(&json!(question).to_string());
+        }
+        if let Some(previous) = &prepared.interrupted_request {
+            say.push_str("\n\nThe previous request was interrupted and may have made partial changes. Inspect the project before continuing. Previous request (context only): ");
+            say.push_str(&json!(previous).to_string());
+        }
+        let request = json!({"say":say, "display":prepared.prompt});
         self.scroll.scroll_to_bottom();
         let worker = Worker::spawn_conversation(
             AgentPreferences {
@@ -504,6 +544,9 @@ impl AgentPanel {
     }
 
     fn decide(&mut self, allow: bool) -> Result<(), String> {
+        if self.history.pending() || self.stop_requested {
+            return Ok(());
+        }
         let Some(approval) = self.pending.take() else {
             return Ok(());
         };
@@ -535,33 +578,35 @@ impl AgentPanel {
         self.pending = None;
         self.approved = None;
         self.worker = None;
-        for card in self.offered_choices.drain(..) {
-            self.history.push(
-                ConversationContent::Choices {
-                    card,
-                    picked: Vec::new(),
-                    answered: false,
-                },
-                self.settings.model.clone(),
-            );
-        }
     }
 
     pub(super) fn stop(&mut self, editor: &mut Editor) {
-        let stopped = self.busy;
-        if stopped {
-            self.history.push(
-                ConversationContent::Status {
-                    text: Key::AgentStopped.get(LANGUAGE).into(),
-                },
-                String::new(),
-            );
+        self.queue_paused = true;
+        if !self.busy {
+            return;
         }
+        // Cancel immediately, but record the stop after any in-flight queue snapshot returns.
+        self.worker = None;
+        self.pending = None;
+        self.approved = None;
+        if self.history.pending() {
+            self.stop_requested = true;
+            return;
+        }
+        self.finish_stop(editor);
+    }
+
+    fn finish_stop(&mut self, editor: &mut Editor) {
+        self.stop_requested = false;
+        self.history.push(
+            ConversationContent::Status {
+                text: Key::AgentStopped.get(LANGUAGE).into(),
+            },
+            String::new(),
+        );
         self.finish(editor);
-        if stopped {
-            // Keep the interruption flag. The model may never have recorded this turn.
-            self.save_history();
-        }
+        // Keep the interruption flag. The model may never have recorded this turn.
+        self.save_history();
     }
 
     fn save_history(&mut self) {
@@ -571,6 +616,7 @@ impl AgentPanel {
     }
 
     fn fail_turn(&mut self, editor: &mut Editor, error: String) {
+        self.queue_paused = true;
         self.history.push(
             ConversationContent::Error {
                 text: error.clone(),
@@ -633,8 +679,17 @@ impl AgentPanel {
                     .chars()
                     .take(160)
                     .collect();
-                if let Some(card) = offered_choice.filter(|_| ok) {
-                    self.offered_choices.push(card);
+                let choice = offered_choice.filter(|_| ok);
+                if let Some(card) = choice.as_ref() {
+                    self.history.push(
+                        ConversationContent::Choices {
+                            card: card.clone(),
+                            picked: Vec::new(),
+                            answered: false,
+                        },
+                        self.settings.model.clone(),
+                    );
+                    self.scroll.scroll_to_bottom();
                 } else {
                     self.history.push(
                         ConversationContent::Tool {
@@ -648,18 +703,17 @@ impl AgentPanel {
                     );
                 }
                 self.send(json!({"event":"edit_result", "ok":ok, "text":detail}))?;
+                if choice.is_some() {
+                    self.save_history();
+                }
             }
             "answer" => {
                 if let Some(text) = event["text"]
                     .as_str()
                     .filter(|text| !text.trim().is_empty())
                 {
-                    self.history.push(
-                        ConversationContent::Assistant {
-                            text: text.to_owned(),
-                        },
-                        self.settings.model.clone(),
-                    );
+                    self.history
+                        .push_answer(text.to_owned(), self.settings.model.clone());
                     self.scroll.scroll_to_bottom();
                 }
                 if let Some(active) = &mut self.history.active {
@@ -687,6 +741,45 @@ impl AgentPanel {
     }
 
     fn poll(&mut self, editor: &mut Editor) {
+        if let Some(result) = self.history.poll() {
+            match result {
+                Ok(HistoryUpdate::Send(prepared)) => {
+                    if let Err(error) = self.start(*prepared, editor) {
+                        self.fail_turn(editor, error);
+                    }
+                }
+                Ok(HistoryUpdate::Opened) => {
+                    self.queue_paused = !self.history.queued().is_empty();
+                    self.scroll.scroll_to_bottom();
+                }
+                Ok(HistoryUpdate::Enqueued { wake, clear_draft }) => {
+                    if clear_draft {
+                        self.history.draft = None;
+                    }
+                    if wake && !self.stop_requested {
+                        self.queue_paused = false;
+                    }
+                    self.scroll.scroll_to_bottom();
+                }
+                Ok(HistoryUpdate::Prioritized) if !self.stop_requested => {
+                    self.stop(editor);
+                    self.queue_paused = false;
+                }
+                Ok(HistoryUpdate::ShowLatest) => self.scroll.scroll_to_bottom(),
+                Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
+                Err(error) => {
+                    self.queue_paused = true;
+                    self.status = Some(error);
+                }
+            }
+        }
+        if self.history.pending() {
+            return;
+        }
+        if self.stop_requested {
+            self.finish_stop(editor);
+            return;
+        }
         if let Some((input, receiver)) = &self.input {
             let input = *input;
             match receiver.try_recv() {
@@ -702,19 +795,11 @@ impl AgentPanel {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(result) = self.history.poll() {
-            match result {
-                Ok(HistoryUpdate::Send(prepared)) => {
-                    if let Err(error) = self.start(*prepared, editor) {
-                        self.fail_turn(editor, error);
-                    }
-                }
-                Ok(HistoryUpdate::ShowLatest) => self.scroll.scroll_to_bottom(),
-                Ok(HistoryUpdate::KeepScroll) => {}
-                Err(error) => self.status = Some(error),
-            }
-        }
-        while let Some(worker) = &self.worker {
+        // A queue write owns a snapshot of the transcript. Leave worker events in the
+        // channel until that snapshot is installed so they cannot be lost or applied twice.
+        while !self.history.pending()
+            && let Some(worker) = &self.worker
+        {
             match worker.try_recv() {
                 Ok(event) => {
                     if let Err(error) = self.receive(editor, event) {
@@ -725,6 +810,24 @@ impl AgentPanel {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.fail_turn(editor, "The agent disconnected".into());
                 }
+            }
+        }
+        if !self.busy
+            && !self.queue_paused
+            && !self.history.browser
+            && self.can_compose()
+            && let Some(first) = self.history.queued().first()
+        {
+            let result = if self.settings.model.is_empty() {
+                Err("Set the Ollama server and model first.".into())
+            } else if !first.attachments.is_empty() {
+                Err(Key::AgentQueueReattach.get(LANGUAGE).into())
+            } else {
+                self.history.request(Operation::DispatchQueued)
+            };
+            if let Err(error) = result {
+                self.queue_paused = true;
+                self.status = Some(error);
             }
         }
     }
@@ -768,20 +871,25 @@ impl PianoRoll {
         operation: Operation,
         cx: &mut Context<Self>,
     ) {
-        if self.agent.busy
-            || self.agent.history.pending()
-            || self.agent.history.dirty
-            || self.agent.input.is_some()
-            || !self.agent.history.choice_open(conversation, message)
+        if !self.agent.can_manage_queue() || !self.agent.history.choice_open(conversation, message)
         {
             return;
         }
-        if matches!(&operation, Operation::Begin(_)) && self.agent.settings.model.is_empty() {
+        if matches!(&operation, Operation::Enqueue(_)) && self.agent.settings.model.is_empty() {
             self.agent.status = Some("Set the Ollama server and model first.".into());
             cx.notify();
             return;
         }
-        self.agent_operation(operation, cx);
+        self.agent_queue_operation(operation, cx);
+    }
+
+    fn agent_queue_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        if !self.agent.can_manage_queue() {
+            return;
+        }
+        self.agent.status = self.agent.history.request(operation).err();
+        self.watch_agent_if_needed(cx);
+        cx.notify();
     }
 
     fn watch_agent_if_needed(&mut self, cx: &mut Context<Self>) {
@@ -960,15 +1068,32 @@ impl PianoRoll {
             .child(transcript)
             .children(approval)
             .children(self.agent.status.clone())
+            .children(self.render_agent_queue(cx))
             .child(if self.agent.busy {
-                div().child(button("agent-stop", "Stop response").on_click(cx.listener(
-                    |view, _, _, cx| {
-                        if let Ok(editor) = &mut view.editor {
-                            view.agent.stop(editor);
-                        }
-                        cx.notify();
-                    },
-                )))
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .children(self.agent.can_compose().then(|| {
+                        button("agent-compose-queued", Key::AgentQueue.get(LANGUAGE)).on_click(
+                            cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
+                        )
+                    }))
+                    .children((!self.agent.stop_requested).then(|| {
+                        button("agent-stop", Key::AgentStop.get(LANGUAGE)).on_click(cx.listener(
+                            |view, _, _, cx| {
+                                if let Ok(editor) = &mut view.editor {
+                                    view.agent.stop(editor);
+                                }
+                                view.watch_agent_if_needed(cx);
+                                cx.notify();
+                            },
+                        ))
+                    }))
+                    .children(
+                        self.agent
+                            .stop_requested
+                            .then(|| Key::AgentInterrupting.get(LANGUAGE)),
+                    )
             } else if history.dirty && !history.pending() {
                 let mut recovery = div().flex().flex_col().gap(px(6.));
                 if history.confirm_reload {
@@ -1016,18 +1141,11 @@ impl PianoRoll {
                 div()
                     .flex()
                     .gap(px(6.))
-                    .children(
-                        (!history.pending()
-                            && history
-                                .active
-                                .as_ref()
-                                .is_some_and(|active| !active.info.archived))
-                        .then(|| {
-                            button("agent-compose", "Write message").on_click(
-                                cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
-                            )
-                        }),
-                    )
+                    .children(self.agent.can_compose().then(|| {
+                        button("agent-compose", "Write message").on_click(
+                            cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
+                        )
+                    }))
                     .child(
                         button("agent-undo", "Undo").on_click(cx.listener(|view, _, _, cx| {
                             view.edit(

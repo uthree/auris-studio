@@ -6,7 +6,8 @@ use auris_agent::HistorySnapshot;
 use auris_session::{
     choices::ChoiceCard,
     conversations::{
-        Conversation, ConversationContent, ConversationInfo, ConversationMessage, ConversationStore,
+        Conversation, ConversationContent, ConversationInfo, ConversationMessage,
+        ConversationStore, QueuedMessage,
     },
 };
 
@@ -54,7 +55,11 @@ pub(super) enum Operation {
     Rename(String),
     Archive(bool),
     Delete,
-    Begin(Submission),
+    Enqueue(Submission),
+    EditQueued { index: usize, text: String },
+    RemoveQueued(usize),
+    PrioritizeQueued(usize),
+    DispatchQueued,
     ToggleChoice { message: u64, option: usize },
     Save,
 }
@@ -67,11 +72,15 @@ pub(super) enum Submission {
 pub(super) struct Prepared {
     pub(super) prompt: String,
     pub(super) choice_question: Option<String>,
+    pub(super) interrupted_request: Option<String>,
     pub(super) memory: HistorySnapshot,
 }
 
 pub(super) enum HistoryUpdate {
     Send(Box<Prepared>),
+    Opened,
+    Enqueued { wake: bool, clear_draft: bool },
+    Prioritized,
     ShowLatest,
     KeepScroll,
 }
@@ -101,6 +110,12 @@ pub(super) struct History {
 impl History {
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(super) fn queued(&self) -> &[QueuedMessage] {
+        self.active
+            .as_ref()
+            .map_or(&[], |active| &active.transcript.queued)
     }
 
     pub(super) fn choice_open(&self, conversation: &str, message: u64) -> bool {
@@ -153,6 +168,23 @@ impl History {
             self.dirty = true;
         }
     }
+
+    pub(super) fn push_answer(&mut self, text: String, model: String) {
+        if let Some(active) = &mut self.active {
+            let messages = &active.transcript.messages;
+            let preceding = messages
+                .iter()
+                .rposition(|message| {
+                    !matches!(message.content, ConversationContent::Choices { .. })
+                })
+                .map_or(0, |index| index + 1);
+            append(active, ConversationContent::Assistant { text }, model);
+            // An early choice stays in the transcript while the model finishes its reply.
+            // Put the final assistant text above the trailing cards, retaining their identities.
+            active.transcript.messages[preceding..].rotate_right(1);
+            self.dirty = true;
+        }
+    }
 }
 
 fn open_choice_index(active: &Conversation, message: u64) -> Option<usize> {
@@ -187,14 +219,19 @@ fn open_choice(
     Ok((card, picked, answered))
 }
 
-fn resolve_submission(
-    active: &mut Conversation,
-    submission: Submission,
-) -> Result<(String, Option<String>), String> {
+fn enqueue(active: &mut Conversation, submission: Submission) -> Result<HistoryUpdate, String> {
+    let wake = active.transcript.queued.is_empty();
     match submission {
         Submission::Prompt(text) => {
             active.transcript.draft.clear();
-            Ok((text, None))
+            active.transcript.queued.push(QueuedMessage {
+                text,
+                ..Default::default()
+            });
+            Ok(HistoryUpdate::Enqueued {
+                wake,
+                clear_draft: true,
+            })
         }
         Submission::Choice { message, option } => {
             let (card, picked, answered) = open_choice(active, message)?;
@@ -204,9 +241,22 @@ fn resolve_submission(
                 _ => return Err("That choice requires a different selection method".into()),
             };
             let text = card.answer(&next).ok_or("Choose a valid answer first")?;
+            let selection_context =
+                serde_json::json!({"choice_question": card.question}).to_string();
             *picked = next;
             *answered = true;
-            Ok((text, Some(card.question.clone())))
+            active.transcript.queued.insert(
+                0,
+                QueuedMessage {
+                    text,
+                    selection_context,
+                    ..Default::default()
+                },
+            );
+            Ok(HistoryUpdate::Enqueued {
+                wake,
+                clear_draft: false,
+            })
         }
     }
 }
@@ -245,6 +295,7 @@ fn run(
             store.migrate_legacy(&legacy)?;
         }
         let active = most_recent(&store)?;
+        update = HistoryUpdate::Opened;
         (store, active)
     } else {
         let store = store.ok_or("Open the project's conversations first")?;
@@ -252,8 +303,14 @@ fn run(
         let id = active.info.id.clone();
         let active = match operation {
             Operation::Initialize(_) => unreachable!(),
-            Operation::New => store.create()?,
-            Operation::Open(id) => store.load(&id)?,
+            Operation::New => {
+                update = HistoryUpdate::Opened;
+                store.create()?
+            }
+            Operation::Open(id) => {
+                update = HistoryUpdate::Opened;
+                store.load(&id)?
+            }
             Operation::Rename(title) => {
                 store.rename(&id, &title)?;
                 store.load(&id)?
@@ -267,6 +324,7 @@ fn run(
                     .recv()
                     .map_err(|error| error.to_string())??;
                 store.delete(&id)?;
+                update = HistoryUpdate::Opened;
                 most_recent(&store)?
             }
             Operation::ToggleChoice { message, option } => {
@@ -277,15 +335,81 @@ fn run(
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
-            Operation::Begin(submission) => {
+            Operation::Enqueue(submission) => {
                 if store.load(&id)?.info.archived {
                     return Err("Restore the conversation before sending messages".into());
+                }
+                update = enqueue(&mut active, submission)?;
+                store.save(&id, &active.transcript)?
+            }
+            Operation::EditQueued { index, text } => {
+                let item = active
+                    .transcript
+                    .queued
+                    .get_mut(index)
+                    .ok_or("That message is no longer queued")?;
+                if item.text != text {
+                    item.text = text;
+                    item.selection_context.clear();
+                }
+                update = HistoryUpdate::KeepScroll;
+                store.save(&id, &active.transcript)?
+            }
+            Operation::RemoveQueued(index) | Operation::PrioritizeQueued(index) => {
+                if index >= active.transcript.queued.len() {
+                    return Err("That message is no longer queued".into());
+                }
+                let item = active.transcript.queued.remove(index);
+                update = if matches!(operation, Operation::PrioritizeQueued(_)) {
+                    if !item.attachments.is_empty() {
+                        return Err(auris_i18n::Key::AgentQueueReattach
+                            .get(super::LANGUAGE)
+                            .into());
+                    }
+                    active.transcript.queued.insert(0, item);
+                    HistoryUpdate::Prioritized
+                } else {
+                    HistoryUpdate::KeepScroll
+                };
+                store.save(&id, &active.transcript)?
+            }
+            Operation::DispatchQueued => {
+                if store.load(&id)?.info.archived {
+                    return Err("Restore the conversation before sending messages".into());
+                }
+                let first = active
+                    .transcript
+                    .queued
+                    .first()
+                    .ok_or("The queue is empty")?;
+                if !first.attachments.is_empty() {
+                    return Err(auris_i18n::Key::AgentQueueReattach
+                        .get(super::LANGUAGE)
+                        .into());
                 }
                 let memory = auris_agent::load_history_background(store.memory_path(&id)?, false)
                     .recv()
                     .map_err(|error| error.to_string())??;
-                let (prompt, choice_question) = resolve_submission(&mut active, submission)?;
+                let queued = active.transcript.queued.remove(0);
+                let prompt = queued.text;
+                let choice_question =
+                    serde_json::from_str::<serde_json::Value>(&queued.selection_context)
+                        .ok()
+                        .and_then(|selection| {
+                            selection["choice_question"].as_str().map(str::to_owned)
+                        });
+                let mut interrupted_request = None;
                 if active.transcript.interrupted {
+                    interrupted_request =
+                        active
+                            .transcript
+                            .messages
+                            .iter()
+                            .rev()
+                            .find_map(|message| match &message.content {
+                                ConversationContent::User { text, .. } => Some(text.clone()),
+                                _ => None,
+                            });
                     append(&mut active, ConversationContent::Status {
                         text: "This turn was interrupted. Check the current project before continuing.".into(),
                     }, String::new());
@@ -302,6 +426,7 @@ fn run(
                 update = HistoryUpdate::Send(Box::new(Prepared {
                     prompt,
                     choice_question,
+                    interrupted_request,
                     memory,
                 }));
                 store.save(&id, &active.transcript)?
