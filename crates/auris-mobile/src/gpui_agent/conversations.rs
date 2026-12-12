@@ -181,6 +181,10 @@ impl History {
             .map_or(&[], |active| &active.transcript.queued)
     }
 
+    pub(super) fn forget_attachment_authorizations(&mut self) {
+        self.authorized.clear();
+    }
+
     pub(super) fn attachment_authorized(&self, path: &std::path::Path) -> bool {
         self.authorized.contains(path)
     }

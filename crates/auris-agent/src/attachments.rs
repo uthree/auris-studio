@@ -4,7 +4,8 @@ use crate::*;
 use std::path::Path;
 use std::sync::Arc;
 
-const AUDIO_REFERENCE_CEILING: u64 = 512 * 1024 * 1024;
+/// Maximum size of one original audio reference before preparing it for a model.
+pub const AUDIO_REFERENCE_CEILING: u64 = 512 * 1024 * 1024;
 const AUDIO_REFERENCE_TOTAL_CEILING: u64 = 1024 * 1024 * 1024;
 
 /// Immutable conversation-local snapshots, bounded on disk independently of model payloads.

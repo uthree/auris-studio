@@ -16,7 +16,9 @@ pub use provider_status::{
     update_provider_background,
 };
 mod attachments;
-pub use attachments::{AttachmentKind, attachment_kind, validate_attachments};
+pub use attachments::{
+    AUDIO_REFERENCE_CEILING, AttachmentKind, attachment_kind, validate_attachments,
+};
 pub use reference_preview::{AttachmentPreview, decode_preview_picture, load_attachment_preview};
 pub mod approval_review;
 mod completion;
@@ -80,8 +82,10 @@ struct Options {
     url: Option<String>,
     /// The model to ask for, in the provider's own naming.
     model: String,
-    /// The API key, already read out of the environment.
+    /// The bearer key or relay credential, resolved before the worker starts.
     key: Option<String>,
+    /// Keep all requests on the explicit relay URL and do not discover another endpoint.
+    relay: bool,
     /// The model-call budget for one prompt, counting every turn of the tool loop.
     max_turns: usize,
     /// Failed executions allowed for each tool and argument signature.
@@ -288,12 +292,34 @@ fn parse_args(
         url,
         model,
         key,
+        relay: false,
         max_turns,
         tool_failure_limit: prefs.tool_failure_limit(),
         prompt,
         attachments,
         json,
     }))
+}
+
+/// Validate an explicitly configured relay. Remote URLs and authenticated URLs use HTTPS.
+pub fn relay_url(value: &str, authenticated: bool) -> Result<reqwest::Url, String> {
+    let endpoint = reqwest::Url::parse(value).map_err(|_| "Enter the relay's HTTPS base URL.")?;
+    let host = endpoint.host_str().unwrap_or_default();
+    let loopback = matches!(host, "localhost" | "[::1]")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !(endpoint.scheme() == "https"
+        || (endpoint.scheme() == "http" && loopback && !authenticated))
+        || host.is_empty()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("Use HTTPS for the relay, without credentials, query parameters or a fragment in the URL.".into());
+    }
+    Ok(endpoint)
 }
 
 /// Whether `url` is OpenAI's own API, over HTTPS, so that the conventional key may go there.
@@ -690,7 +716,11 @@ fn build_with(
             if let Some(url) = &options.url {
                 config = config.with_base_url(url);
             }
-            let client = config.client();
+            let client = if options.relay {
+                config.connect(relay_client()?)
+            } else {
+                config.client()
+            };
             let mut builder = AgentBuilder::new(client.completion(&options.model));
             let mut params = serde_json::json!({});
             if options.effort != ReasoningEffort::Default {
@@ -707,6 +737,20 @@ fn build_with(
             Ok(armed(builder))
         }
     }
+}
+
+fn relay_client() -> Result<rig::http_client::ReqwestClient, String> {
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    #[cfg(target_os = "android")]
+    let client = client.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+    );
+    client
+        .build()
+        .map(Into::into)
+        .map_err(|error| error.to_string())
 }
 
 /// How long `models` waits for the provider before calling it unreachable.
@@ -2536,6 +2580,7 @@ mod tests {
             url: Some(url),
             model: "mock".to_string(),
             key: Some("test-key".to_string()),
+            relay: false,
             max_turns: 5,
             tool_failure_limit: 5,
             prompt: None,
@@ -2579,6 +2624,29 @@ mod tests {
         assert!(requests[1].contains("open_document"));
     }
 
+    #[test]
+    fn relay_credentials_are_only_accepted_on_an_explicit_https_endpoint() {
+        for value in [
+            "",
+            "http://example.com/v1",
+            "https://a:b@example.com/v1",
+            "https://example.com/v1?key=cred",
+            "https://example.com/v1#other",
+        ] {
+            assert!(relay_url(value, true).is_err(), "{value}");
+            assert!(relay_url(value, false).is_err(), "{value}");
+        }
+        for value in [
+            "http://127.0.0.1:11444/v1",
+            "http://localhost/v1",
+            "http://[::1]/v1",
+        ] {
+            assert!(relay_url(value, true).is_err(), "{value}");
+            assert!(relay_url(value, false).is_ok(), "{value}");
+        }
+        assert!(relay_url("https://example.com/v1", true).is_ok());
+    }
+
     /// An attached file really crosses the wire: base64 in an `input_audio` content part,
     /// beside the words — the shape OpenAI's chat completions and every compatible server
     /// that takes audio expect.
@@ -2603,6 +2671,7 @@ mod tests {
             url: Some(url),
             model: "mock".to_string(),
             key: Some("test-key".to_string()),
+            relay: false,
             max_turns: 5,
             tool_failure_limit: 5,
             prompt: None,

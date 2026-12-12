@@ -5,7 +5,9 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use auris_agent::{ATTACHMENT_CEILING, ATTACHMENT_COUNT_LIMIT, AttachmentKind};
+use auris_agent::{
+    ATTACHMENT_CEILING, ATTACHMENT_COUNT_LIMIT, AUDIO_REFERENCE_CEILING, AttachmentKind,
+};
 use auris_i18n::Key;
 
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
 };
 
 use super::attachment_preview::Source;
-use super::{AgentPanel, LANGUAGE, Operation, PianoRoll, button};
+use super::{AgentPanel, LANGUAGE, Operation, PianoRoll, Provider, button};
 
 #[derive(Clone)]
 pub(super) struct StagedAttachment {
@@ -69,7 +71,6 @@ impl AgentPanel {
             .id
             .clone();
         let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
-        // The current Android route is Ollama, which supports text, scores and vision inputs.
         let extensions: Vec<_> = [
             AttachmentKind::Text,
             AttachmentKind::Midi,
@@ -79,10 +80,12 @@ impl AgentPanel {
         .flat_map(AttachmentKind::extensions)
         .copied()
         .collect();
-        let result = gpui_document_picker::pick_import(
+        let result = gpui_document_picker::pick_import_with_larger_files(
             directory.path(),
             &extensions,
-            Some(ATTACHMENT_CEILING as usize),
+            ATTACHMENT_CEILING,
+            AttachmentKind::Audio.extensions(),
+            AUDIO_REFERENCE_CEILING,
         )?;
         self.attachment_picker = Some(AttachmentPicker {
             conversation,
@@ -159,6 +162,21 @@ impl PianoRoll {
                 .flex_col()
                 .gap(px(4.))
                 .child(Key::AgentAttachmentSendHint.get(LANGUAGE))
+                .children(
+                    files
+                        .iter()
+                        .any(|file| {
+                            auris_agent::attachment_kind(&file.path) == Some(AttachmentKind::Audio)
+                        })
+                        .then(|| {
+                            let hint = if self.agent.settings.provider == Provider::Relay {
+                                Key::AgentAttachmentAudioRelayHint
+                            } else {
+                                Key::AgentAttachmentAudioUnsupported
+                            };
+                            hint.get(LANGUAGE)
+                        }),
+                )
                 .child(
                     div()
                         .id("agent-draft-attachments")

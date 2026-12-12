@@ -25,6 +25,7 @@ enum Selection<'a> {
     Import {
         extensions: &'a [&'a str],
         limit: i64,
+        large_files: Option<(&'a [&'a str], u64)>,
     },
     Export {
         name: &'a str,
@@ -85,6 +86,24 @@ pub(super) fn pick_import(
         Selection::Import {
             extensions,
             limit: byte_limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX)),
+            large_files: None,
+        },
+    )
+}
+
+pub(super) fn pick_import_with_larger_files(
+    directory: &Path,
+    extensions: &[&str],
+    byte_limit: u64,
+    larger_extensions: &[&str],
+    larger_limit: u64,
+) -> Result<mpsc::Receiver<PickResult>, String> {
+    request(
+        directory,
+        Selection::Import {
+            extensions,
+            limit: i64::try_from(byte_limit).unwrap_or(i64::MAX),
+            large_files: Some((larger_extensions, larger_limit)),
         },
     )
 }
@@ -120,16 +139,24 @@ fn request(
         let send = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
             let path = env.new_string(location.to_string_lossy())?;
             match selection {
-                Selection::Import { extensions, limit } => {
+                Selection::Import {
+                    extensions,
+                    limit,
+                    large_files,
+                } => {
+                    let (larger_extensions, larger_limit) = large_files.unwrap_or((&[], 0));
                     let extensions = env.new_string(extensions.join(","))?;
+                    let larger_extensions = env.new_string(larger_extensions.join(","))?;
                     env.call_method(
                         &activity,
                         jni_str!("requestDocumentImport"),
-                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;J)V"),
                         &[
                             JValue::Object(&path),
                             JValue::Object(&extensions),
                             JValue::Long(limit),
+                            JValue::Object(&larger_extensions),
+                            JValue::Long(i64::try_from(larger_limit).unwrap_or(i64::MAX)),
                         ],
                     )?;
                 }

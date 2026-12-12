@@ -42,3 +42,7 @@ axum = "0.8"
 tokio-util = { version = "0.7", features = ["codec", "rt"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# NativeActivity packaging has no JVM component for rustls-platform-verifier.
+webpki-root-certs = "1"

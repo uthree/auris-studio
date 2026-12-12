@@ -196,6 +196,31 @@ impl Backend {
         }
     }
 
+    pub(crate) fn for_relay(
+        prefs: &auris_session::AgentPreferences,
+        credential: Option<String>,
+    ) -> Result<Self, String> {
+        if !matches!(prefs.backend.as_str(), "" | "rig") || prefs.provider != "openai" {
+            return Err("The relay requires an OpenAI-compatible connection".into());
+        }
+        let endpoint = crate::relay_url(&prefs.url, credential.is_some())?;
+        if credential
+            .as_deref()
+            .is_some_and(|key| key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()))
+        {
+            return Err(
+                "The relay token must contain visible ASCII characters without spaces.".into(),
+            );
+        }
+        let Command::Run(mut options) = parse_command(&[], &|_| None, prefs)? else {
+            return Err("Expected agent settings".into());
+        };
+        options.url = Some(endpoint.to_string());
+        options.key = credential;
+        options.relay = true;
+        Ok(Self::Rig(options))
+    }
+
     pub(crate) async fn run(
         self,
         bridge: &Bridge,

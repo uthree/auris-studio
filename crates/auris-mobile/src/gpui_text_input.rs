@@ -38,6 +38,19 @@ pub(super) fn request_text(
     value: &str,
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(title, value, multiline, false)
+}
+
+pub(super) fn request_secret(title: &str) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(title, "", false, true)
+}
+
+fn request(
+    title: &str,
+    value: &str,
+    multiline: bool,
+    secret: bool,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
     let (sender, receiver) = mpsc::channel();
     {
         let mut pending = PENDING
@@ -56,11 +69,12 @@ pub(super) fn request_text(
             env.call_method(
                 &activity,
                 jni_str!("requestTextInput"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZ)V"),
                 &[
                     JValue::Object(&title),
                     JValue::Object(&value),
                     JValue::Bool(multiline),
+                    JValue::Bool(secret),
                 ],
             )?;
             Ok(())

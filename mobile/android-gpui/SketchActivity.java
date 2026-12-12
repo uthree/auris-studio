@@ -228,19 +228,30 @@ public final class SketchActivity extends NativeActivity {
         final String location;
         final String extensions;
         final long limit;
+        final String largerExtensions;
+        final long largerLimit;
 
         DocumentRequest(String location, String extensions, long limit) {
+            this(location, extensions, limit, "", 0);
+        }
+
+        DocumentRequest(String location, String extensions, long limit,
+                        String largerExtensions, long largerLimit) {
             this.location = location;
             this.extensions = extensions;
             this.limit = limit;
+            this.largerExtensions = largerExtensions;
+            this.largerLimit = largerLimit;
         }
     }
 
-    public void requestDocumentImport(String directory, String extensions, long limit) {
+    public void requestDocumentImport(String directory, String extensions, long limit,
+                                      String largerExtensions, long largerLimit) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         // Document providers sometimes report valid audio, MIDI and SoundFonts as binary files.
         intent.setType("*/*");
-        requestDocument(intent, new DocumentRequest(directory, extensions, limit));
+        requestDocument(intent, new DocumentRequest(directory, extensions, limit,
+            largerExtensions, largerLimit));
     }
 
     public void requestDocumentExport(String path, String suggestedName, String mimeType) {
@@ -346,9 +357,23 @@ public final class SketchActivity extends NativeActivity {
                 break;
             }
         }
+        long limit = request.limit;
+        if (!supported && !request.largerExtensions.isEmpty()) {
+            for (String extension : request.largerExtensions.split(",")) {
+                if (lower.endsWith("." + extension)) {
+                    supported = true;
+                    limit = request.largerLimit;
+                    break;
+                }
+            }
+        }
         if (!supported) {
+            String allowed = String.join(", ", extensions);
+            if (!request.largerExtensions.isEmpty()) {
+                allowed += ", " + request.largerExtensions.replace(",", ", ");
+            }
             throw new IOException(extensions[0].equals("sf2") ? "Choose a SoundFont (.sf2) file"
-                : "Choose a file of one of these types: " + String.join(", ", extensions));
+                : "Choose a file of one of these types: " + allowed);
         }
         Path destination = Paths.get(request.location, name);
         try (InputStream input = getContentResolver().openInputStream(uri)) {
@@ -361,9 +386,9 @@ public final class SketchActivity extends NativeActivity {
                 long copied = 0;
                 for (int count; (count = input.read(buffer)) != -1;) {
                     copied += count;
-                    if (request.limit >= 0 && copied > request.limit) {
+                    if (limit >= 0 && copied > limit) {
                         throw new IOException("The selected file exceeds "
-                            + (request.limit / (1024 * 1024)) + " MiB");
+                            + (limit / (1024 * 1024)) + " MiB");
                     }
                     output.write(buffer, 0, count);
                 }
@@ -578,16 +603,29 @@ public final class SketchActivity extends NativeActivity {
         throw new IOException("Android could not read the exported file name");
     }
 
-    public void requestTextInput(String title, String current, boolean multiline) {
+    public String readAgentCredential(String endpoint) {
+        return AgentCredentials.read(this, endpoint);
+    }
+
+    public void writeAgentCredential(String endpoint, String credential) {
+        AgentCredentials.write(this, endpoint, credential);
+    }
+
+    public void requestTextInput(String title, String current, boolean multiline, boolean secret) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
                 return;
             }
             EditText input = new EditText(this);
-            input.setInputType(InputType.TYPE_CLASS_TEXT | (multiline
+            int variant = multiline
                 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+                : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            if (secret) {
+                variant |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            }
+            input.setInputType(InputType.TYPE_CLASS_TEXT | variant);
             input.setText(current);
             input.setSelection(input.length());
             FrameLayout content = new FrameLayout(this);
@@ -610,6 +648,9 @@ public final class SketchActivity extends NativeActivity {
                 }
             });
             input.requestFocus();
+            if (secret) {
+                textDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
             textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             textDialog.show();
         });

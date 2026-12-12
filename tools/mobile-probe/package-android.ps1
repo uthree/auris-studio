@@ -66,7 +66,7 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
 $javaSources = @("$source/$activity.java")
 $classFilter = "$activity*.class"
 if ($Gpui) {
-    $javaSources += @("$source/ProjectArchive.java", "$source/ShareFiles.java")
+    $javaSources += @("$source/ProjectArchive.java", "$source/ShareFiles.java", "$source/AgentCredentials.java")
     $classFilter = '*.class'
 }
 Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" (

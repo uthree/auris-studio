@@ -670,7 +670,8 @@ impl Worker {
         {
             return Err("The conversation snapshot belongs to another project".into());
         }
-        Self::spawn_at(prefs, history_path, fresh, history, None)
+        let backend = backends::Backend::from_preferences(&prefs)?;
+        Self::spawn_at(prefs, backend, history_path, fresh, history, None)
     }
 
     /// Resume exactly the validated memory selected by the host, including an unsaved
@@ -679,9 +680,31 @@ impl Worker {
         prefs: auris_session::AgentPreferences,
         history: HistorySnapshot,
     ) -> Result<Self, String> {
+        let backend = backends::Backend::from_preferences(&prefs)?;
+        Self::spawn_with_backend(prefs, backend, history)
+    }
+
+    /// Resume a conversation through an explicitly configured OpenAI-compatible relay.
+    /// The relay credential comes from the host and is confined to that HTTPS endpoint.
+    /// HTTP is accepted on loopback when there is no credential.
+    pub fn spawn_relay_conversation(
+        prefs: auris_session::AgentPreferences,
+        history: HistorySnapshot,
+        credential: Option<String>,
+    ) -> Result<Self, String> {
+        let backend = backends::Backend::for_relay(&prefs, credential)?;
+        Self::spawn_with_backend(prefs, backend, history)
+    }
+
+    fn spawn_with_backend(
+        prefs: auris_session::AgentPreferences,
+        backend: backends::Backend,
+        history: HistorySnapshot,
+    ) -> Result<Self, String> {
         let execution_root = conversation_execution_root(history.path());
         Self::spawn_at(
             prefs,
+            backend,
             Some(history.path().to_path_buf()),
             false,
             Some(history),
@@ -691,12 +714,12 @@ impl Worker {
 
     fn spawn_at(
         prefs: auris_session::AgentPreferences,
+        backend: backends::Backend,
         history_path: Option<PathBuf>,
         fresh: bool,
         history: Option<HistorySnapshot>,
         execution_root: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let backend = backends::Backend::from_preferences(&prefs)?;
         let (commands, incoming) = async_mpsc::unbounded_channel();
         let (events_out, events) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));

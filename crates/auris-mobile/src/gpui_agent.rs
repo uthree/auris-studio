@@ -8,22 +8,23 @@ use auris_session::{
     live_agent::{Command, note_editing::NoteEdit},
     prelude::{TrackId, midi_name},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     editor::Editor,
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
     gpui_roll::{PianoRoll, button, sfx_designer_ui::category_label},
-    gpui_text_input::request_text,
+    gpui_text_input::{request_secret, request_text},
 };
 
 mod attachment_preview;
 mod attachments;
+mod connection;
 mod conversation_ui;
 mod conversations;
 mod queue_ui;
 use attachments::{AttachmentPicker, StagedAttachment, Target as AttachmentTarget};
+use connection::{Connection, Provider};
 use conversations::{History, HistoryUpdate, Location, Operation, Prepared, Preview, Submission};
 
 pub(super) fn copy_project_conversations(
@@ -55,24 +56,11 @@ const TOOLS: &[&str] = &[
 ];
 
 const LANGUAGE: Language = Language::English;
-#[derive(Clone, Serialize, Deserialize)]
-struct Connection {
-    server: String,
-    model: String,
-}
-
-impl Default for Connection {
-    fn default() -> Self {
-        Self {
-            server: "http://127.0.0.1:11434".into(),
-            model: String::new(),
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Input {
     Server,
+    RelayToken,
     Model,
     Prompt,
     Rename,
@@ -301,6 +289,7 @@ fn note_edit_summary(edits: &[NoteEdit]) -> String {
 
 pub(super) struct AgentPanel {
     settings: Connection,
+    choosing_provider: bool,
     path: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
     attachment_picker: Option<AttachmentPicker>,
@@ -330,6 +319,7 @@ impl AgentPanel {
             .unwrap_or_default();
         Self {
             settings,
+            choosing_provider: false,
             path,
             input: None,
             attachment_picker: None,
@@ -391,9 +381,21 @@ impl AgentPanel {
         if (self.busy && !during_turn) || !self.can_manage_queue() {
             return Ok(());
         }
+        if matches!(input, Input::RelayToken) {
+            if self.settings.provider != Provider::Relay {
+                return Ok(());
+            }
+            auris_agent::relay_url(&self.settings.profile().server, true)?;
+            let receiver = request_secret(Key::AgentRelayTokenInput.get(LANGUAGE))?;
+            self.input = Some((input, receiver));
+            self.status = None;
+            return Ok(());
+        }
+        let profile = self.settings.profile();
         let (title, current) = match input {
-            Input::Server => ("Ollama server URL", self.settings.server.as_str()),
-            Input::Model => ("Ollama model name", self.settings.model.as_str()),
+            Input::Server => (Key::AgentUrlLabel.get(LANGUAGE), profile.server.as_str()),
+            Input::Model => (Key::AgentModelLabel.get(LANGUAGE), profile.model.as_str()),
+            Input::RelayToken => unreachable!(),
             Input::Prompt => {
                 let active = self
                     .history
@@ -439,8 +441,8 @@ impl AgentPanel {
                     .as_str(),
             ),
         };
-        if matches!(input, Input::Prompt) && self.settings.model.is_empty() {
-            return Err("Set the Ollama server and model first.".into());
+        if matches!(input, Input::Prompt) {
+            self.settings.check_ready()?;
         }
         let receiver = request_text(
             title,
@@ -458,6 +460,20 @@ impl AgentPanel {
             self.history.search = value.to_owned();
             return Ok(());
         }
+        if matches!(input, Input::RelayToken) {
+            self.settings.write_credential(value)?;
+            self.pause_queue_for_connection_change();
+            self.status = Some(
+                if value.is_empty() {
+                    Key::AgentRelayTokenCleared
+                } else {
+                    Key::AgentRelayTokenSaved
+                }
+                .get(LANGUAGE)
+                .into(),
+            );
+            return Ok(());
+        }
         if value.is_empty()
             && (!matches!(input, Input::Prompt) || self.draft_attachments().is_empty())
         {
@@ -466,6 +482,8 @@ impl AgentPanel {
         if matches!(input, Input::Prompt) {
             self.history.draft = Some(value.to_owned());
             let files = self.draft_attachments().to_vec();
+            let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+            self.validate_attachments(&paths)?;
             return self.history.request(Operation::Enqueue(Submission::Prompt {
                 text: value.to_owned(),
                 files,
@@ -483,23 +501,26 @@ impl AgentPanel {
 
         let mut settings = self.settings.clone();
         match input {
-            Input::Server => {
-                let url = url::Url::parse(value).map_err(|_| "Enter a valid Ollama server URL.")?;
-                if url.scheme() != "http"
-                    || url.host().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err(
-                        "Enter an HTTP Ollama URL without credentials or query parameters.".into(),
-                    );
-                }
-                settings.server = value.to_owned();
-            }
-            Input::Model => settings.model = value.to_owned(),
-            Input::Prompt | Input::Rename | Input::Search | Input::EditQueued(_) => unreachable!(),
+            Input::Server => settings.set_server(value)?,
+            Input::Model => settings.profile_mut().model = value.to_owned(),
+            _ => unreachable!(),
+        }
+        self.save_connection(settings)
+    }
+
+    fn select_provider(&mut self, provider: Provider) -> Result<(), String> {
+        if self.busy || !self.can_manage_queue() {
+            return Ok(());
+        }
+        self.choosing_provider = false;
+        let mut settings = self.settings.clone();
+        settings.provider = provider;
+        self.save_connection(settings)
+    }
+
+    fn save_connection(&mut self, settings: Connection) -> Result<(), String> {
+        if self.settings == settings {
+            return Ok(());
         }
         if let Some(path) = self.path.as_ref() {
             let mut file =
@@ -510,7 +531,23 @@ impl AgentPanel {
             file.persist(path).map_err(|error| error.to_string())?;
         }
         self.settings = settings;
+        self.pause_queue_for_connection_change();
         Ok(())
+    }
+
+    fn pause_queue_for_connection_change(&mut self) {
+        self.queue_paused = !self.history.queued().is_empty();
+        self.history.forget_attachment_authorizations();
+    }
+
+    fn validate_attachments(&self, paths: &[PathBuf]) -> Result<(), String> {
+        auris_agent::validate_attachments(
+            &AgentPreferences {
+                provider: self.settings.provider.dialect().into(),
+                ..Default::default()
+            },
+            paths,
+        )
     }
 
     fn start(&mut self, prepared: Prepared, editor: &mut Editor) -> Result<(), String> {
@@ -532,11 +569,11 @@ impl AgentPanel {
         let request =
             json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments});
         self.scroll.scroll_to_bottom();
-        let worker = Worker::spawn_conversation(
-            AgentPreferences {
-                provider: "ollama".into(),
-                url: self.settings.server.clone(),
-                model: self.settings.model.clone(),
+        let profile = self.settings.profile();
+        let preferences = AgentPreferences {
+                provider: self.settings.provider.dialect().into(),
+                url: profile.server.clone(),
+                model: profile.model.clone(),
                 withheld_tools,
                 system_prompt: concat!(
                     "Help the user edit the open Auris sketch. Inspect the project before editing. ",
@@ -551,9 +588,15 @@ impl AgentPanel {
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
                 ..Default::default()
-            },
-            prepared.memory,
-        )?;
+            };
+        let worker = match self.settings.provider {
+            Provider::Ollama => Worker::spawn_conversation(preferences, prepared.memory)?,
+            Provider::Relay => Worker::spawn_relay_conversation(
+                preferences,
+                prepared.memory,
+                self.settings.credential()?,
+            )?,
+        };
         worker.send(&request.to_string())?;
         self.worker = Some(worker);
         editor.begin_agent_request();
@@ -650,7 +693,7 @@ impl AgentPanel {
             ConversationContent::Error {
                 text: error.clone(),
             },
-            self.settings.model.clone(),
+            self.settings.profile().model.clone(),
         );
         self.status = Some(error);
         self.finish(editor);
@@ -716,7 +759,7 @@ impl AgentPanel {
                             picked: Vec::new(),
                             answered: false,
                         },
-                        self.settings.model.clone(),
+                        self.settings.profile().model.clone(),
                     );
                     self.scroll.scroll_to_bottom();
                 } else {
@@ -728,7 +771,7 @@ impl AgentPanel {
                             line,
                             detail: detail.clone(),
                         },
-                        self.settings.model.clone(),
+                        self.settings.profile().model.clone(),
                     );
                 }
                 self.send(json!({"event":"edit_result", "ok":ok, "text":detail}))?;
@@ -742,7 +785,7 @@ impl AgentPanel {
                     .filter(|text| !text.trim().is_empty())
                 {
                     self.history
-                        .push_answer(text.to_owned(), self.settings.model.clone());
+                        .push_answer(text.to_owned(), self.settings.profile().model.clone());
                     self.scroll.scroll_to_bottom();
                 }
                 if let Some(active) = &mut self.history.active {
@@ -867,11 +910,11 @@ impl AgentPanel {
             && self.can_compose()
             && !self.history.queued().is_empty()
         {
-            let result = if self.settings.model.is_empty() {
-                Err("Set the Ollama server and model first.".into())
-            } else {
-                self.history.request(Operation::DispatchQueued)
-            };
+            let result = self
+                .settings
+                .check_ready()
+                .and_then(|()| self.validate_attachments(&self.history.queued()[0].attachments))
+                .and_then(|()| self.history.request(Operation::DispatchQueued));
             if let Err(error) = result {
                 self.queue_paused = true;
                 self.status = Some(error);
@@ -970,8 +1013,10 @@ impl PianoRoll {
         {
             return;
         }
-        if matches!(&operation, Operation::Enqueue(_)) && self.agent.settings.model.is_empty() {
-            self.agent.status = Some("Set the Ollama server and model first.".into());
+        if matches!(&operation, Operation::Enqueue(_))
+            && let Err(error) = self.agent.settings.check_ready()
+        {
+            self.agent.status = Some(error);
             cx.notify();
             return;
         }
@@ -1054,24 +1099,73 @@ impl PianoRoll {
                 .children(self.render_agent_file_preview(cx));
         }
         let history = &self.agent.history;
-        let setup = div().flex().flex_wrap().gap(px(6.)).children(
-            [
-                ("agent-server", Input::Server, "Server".to_owned()),
-                (
-                    "agent-model",
-                    Input::Model,
-                    if self.agent.settings.model.is_empty() {
-                        "Choose model".into()
-                    } else {
-                        self.agent.settings.model.clone()
-                    },
-                ),
-            ]
-            .map(|(id, input, label)| {
-                button(id, label)
-                    .on_click(cx.listener(move |view, _, _, cx| view.agent_input(input, cx)))
-            }),
-        );
+        let settings = &self.agent.settings;
+        let profile = settings.profile();
+        let setup = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button(
+                            "agent-provider",
+                            format!(
+                                "{} · {}",
+                                Key::AgentProviderLabel.get(LANGUAGE),
+                                settings.provider.label(),
+                            ),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if !view.agent.busy && view.agent.can_manage_queue() {
+                                view.agent.choosing_provider = !view.agent.choosing_provider;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .children(
+                        [
+                            ("agent-server", Input::Server, "Server".to_owned()),
+                            (
+                                "agent-model",
+                                Input::Model,
+                                if profile.model.is_empty() {
+                                    "Choose model".into()
+                                } else {
+                                    profile.model.clone()
+                                },
+                            ),
+                        ]
+                        .map(|(id, input, label)| {
+                            button(id, label).on_click(
+                                cx.listener(move |view, _, _, cx| view.agent_input(input, cx)),
+                            )
+                        }),
+                    )
+                    .children((settings.provider == Provider::Relay).then(|| {
+                        button("agent-relay-token", Key::AgentRelayToken.get(LANGUAGE)).on_click(
+                            cx.listener(|view, _, _, cx| view.agent_input(Input::RelayToken, cx)),
+                        )
+                    })),
+            )
+            .children(self.agent.choosing_provider.then(|| {
+                div().flex().flex_wrap().gap(px(6.)).children(
+                    [Provider::Ollama, Provider::Relay]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, provider)| {
+                            button(("agent-provider-option", index), provider.label()).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.agent.status = view.agent.select_provider(provider).err();
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                )
+            }));
         let transcript =
             div()
                 .id("agent-messages")
@@ -1169,11 +1263,13 @@ impl PianoRoll {
         };
         frame
             .child(setup)
-            .child(
+            .children((!profile.server.is_empty()).then(|| {
                 div()
+                    .min_w_0()
+                    .text_ellipsis()
                     .text_size(px(12.))
-                    .child(self.agent.settings.server.clone()),
-            )
+                    .child(profile.server.clone())
+            }))
             .child(transcript)
             .children(approval)
             .children(self.render_agent_file_preview(cx))

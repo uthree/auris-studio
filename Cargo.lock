@@ -727,6 +727,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "webpki-root-certs",
 ]
 
 [[package]]
