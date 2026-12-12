@@ -1,7 +1,9 @@
 //! Touch layout for the desktop Workshop worker.
 use super::{
     PianoRoll, button,
-    workshop_ui::{CandidateAction, stage_key, thread_title},
+    workshop_ui::{
+        CandidateAction, impressions_key, rating_row, stage_key, thread_title, visible_threads,
+    },
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
 use auris_agent::workshop::{Command, Snapshot, Workshop};
@@ -15,6 +17,11 @@ fn t(key: Key) -> &'static str {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) open: bool,
+    saved: Option<String>,
+    saving: bool,
+    archived: bool,
+    menu: Option<String>,
+    deleting: Option<String>,
     worker: Option<Workshop>,
     snapshot: Option<Snapshot>,
     watcher: Option<Task<()>>,
@@ -25,6 +32,8 @@ pub(super) struct State {
 
 impl State {
     fn send(&mut self, result: Result<Command, String>) {
+        self.menu = None;
+        self.deleting = None;
         self.error = result
             .and_then(|cmd| {
                 if self.worker.as_ref().is_some_and(|worker| worker.send(cmd)) {
@@ -105,6 +114,8 @@ impl PianoRoll {
     }
     pub(super) fn close_workshop(&mut self) {
         self.stop_workshop_audio();
+        self.workshop.menu = None;
+        self.workshop.deleting = None;
         self.workshop.open = false;
         // Keep draining snapshots while a composition runs behind another panel.
     }
@@ -120,6 +131,9 @@ impl PianoRoll {
             )
             .child(t(Key::WorkshopTitle));
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
+        if let Some(name) = &state.saved {
+            header = header.child(div().w_full().child(format!("Saved · {name}")));
+        }
         if let Some(error) = &state.error {
             header = header.child(div().w_full().child(error.clone()));
         }
@@ -139,7 +153,7 @@ impl PianoRoll {
                     cx.notify();
                 }),
             ));
-            if s.planning {
+            if s.planning || !s.progress.is_empty() {
                 header = header.child(button("workshop-stop", t(Key::WorkshopCancel)).on_click(
                     cx.listener(|v, _, _, cx| {
                         v.workshop.send(Ok(Command::Stop(None)));
@@ -200,7 +214,23 @@ impl PianoRoll {
             .overflow_y_scroll()
             .gap(px(7.))
             .child(t(Key::WorkshopThreads));
-        for (i, thread) in s.threads.iter().enumerate() {
+        if s.threads.iter().any(|thread| thread.archived) {
+            body = body.child(
+                row().child(
+                    button("toggle-workshop-archive", t(Key::WorkshopArchivedThreads))
+                        .when(state.archived, |b| b.bg(rgb(0x23645f)))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.workshop.archived = !v.workshop.archived;
+                            v.workshop.menu = None;
+                            v.workshop.deleting = None;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        for (i, thread) in
+            visible_threads(&s.threads, Some(&doc.thread_id), state.archived).enumerate()
+        {
             let id = thread.id.clone();
             let title = thread_title(thread, t(Key::WorkshopUntitledThread));
             let active = id == doc.thread_id;
@@ -215,6 +245,17 @@ impl PianoRoll {
                 }));
             }
             let mut line = row().child(item);
+            if !pending {
+                let key = thread.id.clone();
+                line = line.child(button(("workshop-menu", i), "…").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.workshop.menu =
+                            (v.workshop.menu.as_ref() != Some(&key)).then(|| key.clone());
+                        v.workshop.deleting = None;
+                        cx.notify();
+                    },
+                )));
+            }
             if thread.archived {
                 line = line.child(t(Key::WorkshopArchivedThreads));
             }
@@ -222,6 +263,98 @@ impl PianoRoll {
                 line = line.child(t(Key::WorkshopThreadWorking));
             }
             body = body.child(line);
+            if !pending && state.menu.as_ref() == Some(&thread.id) {
+                let key = thread.id.clone();
+                if state.deleting.as_ref() == Some(&key) {
+                    body = body.child(div().flex_shrink_0().child(
+                        t(Key::WorkshopDeleteThreadTitle).replace(
+                            "{name}",
+                            &thread_title(thread, t(Key::WorkshopUntitledThread)),
+                        ),
+                    ));
+                    body = body.child(
+                        row()
+                            .child(button("cancel-workshop-delete", t(Key::Cancel)).on_click(
+                                cx.listener(|v, _, _, cx| {
+                                    v.workshop.deleting = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                button("confirm-workshop-delete", t(Key::WorkshopDeleteThread))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        if v.workshop.deleting.as_ref() == Some(&key)
+                                            && !v.workshop.pending()
+                                        {
+                                            v.stop_workshop_audio();
+                                            v.workshop.send(Ok(Command::DeleteThread(key.clone())));
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
+                } else {
+                    let name = thread.title.clone();
+                    let rename_id = key.clone();
+                    let archive_id = key.clone();
+                    let archived = thread.archived;
+                    body = body.child(
+                        row()
+                            .child(
+                                button("rename-workshop-thread", t(Key::WorkshopRenameThread))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        let id = rename_id.clone();
+                                        v.request_text(
+                                            t(Key::WorkshopRenameThread),
+                                            &name,
+                                            move |v, text, cx| {
+                                                if v.workshop.open
+                                                    && v.workshop.menu.as_ref() == Some(&id)
+                                                    && !v.workshop.pending()
+                                                {
+                                                    v.workshop.send(Ok(Command::RenameThread(
+                                                        id,
+                                                        text.trim().into(),
+                                                    )));
+                                                    cx.notify();
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                button(
+                                    "archive-workshop-thread",
+                                    t(if archived {
+                                        Key::WorkshopRestoreThread
+                                    } else {
+                                        Key::WorkshopArchiveThread
+                                    }),
+                                )
+                                .on_click(cx.listener(
+                                    move |v, _, _, cx| {
+                                        if active {
+                                            v.stop_workshop_audio();
+                                        }
+                                        v.workshop.send(Ok(Command::ArchiveThread(
+                                            archive_id.clone(),
+                                            !archived,
+                                        )));
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button("delete-workshop-thread", t(Key::WorkshopDeleteThread))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.workshop.deleting = Some(key.clone());
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+            }
         }
         for message in &doc.messages {
             body = body.child(
@@ -254,6 +387,9 @@ impl PianoRoll {
                     candidate.direction.title
                 ))
                 .child(candidate.direction.description.clone());
+            if doc.selected == Some(id) {
+                card = card.child(t(Key::WorkshopSelected));
+            }
             let running = s.progress.contains_key(&id);
             if let Some(stage) = s.progress.get(&id) {
                 card = card.child(
@@ -263,6 +399,88 @@ impl PianoRoll {
                 );
             } else if let Some(error) = &candidate.error {
                 card = card.child(error.clone());
+            }
+            if candidate.ready && !running {
+                let feedback = candidate.feedback.as_ref();
+                let thread = doc.thread_id.clone();
+                card = card.child(rating_row(
+                    feedback,
+                    t(Key::WorkshopFeedbackRating),
+                    px(3.),
+                    |value, filled| {
+                        let thread = thread.clone();
+                        let comment = feedback.map_or_else(String::new, |f| f.comment.clone());
+                        button(
+                            crate::gpui::ElementId::Name(format!("song-star-{id}-{value}").into()),
+                            if filled { "★" } else { "☆" },
+                        )
+                        .px(px(0.))
+                        .w(px(38.))
+                        .justify_center()
+                        .when(!pending, |b| {
+                            b.on_click(cx.listener(move |v, _, _, cx| {
+                                v.workshop.send(Ok(Command::Feedback(
+                                    thread.clone(),
+                                    id,
+                                    auris_session::workshop::Feedback {
+                                        rating: value,
+                                        comment: comment.clone(),
+                                    },
+                                )));
+                                cx.notify();
+                            }))
+                        })
+                    },
+                ));
+                if let Some(feedback) = feedback {
+                    if !feedback.comment.is_empty() {
+                        card = card.child(feedback.comment.clone());
+                    }
+                    if !pending {
+                        let rating = feedback.rating;
+                        let comment = feedback.comment.clone();
+                        let title = t(Key::WorkshopFeedbackTitle)
+                            .replace("{label}", &doc.candidate_label(id).unwrap_or_default())
+                            .replace("{song}", &candidate.direction.title);
+                        card = card.child(
+                            row().child(
+                                button(
+                                    ("song-impressions", id as usize),
+                                    t(impressions_key(feedback)),
+                                )
+                                .on_click(cx.listener(
+                                    move |v, _, _, cx| {
+                                        let thread = thread.clone();
+                                        v.request_text_with_mode(
+                                            &title,
+                                            &comment,
+                                            true,
+                                            move |v, text, cx| {
+                                                if !v.workshop.open
+                                                    || v.workshop.pending()
+                                                    || v.workshop.snapshot.as_ref().is_none_or(
+                                                        |s| s.document.thread_id != thread,
+                                                    )
+                                                {
+                                                    return;
+                                                }
+                                                let feedback = auris_session::workshop::Feedback {
+                                                    rating,
+                                                    comment: text.into(),
+                                                };
+                                                v.workshop.send(feedback.validate().map(|_| {
+                                                    Command::Feedback(thread, id, feedback)
+                                                }));
+                                                cx.notify();
+                                            },
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                        );
+                    }
+                }
             }
             let mut buttons = row();
             if candidate.ready && !pending && !s.candidates.contains_key(&id) {
@@ -343,6 +561,75 @@ impl PianoRoll {
                 && !running
                 && let Some(song) = s.candidates.get(&id).cloned()
             {
+                let message = super::workshop_ui::selection_message(
+                    doc,
+                    candidate,
+                    t(Key::WorkshopSelectionRequest),
+                );
+                buttons = buttons.child(
+                    button(("workshop-continue", id as usize), t(Key::WorkshopContinue)).on_click(
+                        cx.listener(move |v, _, _, cx| {
+                            v.workshop.send(v.agent.workshop_preferences().map(|prefs| {
+                                Command::Select(id, Box::new(prefs), message.clone())
+                            }));
+                            cx.notify();
+                        }),
+                    ),
+                );
+                if !state.saving {
+                    let source = song.clone();
+                    let initial = candidate.direction.title.clone();
+                    buttons = buttons.child(
+                        button(("workshop-save", id as usize), t(Key::WorkshopSave)).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                let source = source.clone();
+                                v.request_text(
+                                    t(Key::WorkshopSave),
+                                    &initial,
+                                    move |v, name, cx| {
+                                        if !v.workshop.open || v.workshop.saving {
+                                            return;
+                                        }
+                                        v.workshop.saved = None;
+                                        let job = v.project_library().and_then(|lib| {
+                                            lib.reserve_workshop_copy(name, source)
+                                        });
+                                        let job = match job {
+                                            Ok(job) => job,
+                                            Err(err) => {
+                                                v.workshop.error = Some(err.to_string());
+                                                cx.notify();
+                                                return;
+                                            }
+                                        };
+                                        v.workshop.saving = true;
+                                        v.workshop.error = None;
+                                        let name = name.to_owned();
+                                        cx.spawn(async move |view, cx| {
+                                            let result = cx
+                                                .background_executor()
+                                                .spawn(async move {
+                                                    job().map_err(|err| err.to_string())
+                                                })
+                                                .await;
+                                            let _ = view.update(cx, |v, cx| {
+                                                v.workshop.saving = false;
+                                                match result {
+                                                    Ok(()) => v.workshop.saved = Some(name),
+                                                    Err(err) => v.workshop.error = Some(err),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                        cx.notify();
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
+                    );
+                }
                 buttons = buttons.child(
                     button(("workshop-use", id as usize), "Adopt · replaces score").on_click(
                         cx.listener(move |v, _, _, cx| {

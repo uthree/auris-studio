@@ -1,10 +1,66 @@
 //! Shared Workshop presentation and actions for desktop and touch layouts.
+#[cfg(target_os = "android")]
+use crate::gpui;
 use auris_agent::workshop::{Command, Snapshot};
 use auris_i18n::Key;
+use auris_session::workshop::Feedback;
 use auris_session::{
     AgentPreferences,
     workshop::{Candidate, ThreadInfo},
 };
+use gpui::{Div, IntoElement, div, prelude::*};
+
+/// Keep the five rating controls together even if the caption must wrap.
+pub(super) fn rating_row<E: IntoElement>(
+    feedback: Option<&Feedback>,
+    caption: impl IntoElement,
+    gap: gpui::Pixels,
+    mut star: impl FnMut(u8, bool) -> E,
+) -> Div {
+    let rating = feedback.map_or(0, |f| f.rating.min(5));
+    let mut stars = div().flex().items_center().gap(gap).flex_shrink_0();
+    for value in 1..=5 {
+        stars = stars.child(star(value, value <= rating));
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(gap)
+        .child(caption)
+        .child(stars)
+}
+
+pub(super) fn selection_message(
+    doc: &auris_session::workshop::Document,
+    candidate: &Candidate,
+    template: &str,
+) -> String {
+    template
+        .replace(
+            "{label}",
+            &doc.candidate_label(candidate.id).unwrap_or_default(),
+        )
+        .replace("{song}", &candidate.direction.title)
+}
+
+pub(super) fn impressions_key(feedback: &Feedback) -> Key {
+    if feedback.comment.is_empty() {
+        Key::WorkshopWriteImpressions
+    } else {
+        Key::WorkshopEditImpressions
+    }
+}
+
+pub(super) fn visible_threads<'a>(
+    threads: &'a [ThreadInfo],
+    active: Option<&'a str>,
+    archived: bool,
+) -> impl Iterator<Item = &'a ThreadInfo> {
+    threads
+        .iter()
+        .filter(move |t| !t.archived || archived || Some(t.id.as_str()) == active)
+}
 
 pub(super) fn thread_title(thread: &ThreadInfo, fallback: &str) -> String {
     if thread.title.is_empty() {

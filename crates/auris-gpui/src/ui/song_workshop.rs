@@ -492,15 +492,13 @@ impl AurisApp {
     ) -> AnyElement {
         let theme = &self.theme;
         let spacing = theme.atelier.spacing;
-        let rating = feedback.map_or(0, |f| f.rating.min(5));
-        let mut stars = div().flex().items_center().gap(spacing.xs).child(
+        let stars = super::workshop_ui::rating_row(
+            feedback,
             Label::new(self.t(Key::WorkshopFeedbackRating))
                 .size(TextSize::Small)
                 .color(TextColor::Muted),
-        );
-        for value in 1..=5u8 {
-            let filled = value <= rating;
-            stars = stars.child(
+            spacing.xs,
+            |value, filled| {
                 Button::icon_only(
                     gpui::ElementId::Name(format!("song-star-{index}-{value}").into()),
                     super::icons::Icon::Star { filled }.source(),
@@ -514,9 +512,9 @@ impl AurisApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.rate_workshop_candidate(id, value);
                     cx.notify();
-                })),
-            );
-        }
+                }))
+            },
+        );
         let mut column = div().flex().flex_col().gap(spacing.xs).child(stars);
         if let Some(feedback) = feedback {
             let mut impressions = div()
@@ -542,11 +540,7 @@ impl AurisApp {
                 impressions.child(
                     Button::new(
                         gpui::ElementId::Name(format!("song-impressions-{index}").into()),
-                        self.t(if feedback.comment.is_empty() {
-                            Key::WorkshopWriteImpressions
-                        } else {
-                            Key::WorkshopEditImpressions
-                        }),
+                        self.t(super::workshop_ui::impressions_key(feedback)),
                     )
                     .ghost()
                     .size(atelier::ControlSize::Small)
@@ -1026,15 +1020,11 @@ impl AurisApp {
                 .flat_map(|round| &round.candidates)
                 .nth(index)
         {
-            let message = selection_request
-                .replace(
-                    "{label}",
-                    &snapshot
-                        .document
-                        .candidate_label(candidate.id)
-                        .unwrap_or_default(),
-                )
-                .replace("{song}", &candidate.direction.title);
+            let message = super::workshop_ui::selection_message(
+                &snapshot.document,
+                candidate,
+                &selection_request,
+            );
             if s.send(Command::Select(
                 candidate.id,
                 Box::new(s.preferences.clone()),

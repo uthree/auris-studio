@@ -423,6 +423,21 @@ impl ProjectLibrary {
         self.reserve(&name)
     }
 
+    /// Save a candidate on the project shelf without changing the active document.
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn reserve_workshop_copy(
+        &self,
+        name: &str,
+        draft: std::sync::Arc<auris_session::SongCandidate>,
+    ) -> Result<impl FnOnce() -> Result<()> + Send + use<>> {
+        let (slot, path) = self.reserve(name)?;
+        Ok(move || {
+            draft.save_as(&path)?;
+            let _ = slot.keep();
+            Ok(())
+        })
+    }
+
     fn reserve(&self, name: &str) -> Result<(TempDir, PathBuf)> {
         let name = self.available_name(name, None)?;
         let shelf = self.root.join(PROJECTS);
