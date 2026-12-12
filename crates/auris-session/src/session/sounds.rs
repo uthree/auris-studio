@@ -288,6 +288,37 @@ impl Session {
         if self.transaction.is_some() {
             return Err(SessionError::EditInProgress);
         }
+        let prepared = self.prepare_sound_apply(track, sound)?;
+        self.begin_transaction(Edit::ApplySoundPreset);
+        match self.commit_sound_apply(track, sound, prepared) {
+            Ok(()) => {
+                self.end_transaction();
+                Ok(())
+            }
+            Err(error) => {
+                self.revert_transaction();
+                Err(error)
+            }
+        }
+    }
+
+    /// Replaces an instrument and its inserts inside an already-open transaction, letting the
+    /// caller commit or revert the enclosing undo step atomically.
+    pub(super) fn apply_sound_in_transaction(
+        &mut self,
+        track: TrackId,
+        sound: &SoundPreset,
+    ) -> Result<(), SessionError> {
+        self.require_sound_track(track)?;
+        let prepared = self.prepare_sound_apply(track, sound)?;
+        self.commit_sound_apply(track, sound, prepared)
+    }
+
+    fn prepare_sound_apply(
+        &mut self,
+        track: TrackId,
+        sound: &SoundPreset,
+    ) -> Result<Option<super::LoadedFont>, SessionError> {
         self.validate_sound_plugin(
             &sound.instrument_id,
             &sound.state,
@@ -323,24 +354,27 @@ impl Session {
             .transpose()?;
         self.collect_hosted_state()?;
         self.refresh_sound_snapshots(track)?;
-        self.begin_transaction(Edit::ApplySoundPreset);
+        Ok(font)
+    }
+
+    fn commit_sound_apply(
+        &mut self,
+        track: TrackId,
+        sound: &SoundPreset,
+        font: Option<super::LoadedFont>,
+    ) -> Result<(), SessionError> {
         self.record(Edit::ApplySoundPreset);
         let mut state = sound.state.clone();
         if let (Some(reference), Some(font)) = (&sound.soundfont, font) {
-            match self.install_soundfont(&reference.path, font) {
-                Ok(font) => auris_sampler::store_preset(
-                    &mut state,
-                    auris_core::PresetRef {
-                        font,
-                        bank: reference.bank,
-                        patch: reference.patch,
-                    },
-                ),
-                Err(error) => {
-                    self.revert_transaction();
-                    return Err(error);
-                }
-            }
+            let font = self.install_soundfont(&reference.path, font)?;
+            auris_sampler::store_preset(
+                &mut state,
+                auris_core::PresetRef {
+                    font,
+                    bank: reference.bank,
+                    patch: reference.patch,
+                },
+            );
         }
         let old: Vec<_> = self
             .project
@@ -382,7 +416,6 @@ impl Session {
         self.hosted.forget_instrument(track);
         self.vst3.forget_instrument(track);
         self.invalidate_graph();
-        self.end_transaction();
         Ok(())
     }
 

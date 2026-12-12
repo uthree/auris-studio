@@ -1,6 +1,6 @@
 //! Runtime persistence and trusted tool observations for a conversation's production record.
 use super::*;
-use auris_session::production_record::{Operation, Record};
+use auris_session::production_record::{Operation, Phase, Record};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -8,6 +8,13 @@ pub(super) struct State {
     history: Option<HistoryGeneration>,
     record: Record,
     document: Value,
+    /// The phase whose instructions have already been delivered in this worker's conversation,
+    /// so repeated `production_record read` calls do not re-inject multi-kilobyte instructions.
+    delivered_instructions: Option<Phase>,
+    /// Optional highest phase this worker owns (used when the workshop splits Score, Arrangement
+    /// and Mix into separate fresh sessions). Attempting to enter a later phase returns a
+    /// concise handoff notice instead of expanding that phase's instructions.
+    phase_ceiling: Option<Phase>,
 }
 
 /// What introduces the song's style guidance at the end of a phase's instructions. It is read
@@ -16,31 +23,52 @@ pub(super) struct State {
 /// told otherwise.
 const STYLE_HEADING: &str = "\nThis song's style (where it differs from the general guidance, here or in the system prompt, follow it)\n";
 
+/// Appended to a phase's instructions when a dedicated worker owns only that phase.
+const PHASE_HANDOFF_NOTE: &str = "\nSession boundary: this worker owns ONLY the current phase. Do not enter the next phase; finish with a short summary once this phase is complete so the host can hand off immediately to the next phase in a fresh session.";
+
+/// The phase instructions and optional style slice for `phase`, matching what `enter_phase` delivers.
+pub(crate) fn phase_instructions_text(
+    phase: Phase,
+    writing_order: Option<auris_session::production_record::WritingOrder>,
+    style: &Value,
+    hearing: bool,
+    capped: bool,
+) -> String {
+    let mut text = toolbox::composition_workflows::instructions_for(phase, writing_order, hearing);
+    if let Some(style) = toolbox::styles::guidance(style, phase) {
+        text.push_str(STYLE_HEADING);
+        text.push_str(&style);
+    }
+    if capped {
+        text.push_str(PHASE_HANDOFF_NOTE);
+    }
+    text
+}
+
 /// The record as a tool answers with it, with the current phase's instructions when asked for.
 ///
 /// The instructions go on after the record is paged, not inside it: a long record is cut into
 /// `read_report` pages, and the one text a model must not miss would otherwise be behind them.
-/// Only entering a phase and reading the record carry them; every `put` repeating several
-/// kilobytes the model already has would cost more than it tells.
+/// Only entering a phase (or the first read of a resumed session) carries them; repeating several
+/// kilobytes on every `put` or later `read` wastes context on every subsequent turn.
 fn record_view(
     record: &Record,
     document: &Value,
     instructions: bool,
     hearing: bool,
+    capped: bool,
 ) -> Result<Value, String> {
     let text = toolbox::present_domain_report(&record.view(document).to_string())?;
     let mut view: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if instructions && let Some(state) = &record.phase {
-        let mut text = toolbox::composition_workflows::instructions_for(
+        view["phase_instructions"] = phase_instructions_text(
             state.phase,
             state.writing_order,
+            &document["style"],
             hearing,
-        );
-        if let Some(style) = toolbox::styles::guidance(&document["style"], state.phase) {
-            text.push_str(STYLE_HEADING);
-            text.push_str(&style);
-        }
-        view["phase_instructions"] = text.into();
+            capped,
+        )
+        .into();
     }
     Ok(view)
 }
@@ -130,7 +158,8 @@ impl Bridge {
 
     pub(crate) fn production_record(&self, operation: Operation) -> Result<Value, String> {
         let write = !matches!(operation, Operation::Read);
-        let instructions = matches!(operation, Operation::Read | Operation::EnterPhase { .. });
+        let entering = matches!(operation, Operation::EnterPhase { .. });
+        let reading = matches!(operation, Operation::Read);
         // A note the model has just written is not news to it: put and remove answer with
         // what they did and where the phase stands, not the record they changed. The whole
         // record on every put cost several kilobytes each, three hundred times in the logs.
@@ -147,6 +176,17 @@ impl Bridge {
                         "Call inspect_project before reading or updating production_record".into(),
                     );
                 }
+                if let Operation::EnterPhase { phase, .. } = &operation
+                    && let Some(ceiling) = state.phase_ceiling
+                    && *phase > ceiling
+                {
+                    return Ok(json!({
+                        "handoff": true,
+                        "current_phase": ceiling,
+                        "requested_phase": phase,
+                        "message": "This worker owns only the current phase. End your turn now with a brief summary so the host can hand off immediately to the next phase in a fresh session."
+                    }));
+                }
                 state
                     .record
                     .update_with_document(operation, &state.document)?;
@@ -157,7 +197,19 @@ impl Bridge {
                     answer["next"] = "production_record read shows the whole record.".into();
                     return Ok(answer);
                 }
-                let mut view = record_view(&state.record, &state.document, instructions, hearing)?;
+                let current_phase = state.record.phase.as_ref().map(|p| p.phase);
+                let send_instructions = entering
+                    || (reading
+                        && current_phase.is_some()
+                        && state.delivered_instructions != current_phase);
+                let capped = state
+                    .phase_ceiling
+                    .is_some_and(|ceiling| current_phase == Some(ceiling) && ceiling < Phase::Mix);
+                let mut view =
+                    record_view(&state.record, &state.document, send_instructions, hearing, capped)?;
+                if send_instructions {
+                    state.delivered_instructions = current_phase;
+                }
                 view["persistence"] = json!(if state.history.is_some() {
                     "conversation"
                 } else {
@@ -185,6 +237,25 @@ impl Bridge {
         )
     }
 
+    /// Pre-seed the live document snapshot and mark the current phase's instructions delivered
+    /// when a phase worker's opening prompt already carries both.
+    pub(crate) fn seed_phase_context(
+        &self,
+        document: Value,
+        delivered: Option<Phase>,
+        ceiling: Option<Phase>,
+    ) -> Result<(), String> {
+        self.with_production(
+            |state| {
+                state.document = document;
+                state.delivered_instructions = delivered;
+                state.phase_ceiling = ceiling;
+                Ok(())
+            },
+            false,
+        )
+    }
+
     /// What the phase in force keeps fixed, for the owner to hold an edit to.
     pub(crate) fn phase_lock(&self) -> Result<Option<auris_session::phase::Lock>, String> {
         self.with_production(|state| Ok(state.record.lock()), false)
@@ -194,7 +265,7 @@ impl Bridge {
         let view = self.with_production(
             |state| {
                 state.document = document.clone();
-                record_view(&state.record, &state.document, false, false)
+                record_view(&state.record, &state.document, false, false, false)
             },
             false,
         )?;
@@ -271,7 +342,7 @@ mod tests {
             )
             .unwrap();
         let styled = json!({"revision":"r","style":{"genre":"jazz","usage":"loop_bgm"}});
-        let text = record_view(&record, &styled, true, false).unwrap()["phase_instructions"]
+        let text = record_view(&record, &styled, true, false, false).unwrap()["phase_instructions"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -284,7 +355,7 @@ Usage: Loop background music."
             ),
             "{style}"
         );
-        let plain = record_view(&record, &json!({"revision":"r"}), true, false).unwrap();
+        let plain = record_view(&record, &json!({"revision":"r"}), true, false, false).unwrap();
         assert!(
             !plain["phase_instructions"]
                 .as_str()
@@ -297,7 +368,7 @@ Usage: Loop background music."
                 .unwrap()
                 .contains("Listening pass")
         );
-        let hearing = record_view(&record, &json!({"revision":"r"}), true, true).unwrap();
+        let hearing = record_view(&record, &json!({"revision":"r"}), true, true, false).unwrap();
         assert!(
             hearing["phase_instructions"]
                 .as_str()
@@ -319,7 +390,7 @@ Usage: Loop background music."
                 )
                 .unwrap();
         }
-        let view = record_view(&record, &json!({"revision":"today"}), false, false).unwrap();
+        let view = record_view(&record, &json!({"revision":"today"}), false, false, false).unwrap();
         assert!(view["report_id"].is_string());
         assert!(view.to_string().len() <= 8192);
         assert_eq!(record.entries.len(), 12);
@@ -336,12 +407,13 @@ Usage: Loop background music."
                 .unwrap(),
             )
             .unwrap();
-        let view = record_view(&record, &json!({"revision":"today"}), true, false).unwrap();
+        let view = record_view(&record, &json!({"revision":"today"}), true, false, false).unwrap();
         assert!(view["report_id"].is_string());
         let instructions = view["phase_instructions"].as_str().unwrap();
         assert!(instructions.starts_with("Arrangement phase"));
         assert!(instructions.contains("Techniques"));
-        let quiet = record_view(&record, &json!({"revision":"today"}), false, false).unwrap();
+        let quiet =
+            record_view(&record, &json!({"revision":"today"}), false, false, false).unwrap();
         assert!(quiet.get("phase_instructions").is_none());
     }
     #[test]

@@ -300,6 +300,22 @@ impl Session {
         candidate.looped_note_instances()?;
 
         self.record(Edit::GenerateClip);
+        if let Some(clips) = self
+            .project
+            .track_mut(track)
+            .and_then(|t| t.kind.note_clips_mut())
+        {
+            let end = start + length;
+            clips.retain(|existing| {
+                let overlaps = existing.start < end && existing.start + existing.length > start;
+                let empty_placeholder = existing.notes.is_empty()
+                    && existing.recipe.is_none()
+                    && existing.curves().next().is_none()
+                    && existing.comments.is_empty()
+                    && !existing.muted;
+                !(overlaps && empty_placeholder)
+            });
+        }
         let id = self
             .project
             .add_midi_clip(track, candidate.name.clone(), start, length)

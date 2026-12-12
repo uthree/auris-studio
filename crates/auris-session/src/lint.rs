@@ -651,19 +651,60 @@ pub(crate) fn sort(diagnostics: &mut [Diagnostic]) {
 }
 
 impl crate::Session {
+    /// Sets the tracks currently treated as disposable Score-phase guides.
+    ///
+    /// While non-empty, accompaniment-style sketch warnings on or involving those tracks are
+    /// downgraded from `Warning` to `Info` so the Score phase does not spend turns editing a
+    /// temporary guide track that Arrangement will delete. Pass an empty iterator outside the
+    /// Score phase.
+    pub fn set_guide_tracks(&mut self, tracks: impl IntoIterator<Item = TrackId>) {
+        self.guide_tracks = tracks.into_iter().collect();
+    }
+
     /// Lints the open document's score at the current revision, less what it suppresses.
     pub fn lint_score(&self) -> LintReport {
         let project = self.project();
-        let (suppressed, diagnostics): (Vec<_>, Vec<_>) =
+        let (suppressed, mut diagnostics): (Vec<_>, Vec<_>) =
             lint_score_with_ranges(project, &self.singer_ranges())
                 .into_iter()
                 .partition(|diagnostic| is_suppressed(project, diagnostic));
+        if !self.guide_tracks.is_empty() {
+            for diagnostic in &mut diagnostics {
+                if diagnostic.severity == Severity::Warning
+                    && matches!(
+                        diagnostic.rule,
+                        Rule::HarshInterval
+                            | Rule::MuddyLowInterval
+                            | Rule::CrowdedOnset
+                            | Rule::AvoidNote
+                            | Rule::DenseNotes
+                    )
+                    && self.diagnostic_involves_guide(project, diagnostic)
+                {
+                    diagnostic.severity = Severity::Info;
+                }
+            }
+        }
         LintReport {
             revision: self.revision(),
             suppressed: suppressed.len(),
             diagnostics,
             audio: None,
         }
+    }
+
+    fn diagnostic_involves_guide(&self, project: &Project, diagnostic: &Diagnostic) -> bool {
+        if diagnostic
+            .track
+            .is_some_and(|track| self.guide_tracks.contains(&track))
+        {
+            return true;
+        }
+        diagnostic.notes.iter().any(|note| {
+            project
+                .midi_clip(note.clip)
+                .is_some_and(|(track, _)| self.guide_tracks.contains(&track))
+        })
     }
 
     /// Stops reporting what `suppression` covers, as one undo step. Adding one twice is a no-op.
@@ -983,5 +1024,56 @@ mod tests {
         );
         session.undo().unwrap();
         assert!(session.project().harmony.chords.is_empty());
+    }
+
+    #[test]
+    fn guide_tracks_downgrade_sketch_warnings_to_info() {
+        let mut session = crate::Session::new(SessionOptions::headless()).unwrap();
+        let lead = session.add_default_instrument_track("Lead").unwrap();
+        let guide = session.add_default_instrument_track("Guide Pad").unwrap();
+        let lead_clip = session
+            .add_midi_clip(lead, "Lead", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        let guide_clip = session
+            .add_midi_clip(guide, "Guide", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        // Sustained C4 (60) on lead rubbing against B3 (59) on guide -> cross-track HarshInterval.
+        session
+            .replace_notes(lead_clip, vec![Note::new(60, Ticks::ZERO, Ticks(1920))])
+            .unwrap();
+        session
+            .replace_notes(guide_clip, vec![Note::new(59, Ticks::ZERO, Ticks(1920))])
+            .unwrap();
+        assert!(
+            session
+                .lint_score()
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == Rule::HarshInterval && d.severity == Severity::Warning)
+        );
+        session.set_guide_tracks([guide]);
+        assert!(
+            !session
+                .lint_score()
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == Rule::HarshInterval && d.severity == Severity::Warning)
+        );
+        assert!(
+            session
+                .lint_score()
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == Rule::HarshInterval && d.severity == Severity::Info)
+        );
+        // Clearing guide tracks (entering Arrangement) restores full warning severity.
+        session.set_guide_tracks(std::iter::empty());
+        assert!(
+            session
+                .lint_score()
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == Rule::HarshInterval && d.severity == Severity::Warning)
+        );
     }
 }

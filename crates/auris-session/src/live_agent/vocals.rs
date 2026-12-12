@@ -223,6 +223,26 @@ impl Session {
                 let track = TrackId(track);
                 self.preflight_singer_plan(track)
                     .map_err(|e| e.to_string())?;
+                let overlaps: Vec<_> = self
+                    .lint_score()
+                    .diagnostics
+                    .into_iter()
+                    .filter(|d| {
+                        d.rule == crate::lint::Rule::SingerOverlap && d.track == Some(track)
+                    })
+                    .take(4)
+                    .map(|d| {
+                        let (bar, beat, _) = self.project().signatures.bar_beat_at(d.start);
+                        format!("bar {bar} beat {beat} ({})", d.describe())
+                    })
+                    .collect();
+                if !overlaps.is_empty() {
+                    return Err(format!(
+                        "Cannot sing track {} with overlapping vocal notes: {}. Trim the earlier note with edit_notes before calling sing.",
+                        track.0,
+                        overlaps.join("; ")
+                    ));
+                }
                 Work::Load {
                     job: self
                         .begin_singer_voice_load_for_automatic_access(track)

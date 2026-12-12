@@ -186,17 +186,29 @@ impl Session {
         }
         self.begin_transaction(Edit::ExternalChanges);
         let mut changed = 0;
+        let mut singer_tracks = Vec::new();
         for (clip, notes) in replacements {
-            if self
-                .project
-                .midi_clip(clip)
-                .is_some_and(|(_, target)| target.notes != notes)
-            {
-                changed += 1;
+            if let Some((track_id, target)) = self.project.midi_clip(clip) {
+                if target.notes != notes {
+                    changed += 1;
+                }
+                if self
+                    .project
+                    .track(track_id)
+                    .is_some_and(|track| track.kind.is_singer())
+                    && !singer_tracks.contains(&track_id)
+                {
+                    singer_tracks.push(track_id);
+                }
             }
             if let Err(error) = self.replace_notes(clip, notes) {
                 self.revert_transaction();
                 return Err(format!("clip {}: {error}", clip.0));
+            }
+        }
+        if changed > 0 {
+            for track_id in singer_tracks {
+                let _ = self.sync_missing_lyric_captions(track_id);
             }
         }
         self.end_transaction();

@@ -149,10 +149,10 @@ pub enum GraphAction {
         /// Map of exact parameter key to value in native units.
         params: std::collections::BTreeMap<String, f32>,
     },
-    /// Apply 1..16 mixer write operations (such as multiple set_strip, add_output, add_effect or set_parameters edits) atomically in one call and one Undo step. Each item uses the same action object shape as a top-level mixer_graph operation; nested batch and read-only operations are refused.
+    /// Apply 1..64 mixer write operations (such as multiple set_strip, add_output, add_effect or set_parameters edits) atomically in one call and one Undo step. Each item uses the same action object shape as a top-level mixer_graph operation; nested batch and read-only operations are refused.
     Batch {
         /// Ordered mixer write operation objects to execute together (each tagged by action).
-        #[schemars(length(min = 1, max = 16))]
+        #[schemars(length(min = 1, max = 64))]
         operations: Vec<Value>,
     },
 }
@@ -653,8 +653,8 @@ impl Session {
                 }
             }
             GraphAction::Batch { operations } => {
-                if operations.is_empty() || operations.len() > 16 {
-                    return Err("Supply 1..16 operations in a batch".into());
+                if operations.is_empty() || operations.len() > 64 {
+                    return Err("Supply 1..64 operations in a batch".into());
                 }
                 let mut parsed = Vec::with_capacity(operations.len());
                 for (index, raw) in operations.iter().enumerate() {
