@@ -140,6 +140,7 @@ impl PianoRoll {
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
             self.envelope_drag = None;
+            self.parameter_scroll = crate::gpui::ScrollHandle::new();
             self.pad_list = None;
             self.pad_choke = None;
             self.sample_layers = None;
@@ -171,6 +172,10 @@ impl PianoRoll {
         }
         let content = content
             .id(("controls", self.panel as usize))
+            // The transfer screen temporarily replaces the editor during a file pick.
+            .when(self.panel == Panel::Parameters, |list| {
+                list.track_scroll(&self.parameter_scroll)
+            })
             .overflow_y_scroll();
         #[cfg(target_os = "android")]
         if self.panel == Panel::SoundFonts
