@@ -20,7 +20,13 @@ enum Work {
     Discover {
         settings: Box<crate::Settings>,
         offset: usize,
+        ranges: Vec<crate::voice_ranges::VoiceRangeEntry>,
     },
+    LoadForRange {
+        job: SingerVoiceLoadJob,
+        speakers: Option<Vec<String>>,
+    },
+    MeasureRange(crate::voice_ranges::VoiceRangeJob),
     Load {
         job: SingerVoiceLoadJob,
         track: TrackId,
@@ -42,6 +48,11 @@ pub struct VocalResult {
 
 enum Outcome {
     Discovery(String),
+    LoadedForRange {
+        voice: SingerVoiceLoadResult,
+        speakers: Option<Vec<String>>,
+    },
+    Measured(Vec<crate::voice_ranges::VoiceRangeEntry>),
     Loaded {
         voice: SingerVoiceLoadResult,
         track: TrackId,
@@ -76,17 +87,35 @@ impl VocalJob {
         };
         check()?;
         let outcome = match self.work {
-            Work::Discover { settings, offset } => {
+            Work::Discover {
+                settings,
+                offset,
+                ranges,
+            } => {
                 let voices = crate::library::voices_with_settings(&settings);
                 if offset > voices.len() {
                     return Err("offset exceeds voice count".into());
                 }
-                let page: Vec<_> = voices.iter().skip(offset).take(16).map(|(name,path)|
-                    serde_json::json!({"name":name,"voice":path,"validated":false})
-                ).collect();
+                let book = crate::voice_ranges::VoiceRangeBook::from_entries(ranges);
+                let page: Vec<_> = voices.iter().skip(offset).take(16).map(|(name,path)| {
+                    let ranges: Vec<_> = book.for_voice(path).into_iter().map(crate::voice_ranges::describe).collect();
+                    serde_json::json!({"name":name,"voice":path,"validated":false,"ranges":ranges})
+                }).collect();
                 let next = offset + page.len();
-                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Choose a returned voice path with set_singer_voice; inspect_singer returns speakers after validation."}).to_string())
+                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Choose a returned voice path with set_singer_voice; inspect_singer returns speakers after validation. A voice with no ranges has not been measured: measure_voice_range measures the speakers you are choosing between."}).to_string())
             }
+            Work::LoadForRange { job, speakers } => {
+                let voice = job
+                    .run(cancelled)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Vocal operation cancelled")?;
+                Outcome::LoadedForRange { voice, speakers }
+            }
+            Work::MeasureRange(job) => Outcome::Measured(
+                job.run(cancelled)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Vocal operation cancelled")?,
+            ),
             Work::Load {
                 job,
                 track,
@@ -151,7 +180,19 @@ impl Session {
             Command::ListVoices { offset } => Work::Discover {
                 settings: Box::new(settings),
                 offset,
+                ranges: self.voice_ranges().entries().cloned().collect(),
             },
+            Command::MeasureVoiceRange { voice, speakers } => {
+                if voice.len() > 4096 || !Path::new(&voice).is_absolute() {
+                    return Err(
+                        "voice must be an absolute local entry path, within 4096 bytes".into(),
+                    );
+                }
+                Work::LoadForRange {
+                    job: self.begin_local_singer_voice_load(Path::new(&voice)),
+                    speakers,
+                }
+            }
             Command::SetSingerVoice {
                 track,
                 voice,
@@ -192,7 +233,11 @@ impl Session {
                     seed,
                 }
             }
-            _ => return Err("Expected list_voices, set_singer_voice or sing".into()),
+            _ => {
+                return Err(
+                    "Expected list_voices, measure_voice_range, set_singer_voice or sing".into(),
+                );
+            }
         };
         Ok(VocalJob { work })
     }
@@ -202,6 +247,25 @@ impl Session {
     pub fn continue_agent_vocal(&mut self, result: VocalResult) -> Result<VocalStep, String> {
         let done = match result.outcome {
             Outcome::Discovery(text) => text,
+            Outcome::LoadedForRange { voice, speakers } => {
+                let voice = self
+                    .continue_singer_voice_load(voice)
+                    .ok_or("The document or voice changed during loading; retry the operation")?;
+                let job = self
+                    .begin_voice_range_measure(&voice, speakers.as_deref())
+                    .map_err(|e| e.to_string())?;
+                return Ok(VocalStep::Work(Box::new(VocalJob {
+                    work: Work::MeasureRange(job),
+                })));
+            }
+            Outcome::Measured(entries) => {
+                let voice = entries.first().map(|entry| entry.voice.clone());
+                let described: Vec<_> = entries.iter().map(crate::voice_ranges::describe).collect();
+                self.keep_voice_ranges(entries).map_err(|e| e.to_string())?;
+                serde_json::json!({"voice":voice,"ranges":described,
+                    "usage":"usable: notes sound as written; comfortable: also clean. Keep the melody inside comfortable, never outside usable."})
+                .to_string()
+            }
             Outcome::Loaded {
                 voice,
                 track,
@@ -272,7 +336,14 @@ impl Session {
             "speakers_total":info.speakers.len()
         }));
         let seed = singer.take.as_ref().map(|take| take.seed);
-        Ok(serde_json::json!({"track":track.0,"voice":voice,"take_seed":seed,"next_offset":(next < total).then_some(next),
+        let range = match self.singer_voice_range(track) {
+            Some(entry) => crate::voice_ranges::describe(entry),
+            None if singer.voice.is_some() => {
+                serde_json::json!("not measured; measure_voice_range")
+            }
+            None => serde_json::Value::Null,
+        };
+        Ok(serde_json::json!({"track":track.0,"voice":voice,"range":range,"take_seed":seed,"next_offset":(next < total).then_some(next),
             "section_coverage":section_coverage,"track_muted":owner.mixer.mute,
             "capabilities":{"manual_phonemes":capabilities.manual_phonemes,"phoneme_timing":capabilities.phoneme_timing,"frame_hop_seconds":frame_hop},
             "take_state":match self.singer_take_state(track).map_err(|e|e.to_string())? {

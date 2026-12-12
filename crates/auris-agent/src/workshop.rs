@@ -1833,7 +1833,8 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
             .with_soundfont_library(auris_session::config_dir().join("soundfonts.json"))
             .with_performance_presets(
                 auris_session::performance_presets::PerformancePresetBook::path(),
-            );
+            )
+            .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path());
     }
     options
 }
@@ -2597,7 +2598,10 @@ fn execute(
         return Err("This operation is not available inside candidate production".into());
     }
     let workspace_file = CANDIDATE_WORKSPACE_FILES.contains(&action);
-    let vocal = matches!(action, "list_voices" | "set_singer_voice" | "sing");
+    let vocal = matches!(
+        action,
+        "list_voices" | "measure_voice_range" | "set_singer_voice" | "sing"
+    );
     let command: auris_session::live_agent::Command =
         serde_json::from_value(command).map_err(|e| e.to_string())?;
     if let Some(request) = command.inspection_request() {

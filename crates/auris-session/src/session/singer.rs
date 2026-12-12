@@ -1754,6 +1754,116 @@ impl Session {
         }
     }
 
+    /// Every singing range this installation has measured.
+    pub fn voice_ranges(&self) -> &crate::voice_ranges::VoiceRangeBook {
+        &self.voice_ranges.book
+    }
+
+    /// The measured range of a voice file's speaker; `None` names its default speaker.
+    pub fn voice_range(
+        &self,
+        voice: &Path,
+        speaker: Option<&str>,
+    ) -> Option<&crate::voice_ranges::VoiceRangeEntry> {
+        self.voice_ranges.book.get(voice, speaker)
+    }
+
+    /// The measured range of the voice and speaker a singer track sings with, if it has been
+    /// measured. Opens no file: the track's voice path is resolved, never loaded.
+    pub fn singer_voice_range(
+        &self,
+        track: TrackId,
+    ) -> Option<&crate::voice_ranges::VoiceRangeEntry> {
+        let voice = self.require_singer(track).ok()?.voice.as_ref()?;
+        let path = voice.path.resolve(self.project_folder())?;
+        self.voice_range(&path, voice.speaker.as_deref())
+    }
+
+    /// The measured ranges of every singer track that has one, for the linter.
+    pub(crate) fn singer_ranges(&self) -> std::collections::BTreeMap<TrackId, (u8, u8)> {
+        self.project
+            .tracks
+            .iter()
+            .filter_map(|track| {
+                let usable = self.singer_voice_range(track.id)?.range.usable?;
+                Some((track.id, usable))
+            })
+            .collect()
+    }
+
+    /// Captures a range probe of a voice a worker has loaded, for its speakers by name, or for
+    /// every speaker when `speakers` is `None`.
+    pub fn begin_voice_range_measure(
+        &self,
+        voice: &SingerVoiceLoadResult,
+        speakers: Option<&[String]>,
+    ) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
+        self.voice_range_job(&voice.path, &voice.loaded, speakers)
+    }
+
+    /// Measures a voice file's range for its speakers by name, or every speaker, and keeps the
+    /// answers in the installation's book. The synchronous door, for a CLI or a test; a window
+    /// takes [`Self::begin_voice_range_measure`] to a worker instead.
+    pub fn measure_voice_range(
+        &mut self,
+        file: &Path,
+        speakers: Option<&[String]>,
+    ) -> Result<Vec<crate::voice_ranges::VoiceRangeEntry>, SessionError> {
+        let loaded = self.loaded_voice_at(file)?;
+        let job = self.voice_range_job(file, &loaded, speakers)?;
+        let entries = job
+            .run(&AtomicBool::new(false))?
+            .ok_or(auris_singer::SingError::Cancelled)?;
+        self.keep_voice_ranges(entries.clone())?;
+        Ok(entries)
+    }
+
+    /// Keeps measured ranges, replacing earlier measurements of the same voices and speakers.
+    pub fn keep_voice_ranges(
+        &mut self,
+        entries: Vec<crate::voice_ranges::VoiceRangeEntry>,
+    ) -> Result<(), SessionError> {
+        self.voice_ranges.keep(entries)
+    }
+
+    fn voice_range_job(
+        &self,
+        file: &Path,
+        loaded: &LoadedVoice,
+        speakers: Option<&[String]>,
+    ) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
+        let offered = loaded.info.speakers();
+        let chosen: Vec<(u32, String)> = match speakers {
+            Some(names) => names
+                .iter()
+                .map(|name| Ok((speaker_id(&loaded.info, Some(name))?, name.clone())))
+                .collect::<Result<_, SessionError>>()?,
+            // A voice with no speaker list has one speaker, its default.
+            None if offered.is_empty() => vec![(0, voice_name(&loaded.info, file))],
+            None => offered
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (index as u32, name.clone()))
+                .collect(),
+        };
+        if chosen.is_empty() || chosen.len() > crate::voice_ranges::MAX_SPEAKERS {
+            return Err(SessionError::TooManyRangeSpeakers {
+                limit: crate::voice_ranges::MAX_SPEAKERS,
+                offered: offered.len().max(1),
+            });
+        }
+        let (singer, frame_hop) = self.singer_voice_choice(file, loaded);
+        Ok(crate::voice_ranges::VoiceRangeJob {
+            voice: file.to_path_buf(),
+            model: Arc::clone(&loaded.model),
+            singer,
+            frame_hop,
+            sources: loaded.capabilities.curves,
+            sample_rate: loaded.info.sample_rate,
+            speakers: chosen,
+        })
+    }
+
     /// The loaded model behind a plan's voice, for rendering on a caller's thread.
     pub fn voice_model_at(&mut self, file: &Path) -> Result<Arc<Mutex<VoiceModel>>, SessionError> {
         Ok(self.loaded_voice_at(file)?.model)
@@ -2610,6 +2720,10 @@ pub fn take_fingerprint(
     }
     hash
 }
+
+#[cfg(test)]
+#[path = "singer_range_tests.rs"]
+mod range_tests;
 
 #[cfg(test)]
 mod tests {

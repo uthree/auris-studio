@@ -36,7 +36,10 @@ mod score;
 pub use crate::session::SilenceCause;
 pub(crate) use audio::off_target;
 pub use audio::{AUDIO_LINT_RATE, AudioLintJob, AudioLintResult, AudioSummary};
-pub use score::{TIGHT_STRUM_MS, lint_score, long_lyric_landscape, long_lyric_portrait};
+pub use score::{
+    TIGHT_STRUM_MS, VOICE_RANGE, lint_score, lint_score_with_ranges, long_lyric_landscape,
+    long_lyric_portrait,
+};
 
 use auris_core::Project;
 use auris_core::project::{ClipId, TrackId};
@@ -463,6 +466,11 @@ impl Diagnostic {
             Rule::InaudibleVelocity => {
                 format!("{pitches} has velocity {value:.2}, too soft to be heard")
             }
+            Rule::ExtremePitch if self.value.is_some() => format!(
+                "{pitches} lies outside this voice's measured usable range {}-{}; the voice will not sing it as written",
+                auris_core::theory::pitch::midi_name(value as i32),
+                auris_core::theory::pitch::midi_name(limit as i32),
+            ),
             Rule::ExtremePitch => {
                 format!("{pitches} lies outside the usable range of instruments or voices")
             }
@@ -646,9 +654,10 @@ impl crate::Session {
     /// Lints the open document's score at the current revision, less what it suppresses.
     pub fn lint_score(&self) -> LintReport {
         let project = self.project();
-        let (suppressed, diagnostics): (Vec<_>, Vec<_>) = lint_score(project)
-            .into_iter()
-            .partition(|diagnostic| is_suppressed(project, diagnostic));
+        let (suppressed, diagnostics): (Vec<_>, Vec<_>) =
+            lint_score_with_ranges(project, &self.singer_ranges())
+                .into_iter()
+                .partition(|diagnostic| is_suppressed(project, diagnostic));
         LintReport {
             revision: self.revision(),
             suppressed: suppressed.len(),

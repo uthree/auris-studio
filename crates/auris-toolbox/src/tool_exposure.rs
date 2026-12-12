@@ -81,9 +81,19 @@ impl ToolGroups {
 pub fn tool_group(name: &str) -> &'static str {
     match name {
         "analyze_chords" | "transcribe_audio" | "import_transcription" => "transcription",
-        "write_lyrics" | "edit_lyrics" | "sing" | "list_voices" | "inspect_singer"
-        | "set_singer_voice" | "edit_vocal_notes" | "analyze_lyrics" | "diagnose_song"
-        | "repair_lyrics" | "lyric_accent" | "lyric_rhythm" => "vocals",
+        "write_lyrics"
+        | "edit_lyrics"
+        | "sing"
+        | "list_voices"
+        | "measure_voice_range"
+        | "inspect_singer"
+        | "set_singer_voice"
+        | "edit_vocal_notes"
+        | "analyze_lyrics"
+        | "diagnose_song"
+        | "repair_lyrics"
+        | "lyric_accent"
+        | "lyric_rhythm" => "vocals",
         "mixer_graph"
         | "mix_balance"
         | "automation"
