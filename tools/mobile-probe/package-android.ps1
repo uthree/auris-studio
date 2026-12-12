@@ -165,11 +165,50 @@ foreach ($notice in $Vst3Notice) {
     }
     Copy-Item -LiteralPath $path -Destination $target
 }
-Invoke-Checked "$buildTools/aapt2.exe" @(
+$resourceArgs = @()
+if ($Gpui) {
+    $root = Join-Path $PSScriptRoot '../..'
+    $manifest = Get-Content -Raw -LiteralPath "$root/Cargo.toml"
+    $section = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
+    if ($section -notmatch '(?m)^version\s*=\s*"((\d+)\.(\d+)\.(\d+))"') {
+        throw 'Expected a numeric major.minor.patch in workspace.package.version.'
+    }
+    $versionName = $Matches[1]
+    $major, $minor, $patch = [long]$Matches[2], [long]$Matches[3], [long]$Matches[4]
+    # Reserve three decimal places each for minor and patch.
+    $code = $major * 1000000 + $minor * 1000 + $patch
+    if ($minor -gt 999 -or $patch -gt 999 -or $code -le 1 -or $code -gt 2100000000) {
+        throw "Cannot encode Android version $versionName."
+    }
+    # The desktop small icon has one translated Au glyph and no release number.
+    # Let the launcher mask the background, keeping the glyph inside the safe area.
+    [xml]$logo = Get-Content -Raw -LiteralPath "$root/crates/auris-gpui/assets/auris-studio-small.svg"
+    $glyph = @($logo.svg.path | Where-Object { $_.transform })
+    if ($logo.svg.viewBox -ne '0 0 1024 1024' -or $glyph.Count -ne 1 -or
+        $glyph[0].transform -notmatch '^translate\(([\d.]+) ([\d.]+)\)$') {
+        throw 'Unexpected desktop small icon geometry.'
+    }
+    $iconDir = Join-Path $stage 'icon-res/drawable'
+    New-Item -ItemType Directory -Force $iconDir | Out-Null
+    @"
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+    <group android:translateX="$($Matches[1])" android:translateY="$($Matches[2])">
+        <path android:fillColor="$($glyph[0].fill)" android:pathData="$($glyph[0].d)" />
+    </group>
+</vector>
+"@ | Set-Content -LiteralPath "$iconDir/desktop_icon.xml" -Encoding utf8
+    Invoke-Checked "$buildTools/aapt2.exe" @('compile', '--dir', "$source/res", '-o', "$stage/resources.zip")
+    Invoke-Checked "$buildTools/aapt2.exe" @('compile', '--dir', "$stage/icon-res", '-o', "$stage/icon.zip")
+    $resourceArgs = @('--version-code', "$code", '--version-name', $versionName,
+        "$stage/resources.zip", "$stage/icon.zip")
+}
+Invoke-Checked "$buildTools/aapt2.exe" (@(
     'link', '-I', $androidJar, '--debug-mode',
     '-A', $assets,
     '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
-)
+) + $resourceArgs)
 $archiveMembers = @('-C', $dex, 'classes.dex')
 foreach ($name in $nativeNames) {
     $archiveMembers += @('-C', $stage, "lib/$Abi/$name")

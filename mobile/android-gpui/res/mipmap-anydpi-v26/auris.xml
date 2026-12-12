@@ -1,0 +1,6 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/auris_background" />
+    <foreground>
+        <inset android:drawable="@drawable/desktop_icon" android:inset="14%" />
+    </foreground>
+</adaptive-icon>
