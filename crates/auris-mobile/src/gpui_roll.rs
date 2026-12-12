@@ -628,6 +628,8 @@ impl Render for PianoRoll {
         }
 
         let width = window.viewport_size().width - left - right - px(20.);
+        let compact = window.viewport_size().height - top - bottom - px(24.) < px(420.);
+
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.curve_lane.menu {
             return panel
@@ -641,10 +643,7 @@ impl Render for PianoRoll {
                 .children(self.message.clone());
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll
-            && self.curve_lane.shown.is_some()
-            && window.viewport_size().height < px(450.)
-        {
+        if self.panel == Panel::Roll && self.curve_lane.shown.is_some() && compact {
             let tools = div()
                 .flex()
                 .items_center()
@@ -679,7 +678,7 @@ impl Render for PianoRoll {
                 );
             return panel
                 .child(tools)
-                .child(self.render_grid(width, cx))
+                .child(self.render_grid(width, compact, cx))
                 .children(self.message.clone());
         }
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
@@ -751,33 +750,61 @@ impl Render for PianoRoll {
                     }))
             }));
         #[cfg(target_os = "android")]
-        let panel = panel.child(
-            div()
+        let projects = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pb(px(4.))
+            .child(
+                button(
+                    "projects",
+                    auris_i18n::Key::MobileProjects.get(ui_language()),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.show_projects(cx);
+                })),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(
+                _editor.document().file_stem().map_or_else(
+                    || "Project".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+            ))
+            .child(self.record_button(cx));
+        let panel = if compact {
+            let strip = div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .pb(px(4.))
+                .gap(px(10.))
+                .child(toolbar.flex_none())
+                .child(tabs.flex_nowrap().flex_none().pb(px(0.)));
+            #[cfg(target_os = "android")]
+            let strip = strip.child(projects.flex_none().w(px(300.)).pb(px(0.)));
+            panel
                 .child(
-                    button(
-                        "projects",
-                        auris_i18n::Key::MobileProjects.get(ui_language()),
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.show_projects(cx);
-                    })),
+                    div()
+                        .id("compact-navigation")
+                        .flex()
+                        .flex_none()
+                        .h(px(46.))
+                        .overflow_x_scroll()
+                        .child(strip.flex_none()),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(
-                    _editor.document().file_stem().map_or_else(
-                        || "Project".into(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
-                ))
-                .child(self.record_button(cx)),
-        );
-        let panel = panel
-            .child(toolbar)
-            .children(self.transport_open.then(|| self.transport_controls(cx)))
-            .child(tabs);
+                .children(self.transport_open.then(|| {
+                    div()
+                        .id("compact-transport")
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .child(self.transport_controls(cx))
+                }))
+        } else {
+            #[cfg(target_os = "android")]
+            let panel = panel.child(projects);
+            panel
+                .child(toolbar)
+                .children(self.transport_open.then(|| self.transport_controls(cx)))
+                .child(tabs)
+        };
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
             if self.workshop.open {
@@ -830,14 +857,14 @@ impl Render for PianoRoll {
                             .inset_0()
                             .flex()
                             .gap(px(8.))
-                            .child(self.render_grid(width - px(378.), cx))
+                            .child(self.render_grid(width - px(378.), compact, cx))
                             .child(table),
                     ),
                 )
                 .children(self.message.clone());
         }
         panel
-            .child(self.render_grid(width, cx))
+            .child(self.render_grid(width, compact, cx))
             .children(self.message.clone())
     }
 }

@@ -527,7 +527,7 @@ impl PianoRoll {
         }
     }
 
-    pub(super) fn render_grid(&self, width: Pixels, cx: &Context<Self>) -> Div {
+    pub(super) fn render_grid(&self, width: Pixels, compact: bool, cx: &Context<Self>) -> Div {
         let Ok(editor) = &self.editor else {
             return div();
         };
@@ -554,6 +554,15 @@ impl PianoRoll {
         };
         let drum = editor.is_drum();
         let key_width = px(if drum { 93. } else { 39. });
+        // Reserve the same space for painting, hit testing and timeline zoom.
+        let rail = compact && width >= px(500.);
+        let rail_width = px(224.);
+        let gap = px(8.);
+        let width = if rail {
+            width - rail_width - gap
+        } else {
+            width
+        };
         let body_width = (width - key_width).max(px(1.));
         let number = *bars.start() + bar as u32;
         let signatures = Rc::new(editor.signatures().clone());
@@ -1092,12 +1101,10 @@ impl PianoRoll {
         );
         #[cfg(not(target_os = "android"))]
         let curve = None::<Div>;
-        div()
+        let tools = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
+            .flex_none()
             .gap(px(4.))
             .child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
             .child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
@@ -1108,7 +1115,14 @@ impl PianoRoll {
                     selected,
                     cx,
                 )
-            }))
+            }));
+        let grid = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .gap(px(4.))
             .child(self.roll_ruler(
                 (start, end),
                 beats,
@@ -1126,7 +1140,35 @@ impl PianoRoll {
                     .child(keyboard)
                     .child(grid),
             )
-            .children(curve)
+            .children(curve);
+        let root = div().flex().flex_1().min_h_0().min_w_0();
+        if rail {
+            root.gap(gap)
+                .child(
+                    div()
+                        .id("roll-tool-rail")
+                        .flex_none()
+                        .w(rail_width)
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(tools),
+                )
+                .child(grid)
+        } else {
+            let root = root.flex_col().gap(px(4.));
+            if compact {
+                root.child(
+                    div()
+                        .id("roll-tool-shelf")
+                        .max_h(px(90.))
+                        .overflow_y_scroll()
+                        .child(tools),
+                )
+            } else {
+                root.child(tools)
+            }
+            .child(grid)
+        }
     }
 
     fn octave_controls(octave: i8, cx: &Context<Self>) -> Div {
