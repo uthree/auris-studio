@@ -55,6 +55,18 @@ impl AudioState {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(super) fn monitoring_input(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_ok_and(|editor| editor.session().monitoring())
+    }
+
+    #[cfg(target_os = "android")]
+    fn keeps_output_open(&self) -> bool {
+        self.midi.keeps_audio_open() || self.monitoring_input()
+    }
+
     pub(super) fn start_output<T>(
         &mut self,
         start: impl FnOnce(&mut Editor) -> Result<T>,
@@ -131,7 +143,7 @@ impl PianoRoll {
 
     pub(super) fn stop_transport(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "android")]
-        if self.midi.keeps_audio_open() {
+        if self.keeps_output_open() {
             if let Err(error) = self.finish_transport(true) {
                 self.message = Some(error.to_string().into());
             }
@@ -256,12 +268,36 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         {
             repaint |= self.panel == Panel::SignalFlow && !self.project_browser.open;
+            if let Some(status) = editor.session().monitor_status() {
+                if !editor.session().is_recording() {
+                    self.recording.peak = editor.session().input_peak();
+                }
+                repaint |= self.panel == Panel::Recording;
+                if !status.running {
+                    editor.stop_record_monitors();
+                    self.message = Some("The monitor input disconnected.".into());
+                    repaint = true;
+                } else if status.rebuffers > self.recording.monitor_gaps {
+                    self.message = Some(
+                        auris_i18n::messages::monitor_gaps(
+                            auris_i18n::Language::English,
+                            status.rebuffers,
+                        )
+                        .into(),
+                    );
+                    repaint = true;
+                }
+                self.recording.monitor_gaps = status.rebuffers;
+            }
         }
         #[cfg(target_os = "android")]
         if editor.session().is_recording() {
             self.recording.peak = editor.session().input_peak();
             match editor.poll_recording() {
-                Ok(Some(report)) => self.report_recording(report),
+                Ok(Some(report)) => {
+                    self.report_recording(report);
+                    return self.finish_punch_playback(position, cx);
+                }
                 Ok(None) => {
                     if editor
                         .session()
@@ -276,7 +312,10 @@ impl PianoRoll {
                         return false;
                     }
                 }
-                Err(error) => self.message = Some(error.to_string().into()),
+                Err(error) => {
+                    self.message = Some(error.to_string().into());
+                    return self.finish_punch_playback(position, cx);
+                }
             }
             repaint = true;
         }
@@ -297,20 +336,35 @@ impl PianoRoll {
             }
             if now >= release_at + AUDITION_TAIL {
                 self.audio.audition = None;
-                let stop = !self.audio.playing;
-                #[cfg(target_os = "android")]
-                let stop = stop && !self.midi.keeps_audio_open();
-                if stop {
-                    self.detach_poll();
-                    self.stop_audio(cx);
-                    return false;
-                }
             }
+        }
+        let idle = !self.audio.playing && self.audio.audition.is_none();
+        #[cfg(target_os = "android")]
+        let idle = idle && !self.keeps_output_open();
+        if idle {
+            self.detach_poll();
+            self.stop_audio(cx);
+            return false;
         }
         if repaint {
             cx.notify();
         }
         true
+    }
+
+    #[cfg(target_os = "android")]
+    fn finish_punch_playback(
+        &mut self,
+        position: auris_session::prelude::Ticks,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.playhead = Some(position);
+        let keep_output = self.keeps_output_open();
+        if !keep_output {
+            self.detach_poll();
+        }
+        self.stop_transport(cx);
+        keep_output
     }
 
     fn detach_poll(&mut self) {

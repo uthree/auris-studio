@@ -1016,11 +1016,7 @@ impl Session {
                 outside_punch: punch.is_some(),
             });
         };
-        let buffer = match (head + offset, kept == buffer.frame_count() as u64) {
-            (0, true) => buffer,
-            (from, _) => buffer.slice(from as usize, kept as usize),
-        };
-        let seconds = buffer.frame_count() as f64 / project_rate;
+        let seconds = kept as f64 / project_rate;
         let start = self
             .project
             .tempo_map
@@ -1052,12 +1048,16 @@ impl Session {
             .project
             .add_audio_clip(file.track, source, start)
             .ok_or(SessionError::UnknownTrack(file.track.0))?;
+        // The WAV keeps the whole take. Describe its audible window on the clip so it plays
+        // the same samples now and when the full source is decoded again on reopen.
         // A take knows what tempo it was played at, because the transport was running it. Stamped
         // rather than switched on: a take does not *follow* the tempo by default — a vocal that
         // moved when somebody nudged the tempo would be a surprise — but the day it is asked to,
         // the number it needs is already there and right.
         let played_at = self.project.tempo_map.bpm_at(start);
         if let Some(audio) = self.project.audio_clip_mut(clip) {
+            audio.offset_frames = head + offset;
+            audio.length_frames = kept;
             audio.source_bpm = Some(played_at);
         }
         self.install_source(source, Arc::new(buffer));
@@ -1401,6 +1401,88 @@ mod tests {
 
     fn session() -> Session {
         Session::new(SessionOptions::headless()).expect("a headless session")
+    }
+
+    #[test]
+    fn a_punched_take_reopens_with_the_same_samples() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = session();
+        let track = session.add_audio_track("Take");
+        session.set_tempo_point(Ticks::ZERO, 120.0);
+        let from = Ticks::QUARTER;
+        let to = from * 2;
+        session.set_punch_region(from, to);
+        session.set_punch_enabled(true);
+        let document = session
+            .save_as(&directory.path().join("Punch.auris"))
+            .unwrap()
+            .document;
+        let inside = PathBuf::from("Audio/Raw.wav");
+        let path = document.parent().unwrap().join(&inside);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rate = session.sample_rate();
+        let frames = rate as usize;
+        let head = frames / 4;
+        let offset = head + frames / 2;
+        let length = frames / 2;
+        let mut buffer = auris_core::AudioBuffer::new(1, 2 * frames, rate);
+        for (index, sample) in buffer.channel_mut(0)[offset..offset + length]
+            .iter_mut()
+            .enumerate()
+        {
+            *sample = (std::f64::consts::TAU * 440.0 * index as f64 / rate).sin() as f32 * 0.4;
+        }
+        auris_io::write_wav(&path, &buffer, &Default::default()).unwrap();
+        let take = session
+            .land_take(
+                &TakeFile {
+                    path,
+                    inside,
+                    track,
+                },
+                0,
+                head as u64,
+                rate,
+            )
+            .unwrap();
+        let clip = session.project.audio_clip(take.clip.unwrap()).unwrap();
+        assert_eq!(
+            (clip.start, clip.offset_frames, clip.length_frames),
+            (from, offset as u64, length as u64)
+        );
+        assert_eq!(
+            session
+                .project
+                .audio_sources
+                .get(&clip.source)
+                .unwrap()
+                .frame_count,
+            2 * frames as u64
+        );
+        session.save(&document).unwrap();
+
+        let render = |session: &mut Session, name: &str| {
+            let path = directory.path().join(name);
+            let options = session.render_range_options(from, to, false).unwrap();
+            session
+                .render_job()
+                .render_to_wav(
+                    &path,
+                    &Default::default(),
+                    &options,
+                    &mut Default::default(),
+                )
+                .unwrap();
+            import_audio_file(&path, rate).unwrap()
+        };
+        let heard = render(&mut session, "Before.wav");
+        let mut reopened = Session::new(SessionOptions::headless()).unwrap();
+        assert!(reopened.open(&document).unwrap().is_empty());
+        let loaded = render(&mut reopened, "After.wav");
+        let live = heard.channel(0);
+        assert_eq!(live.len(), length);
+        assert!(live.iter().any(|sample| sample.abs() > 0.2));
+        assert_eq!(live, loaded.channel(0));
     }
 
     /// A count-in of `bars` at 120 BPM in `signature`, from the start of the song.

@@ -138,6 +138,9 @@ impl PianoRoll {
         let mixer_back = self.graph_mixer_back(default_mixer_back);
         #[cfg(not(target_os = "android"))]
         let mixer_back = default_mixer_back;
+        #[cfg(target_os = "android")]
+        let record_punch = (self.panel == Panel::Recording && !self.is_recording())
+            .then(|| self.punch_controls(cx));
         let Ok(editor) = &mut self.editor else {
             return content.into_any_element();
         };
@@ -289,11 +292,15 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
             #[cfg(target_os = "android")]
-            Panel::Recording => content.child(super::recording::recording_controls(
-                editor,
-                &self.recording,
-                cx,
-            )),
+            Panel::Recording => {
+                content
+                    .children(record_punch)
+                    .child(super::recording::recording_controls(
+                        editor,
+                        &self.recording,
+                        cx,
+                    ))
+            }
             #[cfg(target_os = "android")]
             Panel::Midi => content.child(super::midi::midi_controls(
                 &self.midi,

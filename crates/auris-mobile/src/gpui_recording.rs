@@ -1,18 +1,20 @@
 use std::{sync::mpsc::TryRecvError, time::Duration};
 
 use auris_i18n::{Key, Language};
-use auris_session::prelude::{AudioDeviceInfo, RecordingReport, Seconds};
+use auris_session::prelude::{AudioDeviceInfo, RecordingReport, Seconds, TrackId};
 
 use crate::{
     editor::{Editor, Result},
-    gpui::{Context, Div, Stateful, div, prelude::*, px, rgb},
+    gpui::{Context, Div, ElementId, Stateful, div, prelude::*, px, rgb},
 };
 
 use super::{
-    Panel, PianoRoll, button,
+    Panel, PianoRoll,
+    arrangement::RECORD_COLOR,
+    button,
     meter_widget::MeterReading,
     mixer::level_meter,
-    recording_ui::{input_choices, input_label, recording_summary},
+    recording_ui::{input_choices, input_label, monitoring_summary, recording_summary},
 };
 
 #[derive(Default)]
@@ -20,6 +22,13 @@ pub(super) struct RecordingState {
     devices: Vec<AudioDeviceInfo>,
     requesting: bool,
     pub(super) peak: f32,
+    pub(super) monitor_gaps: u64,
+}
+
+#[derive(Clone, Copy)]
+enum MicrophoneUse {
+    Record,
+    Monitor(TrackId),
 }
 
 impl PianoRoll {
@@ -33,7 +42,7 @@ impl PianoRoll {
         let recording = self.is_recording();
         button("record", if recording { "Stop Rec" } else { "Record" })
             .bg(rgb(if recording {
-                0xa53345
+                RECORD_COLOR
             } else if self.panel == Panel::Recording {
                 0x26635f
             } else {
@@ -55,10 +64,13 @@ impl PianoRoll {
         }
     }
 
-    fn request_recording(&mut self, cx: &mut Context<Self>) {
+    fn request_microphone(&mut self, request: MicrophoneUse, cx: &mut Context<Self>) {
         if self.recording.requesting {
             return;
         }
+        let Ok(editor) = &self.editor else { return };
+        let document = editor.document().to_owned();
+        let panel = self.panel;
         let receiver = match crate::gpui_microphone::request() {
             Ok(receiver) => receiver,
             Err(error) => {
@@ -81,17 +93,60 @@ impl PianoRoll {
             };
             let _ = view.update(cx, |view, cx| {
                 view.recording.requesting = false;
-                if view.panel == Panel::Recording && !view.project_browser.open {
-                    view.message = if granted {
-                        view.start_take(Editor::start_recording, cx).err().map(|error| error.to_string().into())
+                if view.panel == panel
+                    && !view.project_browser.open
+                    && view
+                        .editor
+                        .as_ref()
+                        .is_ok_and(|editor| editor.document() == document.as_path())
+                {
+                    if granted {
+                        let result = match request {
+                            MicrophoneUse::Record => view.start_take(Editor::start_recording, cx),
+                            MicrophoneUse::Monitor(track) => view.set_monitor(track, true, cx),
+                        };
+                        if let Err(error) = result {
+                            view.message = Some(error.to_string().into());
+                        }
                     } else {
-                        Some("Microphone permission is needed to record. Check Android app settings.".into())
-                    };
+                        view.message =
+                            Some("Allow microphone access in Android app settings.".into());
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        if editor.session().is_monitored(track) {
+            if let Err(error) = self.set_monitor(track, false, cx) {
+                self.message = Some(error.to_string().into());
+                cx.notify();
+            }
+        } else {
+            self.request_microphone(MicrophoneUse::Monitor(track), cx);
+        }
+    }
+
+    fn set_monitor(&mut self, track: TrackId, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
+        if enabled {
+            self.start_output(|editor| editor.set_record_monitor(track, true))?;
+            self.ensure_audio_poll(cx);
+        } else if let Ok(editor) = &mut self.editor {
+            editor.set_record_monitor(track, false)?;
+        }
+        let status = self
+            .editor
+            .as_ref()
+            .ok()
+            .and_then(|editor| editor.session().monitor_status());
+        self.recording.monitor_gaps = status.as_ref().map_or(0, |status| status.rebuffers);
+        self.message = Some(monitoring_summary(status.as_ref(), Language::English).into());
+        cx.notify();
+        Ok(())
     }
 
     fn start_take(
@@ -129,6 +184,18 @@ impl PianoRoll {
         }
         self.message = Some(recording_summary(&report, Language::English).into());
     }
+}
+
+pub(super) fn monitor_button(
+    id: impl Into<ElementId>,
+    track: TrackId,
+    enabled: bool,
+    label: &'static str,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
+    button(id, label)
+        .bg(choice_color(enabled))
+        .on_click(cx.listener(move |view, _, _, cx| view.toggle_monitor(track, cx)))
 }
 
 pub(super) fn recording_controls(
@@ -181,7 +248,7 @@ pub(super) fn recording_controls(
     let panel = panel
         .children(editor.can_record_midi().then(|| {
             button("start-midi-recording", "Start MIDI recording")
-                .bg(rgb(0xa53345))
+                .bg(rgb(RECORD_COLOR))
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.message = view
                         .start_take(Editor::start_midi_recording, cx)
@@ -196,10 +263,22 @@ pub(super) fn recording_controls(
             } else {
                 div().child(
                     button("start-recording", "Start recording")
-                        .bg(rgb(0xa53345))
-                        .on_click(cx.listener(|view, _, _, cx| view.request_recording(cx))),
+                        .bg(rgb(RECORD_COLOR))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.request_microphone(MicrophoneUse::Record, cx);
+                        })),
                 )
             }
+        }))
+        .children(session.monitoring().then(|| {
+            level_meter(
+                "Input level",
+                MeterReading {
+                    peaks: [state.peak, 0.],
+                    stereo: false,
+                },
+                state.peak >= 1.,
+            )
         }))
         .child("Input device")
         .child(
@@ -250,11 +329,24 @@ pub(super) fn recording_controls(
                             .gap(px(4.))
                             .flex_shrink_0()
                             .child(
-                                button(("record-track", index), label)
-                                    .bg(choice_color(id == selected))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.edit(|editor| editor.select(index as i32), cx);
-                                    })),
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .flex_wrap()
+                                    .child(
+                                        button(("record-track", index), label)
+                                            .bg(choice_color(id == selected))
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.edit(|editor| editor.select(index as i32), cx);
+                                            })),
+                                    )
+                                    .child(monitor_button(
+                                        ("record-monitor", index),
+                                        id,
+                                        session.is_monitored(id),
+                                        Key::CmdToggleMonitoring.get(language),
+                                        cx,
+                                    )),
                             )
                             .children((id == selected).then(|| {
                                 let (mono, stereo) = input_choices(channels);

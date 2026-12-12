@@ -19,7 +19,7 @@ use crate::theme::Metrics;
 use crate::ui::context_menu::count_in_label;
 use crate::ui::icons::Icon;
 use crate::ui::prompt::{Prompt, PromptTarget};
-use crate::ui::recording_ui::{input_label, recording_summary};
+use crate::ui::recording_ui::{input_label, monitoring_summary, recording_summary};
 use crate::ui::widgets::{ButtonStyle, MeterReading, button, channel_meter, icon_button, readout};
 
 /// Grid divisions offered in the transport bar, as a fraction of a quarter note.
@@ -1160,14 +1160,7 @@ impl AurisApp {
         }
         let status = self.session.monitor_status();
         self.monitor_gaps = monitor_gap_baseline(status.as_ref());
-        let line = match status {
-            Some(status) => match status.tracks.len() {
-                1 => messages::monitoring_on(self.language, &status.device),
-                heard => messages::monitoring_tracks(self.language, heard, &status.device),
-            },
-            None => self.t(Key::MonitoringOff).to_string(),
-        };
-        self.set_status(line);
+        self.set_status(monitoring_summary(status.as_ref(), self.language));
     }
 
     /// Says so when the monitor has broken up since this was last checked.

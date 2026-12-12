@@ -21,6 +21,9 @@ use super::{
     transport::RulerGesture,
 };
 
+#[cfg(target_os = "android")]
+use super::transport::RulerAction;
+
 const PAGE_BARS: u32 = 4;
 const MIN_OVERVIEW_BARS: u32 = 32;
 const TITLE_HEIGHT: Pixels = px(17.);
@@ -30,6 +33,7 @@ const CLIP_INSET: Pixels = px(2.);
 const AUDIO_HANDLE_MIN_WIDTH: Pixels = px(20.);
 const AUDIO_HANDLE_REACH: Pixels = px(9.);
 const FADE_HANDLE_BAND: Pixels = px(10.);
+pub(super) const RECORD_COLOR: u32 = 0xa53345;
 
 #[derive(Default)]
 pub(super) struct ArrangementState {
@@ -42,6 +46,8 @@ pub(super) struct ArrangementState {
     clip_drag: Option<ClipDrag>,
     audio_drag: Option<AudioDrag>,
     ruler_gesture: RulerGesture,
+    #[cfg(target_os = "android")]
+    punch_gesture: RulerGesture,
     show_harmony: bool,
     pub(super) automation: AutomationEditor,
 }
@@ -327,6 +333,16 @@ impl PianoRoll {
             .ruler_gesture
             .preview(timeline_end, signatures)
             .or_else(|| editor.loop_region().filter(|_| editor.cycle_enabled()));
+        #[cfg(target_os = "android")]
+        let punch = editor.session().punch_enabled().then(|| {
+            state
+                .punch_gesture
+                .preview(timeline_end, signatures)
+                .or_else(|| editor.session().punch_region())
+        });
+        #[cfg(not(target_os = "android"))]
+        let punch = None::<Option<(Ticks, Ticks)>>;
+        let punch_region = punch.flatten();
         let playhead = self.playhead;
         let key_width = px(76.);
         let controls = div()
@@ -374,9 +390,11 @@ impl PianoRoll {
             );
 
         #[cfg(target_os = "android")]
-        let controls = controls.child(button("import-audio", "Import Audio").on_click(
-            cx.listener(|view, _, _, cx| view.import_media(super::media::ImportMedia::Audio, cx)),
-        ));
+        let controls = controls
+            .child(button("import-audio", "Import Audio").on_click(cx.listener(
+                |view, _, _, cx| view.import_media(super::media::ImportMedia::Audio, cx),
+            )))
+            .child(self.punch_toggle("arrangement-punch", cx));
 
         let selected_audio = editor
             .clip_rows(editor.track())
@@ -476,6 +494,17 @@ impl PianoRoll {
                 view.apply_ruler_action(action, cx);
             }
         });
+        #[cfg(target_os = "android")]
+        let punch_ruler = punch.map(|region| {
+            Self::punch_ruler(
+                range,
+                region,
+                timeline_end,
+                signatures.clone(),
+                key_width,
+                cx,
+            )
+        });
         let tracks: Vec<_> = editor.track_rows().collect();
         let lane_rows: Vec<_> = tracks
             .iter()
@@ -502,14 +531,35 @@ impl PianoRoll {
                     .bg(rgb(if track.selected { 0x26635f } else { 0x292e39 }))
                     .child(
                         div()
+                            .id(("arrangement-select-track", index))
+                            .flex_1()
                             .text_size(px(12.))
                             .min_w_0()
                             .truncate()
-                            .child(track.name.to_owned()),
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit(|editor| editor.select(index as i32), cx);
-                    }));
+                            .child(track.name.to_owned())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit(|editor| editor.select(index as i32), cx);
+                            })),
+                    );
+                #[cfg(target_os = "android")]
+                let label = label.children(
+                    editor
+                        .session()
+                        .project()
+                        .track(track.id)
+                        .filter(|entry| entry.kind.as_audio().is_some())
+                        .map(|_| {
+                            super::recording::monitor_button(
+                                ("arrangement-monitor", index),
+                                track.id,
+                                editor.session().is_monitored(track.id),
+                                auris_i18n::Key::MonitorInitial.get(auris_i18n::Language::English),
+                                cx,
+                            )
+                            .h(px(30.))
+                            .px(px(6.))
+                        }),
+                );
                 div()
                     .flex()
                     .flex_col()
@@ -544,6 +594,7 @@ impl PianoRoll {
                     range,
                     lines.clone(),
                     region,
+                    punch_region,
                     playhead,
                     state
                         .draft
@@ -801,12 +852,85 @@ impl PianoRoll {
                     )
                     .child(ruler),
             )
+            .children({
+                #[cfg(target_os = "android")]
+                let ruler = punch_ruler;
+                #[cfg(not(target_os = "android"))]
+                let ruler = None::<Div>;
+                ruler
+            })
             .children(
                 (state.show_harmony || !harmony.keys.is_constant() || !harmony.is_empty())
                     .then(|| harmony_lanes(editor, (range.start, range.end), key_width, cx)),
             )
             .child(div().flex().flex_shrink_0().child(labels).child(lanes));
         div().flex().flex_col().min_h_0().flex_1().child(content)
+    }
+
+    #[cfg(target_os = "android")]
+    fn punch_ruler(
+        range: Range,
+        punch: Option<(Ticks, Ticks)>,
+        limit: Ticks,
+        signatures: SignatureMap,
+        label_width: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        use auris_i18n::{Key, Language};
+
+        let ruler = div()
+            .id("punch-ruler")
+            .relative()
+            .flex_1()
+            .h(px(24.))
+            .bg(rgb(0x292e39))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |area, (), window, _| paint_punch(window, area, range, punch, 0.8),
+                )
+                .absolute()
+                .size_full(),
+            );
+        div()
+            .flex()
+            .child(
+                div()
+                    .w(label_width)
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .pt(px(3.))
+                    .child(Key::MenuPunchTitle.get(Language::English)),
+            )
+            .child(pointer_input(
+                ruler,
+                cx,
+                move |view, area, phase, position, cx| {
+                    if view.is_recording() {
+                        return;
+                    }
+                    let tick = range.tick(area, position.x).min(range.end - Ticks(1));
+                    let Some(action) = view.arrangement.punch_gesture.update(
+                        phase,
+                        position.x,
+                        tick,
+                        limit,
+                        &signatures,
+                    ) else {
+                        return;
+                    };
+                    match action {
+                        RulerAction::Cycle(start, end) if start < end => {
+                            view.edit(
+                                |editor| editor.edit_punch(|s| s.set_punch_region(start, end)),
+                                cx,
+                            );
+                        }
+                        RulerAction::Cycle(_, _) => cx.notify(),
+                        action => view.apply_ruler_action(action, cx),
+                    }
+                },
+            ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -816,6 +940,7 @@ impl PianoRoll {
         range: Range,
         lines: Rc<[(u32, Ticks)]>,
         region: Option<(Ticks, Ticks)>,
+        punch: Option<(Ticks, Ticks)>,
         playhead: Option<Ticks>,
         draft: Option<(Ticks, Ticks)>,
         audio_guide: Option<Ticks>,
@@ -833,6 +958,7 @@ impl PianoRoll {
                     |_, _, _| {},
                     move |area, (), window, _| {
                         paint_timeline(window, area, range, &lines, region, 0.18);
+                        paint_punch(window, area, range, punch, 0.16);
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
                             region_tint(window, area, x, x + px(1.), rgb(0xffbe63).into());
@@ -1065,5 +1191,21 @@ pub(super) fn paint_timeline(
     for &(_, tick) in lines {
         let x = range.x(area, tick);
         region_tint(window, area, x, x + px(1.), rgb(0x566278).into());
+    }
+}
+
+fn paint_punch(
+    window: &mut crate::gpui::Window,
+    area: Bounds<Pixels>,
+    range: Range,
+    punch: Option<(Ticks, Ticks)>,
+    alpha: f32,
+) {
+    if let Some((start, end)) = punch {
+        let tint = Hsla {
+            a: alpha,
+            ..rgb(RECORD_COLOR).into()
+        };
+        region_tint(window, area, range.x(area, start), range.x(area, end), tint);
     }
 }

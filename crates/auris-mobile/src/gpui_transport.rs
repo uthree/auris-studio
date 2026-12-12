@@ -187,7 +187,7 @@ impl PianoRoll {
                 .on_click(cx.listener(|view, _, _, cx| view.request_seek(cx))),
         );
 
-        div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -219,6 +219,90 @@ impl PianoRoll {
                             }))
                     }))
                     .child("bars"),
+            );
+        #[cfg(target_os = "android")]
+        let panel = panel
+            .children((self.panel != super::Panel::Recording).then(|| self.punch_controls(cx)));
+        panel
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn punch_toggle(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        use auris_i18n::{Key, Language};
+
+        let enabled = self
+            .editor
+            .as_ref()
+            .is_ok_and(|editor| editor.session().punch_enabled());
+        button(id, Key::MenuPunchTitle.get(Language::English))
+            .bg(rgb(if enabled {
+                super::arrangement::RECORD_COLOR
+            } else {
+                toggle_color(false)
+            }))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.edit(
+                    |editor| editor.edit_punch(|session| session.set_punch_enabled(!enabled)),
+                    cx,
+                );
+            }))
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn punch_controls(&self, cx: &Context<Self>) -> Div {
+        use auris_i18n::{Key, Language};
+
+        let Ok(editor) = &self.editor else {
+            return div();
+        };
+        let session = editor.session();
+        let here = self.playhead.unwrap_or_else(|| editor.initial_cue());
+        let language = Language::English;
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(self.punch_toggle("punch-toggle", cx));
+        if !session.punch_enabled() {
+            return actions;
+        }
+        let range = session.punch_region().map(|(start, end)| {
+            format!(
+                "{} – {}",
+                format_position(start, editor.signatures()),
+                format_position(end, editor.signatures())
+            )
+        });
+        actions
+            .children(range.map(|label| div().text_sm().child(label)))
+            .child(
+                button("punch-start", Key::MenuPunchStartHere.get(language)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.edit(|editor| editor.edit_punch(|s| s.set_punch_start(here)), cx);
+                    },
+                )),
+            )
+            .child(
+                button("punch-end", Key::MenuPunchEndHere.get(language)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.edit(|editor| editor.edit_punch(|s| s.set_punch_end(here)), cx);
+                    },
+                )),
+            )
+            .children(editor.loop_region().map(|_| {
+                button("punch-from-cycle", Key::MenuPunchFromCycle.get(language)).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.edit(|editor| editor.edit_punch(Session::punch_from_cycle), cx);
+                    }),
+                )
+            }))
+            .child(
+                button("punch-clear", Key::MenuClearPunch.get(language)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.edit(|editor| editor.edit_punch(Session::clear_punch), cx);
+                    },
+                )),
             )
     }
 

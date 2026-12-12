@@ -1797,33 +1797,14 @@ impl AurisApp {
 
             // The same pair as the cycle's, and switching punch on as a side effect for the same
             // reason: somebody who has just said where the punch-in goes has said they want one.
-            MenuCommand::SetPunchStart(tick) => {
-                let end = self.session.punch_region().map_or(tick, |(_, end)| end);
-                self.session.set_punch_region(tick, end.max(tick));
-                self.session.set_punch_enabled(true);
-            }
-            MenuCommand::SetPunchEnd(tick) => {
-                let start = self
-                    .session
-                    .punch_region()
-                    .map_or(Ticks::ZERO, |(start, _)| start);
-                self.session.set_punch_region(start.min(tick), tick);
-                self.session.set_punch_enabled(true);
-            }
+            MenuCommand::SetPunchStart(tick) => self.session.set_punch_start(tick),
+            MenuCommand::SetPunchEnd(tick) => self.session.set_punch_end(tick),
             MenuCommand::TogglePunch => self.toggle_punch(),
             // The two are usually the same bars — loop to find the bad one, punch to replace it —
             // and dragging the second region to match the first by hand is a minute's work for a
             // thing the application already knows.
-            MenuCommand::PunchFromCycle => {
-                if let Some((start, end)) = self.project().loop_region {
-                    self.session.set_punch_region(start, end);
-                    self.session.set_punch_enabled(true);
-                }
-            }
-            MenuCommand::ClearPunch => {
-                self.session.set_punch_enabled(false);
-                self.session.set_punch_region(Ticks::ZERO, Ticks::ZERO);
-            }
+            MenuCommand::PunchFromCycle => self.session.punch_from_cycle(),
+            MenuCommand::ClearPunch => self.session.clear_punch(),
         }
         cx.notify();
     }

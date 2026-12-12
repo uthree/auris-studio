@@ -2,6 +2,18 @@
 
 use auris_i18n::{Language, messages};
 use auris_session::prelude::{InputChannels, RecordingReport, Seconds};
+use auris_session::session::MonitorStatus;
+
+/// Describes which device and tracks are going through software monitoring.
+pub(super) fn monitoring_summary(status: Option<&MonitorStatus>, language: Language) -> String {
+    match status {
+        Some(status) => match status.tracks.len() {
+            1 => messages::monitoring_on(language, &status.device),
+            count => messages::monitoring_tracks(language, count, &status.device),
+        },
+        None => auris_i18n::Key::MonitoringOff.get(language).to_owned(),
+    }
+}
 
 /// Describes the finished take, including any gaps or an empty punch.
 pub(super) fn recording_summary(report: &RecordingReport, language: Language) -> String {

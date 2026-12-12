@@ -855,6 +855,15 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn edit_punch(&mut self, edit: impl FnOnce(&mut Session)) -> Result<()> {
+        if self.session.is_recording() {
+            return Err("Stop recording before changing the punch region".into());
+        }
+        edit(&mut self.session);
+        Ok(())
+    }
+
     pub(super) fn toggle(&mut self, step: i32, pitch: i32) -> Result<()> {
         let pitch = u8::try_from(pitch)
             .ok()
@@ -2238,7 +2247,32 @@ impl Editor {
         let mut preferences = self.session.audio_preferences().clone();
         preferences.input_device = device;
         self.session.set_audio_preferences(preferences)?;
+        if let Some(error) = self.session.take_monitor_configuration_error() {
+            return Err(error.into());
+        }
         Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_record_monitor(&mut self, track: TrackId, enabled: bool) -> Result<()> {
+        let was_suspended = self.session.audio_suspended();
+        if enabled {
+            self.start_audio()?;
+        }
+        match self.session.set_track_monitoring(track, enabled) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if enabled && was_suspended {
+                    self.stop()?;
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn stop_record_monitors(&mut self) {
+        self.session.stop_monitoring();
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

@@ -103,7 +103,10 @@ impl PianoRoll {
             if let Ok(editor) = &mut self.editor {
                 editor.set_midi_listening(false);
             }
-            if std::mem::take(&mut self.midi.opened_audio) && self.audio.idle() {
+            if std::mem::take(&mut self.midi.opened_audio)
+                && self.audio.idle()
+                && !self.monitoring_input()
+            {
                 self.stop_audio(cx);
             }
             self.midi.connected.clear();
@@ -154,7 +157,7 @@ impl PianoRoll {
         }
         if self.midi.connected.is_empty() {
             self.midi.audio_failed = false;
-            if self.midi.opened_audio && self.audio.idle() {
+            if self.midi.opened_audio && self.audio.idle() && !self.monitoring_input() {
                 self.midi.opened_audio = false;
                 self.stop_audio(cx);
             }
