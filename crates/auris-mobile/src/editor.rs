@@ -763,6 +763,11 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn roll_glissandi(&self, clip: ClipId) -> &[auris_session::prelude::Glissando] {
+        self.session.glissandi(clip)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_clip(&self) -> Option<ClipId> {
         self.clip().map(|clip| clip.id)
     }

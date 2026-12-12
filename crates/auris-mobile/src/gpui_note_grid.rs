@@ -347,6 +347,11 @@ impl PianoRoll {
             .into();
         let drawn_selection = selected.clone();
         let drag = self.grid.note_drag;
+        let lines = if drum {
+            Vec::new()
+        } else {
+            editor.roll_glissandi(clip).to_vec()
+        };
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
         let local_start = start - clip_start;
@@ -412,6 +417,20 @@ impl PianoRoll {
                             pitches: &pitches,
                         };
                         paint_grid(window, grid, &dark, &drawn_beats, clip_start, playhead);
+                        if let Some(&top) = grid.pitches.first() {
+                            super::roll_glissando::paint_runs(
+                                window,
+                                &lines,
+                                clip_length,
+                                grid.row_height(),
+                                rgb(0x64c8ff).into(),
+                                |tick| grid.x(tick),
+                                |pitch| {
+                                    grid.area.origin.y
+                                        + grid.row_height() * (top as f32 - pitch + 0.5)
+                                },
+                            );
+                        }
                         let mask = rgb(0x20242c).into();
                         region_tint(window, area, area.origin.x, grid.x(Ticks::ZERO), mask);
                         region_tint(

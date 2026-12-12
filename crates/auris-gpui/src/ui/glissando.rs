@@ -25,9 +25,6 @@ const HANDLE_REACH: f32 = 5.0;
 /// How far from the line a press still lands on it.
 const LINE_REACH: f32 = 4.0;
 
-/// How strong the struck keys are drawn under the line: there, but plainly not written notes.
-const STRUCK_ALPHA: f32 = 0.35;
-
 /// What a press in the roll landed on.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum GlissandoHit {
@@ -239,37 +236,27 @@ pub(crate) fn paint_glissandi(
     theme: &Theme,
     handles: bool,
 ) {
-    let row = pitch_view.row_height;
-    let struck_colour = theme.accent.opacity(STRUCK_ALPHA);
-    for line in lines {
-        for note in line.notes() {
-            if note.start < Ticks::ZERO || note.start >= clip_length {
-                continue;
-            }
-            let end = note.end().min(clip_length);
-            let x = view.tick_to_x(clip_start + note.start);
-            let width = (view.tick_to_x(clip_start + end) - x).max(px(1.0));
-            let y = pitch_view.pitch_to_y(note.pitch) + px(row * 0.25);
-            paint::rect(
-                window,
-                Bounds {
-                    origin: bounds.origin + point(x, y),
-                    size: size(width, px((row * 0.5).max(1.0))),
-                },
-                struck_colour,
-            );
-        }
-        let drawn: Vec<_> = line
-            .path
-            .iter()
-            .map(|p| bounds.origin + point_position(p.at, p.value, clip_start, view, pitch_view))
-            .collect();
-        paint::polyline(window, &drawn, px(2.0), theme.accent);
-        if handles {
-            for spot in &drawn {
+    super::roll_glissando::paint_runs(
+        window,
+        lines,
+        clip_length,
+        px(pitch_view.row_height),
+        theme.accent,
+        |tick| bounds.origin.x + view.tick_to_x(clip_start + tick),
+        |pitch| {
+            bounds.origin.y
+                + px((pitch_view.top_pitch as f32 - pitch + 0.5) * pitch_view.row_height)
+        },
+    );
+    if handles {
+        for line in lines {
+            let drawn = line.path.iter().map(|p| {
+                bounds.origin + point_position(p.at, p.value, clip_start, view, pitch_view)
+            });
+            for spot in drawn {
                 let side = px(HANDLE_REACH * 2.0 - 2.0);
                 let square = Bounds {
-                    origin: *spot - point(side / 2.0, side / 2.0),
+                    origin: spot - point(side / 2.0, side / 2.0),
                     size: size(side, side),
                 };
                 paint::rect(window, square, theme.accent);
