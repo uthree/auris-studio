@@ -389,6 +389,31 @@ pub(super) fn stage_key(stage: &str) -> Key {
     }
 }
 
+/// Both frontends keep actions in the same order, including unavailable ones.
+pub(super) fn candidate_actions(
+    gap: gpui::Pixels,
+    select: impl IntoElement,
+    open: impl IntoElement,
+    retry: impl IntoElement,
+    save: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(gap)
+        .child(select)
+        .child(open)
+        .child(retry)
+        .child(save)
+}
+
+pub(super) struct CandidateControls {
+    pub(super) select: bool,
+    pub(super) open: bool,
+    pub(super) retry: bool,
+    pub(super) save: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct CandidateAction {
     id: u64,
@@ -406,6 +431,22 @@ impl CandidateAction {
             enabled: running || (!snapshot.planning && snapshot.progress.len() < 3),
         }
     }
+    pub(super) fn controls(
+        self,
+        switching: bool,
+        loaded: bool,
+        has_project: bool,
+        editor_busy: bool,
+    ) -> CandidateControls {
+        let save = has_project && !self.running && !switching;
+        CandidateControls {
+            select: self.ready && loaded && !self.running && !switching,
+            open: save && !editor_busy,
+            retry: self.enabled && !switching,
+            save,
+        }
+    }
+
     pub(super) fn key(self) -> Key {
         if self.running {
             Key::WorkshopCancel
@@ -443,6 +484,34 @@ mod tests {
         assert_eq!(grouped(7), "7");
         assert_eq!(grouped(1_234_567), "1,234,567");
         assert_eq!(grouped(100_000), "100,000");
+    }
+
+    #[test]
+    fn workshop_card_controls_distinguish_checkpoints_and_running_jobs() {
+        let action = CandidateAction {
+            id: 1,
+            running: false,
+            ready: true,
+            enabled: true,
+        };
+        let idle = action.controls(false, true, true, false);
+        assert!(idle.select && idle.open && idle.retry && idle.save);
+        let busy = action.controls(false, true, true, true);
+        assert!(!busy.open && busy.save);
+        let checkpoint = CandidateAction {
+            ready: false,
+            ..action
+        }
+        .controls(false, false, true, false);
+        assert!(!checkpoint.select && checkpoint.open && checkpoint.save && checkpoint.retry);
+        let running = CandidateAction {
+            running: true,
+            ..action
+        }
+        .controls(false, true, true, false);
+        assert!(!running.select && !running.open && !running.save && running.retry);
+        let switching = action.controls(true, true, true, false);
+        assert!(!switching.select && !switching.open && !switching.retry && !switching.save);
     }
 
     #[test]

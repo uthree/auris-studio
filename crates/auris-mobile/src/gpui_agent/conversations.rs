@@ -52,6 +52,12 @@ impl Location {
 
 pub(super) enum Operation {
     Initialize(Location),
+    Workshop(
+        Box<(
+            auris_session::workshop::Store,
+            auris_session::workshop::Document,
+        )>,
+    ),
     New,
     Open(String),
     Rename(String),
@@ -407,6 +413,12 @@ fn run(
             Operation::New => {
                 update = HistoryUpdate::Opened;
                 store.create()?
+            }
+            Operation::Workshop(request) => {
+                let (library, document) = *request;
+                let id = auris_agent::workshop::handoff_into(&store, library, document)?;
+                update = HistoryUpdate::Opened;
+                store.load(&id)?
             }
             Operation::Open(id) => {
                 update = HistoryUpdate::Opened;

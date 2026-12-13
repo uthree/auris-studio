@@ -325,14 +325,24 @@ pub fn handoff(
     library: Store,
     document: Document,
 ) -> Result<(auris_session::conversations::ConversationStore, String), String> {
-    use auris_session::conversations::{
-        ConversationContent, ConversationMessage, ConversationStore,
-    };
+    use auris_session::conversations::ConversationStore;
     let store = if unsaved {
         ConversationStore::for_unsaved_document(&folder)?
     } else {
         ConversationStore::for_project(&folder)
     };
+    let id = handoff_into(&store, library, document)?;
+    Ok((store, id))
+}
+
+/// Create a fresh chat in the editor's current store, including app-private recovery stores.
+/// This only writes local history. No request is dispatched to a provider.
+pub fn handoff_into(
+    store: &auris_session::conversations::ConversationStore,
+    library: Store,
+    document: Document,
+) -> Result<String, String> {
+    use auris_session::conversations::{ConversationContent, ConversationMessage};
     let mut conversation = store.create()?;
     let mut memory = crate::memory::Memory::default();
     let mut pending = String::new();
@@ -396,7 +406,7 @@ pub fn handoff(
     conversation.transcript.attachments = document.draft_attachments;
     store.save(&conversation.info.id, &conversation.transcript)?;
     memory.save(&store.memory_path(&conversation.info.id)?)?;
-    Ok((store, conversation.info.id))
+    Ok(conversation.info.id)
 }
 
 /// Decode explicitly attached symbolic references once, on the background owner.
@@ -3723,6 +3733,44 @@ mod tests {
             std::fs::read_to_string(&paths[0]).unwrap(),
             "LYRIC_REFERENCE_夜の雨"
         );
+    }
+
+    #[test]
+    fn editor_handoff_into_private_history_preserves_the_existing_chat() {
+        use auris_session::conversations::ConversationStore;
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let store =
+            ConversationStore::for_unsaved_document_in(&workspace, &root.path().join("private"))
+                .unwrap();
+        let mut old = store.create().unwrap();
+        old.transcript.draft = "existing draft".into();
+        store.save(&old.info.id, &old.transcript).unwrap();
+        let mut document = Document {
+            selected: Some(7),
+            draft: "continue here".into(),
+            ..Default::default()
+        };
+        document.rounds.push(serde_json::from_value(json!({
+            "after_message":0,
+            "candidates":[
+                {"id":6,"ready":true,"direction":{"title":"Other","description":"other","instructions":"unused assignment"}},
+                {"id":7,"ready":true,"direction":{"title":"Selected","description":"selected","instructions":"keep the bridge"}}
+            ]
+        })).unwrap());
+        let id = handoff_into(&store, Store::new(root.path().into()), document).unwrap();
+        assert_ne!(id, old.info.id);
+        assert_eq!(
+            store.load(&old.info.id).unwrap().transcript.draft,
+            "existing draft"
+        );
+        let chat = store.load(&id).unwrap();
+        assert_eq!(chat.transcript.draft, "continue here");
+        assert!(chat.transcript.queued.is_empty());
+        let memory = crate::memory::Memory::load(&store.memory_path(&id).unwrap()).unwrap();
+        assert!(memory.summary.contains("keep the bridge"));
+        assert!(!memory.summary.contains("unused assignment"));
     }
 
     #[test]

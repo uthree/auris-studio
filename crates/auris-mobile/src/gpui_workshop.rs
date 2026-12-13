@@ -1182,154 +1182,154 @@ impl PianoRoll {
                     }
                 }
             }
-            let mut buttons = row();
-            if candidate.ready && !pending && !s.candidates.contains_key(&id) {
-                buttons = buttons.child(
-                    button(("load-workshop", id as usize), "Load audio").on_click(cx.listener(
-                        move |v, _, _, cx| {
+            let loaded = s.candidates.contains_key(&id);
+            if candidate.ready && !pending && !loaded && !running {
+                card = card.child(
+                    button(("load-workshop", id as usize), t(Key::MobileLoad)).on_click(
+                        cx.listener(move |v, _, _, cx| {
                             v.workshop.send(Ok(Command::View(round)));
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 );
             }
             if let Some(err) = s.preview_errors.get(&id) {
                 card = card.child(err.clone());
             }
-            if !pending && action.enabled {
-                buttons = buttons.child(
-                    button(("workshop-action", id as usize), t(action.key())).on_click(
-                        cx.listener(move |v, _, _, cx| {
-                            let prefs = if running {
-                                Ok(Default::default())
-                            } else {
-                                v.agent.workshop_preferences()
-                            };
-                            v.request_model(prefs.map(|p| action.command(p)));
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            if candidate.ready && !pending && !running && s.candidates.contains_key(&id) {
-                let message = super::workshop_ui::selection_message(
-                    doc,
-                    candidate,
-                    t(Key::WorkshopSelectionRequest),
-                );
-                buttons = buttons.child(
-                    button(("workshop-continue", id as usize), t(Key::WorkshopContinue)).on_click(
-                        cx.listener(move |v, _, _, cx| {
-                            v.request_model(
-                                v.agent
-                                    .workshop_preferences()
-                                    .map(|p| Command::Select(id, Box::new(p), message.clone())),
-                            );
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            if let Some(source) = CandidateProject::for_entry(s, candidate, pending) {
-                let thread = doc.thread_id.clone();
-                {
-                    let source = source.clone();
-                    let thread = thread.clone();
-                    let initial = candidate.direction.title.clone();
-                    buttons = buttons.child(
-                        button(("workshop-save", id as usize), t(Key::WorkshopSave)).on_click(
-                            cx.listener(move |v, _, _, cx| {
-                                let source = source.clone();
-                                let thread = thread.clone();
-                                v.request_text(
-                                    t(Key::WorkshopSave),
-                                    &initial,
-                                    move |v, name, cx| {
-                                        if !v.workshop.open
-                                            || v.workshop.pending()
-                                            || v.workshop.snapshot.as_ref().is_none_or(|snapshot| {
-                                                !source.is_current(snapshot, &thread, id)
-                                            })
-                                        {
-                                            return;
-                                        }
-                                        v.workshop.saved = None;
-                                        let job = v.project_library().and_then(|lib| {
-                                            lib.reserve_workshop_copy(name, move |path| {
-                                                source.save_as(path)?;
-                                                Ok(())
-                                            })
-                                        });
-                                        let job = match job {
-                                            Ok(job) => job,
-                                            Err(err) => {
-                                                v.workshop.error = Some(err.to_string());
-                                                cx.notify();
-                                                return;
-                                            }
-                                        };
-                                        v.workshop.saving = true;
-                                        v.workshop.error = None;
-                                        let name = name.to_owned();
-                                        cx.spawn(async move |view, cx| {
-                                            let result = cx
-                                                .background_executor()
-                                                .spawn(async move {
-                                                    job().map_err(|err| err.to_string())
-                                                })
-                                                .await;
-                                            let _ = view.update(cx, |v, cx| {
-                                                v.workshop.saving = false;
-                                                match result {
-                                                    Ok(()) => v.workshop.saved = Some(name),
-                                                    Err(err) => v.workshop.error = Some(err),
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .detach();
-                                        cx.notify();
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
+            let source = CandidateProject::for_entry(s, candidate, pending);
+            let controls = action.controls(
+                pending,
+                loaded,
+                source.is_some(),
+                s.planning
+                    || !s.progress.is_empty()
+                    || !self.agent.can_open_workshop()
+                    || self
+                        .editor
+                        .as_ref()
+                        .is_ok_and(|e| e.session().is_recording()),
+            );
+            let control = |name: &'static str, key, enabled: bool| {
+                button((name, id as usize), t(key))
+                    .block()
+                    .min_h(px(44.))
+                    .h_auto()
+                    .py_2()
+                    .max_w_full()
+                    .text_sm()
+                    .when(!enabled, |b| b.opacity(0.45))
+            };
+            let select = control("workshop-continue", Key::WorkshopContinue, controls.select).when(
+                controls.select,
+                |b| {
+                    let message = super::workshop_ui::selection_message(
+                        doc,
+                        candidate,
+                        t(Key::WorkshopSelectionRequest),
                     );
-                }
-                buttons = buttons.child(
-                    button(("workshop-use", id as usize), "Adopt · replaces score").on_click(
-                        cx.listener(move |v, _, _, cx| {
-                            if v.workshop.pending(){return;}
-                            v.stop_workshop_audio();
-                            v.close_agent_file_preview();
-                            let Ok(editor)=&v.editor else{return;};
-                            let document=editor.document().to_owned();
-                            let revision=editor.session().revision();
-                            let thread=thread.clone();
-                            let source=source.clone();
-                            v.workshop.opening=Some(cx.spawn(async move|view,cx|{
-                                let load=source.clone();
-                                let draft=cx.background_executor().spawn(async move{load.draft().map_err(|err|err.to_string())}).await;
-                                let _=view.update(cx,|v,cx|{
-                                    if let Some(job)=v.workshop.opening.take(){job.detach();}
-                                    let result=v.agent.can_leave_project().and_then(|_|{
-                                        let editor=v.editor.as_mut().map_err(|_|"Open a project first".to_string())?;
-                                        if !v.workshop.open || editor.document()!=document || editor.session().revision()!=revision || v.workshop.snapshot.as_ref().is_none_or(|snapshot|!source.is_current(snapshot,&thread,id)){
-                                            return Err("The project or candidate changed while loading. Try again.".into());
-                                        }
-                                        editor.adopt_workshop(draft?).map_err(|e|e.to_string())
-                                    });
-                                    match result{
-                                        Ok(())=>{v.reset_score_views();v.close_workshop();v.show_panel(super::Panel::Roll,cx);}
-                                        Err(e)=>v.workshop.error=Some(e)
-                                    }
-                                    cx.notify();
+                    b.on_click(cx.listener(move |v, _, _, cx| {
+                        v.request_model(
+                            v.agent
+                                .workshop_preferences()
+                                .map(|p| Command::Select(id, Box::new(p), message.clone())),
+                        );
+                        cx.notify();
+                    }))
+                },
+            );
+            let open = control("workshop-use", Key::WorkshopOpenEditor, controls.open).when(
+                controls.open,
+                |b| {
+                    let source = source.clone();
+                    let thread = doc.thread_id.clone();
+                    b.on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(source) = &source {
+                            v.open_workshop_candidate(id, thread.clone(), source.clone(), cx);
+                        }
+                    }))
+                },
+            );
+            let retry = control("workshop-action", action.key(), controls.retry).when(
+                controls.retry,
+                |b| {
+                    b.on_click(cx.listener(move |v, _, _, cx| {
+                        let prefs = if running {
+                            Ok(Default::default())
+                        } else {
+                            v.agent.workshop_preferences()
+                        };
+                        v.request_model(prefs.map(|p| action.command(p)));
+                        cx.notify();
+                    }))
+                },
+            );
+            let save = control("workshop-save", Key::WorkshopSave, controls.save).when_some(
+                source,
+                |b, source| {
+                    let thread = doc.thread_id.clone();
+                    let initial = candidate.direction.title.clone();
+                    b.on_click(cx.listener(move |v, _, _, cx| {
+                        let source = source.clone();
+                        let thread = thread.clone();
+                        v.request_text(
+                            t(Key::WorkshopSave),
+                            &initial,
+                            move |v, name, cx| {
+                                if !v.workshop.open
+                                    || v.workshop.pending()
+                                    || v.workshop.snapshot.as_ref().is_none_or(|snapshot| {
+                                        !source.is_current(snapshot, &thread, id)
+                                    })
+                                {
+                                    return;
+                                }
+                                v.workshop.saved = None;
+                                let job = v.project_library().and_then(|lib| {
+                                    lib.reserve_workshop_copy(name, move |path| {
+                                        source.save_as(path)?;
+                                        Ok(())
+                                    })
                                 });
-                            }));
-                            cx.notify();
-                        }),
-                    ),
-                );
+                                let job = match job {
+                                    Ok(job) => job,
+                                    Err(err) => {
+                                        v.workshop.error = Some(err.to_string());
+                                        cx.notify();
+                                        return;
+                                    }
+                                };
+                                v.workshop.saving = true;
+                                v.workshop.error = None;
+                                let name = name.to_owned();
+                                cx.spawn(async move |view, cx| {
+                                    let result = cx
+                                        .background_executor()
+                                        .spawn(async move { job().map_err(|err| err.to_string()) })
+                                        .await;
+                                    let _ = view.update(cx, |v, cx| {
+                                        v.workshop.saving = false;
+                                        match result {
+                                            Ok(()) => v.workshop.saved = Some(name),
+                                            Err(err) => v.workshop.error = Some(err),
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                                cx.notify();
+                            },
+                            cx,
+                        );
+                    }))
+                },
+            );
+            let buttons = super::workshop_ui::candidate_actions(px(6.), select, open, retry, save);
+            if controls.open {
+                card = card.child(div().text_sm().text_color(rgb(0xb7c7dd)).child(format!(
+                    "{} · {}",
+                    t(Key::WorkshopOpenEditor),
+                    t(Key::AgentApprovalReplaces)
+                )));
             }
             body = body.child(card.child(buttons));
         }
@@ -1341,6 +1341,82 @@ impl PianoRoll {
 }
 
 impl PianoRoll {
+    fn open_workshop_candidate(
+        &mut self,
+        id: u64,
+        thread: String,
+        source: CandidateProject,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workshop.pending() || !self.agent.can_open_workshop() {
+            return;
+        }
+        let Some(snapshot) = self.workshop.snapshot.as_ref() else {
+            return;
+        };
+        if snapshot.planning
+            || !snapshot.progress.is_empty()
+            || !source.is_current(snapshot, &thread, id)
+        {
+            return;
+        }
+        let selected = snapshot.document.selected;
+        let Ok(editor) = &self.editor else { return };
+        let document = editor.document().to_owned();
+        let revision = editor.session().revision();
+        self.stop_workshop_audio();
+        self.close_agent_file_preview();
+        self.workshop.opening = Some(cx.spawn(async move |view, cx| {
+            let load = source.clone();
+            let draft = cx
+                .background_executor()
+                .spawn(async move { load.draft().map_err(|err| err.to_string()) })
+                .await;
+            let _ = view.update(cx, |v, cx| {
+                if let Some(job) = v.workshop.opening.take() {
+                    job.detach();
+                }
+                let result = v.agent.can_leave_project().and_then(|_| {
+                    let editor = v
+                        .editor
+                        .as_mut()
+                        .map_err(|_| "Open a project first".to_string())?;
+                    let snapshot = v.workshop.snapshot.as_ref().ok_or("No song conversation")?;
+                    if !v.workshop.open
+                        || v.workshop.pending()
+                        || snapshot.planning
+                        || !snapshot.progress.is_empty()
+                        || !v.agent.can_open_workshop()
+                        || editor.document() != document
+                        || editor.session().revision() != revision
+                        || snapshot.document.selected != selected
+                        || !source.is_current(snapshot, &thread, id)
+                    {
+                        return Err(
+                            "The project or candidate changed while loading. Try again.".into()
+                        );
+                    }
+                    let library = v.agent.workshop_store()?;
+                    let mut conversation = snapshot.document.clone();
+                    conversation.selected = Some(id);
+                    editor.adopt_workshop(draft?).map_err(|e| e.to_string())?;
+                    Ok((library, conversation))
+                });
+                match result {
+                    Ok((library, conversation)) => {
+                        v.reset_score_views();
+                        v.close_workshop();
+                        v.open_workshop_conversation(library, conversation, cx);
+                        v.show_panel(super::Panel::Roll, cx);
+                    }
+                    Err(e) => v.workshop.error = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn pick_workshop_reference(&mut self) -> Result<(), String> {
         if self.workshop.pending() {
             return Ok(());

@@ -890,6 +890,12 @@ impl AgentPanel {
                 .is_some_and(|active| !active.info.archived)
     }
 
+    pub(super) fn can_open_workshop(&self) -> bool {
+        self.can_switch_conversation()
+            && self.history.store().is_some()
+            && self.history.active.is_some()
+    }
+
     fn can_switch_conversation(&self) -> bool {
         !self.busy && self.can_manage_queue()
     }
@@ -1637,6 +1643,17 @@ impl AgentPanel {
 impl PianoRoll {
     pub(super) fn agent_preview_open(&self) -> bool {
         self.agent.file_preview.is_some()
+    }
+
+    pub(crate) fn open_workshop_conversation(
+        &mut self,
+        library: auris_session::workshop::Store,
+        document: auris_session::workshop::Document,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent.history.browser = false;
+        self.agent.history.confirm_delete = false;
+        self.agent_operation(Operation::Workshop(Box::new((library, document))), cx);
     }
 
     fn show_agent_conversation(&mut self, id: String, cx: &mut Context<Self>) {

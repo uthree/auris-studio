@@ -1950,7 +1950,6 @@ impl AurisApp {
                 cx,
             ),
         );
-        let usable = ready && !running && !s.switching;
         let can_open_or_save = s.candidate_project(index).is_some();
         if let Some(song) = &s.candidates[index] {
             let lyrics = song.lyrics();
@@ -1976,7 +1975,12 @@ impl AurisApp {
             }
         }
         let action = super::workshop_ui::CandidateAction::new(snapshot, candidate);
-        let retry_enabled = !s.switching && action.enabled;
+        let controls = action.controls(
+            s.switching,
+            ready,
+            can_open_or_save,
+            s.busy() || self.agent_chat.busy,
+        );
         // Rated where the song is heard: a star press is the rating, sent as it is pressed,
         // and the impressions are written over the card rather than in a sheet.
         let rateable = candidate.ready && !running && !s.switching;
@@ -1988,52 +1992,41 @@ impl AurisApp {
             cx,
         ));
         let title = candidate.direction.title.clone();
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(spacing.sm)
-                .child(
-                    Button::new(("song-adopt", index), self.t(Key::WorkshopContinue))
-                        .icon(IconName::Check)
-                        .disabled(!usable)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.adopt_song_candidate(index, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new(("song-editor", index), self.t(Key::WorkshopOpenEditor))
-                        .disabled(!can_open_or_save || s.busy() || self.agent_chat.busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_workshop_editor(id, index, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new(("song-retry", index), self.t(action.key()))
-                        .ghost()
-                        .icon(if running {
-                            IconName::Stop
-                        } else {
-                            IconName::Refresh
-                        })
-                        .disabled(!retry_enabled)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = &this.song_workshop {
-                                s.send(action.command(s.preferences.clone()));
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new(("song-save", index), self.t(Key::WorkshopSave))
-                        .ghost()
-                        .icon(IconName::Folder)
-                        .disabled(!can_open_or_save)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.save_song_candidate(index, title.clone(), window, cx)
-                        })),
-                ),
-        )
+        card.child(super::workshop_ui::candidate_actions(
+            spacing.sm,
+            Button::new(("song-adopt", index), self.t(Key::WorkshopContinue))
+                .icon(IconName::Check)
+                .disabled(!controls.select)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.adopt_song_candidate(index, window, cx)
+                })),
+            Button::new(("song-editor", index), self.t(Key::WorkshopOpenEditor))
+                .disabled(!controls.open)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_workshop_editor(id, index, window, cx);
+                })),
+            Button::new(("song-retry", index), self.t(action.key()))
+                .ghost()
+                .icon(if running {
+                    IconName::Stop
+                } else {
+                    IconName::Refresh
+                })
+                .disabled(!controls.retry)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = &this.song_workshop {
+                        s.send(action.command(s.preferences.clone()));
+                    }
+                    cx.notify();
+                })),
+            Button::new(("song-save", index), self.t(Key::WorkshopSave))
+                .ghost()
+                .icon(IconName::Folder)
+                .disabled(!controls.save)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.save_song_candidate(index, title.clone(), window, cx)
+                })),
+        ))
         .into_any_element()
     }
 
