@@ -1,5 +1,7 @@
 //! Touch layout for the desktop Workshop worker.
+use super::pointer_input::{Pointer, pointer_input};
 use super::preview_player::PlayerState;
+use super::preview_timeline;
 use super::workshop_ui::{CandidateField, CandidateProject, candidate_header};
 use super::workshop_ui::{attachment_label, attachment_row};
 use super::{
@@ -47,6 +49,31 @@ fn t(key: Key) -> &'static str {
     key.get(ui_language())
 }
 
+/// Keep the displayed score and waveform paired with the exact buffer being prepared or played.
+#[derive(Clone)]
+struct Audition {
+    id: u64,
+    audio: Arc<auris_session::prelude::AudioBuffer>,
+    timeline: Arc<auris_session::AuditionTimeline>,
+}
+
+impl Audition {
+    fn latest(snapshot: &Snapshot, id: u64) -> Option<Self> {
+        if let Some(song) = snapshot.candidates.get(&id) {
+            return Some(Self {
+                id,
+                audio: song.audio.clone(),
+                timeline: song.timeline.clone(),
+            });
+        }
+        snapshot.previews.get(&id).map(|draft| Self {
+            id,
+            audio: draft.audio.clone(),
+            timeline: draft.timeline.clone(),
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) open: bool,
@@ -66,11 +93,32 @@ pub(super) struct State {
     watcher: Option<Task<()>>,
     error: Option<String>,
     players: std::collections::BTreeMap<u64, PlayerState>,
+    captured: Option<Audition>,
     listening: Option<u64>,
     preparing: Option<(u64, Task<()>)>,
 }
 
 impl State {
+    fn sync_idle_audition(&mut self) {
+        let Some(played) = self.captured.as_ref() else {
+            return;
+        };
+        let id = played.id;
+        let latest = self.snapshot.as_ref().and_then(|s| Audition::latest(s, id));
+        if super::workshop_ui::should_refresh_audition(
+            Some(&played.audio),
+            latest.as_ref().map(|source| &source.audio),
+            self.players.get(&id).is_some_and(PlayerState::playing),
+            self.preparing.is_some(),
+        ) {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.stop();
+            }
+            self.listening = None;
+            self.captured = None;
+        }
+    }
+
     fn send(&mut self, result: Result<Command, String>) {
         self.menu = None;
         self.deleting = None;
@@ -130,6 +178,7 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
                                 if !player.active() {
                                     player.reset_audio();
                                     state.listening = None;
+                                    state.captured = None;
                                     cx.notify();
                                 } else if player.playing() && state.open {
                                     cx.notify();
@@ -141,9 +190,11 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
                                 }) {
                                     state.preparing = None;
                                     state.listening = None;
+                                    state.captured = None;
                                     state.players.clear();
                                 }
                                 state.snapshot = Some(snapshot);
+                                state.sync_idle_audition();
                                 if state.open {
                                     cx.notify();
                                 }
@@ -169,9 +220,65 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
     }))
 }
 
+/// Touch counterpart to Atelier's waveform scrubber, using the same bounded peak bins.
+fn workshop_waveform(
+    id: u64,
+    timeline: Arc<auris_session::AuditionTimeline>,
+    fraction: f32,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
+    use crate::gpui::{Bounds, canvas, fill, point, size};
+    let duration = timeline.duration_seconds;
+    let surface = div()
+        .id(("workshop-seek", id as usize))
+        .w_full()
+        .h(px(44.))
+        .flex_shrink_0()
+        .rounded(px(4.))
+        .overflow_hidden()
+        .bg(rgb(0x171b24))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let peaks = &timeline.peaks;
+                    let peak = peaks.iter().copied().fold(0.01_f32, f32::max);
+                    let step = bounds.size.width / peaks.len().max(1) as f32;
+                    let x = bounds.origin.x + bounds.size.width * fraction;
+                    for (index, value) in peaks.iter().enumerate() {
+                        let height = (bounds.size.height * (0.9 * value / peak)).max(px(1.));
+                        let left = bounds.origin.x + step * index as f32;
+                        let top = bounds.origin.y + (bounds.size.height - height) * 0.5;
+                        window.paint_quad(fill(
+                            Bounds::new(point(left, top), size(step.max(px(1.)), height)),
+                            rgb(if left < x { 0x5dd2bf } else { 0x7994b2 }),
+                        ));
+                    }
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)),
+                        rgb(0xffcc70),
+                    ));
+                },
+            )
+            .size_full(),
+        );
+    pointer_input(surface, cx, move |view, area, phase, position, cx| {
+        if matches!(phase, Pointer::End) && area.size.width > px(0.) {
+            let fraction = ((position.x - area.origin.x) / area.size.width).clamp(0., 1.);
+            view.workshop
+                .players
+                .entry(id)
+                .or_default()
+                .seek(f64::from(fraction) * duration);
+            cx.notify();
+        }
+    })
+}
+
 impl PianoRoll {
     fn stop_workshop_audio(&mut self) {
         self.workshop.preparing = None;
+        self.workshop.captured = None;
         if let Some(id) = self.workshop.listening.take()
             && let Some(player) = self.workshop.players.get_mut(&id)
         {
@@ -179,18 +286,15 @@ impl PianoRoll {
         }
     }
 
-    fn toggle_workshop_audio(
-        &mut self,
-        id: u64,
-        audio: Arc<auris_session::prelude::AudioBuffer>,
-        cx: &mut Context<Self>,
-    ) {
+    fn toggle_workshop_audio(&mut self, source: Audition, cx: &mut Context<Self>) {
+        let id = source.id;
         if self
             .workshop
             .players
             .get(&id)
             .is_some_and(PlayerState::toggle_pause)
         {
+            self.workshop.sync_idle_audition();
             cx.notify();
             return;
         }
@@ -205,13 +309,16 @@ impl PianoRoll {
         self.close_agent_file_preview();
         let Ok(editor) = &self.editor else { return };
         let rate = editor.session().sample_rate();
-        let duration = audio.duration_seconds();
+        let loop_start_seconds = source.timeline.loop_start_seconds;
+        let audio = source.audio.clone();
+        self.workshop.captured = Some(source);
         self.workshop.error = None;
         let task = cx.spawn(async move |view, cx| {
             let prepared = cx
                 .background_executor()
                 .spawn(async move {
-                    auris_session::prepare_output_preview(&audio, rate).map_err(|e| e.to_string())
+                    auris_session::prepare_looping_output_preview(&audio, rate, loop_start_seconds)
+                        .map_err(|e| e.to_string())
                 })
                 .await;
             let _ = view.update(cx, |v, cx| {
@@ -222,15 +329,22 @@ impl PianoRoll {
                 if let Ok(editor) = &mut v.editor {
                     let player = v.workshop.players.entry(id).or_default();
                     match prepared.and_then(|buffer| {
+                        let options = auris_session::OutputPreviewOptions {
+                            loop_start_seconds,
+                            ..player.options(buffer.duration_seconds())
+                        };
                         editor
-                            .audition_reference(buffer, player.options(duration))
+                            .audition_reference(buffer, options)
                             .map_err(|e| e.to_string())
                     }) {
                         Ok(status) => {
                             player.start(status);
                             v.workshop.listening = Some(id);
                         }
-                        Err(e) => v.workshop.error = Some(e),
+                        Err(e) => {
+                            v.workshop.captured = None;
+                            v.workshop.error = Some(e)
+                        }
                     }
                 }
                 cx.notify();
@@ -240,16 +354,15 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn workshop_player(
-        &self,
-        id: u64,
-        audio: Arc<auris_session::prelude::AudioBuffer>,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn workshop_player(&self, source: Audition, cx: &Context<Self>) -> Div {
+        let id = source.id;
+        let timeline = source.timeline.clone();
         let empty = PlayerState::default();
         let player = self.workshop.players.get(&id).unwrap_or(&empty);
-        let display = player.display(audio.duration_seconds(), None);
-        let duration = display.duration;
+        let display = player.display(
+            source.audio.duration_seconds(),
+            Some(timeline.duration_seconds),
+        );
         let key = if self
             .workshop
             .preparing
@@ -288,7 +401,7 @@ impl PianoRoll {
                             .py_2()
                             .when(self.workshop.preparing.is_some(), |b| b.opacity(0.55))
                             .on_click(cx.listener(move |v, _, _, cx| {
-                                v.toggle_workshop_audio(id, audio.clone(), cx)
+                                v.toggle_workshop_audio(source.clone(), cx)
                             })),
                     )
                     .child(
@@ -306,24 +419,55 @@ impl PianoRoll {
                             })),
                     ),
             )
-            .child(audio_slider(
-                ("workshop-seek", id as usize),
-                display.fraction(),
-                format!(
-                    "{} · {} / {}",
-                    t(Key::PreviewSeek),
-                    display.elapsed,
-                    display.total
-                ),
-                cx,
-                move |v, fraction| {
-                    v.workshop
-                        .players
-                        .entry(id)
-                        .or_default()
-                        .seek(f64::from(fraction) * duration)
-                },
-            ))
+            .when(!timeline.sections.is_empty(), |view| {
+                view.child(
+                    preview_timeline::sections(
+                        &timeline,
+                        display.position,
+                        |index, label, start, _, current| {
+                            div()
+                                .id(crate::gpui::SharedString::from(format!(
+                                    "song-section-{id}-{index}"
+                                )))
+                                .size_full()
+                                .min_w_0()
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(if current { 0x26635f } else { 0x354760 }))
+                                .child(div().min_w_0().text_sm().truncate().child(label))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.workshop.players.entry(id).or_default().seek(start);
+                                    cx.notify();
+                                }))
+                        },
+                    )
+                    .h(px(40.))
+                    .flex_shrink_0(),
+                )
+            })
+            .children(
+                preview_timeline::notes(
+                    &timeline,
+                    display.position,
+                    preview_timeline::track_colors(
+                        &timeline,
+                        |c| rgb(c & 0xffffff).into(),
+                        |slot| crate::gpui::hsla((slot as f32 * 0.618034).fract(), 0.65, 0.63, 1.),
+                    ),
+                    rgb(0xffcc70).into(),
+                    rgb(0x171b24).into(),
+                )
+                .map(|view| view.flex_shrink_0()),
+            )
+            .child(workshop_waveform(id, timeline, display.fraction(), cx))
+            .child(div().text_sm().child(format!(
+                "{} · {} / {}",
+                t(Key::PreviewSeek),
+                display.elapsed,
+                display.total
+            )))
             .child(audio_slider(
                 ("workshop-volume", id as usize),
                 display.volume,
@@ -934,13 +1078,14 @@ impl PianoRoll {
             if exhausted {
                 card = card.child(div().text_sm().child(t(Key::WorkshopRecoveryLimit)));
             }
-            if let Some(audio) = s
-                .candidates
-                .get(&id)
-                .map(|c| c.audio.clone())
-                .or_else(|| s.previews.get(&id).map(|p| p.audio.clone()))
+            if let Some(source) = state
+                .captured
+                .as_ref()
+                .filter(|c| c.id == id)
+                .cloned()
+                .or_else(|| Audition::latest(s, id))
             {
-                card = card.child(self.workshop_player(id, audio, cx));
+                card = card.child(self.workshop_player(source, cx));
             }
             if let Some(song) = s.candidates.get(&id) {
                 let lyrics = song.lyrics();

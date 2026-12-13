@@ -1,19 +1,8 @@
 //! Exact candidate audition with stale-output protection.
 use super::*;
 
-/// New source data may replace an idle audition, never a playing or preparing one.
-pub(super) fn should_refresh_audition(
-    played: Option<&Arc<auris_session::prelude::AudioBuffer>>,
-    latest: Option<&Arc<auris_session::prelude::AudioBuffer>>,
-    playing: bool,
-    preparing: bool,
-) -> bool {
-    !playing
-        && !preparing
-        && played
-            .zip(latest)
-            .is_some_and(|(played, latest)| !Arc::ptr_eq(played, latest))
-}
+#[cfg(test)]
+use crate::ui::workshop_ui::should_refresh_audition;
 
 impl AurisApp {
     pub(crate) fn preview_song_candidate(&mut self, index: usize, cx: &mut Context<Self>) {

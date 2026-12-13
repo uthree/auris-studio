@@ -109,7 +109,7 @@ impl SongWorkshop {
     pub(super) fn sync_idle_auditions(&mut self) -> bool {
         let mut changed = false;
         for index in 0..self.players.len() {
-            if preview::should_refresh_audition(
+            if super::workshop_ui::should_refresh_audition(
                 self.played_audio[index].as_ref(),
                 self.audition(index).as_ref(),
                 self.players[index].playing(),

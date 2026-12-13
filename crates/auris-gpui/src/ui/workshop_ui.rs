@@ -346,6 +346,20 @@ pub(super) fn thread_title(thread: &ThreadInfo, fallback: &str) -> String {
     }
 }
 
+/// New source data may replace an idle audition, never a playing or preparing one.
+pub(super) fn should_refresh_audition(
+    played: Option<&Arc<auris_session::prelude::AudioBuffer>>,
+    latest: Option<&Arc<auris_session::prelude::AudioBuffer>>,
+    playing: bool,
+    preparing: bool,
+) -> bool {
+    !playing
+        && !preparing
+        && played
+            .zip(latest)
+            .is_some_and(|(played, latest)| !Arc::ptr_eq(played, latest))
+}
+
 /// An earlier failure is not a terminal warning while another attempt is running.
 pub(super) fn recovery_summary(
     candidate: &Candidate,

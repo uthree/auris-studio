@@ -158,6 +158,9 @@ mod history_ui;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_player.rs"]
 mod preview_player;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/preview_timeline.rs"]
+mod preview_timeline;
 #[path = "gpui_problems.rs"]
 mod problems;
 #[path = "../../auris-gpui/src/ui/problems_ui.rs"]
