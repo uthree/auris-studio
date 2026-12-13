@@ -671,6 +671,126 @@ mod tests {
     }
 
     #[test]
+    fn mobile_copy_preserves_unavailable_plugins_automation_and_singing() {
+        use auris_session::prelude::{
+            AutomationCurve, EffectSlot, Note, ParamId, ParamTarget, Session, Ticks,
+        };
+        use std::sync::atomic::AtomicBool;
+
+        let desktop = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let export = tempfile::tempdir().unwrap();
+        let options = SessionOptions::headless();
+        let mut author = Session::new(options.clone()).unwrap();
+        let editable = author.add_default_instrument_track("Keys").unwrap();
+        let synth = author.add_default_instrument_track("External").unwrap();
+        let singer = author.add_singer_track("Voice");
+        let clip = author
+            .add_midi_clip(singer, "Verse", Ticks::ZERO, Ticks::from_beats(4.))
+            .unwrap();
+        author
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+            .unwrap();
+        author.set_note_lyric(clip, 0, "わ").unwrap();
+        author.set_lyric_line(Ticks::ZERO, Some("は".into()));
+        let file = author
+            .save_as(&desktop.path().join("Song.auris"))
+            .unwrap()
+            .document;
+
+        // Model a desktop plugin library absent on the phone, without loading native code.
+        let mut score = author.project().clone();
+        score
+            .track_mut(singer)
+            .unwrap()
+            .kind
+            .as_singer_mut()
+            .unwrap()
+            .voice = Some(
+            serde_json::from_value(serde_json::json!({
+                "path": {"external": desktop.path().join("absent-voice.onnx")},
+                "name": "Unavailable singer",
+                "speaker": "Voice B"
+            }))
+            .unwrap(),
+        );
+        let path = serde_json::json!({"external": desktop.path().join("absent.clap")});
+        let instrument = score
+            .track_mut(synth)
+            .unwrap()
+            .kind
+            .as_instrument_mut()
+            .unwrap();
+        instrument.instrument_id = "clap:missing.synth".into();
+        instrument.file = Some(serde_json::from_value(path.clone()).unwrap());
+        instrument
+            .instrument_state
+            .set_hosted_bytes(b"opaque synth patch");
+        let slot = score.next_effect_slot_id();
+        let mut effect = EffectSlot::hosted(
+            slot,
+            "clap:missing.effect",
+            serde_json::from_value(path).unwrap(),
+        );
+        effect.state.set_hosted_bytes(b"opaque effect patch");
+        score.master.effects.push(effect);
+        for (target, key) in [
+            (
+                ParamTarget::Instrument {
+                    track: synth,
+                    param: ParamId(5),
+                },
+                "cutoff",
+            ),
+            (
+                ParamTarget::Effect {
+                    track: None,
+                    slot,
+                    param: ParamId(7),
+                },
+                "mix",
+            ),
+        ] {
+            score.automation.set_point(
+                target,
+                Some(key.into()),
+                AutomationCurve::Linear,
+                Ticks::ZERO,
+                0.25,
+            );
+            score.automation.set_point(
+                target,
+                Some(key.into()),
+                AutomationCurve::Linear,
+                Ticks::QUARTER,
+                0.75,
+            );
+        }
+        fs::write(&file, serde_json::to_vec(&score).unwrap()).unwrap();
+
+        let library = ProjectLibrary::new(app.path().to_owned(), options.clone());
+        let mut mobile = library.install_import(file.parent().unwrap()).unwrap();
+        mobile.rename_track(editable, "Edited on mobile").unwrap();
+        mobile.save().unwrap();
+        let mut mobile = Editor::open_document(mobile.document(), options.clone()).unwrap();
+        let written = mobile
+            .prepare_project_copy(export.path())
+            .unwrap()
+            .write_copy(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let mut reopened = Session::new(options).unwrap();
+        reopened.open(&written.document).unwrap();
+        let returned = reopened.project();
+        assert_eq!(returned.track(editable).unwrap().name, "Edited on mobile");
+        assert_eq!(returned.track(singer), score.track(singer));
+        assert_eq!(returned.lyrics, score.lyrics);
+        assert_eq!(returned.track(synth), score.track(synth));
+        assert_eq!(returned.master.effects, score.master.effects);
+        assert_eq!(returned.automation, score.automation);
+    }
+
+    #[test]
     fn desktop_audio_folders_round_trip_and_missing_files_are_isolated() {
         use auris_session::prelude::{Session, Ticks};
         use std::sync::atomic::AtomicBool;
