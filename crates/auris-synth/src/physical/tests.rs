@@ -1622,9 +1622,111 @@ fn a_cast_bell_hums_an_octave_under_its_note_and_a_chime_has_no_partial_on_it() 
         assert!(share(0.0, ratio) > 0.2, "a cast bell lacks {ratio}x");
     }
     assert!(share(1.0, 1.0) < 0.02, "a chime has a partial on its note");
-    for ratio in [2.0, 2.99, 4.17] {
+    // At G4 the measured bending modes lie below the ideal rod series.
+    for ratio in [2.007, 2.949, 4.035] {
         assert!(share(1.0, ratio) > 0.2, "a chime lacks {ratio}x");
     }
+}
+
+#[test]
+fn handbell_rim_yields_to_the_fundamental_as_the_bell_rings() {
+    let mut bell = rig(Model::Bell, 48_000.0);
+    bell.set_param("bell", 2.0);
+    bell.set_param("decay", 4.0);
+    bell.set_param("warble", 0.0);
+    let audio = bell.render(115_200, &[on(84, 0.8)]);
+    let rim_share = |start: usize| {
+        let band = |ratio| windowed(&audio[start..start + 19_200], 48_000.0, hz(84) * ratio);
+        band(3.2) / band(1.0)
+    };
+    let attack = rim_share(0);
+    let tail = rim_share(96_000);
+    assert!(attack > 2.0 && tail < 1.0, "attack {attack}, tail {tail}");
+}
+
+#[test]
+fn tubular_bell_loses_the_high_bending_modes_before_the_pitch_cue() {
+    let mut bell = rig(Model::Bell, 48_000.0);
+    bell.set_param("bell", 1.0);
+    bell.set_param("warble", 0.0);
+    let audio = bell.render(96_000, &[on(60, 0.8)]);
+    let band =
+        |start: usize, ratio| windowed(&audio[start..start + 19_200], 48_000.0, hz(60) * ratio);
+    let loss = |ratio| 20.0 * (band(0, ratio) / band(76_800, ratio)).log10();
+    let pitch = loss(2.966);
+    let bright = loss(8.287);
+    assert!(band(0, 8.287) > 0.2 * band(0, 2.966));
+    assert!((2.0..9.0).contains(&pitch), "pitch cue lost {pitch} dB");
+    assert!((30.0..45.0).contains(&bright), "high mode lost {bright} dB");
+}
+
+#[test]
+fn a_struck_bowl_keeps_the_fundamental_after_the_bright_attack() {
+    let mut bowl = rig(Model::Bell, 48_000.0);
+    bowl.set_param("bell", 3.0);
+    bowl.set_param("hardness", 0.3);
+    bowl.set_param("decay", 14.0);
+    bowl.set_param("warble", 0.0);
+    let audio = bowl.render(408_000, &[on(72, 0.8)]);
+    let band =
+        |start: usize, ratio| windowed(&audio[start..start + 24_000], 48_000.0, hz(72) * ratio);
+    // The C5 recording has a strong first overtone at impact. After
+    // eight seconds the fundamental has lost about 9 dB, the overtone 22.
+    let loss = |ratio| 20.0 * (band(0, ratio) / band(384_000, ratio)).log10();
+    let fundamental = loss(1.0);
+    let overtone = loss(2.685);
+    assert!(band(0, 2.685) > band(0, 1.0));
+    assert!((7.0..13.0).contains(&fundamental), "lost {fundamental} dB");
+    assert!((17.0..26.0).contains(&overtone), "lost {overtone} dB");
+}
+
+#[test]
+fn the_small_bowls_fundamental_beats_slowly_even_high_on_the_keyboard() {
+    let mut bowl = rig(Model::Bell, 48_000.0);
+    bowl.set_param("bell", 3.0);
+    bowl.set_param("decay", 14.0);
+    let audio = bowl.render(192_000, &[on(83, 0.8)]);
+    // Two peaks about 1.3 Hz apart, as on the 8 cm bowl.
+    let peak = |offset| windowed(&audio, 48_000.0, hz(83) + offset);
+    let centre = peak(0.0);
+    assert!(peak(-0.65) > 4.0 * centre);
+    assert!(peak(0.65) > 4.0 * centre);
+    assert!(peak(0.65) > 0.4 * peak(-0.65));
+}
+
+#[test]
+fn a_firm_cast_bell_strike_lights_up_the_rim_then_leaves_the_prime() {
+    let rim_share = |velocity, start: usize| {
+        let mut bell = rig(Model::Bell, 48_000.0);
+        bell.set_param("warble", 0.0);
+        let audio = bell.render(start + 4800, &[on(60, velocity)]);
+        let band = |ratio| windowed(&audio[start..], 48_000.0, hz(60) * ratio);
+        band(4.163) / band(1.0)
+    };
+    let firm = rim_share(1.0, 480);
+    let soft = rim_share(0.35, 480);
+    let late = rim_share(1.0, 105_600);
+    assert!(firm > 0.2, "weak upper rim mode: {firm}");
+    assert!(firm > 1.3 * soft, "firm {firm}, soft {soft}");
+    assert!(late < firm * 0.2, "early {firm}, late {late}");
+}
+
+#[test]
+fn a_cast_bell_keeps_its_hum_and_upper_rim_after_the_attack() {
+    // At Lyminge the fifth's 1.33 kHz rim mode is still distinct after
+    // 1.6 seconds, and the hum loses only about 7 dB in 3.5 seconds.
+    // Disable beating to measure the decay envelope independently.
+    let mut bell = rig(Model::Bell, 48_000.0);
+    bell.set_param("warble", 0.0);
+    let audio = bell.render(192_000, &[on(69, 0.8)]);
+    let loss = |ratio, start: usize| {
+        let level = |i: usize| windowed(&audio[i..i + 19_200], 48_000.0, hz(69) * ratio);
+        20.0 * (level(0) / level(start)).log10()
+    };
+    let hum = loss(0.5, 168_000);
+    let rim = loss(3.004, 76_800);
+    assert!((6.0..14.0).contains(&hum), "hum lost {hum} dB");
+    assert!((12.0..23.0).contains(&rim), "rim lost {rim} dB");
 }
 
 #[test]

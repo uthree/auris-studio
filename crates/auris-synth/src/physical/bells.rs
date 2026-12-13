@@ -53,7 +53,7 @@ enum Bell {
     Cast,
     /// A hung tube, struck at its top.
     Tubular,
-    /// A small bell rung by hand: little but its fundamental and a twelfth.
+    /// A small bell rung by hand: a long-lived fundamental and a bright rim attack.
     Hand,
     /// A bowl struck on its rim, whose pairs beat slowly and for a long time.
     Bowl,
@@ -80,49 +80,134 @@ impl Bell {
         match self {
             // Hum, prime, tierce, quint, nominal, and the upper partials of a tuned bell.
             Self::Cast => &[
-                (0.5, 0.55, 1.6, 2),
-                (1.0, 1.0, 1.0, 2),
-                (1.2, 0.8, 0.85, 3),
-                (1.5, 0.35, 0.6, 3),
-                (2.0, 0.9, 0.55, 4),
-                (2.5, 0.3, 0.4, 4),
-                (2.66, 0.2, 0.35, 5),
-                (3.0, 0.45, 0.3, 5),
-                (4.0, 0.3, 0.22, 6),
-                (5.33, 0.15, 0.15, 7),
-                (6.67, 0.1, 0.1, 8),
-                (8.0, 0.06, 0.08, 9),
+                // The hum outlasts the prime. Keep the keyboard tuning of the
+                // low modes, but use the relative decay and upper rim spacing
+                // of the retuned fifth at Lyminge (Bill Hibbert's recording).
+                (0.5, 0.57, 4.0, 2),
+                (1.0, 0.82, 2.7, 2),
+                (1.2, 0.69, 2.0, 3),
+                (1.5, 0.28, 0.85, 3),
+                (2.0, 1.32, 0.67, 4),
+                (2.462, 0.3, 0.43, 4),
+                (2.555, 0.42, 0.36, 5),
+                (3.004, 0.92, 0.99, 5),
+                (4.163, 0.57, 0.75, 6),
+                (5.455, 0.44, 0.61, 7),
+                (6.796, 0.3, 0.35, 8),
+                (8.215, 0.19, 0.18, 9),
             ],
-            // A free tube's bending modes run as the squares of odd numbers. The fourth,
-            // fifth and sixth are what the ear takes for two, three and four times the note.
+            // The lower tube follows VSCO 2 CE's C4. Its upper bending
+            // modes fall progressively below the ideal slender rod series.
             Self::Tubular => &[
-                (0.224, 0.05, 1.2, 1),
-                (0.617, 0.2, 1.1, 1),
-                (1.21, 0.5, 1.0, 1),
-                (2.0, 1.0, 0.9, 1),
-                (2.99, 0.9, 0.75, 1),
-                (4.17, 0.7, 0.6, 1),
-                (5.56, 0.45, 0.45, 1),
-                (7.14, 0.3, 0.35, 1),
-                (8.9, 0.15, 0.25, 1),
+                (0.224, 0.025, 1.8, 1),
+                (0.617, 0.055, 1.7, 1),
+                (1.225, 0.15, 1.6, 1),
+                (2.006, 0.82, 2.4, 1),
+                (2.966, 1.25, 2.7, 1),
+                (4.088, 1.05, 1.42, 1),
+                (5.359, 1.02, 0.8, 1),
+                (6.762, 1.17, 0.46, 1),
+                (8.287, 1.61, 0.33, 1),
+                (9.914, 1.59, 0.23, 1),
+                (11.633, 1.41, 0.14, 1),
+                (13.439, 0.91, 0.09, 1),
             ],
             Self::Hand => &[
-                (1.0, 1.0, 1.0, 2),
-                (2.0, 0.12, 0.7, 2),
-                (3.0, 0.4, 0.5, 3),
-                (4.2, 0.12, 0.35, 3),
-                (5.6, 0.15, 0.3, 4),
-                (7.5, 0.06, 0.2, 4),
-                (9.0, 0.03, 0.15, 5),
+                (1.0, 0.1, 5.0, 2),
+                (3.2, 1.05, 2.1, 3),
+                (4.739, 0.45, 1.92, 4),
+                (5.21, 0.2, 1.32, 4),
+                (6.98, 1.08, 0.43, 5),
             ],
+            // Struck bowl near C5 (Freesound 2166): the first overtone
+            // is prominent at impact, but the fundamental outlasts it.
             Self::Bowl => &[
-                (1.0, 1.0, 1.0, 2),
-                (2.83, 0.55, 0.7, 3),
-                (5.37, 0.3, 0.45, 4),
-                (8.5, 0.15, 0.3, 5),
-                (12.2, 0.07, 0.2, 6),
+                (1.0, 0.8, 6.1, 2),
+                (2.685, 1.56, 2.9, 3),
+                (4.99, 0.32, 1.28, 4),
+                (7.84, 0.35, 0.56, 5),
+                (11.2, 0.27, 0.32, 6),
+                (15.1, 0.18, 0.2, 7),
             ],
         }
+    }
+
+    // Interpolate measured registers in semitones. Clamp outside the
+    // recordings so that the modes stay ordered even at keyboard extremes.
+    fn modes(self, pitch: f32, out: &mut [Partial; PARTIALS]) -> usize {
+        let reference = self.partials();
+        out[..reference.len()].copy_from_slice(reference);
+        let (mix, endpoint): (f32, &[(f32, f32, f32)]) = match self {
+            // VSCO 2 CE tubular bells, C5 (velocity layer 4).
+            Self::Tubular => (
+                (pitch - 60.0) / 12.0,
+                &[
+                    (0.224, 0.02, 2.8),
+                    (0.636, 0.05, 2.6),
+                    (1.234, 0.32, 5.0),
+                    (2.008, 1.15, 1.5),
+                    (2.937, 0.36, 0.94),
+                    (3.997, 0.84, 0.64),
+                    (5.167, 1.17, 0.33),
+                    (6.426, 0.35, 0.19),
+                    (7.82, 0.16, 0.13),
+                    (9.31, 0.11, 0.1),
+                    (10.9, 0.075, 0.08),
+                    (12.6, 0.04, 0.06),
+                ],
+            ),
+            // InspectorJ's single handbell strikes, low C to A.
+            Self::Hand => (
+                (pitch - 84.0) / 9.0,
+                &[
+                    (1.0, 1.0, 6.2),
+                    (2.556, 0.42, 3.1),
+                    (3.598, 0.94, 0.55),
+                    (3.875, 1.43, 1.1),
+                    (5.2, 0.08, 0.15),
+                ],
+            ),
+            // Interpolate away from C5 in both directions: the lower
+            // bowl (Freesound 421829) has more widely spaced rim modes.
+            Self::Bowl if pitch < 72.0 => (
+                (72.0 - pitch) / 11.0,
+                &[
+                    (1.0, 1.0, 5.6),
+                    (2.823, 1.08, 3.24),
+                    (5.33, 0.53, 0.88),
+                    (8.42, 0.36, 0.39),
+                    (12.0, 0.89, 0.26),
+                    (16.04, 1.32, 0.2),
+                ],
+            ),
+            // In the 8 cm bowl (Freesound 193022) the fundamental
+            // dominates even at impact.
+            Self::Bowl => (
+                (pitch - 72.0) / 11.0,
+                &[
+                    (1.0, 0.92, 3.9),
+                    (2.666, 0.31, 1.78),
+                    (4.84, 0.19, 0.56),
+                    (7.44, 0.56, 0.41),
+                    (10.4, 0.44, 0.22),
+                    (14.0, 0.13, 0.15),
+                ],
+            ),
+            Self::Cast => return reference.len(),
+        };
+        debug_assert_eq!(reference.len(), endpoint.len());
+        let t = mix.clamp(0.0, 1.0);
+        for ((ratio, strength, decay, _), &(r, s, d)) in out.iter_mut().zip(endpoint) {
+            *ratio += (r - *ratio) * t;
+            *strength += (s - *strength) * t;
+            *decay += (d - *decay) * t;
+        }
+        // Below the small recorded handbells, keep a clear pitch when
+        // the upper rim resonance moves into the middle register.
+        if self == Self::Hand {
+            out[0].1 += 0.6 * ((84.0 - pitch) / 18.0).clamp(0.0, 1.0);
+        }
+        reference.len()
     }
 
     /// How far apart the two halves of each pair are tuned, as a fraction of their frequency,
@@ -132,17 +217,17 @@ impl Bell {
             Self::Cast => 2.4e-3,
             Self::Tubular => 8.0e-4,
             Self::Hand => 1.2e-3,
-            Self::Bowl => 8.0e-3,
+            Self::Bowl => 2.6e-3,
         }
     }
 
     /// Length of the clapper's contact at middle C and medium hardness, in seconds.
     fn contact(self) -> f32 {
         match self {
-            Self::Cast => 0.000_9,
-            Self::Tubular => 0.000_7,
-            Self::Hand => 0.000_6,
-            Self::Bowl => 0.001_6,
+            Self::Cast => 0.000_35,
+            Self::Tubular => 0.000_135,
+            Self::Hand => 0.000_18,
+            Self::Bowl => 0.000_17,
         }
     }
 }
@@ -187,7 +272,10 @@ struct Voice {
     hz: [[f32; PARTIALS]; 2],
     nepers: [f32; PARTIALS],
     partials: usize,
-    bell: Bell,
+    modes: [Partial; PARTIALS],
+    /// Orientation of each pair relative to the rim shown in the scope.
+    axes: [f32; PARTIALS],
+    highest_ratio: f32,
     pitch: f32,
     contact: f32,
     sounding: bool,
@@ -251,11 +339,11 @@ impl Bells {
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
-        let table = voice.bell.partials();
+        let table = &voice.modes[..voice.partials];
         let strike = hertz(voice.pitch);
         // A bell twice the size rings an octave lower and nearly twice as long.
         let seconds = (settings.decay * (REFERENCE_HZ / strike).powf(0.8)).clamp(0.05, 60.0);
-        let highest = table.last().map_or(1.0, |partial| partial.0);
+        let highest = voice.highest_ratio;
         for (slot, partial) in voice.nepers.iter_mut().zip(table) {
             let mut nepers = decay_rate(seconds * partial.2)
                 * (1.0 + 6.0 * settings.damping * partial.0 / highest);
@@ -335,18 +423,30 @@ impl Engine for Bells {
     fn start(&mut self, index: usize, note: &Note, quality: Quality) {
         let (rate, settings) = (self.rate, self.settings);
         let bell = settings.bell;
-        let table = bell.partials();
         let pitch = note.pitch;
         let strike = hertz(pitch);
         let contact = note.touch.unwrap_or(settings.position).clamp(0.0, 1.0);
         // A harder clapper and a harder blow both shorten the contact; a bigger bell holds
         // its clapper longer.
         let hardness = self.performance.hardness(settings.hardness);
+        // On a bell or bowl, let a firm blow excite the upper rim modes before
+        // the first null of the contact spectrum. Keep soft strokes rounded.
+        let velocity_exponent = match bell {
+            Bell::Cast => -0.60,
+            Bell::Bowl => -0.48,
+            _ => -0.2,
+        };
         let seconds = bell.contact()
             * 6.0_f32.powf(0.5 - hardness)
-            * note.velocity.max(0.05).powf(-0.2)
+            * note.velocity.max(0.05).powf(velocity_exponent)
             * (REFERENCE_HZ / strike).clamp(0.2, 5.0).sqrt();
-        let amplitude = note.velocity;
+        // Match the reference phrase level for each modal spectrum.
+        let amplitude = match bell {
+            Bell::Cast => note.velocity * 0.645,
+            Bell::Hand => note.velocity * 0.47,
+            Bell::Tubular => note.velocity * 0.425,
+            Bell::Bowl => note.velocity * 0.268,
+        };
         let limit = rate * 0.45;
         let budget = if quality == Quality::Draft {
             6
@@ -354,6 +454,13 @@ impl Engine for Bells {
             PARTIALS
         };
         let split = bell.split() * settings.warble;
+        // A soft mallet spreads the force over more of the rim, exciting
+        // fewer of the short-wavelength modes than a hard, concentrated hit.
+        let rim_drive = if bell == Bell::Bowl {
+            (hardness - 0.3 + 1.5 * (note.velocity - 0.8)).clamp(-0.75, 1.0)
+        } else {
+            0.0
+        };
         let width = self.performance.width;
         let Some(voice) = self.voices.get_mut(index) else {
             return;
@@ -369,10 +476,10 @@ impl Engine for Bells {
         voice.impact.reset();
         let (impact_level, low_hz, high_hz, decay_s) = match bell {
             Bell::Cast => (
-                amplitude * (0.18 + 0.32 * hardness),
+                amplitude * (0.08 + 0.18 * hardness),
                 2_200.0,
                 7_500.0 + 4_000.0 * hardness,
-                0.022 - 0.008 * hardness,
+                0.012 - 0.005 * hardness,
             ),
             Bell::Tubular => (
                 amplitude * (0.20 + 0.35 * hardness),
@@ -397,7 +504,9 @@ impl Engine for Bells {
             .impact
             .trigger(note.seed, impact_level, low_hz, high_hz, decay_s, rate);
         voice.mute.open();
-        voice.bell = bell;
+        let count = bell.modes(pitch, &mut voice.modes);
+        let table = &voice.modes[..count];
+        voice.highest_ratio = table[count - 1].0;
         voice.pitch = pitch;
         voice.contact = contact;
         voice.pan = note.pan;
@@ -417,20 +526,37 @@ impl Engine for Bells {
                 break;
             }
             // Every casting is out of round in its own way, the same way every time.
-            let apart = split
-                * (0.6
-                    + 0.8
-                        * seeded(
-                            0xBE11 + super::nearest_key(note.pitch) as u32,
-                            number as u32,
-                        ));
+            let apart = if bell == Bell::Bowl && number < 2 {
+                // Near C5 the first overtone beats at about 1.4 Hz,
+                // much like the smaller bowl's fundamental. A constant
+                // fractional split would make its higher modes flutter.
+                split * (1050.0 / centre).min(1.0)
+            } else {
+                split
+                    * (0.6
+                        + 0.8
+                            * seeded(
+                                0xBE11 + super::nearest_key(note.pitch) as u32,
+                                number as u32,
+                            ))
+            };
             voice.hz[0][number] = centre * (1.0 - apart * 0.5);
             voice.hz[1][number] = centre * (1.0 + apart * 0.5);
             // A pair's two shapes are the same pattern turned by half a lobe, so where round
             // the rim the clapper lands shares the blow between them.
-            let around = TAU * contact * f32::from(lobes);
+            // A low bowl rings mostly on one axis of its lowest pair.
+            // Rotate that pair relative to the upper modes, preserving
+            // the player's ability to excite either axis by moving the hit.
+            let offset = match (bell, number) {
+                (Bell::Bowl, 0) => -0.38 + 0.46 * ((pitch - 72.0) / 11.0).clamp(0.0, 1.0),
+                (Bell::Bowl, 1) => 0.18 * ((83.0 - pitch) / 11.0).clamp(0.0, 1.0),
+                _ => 0.0,
+            };
+            voice.axes[number] = offset;
+            let around = TAU * contact * f32::from(lobes) + offset;
             let (sine, cosine) = around.sin_cos();
-            let struck = amplitude * strength * contact_spectrum(centre, seconds);
+            let focus = 1.0 + rim_drive * ((ratio - 1.0) / 5.0).clamp(0.0, 1.0);
+            let struck = amplitude * strength * focus * contact_spectrum(centre, seconds);
             // Each shape is heard as strongly as it was struck: the two together are as loud
             // as the blow wherever round the rim it lands, and how deeply they beat is what
             // the place decides. Struck on one shape's node, a bell does not warble at all.
@@ -557,7 +683,7 @@ impl Engine for Bells {
         picture.level = self.level(index);
         picture.contact = voice.contact;
         picture.excitation = if voice.touching > 0 { 1.0 } else { 0.0 };
-        let table = voice.bell.partials();
+        let table = &voice.modes[..voice.partials];
         // The rim, seen from above: each pair is a pattern of lobes and the same pattern
         // turned by half of one.
         let count = picture.points.len() as f32;
@@ -566,7 +692,7 @@ impl Engine for Bells {
             *point = (0..voice.partials)
                 .map(|number| {
                     let lobes = f32::from(table[number].3);
-                    let (sine, cosine) = (lobes * around).sin_cos();
+                    let (sine, cosine) = (lobes * around + voice.axes[number]).sin_cos();
                     (voice.halves[0].at(number).1 * cosine + voice.halves[1].at(number).1 * sine)
                         / table[number].0.max(0.2).sqrt()
                 })
@@ -606,9 +732,11 @@ mod tests {
     fn a_chime_plays_a_note_it_has_no_partial_at() {
         let table = Bell::Tubular.partials();
         assert!(table.iter().all(|partial| (partial.0 - 1.0).abs() > 0.15));
-        // Its strongest three stand close to two, three and four times that note.
+        // The three modes carrying the most energy give the pitch cue. A higher
+        // mode can start louder but die away in a fraction of the time.
+        let energy = |p: &Partial| p.1 * p.1 * p.2;
         let mut strongest: Vec<Partial> = table.to_vec();
-        strongest.sort_by(|a, b| b.1.total_cmp(&a.1));
+        strongest.sort_by(|a, b| energy(b).total_cmp(&energy(a)));
         let mut ratios: Vec<f32> = strongest[..3].iter().map(|partial| partial.0).collect();
         ratios.sort_by(f32::total_cmp);
         for (ratio, harmonic) in ratios.iter().zip([2.0, 3.0, 4.0]) {
