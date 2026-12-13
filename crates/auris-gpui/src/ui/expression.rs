@@ -66,7 +66,7 @@ impl AurisApp {
                         clip.0,
                     );
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformEnsembleGroup));
-                    for group in 1..=4 {
+                    for group in super::performance_dials::ENSEMBLE_GROUPS {
                         menu = menu.toggle(
                             group.to_string(),
                             MenuCommand::SetExpressionSettings {

@@ -103,6 +103,7 @@ pub(crate) mod roll_singing;
 mod sample_map_ui;
 mod sfx_designer;
 mod sfx_designer_ui;
+mod technique_choices;
 mod track_edits;
 pub(crate) mod voice_policy;
 mod workshop_ui;

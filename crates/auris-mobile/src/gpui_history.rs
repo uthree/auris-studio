@@ -46,6 +46,7 @@ impl PianoRoll {
         self.lane_page = None;
         self.effect_in_editor = None;
         self.part = Default::default();
+        self.performance_added.clear();
         self.parameter_scroll = crate::gpui::ScrollHandle::new();
         self.pad_list = None;
         self.pad_choke = None;

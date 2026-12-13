@@ -1174,3 +1174,26 @@ pub(super) fn groove_sources(
             .map(move |source| (source.id, format!("{} / {}", track.name, source.name)))
     })
 }
+
+pub(super) const STRUM_CLOCKS: [StrumClock; 3] = [
+    StrumClock::Attacks,
+    StrumClock::Eighths,
+    StrumClock::Sixteenths,
+];
+pub(super) const UPSTROKE_COUNTS: [u8; 5] = [0, 1, 2, 3, 4];
+pub(super) const ENSEMBLE_GROUPS: std::ops::RangeInclusive<u64> = 1..=4;
+pub(super) fn clock_key(clock: StrumClock) -> Key {
+    match clock {
+        StrumClock::Attacks => Key::PerformStrumAttacks,
+        StrumClock::Eighths => Key::PerformStrumEighths,
+        StrumClock::Sixteenths => Key::PerformStrumSixteenths,
+    }
+}
+
+pub(super) fn upstroke_label(count: u8, lang: auris_i18n::Language) -> String {
+    if count == 0 {
+        Key::PerformStrumAllNotes.get(lang).to_owned()
+    } else {
+        count.to_string()
+    }
+}

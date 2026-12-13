@@ -6,6 +6,7 @@ use super::{
     part_recipe::subdivision_key,
     performance_dials::*,
     pointer_input::{Pointer, pointer_input},
+    technique_choices::{Technique, techniques_shown, techniques_to_add},
     ui_language,
 };
 use crate::{
@@ -31,6 +32,10 @@ impl Preview {
 
 #[derive(Clone, Copy)]
 enum Choice {
+    Add(Technique),
+    Clock(StrumClock),
+    UpNotes(u8),
+    Group(u64),
     Capture(ClipId),
     Pattern(GhostPattern),
     Target(Option<u8>),
@@ -40,18 +45,94 @@ enum Choice {
 impl Choice {
     fn apply(self, editor: &mut Editor, clip: ClipId) -> crate::editor::Result<()> {
         let stack = editor.session().clip_transforms(clip)?;
-        let mut settings = ghost_settings(stack, clip.0);
-        match self {
+        let next = match self {
+            Self::Add(technique) => {
+                let Some((dial, fraction)) = technique.start() else {
+                    return Ok(());
+                };
+                let family = editor
+                    .project()
+                    .midi_clip(clip)
+                    .and_then(|(id, _)| editor.project().track(id))
+                    .map_or(PresetFamily::Other, family_hint);
+                adjusted_stack(stack, dial, fraction, clip, family)
+            }
+            Self::Clock(clock) => with_strum_settings(
+                stack,
+                Strum {
+                    clock,
+                    ..strum_settings(stack)
+                },
+            ),
+            Self::UpNotes(up_notes) => with_strum_settings(
+                stack,
+                Strum {
+                    up_notes,
+                    ..strum_settings(stack)
+                },
+            ),
+            Self::Group(group) => with_expression_settings(
+                stack,
+                Expression {
+                    group,
+                    ..expression_settings(stack, clip.0)
+                },
+            ),
             Self::Capture(source) => return editor.capture_groove(clip, source),
-            Self::Pattern(pattern) => settings.pattern = pattern,
-            Self::Target(pitch) => settings.target_pitch = pitch,
-            Self::ToggleRests => settings.preserve_rests = !settings.preserve_rests,
-        }
-        editor.update_performance(clip, with_ghost_settings(stack, settings))
+            Self::Pattern(pattern) => with_ghost_settings(
+                stack,
+                GhostNotes {
+                    pattern,
+                    ..ghost_settings(stack, clip.0)
+                },
+            ),
+            Self::Target(target_pitch) => with_ghost_settings(
+                stack,
+                GhostNotes {
+                    target_pitch,
+                    ..ghost_settings(stack, clip.0)
+                },
+            ),
+            Self::ToggleRests => {
+                let mut settings = ghost_settings(stack, clip.0);
+                settings.preserve_rests = !settings.preserve_rests;
+                with_ghost_settings(stack, settings)
+            }
+        };
+        editor.update_performance(clip, next)
     }
 }
 
-pub(super) fn choices(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) -> Div {
+fn added_for(added: &[(ClipId, Technique)], clip: ClipId) -> Vec<Technique> {
+    added
+        .iter()
+        .filter_map(|&(id, t)| (id == clip).then_some(t))
+        .collect()
+}
+
+fn available(editor: &Editor, clip: ClipId, added: &[(ClipId, Technique)]) -> Vec<Technique> {
+    let Some((id, midi)) = editor.project().midi_clip(clip) else {
+        return Vec::new();
+    };
+    let Some(track) = editor.project().track(id) else {
+        return Vec::new();
+    };
+    techniques_to_add(
+        family_hint(track),
+        &midi.transforms,
+        &added_for(added, clip),
+    )
+    .into_iter()
+    .filter(|t| *t != Technique::Pitch || !(editor.is_drum() || editor.is_singer()))
+    .collect()
+}
+
+pub(super) fn choices(
+    editor: &Editor,
+    panel: Panel,
+    added: &[(ClipId, Technique)],
+    cx: &Context<PianoRoll>,
+) -> Div {
     let lang = ui_language();
     let mut rows = div()
         .flex()
@@ -67,7 +148,8 @@ pub(super) fn choices(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
         return rows.child(Key::MobileSelectClip.get(lang));
     };
     let session = editor.session();
-    let settings = ghost_settings(session.clip_transforms(clip).unwrap_or_default(), clip.0);
+    let stack = session.clip_transforms(clip).unwrap_or_default();
+    let settings = ghost_settings(stack, clip.0);
     let option = |index: usize, label: String, active: bool, choice: Choice| {
         button(("performance-option", index), label)
             .flex_shrink_0()
@@ -75,11 +157,59 @@ pub(super) fn choices(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.edit(|editor| choice.apply(editor, clip), cx);
                 if view.message.is_none() {
+                    if let Choice::Add(technique) = choice
+                        && !view.performance_added.contains(&(clip, technique))
+                    {
+                        view.performance_added.push((clip, technique));
+                    }
                     view.show_panel(Panel::Performance, cx);
                 }
             }))
     };
     match panel {
+        Panel::AddTechnique => {
+            for (i, technique) in available(editor, clip, added).into_iter().enumerate() {
+                rows = rows.child(option(
+                    i,
+                    technique.label().get(lang).into(),
+                    false,
+                    Choice::Add(technique),
+                ));
+            }
+        }
+        Panel::StrumClock => {
+            let current = strum_settings(stack).clock;
+            for (i, clock) in STRUM_CLOCKS.into_iter().enumerate() {
+                rows = rows.child(option(
+                    i,
+                    clock_key(clock).get(lang).into(),
+                    current == clock,
+                    Choice::Clock(clock),
+                ));
+            }
+        }
+        Panel::UpstrokeCount => {
+            let current = strum_settings(stack).up_notes;
+            for count in UPSTROKE_COUNTS {
+                rows = rows.child(option(
+                    count as usize,
+                    upstroke_label(count, lang),
+                    current == count,
+                    Choice::UpNotes(count),
+                ));
+            }
+        }
+        Panel::EnsembleGroup => {
+            let current = expression_settings(stack, clip.0).group;
+            for group in ENSEMBLE_GROUPS {
+                rows = rows.child(option(
+                    group as usize,
+                    group.to_string(),
+                    current == group,
+                    Choice::Group(group),
+                ));
+            }
+        }
         Panel::GrooveSource => {
             let mut sources = groove_sources(session.project(), clip).peekable();
             if sources.peek().is_none() {
@@ -120,7 +250,12 @@ pub(super) fn choices(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
     rows
 }
 
-pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn panel(
+    editor: &Editor,
+    added: &[(ClipId, Technique)],
+    preview: Option<Preview>,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let lang = ui_language();
     let mut rows = div().flex().flex_col().gap_2().child(
         button("perform-back", Panel::Parameters.label())
@@ -142,7 +277,27 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
     let stack = &midi.transforms;
     rows = rows.child(format!("{} · {}", track.name, midi.name));
     use PerformDial::*;
-    let details = [
+    let mut details = Vec::new();
+    for technique in techniques_shown(family, stack, &added_for(added, clip)) {
+        match technique {
+            Technique::Sustain => details.push(Sustain),
+            Technique::Pedal => details.push(Pedal),
+            Technique::Articulate => details.push(Articulate),
+            Technique::Voicing => details.push(Voicing),
+            Technique::Ghost => details.extend([Brush, GhostDensity, GhostLength, GhostVariation]),
+            Technique::Slide => details.push(Slide),
+            Technique::Mute => details.push(Mute),
+            Technique::Strum => details.extend([
+                Stroke,
+                StrumUpVelocity,
+                StrumLowAccent,
+                StrumStringTime,
+                StrumVariation,
+            ]),
+            Technique::Pitch => details.extend(PITCH_DIALS.map(Pitch)),
+        }
+    }
+    details.extend([
         ExpressionBalance,
         PhraseSwell,
         BeatAccent,
@@ -151,29 +306,23 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
         GrooveTiming,
         GrooveVelocity,
         Contour,
-        Voicing,
-        Articulate,
-        Pedal,
-        Sustain,
-        Mute,
-        Slide,
-        Stroke,
-        StrumUpVelocity,
-        StrumLowAccent,
-        StrumStringTime,
-        StrumVariation,
-        Brush,
-        GhostDensity,
-        GhostLength,
-        GhostVariation,
-    ];
+    ]);
+    let picker = |id: &'static str, panel: Panel, value: String| {
+        button(id, format!("{} · {value}", panel.label()))
+            .flex_shrink_0()
+            .on_click(cx.listener(move |view, _, _, cx| view.show_panel(panel, cx)))
+    };
     let mut last_section = None;
-    for dial in PERFORM_DIALS
-        .iter()
-        .copied()
-        .chain(details)
-        .chain(PITCH_DIALS.map(Pitch))
-    {
+    for dial in PERFORM_DIALS.iter().copied().chain(details) {
+        if dial == ExpressionBalance && !available(editor, clip, added).is_empty() {
+            rows = rows.child(
+                button("perform-add-technique", Key::PerformAddTechnique.get(lang))
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::AddTechnique, cx)),
+                    ),
+            );
+        }
         if dial == GrooveTiming {
             let reference =
                 groove_reference(stack).unwrap_or_else(|| Key::PerformGrooveChoose.get(lang));
@@ -338,6 +487,27 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
                         })),
                 );
         }
+        if dial == EnsembleShared {
+            rows = rows.child(picker(
+                "perform-ensemble-group",
+                Panel::EnsembleGroup,
+                expression_settings(stack, clip.0).group.to_string(),
+            ));
+        }
+        if dial == StrumVariation {
+            let strum = strum_settings(stack);
+            rows = rows
+                .child(picker(
+                    "perform-strum-clock",
+                    Panel::StrumClock,
+                    clock_key(strum.clock).get(lang).into(),
+                ))
+                .child(picker(
+                    "perform-strum-up-notes",
+                    Panel::UpstrokeCount,
+                    upstroke_label(strum.up_notes, lang),
+                ));
+        }
         if dial == Stroke {
             let direction = stroke_direction(stack);
             rows = rows.child(
@@ -409,6 +579,60 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn technique_and_picker_edits_keep_the_source_and_undo_separately() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 60).unwrap();
+        editor.toggle(0, 67).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let before = editor.project().clone();
+        let stack = |editor: &Editor| editor.session().clip_transforms(clip).unwrap().to_vec();
+        Choice::Add(Technique::Strum)
+            .apply(&mut editor, clip)
+            .unwrap();
+        let stroke = stack(&editor);
+        assert!(Technique::Strum.in_use(&stroke));
+        assert!(!available(&editor, clip, &[]).contains(&Technique::Strum));
+        let original = strum_settings(&stroke);
+        let clock = if original.clock == StrumClock::Eighths {
+            StrumClock::Attacks
+        } else {
+            StrumClock::Eighths
+        };
+        Choice::Clock(clock).apply(&mut editor, clip).unwrap();
+        Choice::UpNotes(2).apply(&mut editor, clip).unwrap();
+        let partial = stack(&editor);
+        assert_eq!(
+            strum_settings(&partial),
+            Strum {
+                clock,
+                up_notes: 2,
+                ..original.clone()
+            }
+        );
+        Choice::Group(4).apply(&mut editor, clip).unwrap();
+        assert_eq!(expression_settings(&stack(&editor), clip.0).group, 4);
+        assert_eq!(strum_settings(&stack(&editor)), strum_settings(&partial));
+        assert_eq!(
+            editor.session().midi_clip(clip).unwrap().notes,
+            before.midi_clip(clip).unwrap().1.notes
+        );
+        editor.undo();
+        assert_eq!(stack(&editor), partial);
+        editor.undo();
+        assert_eq!(strum_settings(&stack(&editor)).up_notes, original.up_notes);
+        editor.undo();
+        assert_eq!(stack(&editor), stroke);
+        editor.undo();
+        assert_eq!(editor.project(), &before);
+        let added = [(clip, Technique::Pitch)];
+        assert!(added_for(&added, ClipId(clip.0 + 1)).is_empty());
+        assert_eq!(added_for(&added, clip), [Technique::Pitch]);
+    }
 
     #[test]
     fn capturing_again_preserves_strength_and_never_copies_source_notes() {

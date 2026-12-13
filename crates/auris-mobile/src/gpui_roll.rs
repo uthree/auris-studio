@@ -265,6 +265,8 @@ mod spectrogram_ui;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/structure_ui.rs"]
 mod structure_ui;
+#[path = "../../auris-gpui/src/ui/technique_choices.rs"]
+mod technique_choices;
 #[cfg(target_os = "android")]
 #[path = "gpui_timbre_colours.rs"]
 mod timbre_colours;
@@ -390,6 +392,7 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     slider_axis: Option<controls::SliderAxis>,
     contour_edit: Option<volume_curve::Edit>,
+    performance_added: Vec<(auris_session::prelude::ClipId, technique_choices::Technique)>,
     performance_preview: Option<performance::Preview>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
@@ -582,6 +585,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             slider_axis: None,
             contour_edit: None,
+            performance_added: Vec::new(),
             performance_preview: None,
             parameter_preview: None,
             parameter_choice: None,

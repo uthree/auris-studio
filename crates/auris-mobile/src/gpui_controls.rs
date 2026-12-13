@@ -45,6 +45,10 @@ pub(super) enum Panel {
     Parameters,
     Performance,
     VolumeContour,
+    AddTechnique,
+    StrumClock,
+    UpstrokeCount,
+    EnsembleGroup,
     GrooveSource,
     GhostTarget,
     GhostPattern,
@@ -76,6 +80,25 @@ pub(super) enum Panel {
 }
 
 impl Panel {
+    fn performance_detail(self) -> bool {
+        matches!(
+            self,
+            Self::AddTechnique
+                | Self::StrumClock
+                | Self::UpstrokeCount
+                | Self::EnsembleGroup
+                | Self::GhostPattern
+                | Self::GhostTarget
+                | Self::GrooveSource
+                | Self::VolumeContour
+        )
+    }
+
+    fn keeps_inspector_position(self, next: Self) -> bool {
+        (self == Self::Performance && next.performance_detail())
+            || (next == Self::Performance && self.performance_detail())
+    }
+
     pub(super) const ALL: [Self; 4] = [Self::Roll, Self::Tracks, Self::Sound, Self::Parameters];
 
     pub(super) fn label(self) -> &'static str {
@@ -103,6 +126,10 @@ impl Panel {
             #[cfg(target_os = "android")]
             Self::DeletePerformance => auris_i18n::Key::PerformPresetDelete.get(ui_language()),
             Self::VolumeContour => auris_i18n::Key::VolumeContourPreset.get(ui_language()),
+            Self::AddTechnique => auris_i18n::Key::PerformAddTechniqueMenu.get(ui_language()),
+            Self::StrumClock => auris_i18n::Key::PerformStrumClock.get(ui_language()),
+            Self::UpstrokeCount => auris_i18n::Key::PerformStrumUpNotes.get(ui_language()),
+            Self::EnsembleGroup => auris_i18n::Key::PerformEnsembleGroup.get(ui_language()),
             Self::GrooveSource => auris_i18n::Key::PerformGrooveReference.get(ui_language()),
             Self::GhostTarget => auris_i18n::Key::PerformGhostTarget.get(ui_language()),
             Self::GhostPattern => auris_i18n::Key::PerformGhostPattern.get(ui_language()),
@@ -320,7 +347,10 @@ impl PianoRoll {
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
             self.envelope_drag = None;
-            self.parameter_scroll = crate::gpui::ScrollHandle::new();
+            // Detail lists have their own scroll state. Return to the edited row.
+            if !self.panel.keeps_inspector_position(panel) {
+                self.parameter_scroll = crate::gpui::ScrollHandle::new();
+            }
             self.pad_list = None;
             self.pad_choke = None;
             self.sample_layers = None;
@@ -603,11 +633,21 @@ impl PianoRoll {
                 self.contour_edit.as_ref(),
                 cx,
             )),
-            Panel::GrooveSource | Panel::GhostTarget | Panel::GhostPattern => {
-                content.child(super::performance::choices(editor, self.panel, cx))
-            }
+            Panel::AddTechnique
+            | Panel::StrumClock
+            | Panel::UpstrokeCount
+            | Panel::EnsembleGroup
+            | Panel::GrooveSource
+            | Panel::GhostTarget
+            | Panel::GhostPattern => content.child(super::performance::choices(
+                editor,
+                self.panel,
+                &self.performance_added,
+                cx,
+            )),
             Panel::Performance => content.child(super::performance::panel(
                 editor,
+                &self.performance_added,
                 self.performance_preview,
                 cx,
             )),
@@ -1566,4 +1606,24 @@ fn slider_scroll_distinguishes_jitter_from_a_vertical_swipe() {
         slider_axis(px(-15.), px(4.), px(-20.)),
         Some(SliderAxis::Adjust)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn performance_pickers_keep_the_parent_offset_only_within_the_inspector() {
+    for detail in [
+        Panel::AddTechnique,
+        Panel::StrumClock,
+        Panel::UpstrokeCount,
+        Panel::EnsembleGroup,
+        Panel::VolumeContour,
+        Panel::GrooveSource,
+        Panel::GhostTarget,
+        Panel::GhostPattern,
+    ] {
+        assert!(Panel::Performance.keeps_inspector_position(detail));
+        assert!(detail.keeps_inspector_position(Panel::Performance));
+        assert!(!detail.keeps_inspector_position(Panel::Parameters));
+    }
+    assert!(!Panel::Parameters.keeps_inspector_position(Panel::Performance));
 }

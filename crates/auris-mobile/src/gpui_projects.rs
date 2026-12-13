@@ -851,6 +851,7 @@ impl PianoRoll {
         self.video_export.close_dialog();
         self.versions = Default::default();
         self.envelope_drag = None;
+        self.performance_added.clear();
         self.parameter_scroll = crate::gpui::ScrollHandle::new();
         self.pad_list = None;
         self.pad_choke = None;
