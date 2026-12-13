@@ -122,6 +122,11 @@ impl ProjectLibrary {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn roll_settings_path(&self) -> PathBuf {
+        self.root.join("PianoRollPreferences.json")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn midi_settings_path(&self) -> PathBuf {
         self.root.join("MidiPreferences.json")
     }

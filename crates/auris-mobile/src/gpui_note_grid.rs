@@ -237,13 +237,30 @@ impl DrumStroke {
     }
 }
 
+// Match the desktop settings keys without serializing any project or gesture state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct RollPreferences {
+    piano_roll_grid: PianoRollGrid,
+    relative_note_snap: bool,
+    snap_note_lengths: bool,
+}
+
+impl Default for RollPreferences {
+    fn default() -> Self {
+        Self {
+            piano_roll_grid: PianoRollGrid::default(),
+            relative_note_snap: false,
+            snap_note_lengths: true,
+        }
+    }
+}
+
 pub(super) struct GridState {
     sung: SungState,
     pub(super) bar: usize,
     octave: i8,
-    division: PianoRollGrid,
-    relative: bool,
-    snap_ends: bool,
+    preferences: RollPreferences,
     menu: Option<RollMenu>,
     velocity: bool,
     drum_tool: Option<DrumTool>,
@@ -267,9 +284,7 @@ impl Default for GridState {
             sung: SungState::default(),
             bar: 0,
             octave: 4,
-            division: PianoRollGrid::Sixteenth,
-            relative: false,
-            snap_ends: true,
+            preferences: RollPreferences::default(),
             menu: None,
             velocity: false,
             drum_tool: None,
@@ -290,6 +305,31 @@ impl Default for GridState {
 }
 
 impl GridState {
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn load(path: &std::path::Path) -> Self {
+        let preferences = auris_session::settings::read_config_text(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Self {
+            preferences,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn save_preferences(&self, path: &std::path::Path) -> std::io::Result<()> {
+        auris_session::settings::write_config_bytes(path, &serde_json::to_vec(&self.preferences)?)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn reset_score(&mut self) {
+        *self = Self {
+            preferences: self.preferences,
+            ..Self::default()
+        };
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
         self.note_drag.is_some() || self.run_drag.is_some() || self.drum_stroke.is_some()
@@ -532,6 +572,15 @@ impl Grid<'_> {
 }
 
 impl PianoRoll {
+    fn remember_note_snap(&mut self) {
+        #[cfg(target_os = "android")]
+        if let Some(projects) = &self.projects
+            && let Err(error) = self.grid.save_preferences(&projects.roll_settings_path())
+        {
+            self.message = Some(error.to_string().into());
+        }
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn follow_event_in_grid(&mut self, clip: ClipId, event: auris_session::ClipEvent) {
         let Ok(editor) = &self.editor else {
@@ -639,10 +688,10 @@ impl PianoRoll {
         let (start, end) = timeline.visible_range(body_width);
         let view_length = (end - start).max(Ticks(1));
         let visible_bar = (signatures.bar_of(start) - bars.start()) as usize;
-        let grid_label = grid_label(self.grid.division, ui_language());
-        let division = self.grid.division;
-        let relative_snap = self.grid.relative;
-        let snap_ends = self.grid.snap_ends;
+        let grid_label = grid_label(self.grid.preferences.piano_roll_grid, ui_language());
+        let division = self.grid.preferences.piano_roll_grid;
+        let relative_snap = self.grid.preferences.relative_note_snap;
+        let snap_ends = self.grid.preferences.snap_note_lengths;
         let project_grid = editor.session().project().grid;
         let clip_origin = editor.clip_start();
         let meter = signatures.clone();
@@ -1470,13 +1519,14 @@ impl PianoRoll {
                                 .px(px(6.))
                                 .min_w(px(45.))
                                 .justify_center()
-                                .bg(rgb(if division == self.grid.division {
+                                .bg(rgb(if division == self.grid.preferences.piano_roll_grid {
                                     0x26635f
                                 } else {
                                     0x354760
                                 }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.grid.division = division;
+                                    view.grid.preferences.piano_roll_grid = division;
+                                    view.remember_note_snap();
                                     view.grid.menu = None;
                                     view.grid.note_drag = None;
                                     cx.notify();
@@ -1487,9 +1537,13 @@ impl PianoRoll {
                                 let label = key.get(ui_language());
                                 button(label, label)
                                     .px(px(6.))
-                                    .when(self.grid.relative == relative, |b| b.bg(rgb(0x26635f)))
+                                    .when(
+                                        self.grid.preferences.relative_note_snap == relative,
+                                        |b| b.bg(rgb(0x26635f)),
+                                    )
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.grid.relative = relative;
+                                        view.grid.preferences.relative_note_snap = relative;
+                                        view.remember_note_snap();
                                         cx.notify();
                                     }))
                             },
@@ -1497,9 +1551,13 @@ impl PianoRoll {
                         .child(
                             button("snap-ends", Key::SnapNoteLengthsShort.get(ui_language()))
                                 .px(px(6.))
-                                .when(self.grid.snap_ends, |b| b.bg(rgb(0x26635f)))
+                                .when(self.grid.preferences.snap_note_lengths, |b| {
+                                    b.bg(rgb(0x26635f))
+                                })
                                 .on_click(cx.listener(|view, _, _, cx| {
-                                    view.grid.snap_ends = !view.grid.snap_ends;
+                                    view.grid.preferences.snap_note_lengths =
+                                        !view.grid.preferences.snap_note_lengths;
+                                    view.remember_note_snap();
                                     cx.notify();
                                 })),
                         )
@@ -2457,6 +2515,53 @@ fn paint_note(
 #[cfg(test)]
 mod run_tests {
     use super::*;
+
+    #[test]
+    fn snap_preferences_survive_score_changes_and_restart_without_gesture_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("roll.json");
+        let mut grid = GridState::load(&path);
+        let desktop = auris_session::Settings::default();
+        assert_eq!(grid.preferences.piano_roll_grid, desktop.piano_roll_grid);
+        assert_eq!(
+            grid.preferences.relative_note_snap,
+            desktop.relative_note_snap
+        );
+        assert_eq!(
+            grid.preferences.snap_note_lengths,
+            desktop.snap_note_lengths
+        );
+        let expected = RollPreferences {
+            piano_roll_grid: PianoRollGrid::SixteenthTriplet,
+            relative_note_snap: true,
+            snap_note_lengths: false,
+        };
+        grid.preferences = expected;
+        grid.bar = 9;
+        grid.velocity = true;
+        grid.menu = Some(RollMenu::Grid);
+        grid.save_preferences(&path).unwrap();
+        grid.reset_score();
+        assert_eq!(grid.preferences, expected);
+        assert_eq!(grid.bar, 0);
+        assert!(!grid.velocity && grid.menu.is_none());
+        assert_eq!(GridState::load(&path).preferences, expected);
+        let data = std::fs::read(&path).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 3);
+        let desktop: auris_session::Settings = serde_json::from_slice(&data).unwrap();
+        assert_eq!(desktop.piano_roll_grid, expected.piano_roll_grid);
+        assert!(desktop.relative_note_snap && !desktop.snap_note_lengths);
+        std::fs::write(&path, r#"{"relative_note_snap":true}"#).unwrap();
+        let partial = GridState::load(&path).preferences;
+        assert!(partial.relative_note_snap && partial.snap_note_lengths);
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(
+            GridState::load(&path).preferences,
+            RollPreferences::default()
+        );
+        assert!(grid.save_preferences(temp.path()).is_err());
+    }
 
     #[test]
     fn drag_uses_the_destination_meter_and_respects_relative_and_free_ends() {

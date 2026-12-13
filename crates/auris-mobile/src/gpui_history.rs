@@ -41,7 +41,7 @@ impl PianoRoll {
     }
 
     pub(super) fn reset_score_views(&mut self) {
-        self.grid = Default::default();
+        self.grid.reset_score();
         self.arrangement = Default::default();
         self.lane_page = None;
         self.effect_in_editor = None;

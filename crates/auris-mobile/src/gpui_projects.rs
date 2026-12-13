@@ -866,7 +866,7 @@ impl PianoRoll {
         };
         self.soundfonts = Default::default();
         self.lane_page = None;
-        self.grid = Default::default();
+        self.grid.reset_score();
         self.event_list = Default::default();
         self.curve_lane = Default::default();
         self.arrangement = Default::default();

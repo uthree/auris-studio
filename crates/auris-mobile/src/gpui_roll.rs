@@ -432,6 +432,13 @@ impl PianoRoll {
             Err(error) => Some(error.to_string().into()),
         }
         .or_else(|| recovery_error.map(Into::into));
+        #[cfg(target_os = "android")]
+        let grid = projects
+            .as_ref()
+            .map(|p| note_grid::GridState::load(&p.roll_settings_path()))
+            .unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        let grid = note_grid::GridState::default();
         let panel = if editor.as_ref().is_ok_and(Editor::opens_in_arrangement) {
             Panel::Arrangement
         } else {
@@ -536,7 +543,7 @@ impl PianoRoll {
             panel,
             soundfonts: soundfonts::SoundFontBrowser::default(),
             lane_page: None,
-            grid: note_grid::GridState::default(),
+            grid,
             #[cfg(target_os = "android")]
             event_list: Default::default(),
             #[cfg(target_os = "android")]
