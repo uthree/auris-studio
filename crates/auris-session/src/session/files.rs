@@ -4057,6 +4057,26 @@ mod tests {
             ]
         );
         let notices = job.voice_bank_notices();
+        let library = source.parent().unwrap();
+        assert_eq!(
+            live.voice_notice_reader(&entry, library).unwrap()(),
+            notices
+        );
+        let local = live
+            .voice_notice_reader(&source.join("dsconfig.yaml"), library)
+            .unwrap()();
+        assert_eq!(
+            local[Path::new("Example/LICENSE-ja.txt")].as_deref(),
+            Some("規約\n第二行")
+        );
+        assert!(
+            live.voice_notice_reader(&source.join("dsconfig.yaml"), &source)
+                .is_none()
+        );
+        assert!(
+            live.voice_notice_reader(&source.join("test.voicevox.json"), library)
+                .is_none()
+        );
         assert_eq!(notices.len(), 4);
         let root = reference.resolve(Some(Path::new(""))).unwrap();
         let root = root.parent().unwrap();

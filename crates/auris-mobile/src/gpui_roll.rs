@@ -788,7 +788,11 @@ impl Render for PianoRoll {
                 .child(message)
         }));
         #[cfg(target_os = "android")]
-        if self.projects.is_some() && (self.project_browser.open || self.editor.is_err()) {
+        if self.projects.is_some()
+            && (self.project_browser.open
+                || self.project_browser.about.is_some()
+                || self.editor.is_err())
+        {
             return panel
                 .children(self.message.clone())
                 .child(self.render_projects(cx));

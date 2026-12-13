@@ -1458,6 +1458,15 @@ impl AurisApp {
                                     ),
                             )
                         })
+                        .children(audio_export_ui::voice_credits(
+                            &self.session,
+                            self.language(),
+                            |text| {
+                                atelier::CopyButton::new("copy-voice-credits", text)
+                                    .tooltip(self.t(Key::ExportVoiceCredits))
+                                    .copied_label(self.t(Key::CopiedToClipboard))
+                            },
+                        ))
                         .child(
                             div()
                                 .flex()

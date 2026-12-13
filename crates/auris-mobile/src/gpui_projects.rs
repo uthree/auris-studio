@@ -106,7 +106,9 @@ impl PianoRoll {
 
     pub(super) fn leave_about(&mut self, cx: &mut Context<Self>) {
         if let Some(about) = &mut self.project_browser.about
-            && (self.project_browser.archive.is_some() || about.document.take().is_none())
+            && (!self.project_browser.open
+                || self.project_browser.archive.is_some()
+                || about.document.take().is_none())
         {
             self.project_browser.about = None;
         }

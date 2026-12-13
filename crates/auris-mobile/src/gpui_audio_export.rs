@@ -37,6 +37,7 @@ enum ExportPrompt {
 pub(super) struct AudioExportState {
     preferences: ExportPreferences,
     prompt: Option<ExportPrompt>,
+    credit_status: Option<String>,
 }
 
 impl AudioExportState {
@@ -52,6 +53,7 @@ impl AudioExportState {
         Self {
             preferences,
             prompt: None,
+            credit_status: None,
         }
     }
 
@@ -80,6 +82,7 @@ impl PianoRoll {
         }
         let mut settings = self.audio_export.preferences;
         settings.normalize_for_project_rate(editor.project().sample_rate);
+        self.audio_export.credit_status = None;
         self.audio_export.prompt = Some(ExportPrompt::Options(AudioExport {
             target,
             share,
@@ -277,7 +280,35 @@ impl PianoRoll {
                 (
                     title,
                     confirm,
-                    self.render_export_options(*request, project, cx),
+                    self.render_export_options(*request, project, cx)
+                        .children(audio_export_ui::voice_credits(
+                            self.editor.as_ref().ok()?.session(),
+                            ui_language(),
+                            |text| {
+                                button(
+                                    "copy-voice-credits",
+                                    Key::ExportVoiceCredits.get(ui_language()),
+                                )
+                                .min_h(px(44.))
+                                .h_auto()
+                                .block()
+                                .py_2()
+                                .on_click(cx.listener(
+                                    move |v, _, _, cx| {
+                                        v.audio_export.credit_status = Some(
+                                            match crate::gpui_android::copy_private_text(&text) {
+                                                Ok(()) => {
+                                                    Key::CopiedToClipboard.get(ui_language()).into()
+                                                }
+                                                Err(err) => err,
+                                            },
+                                        );
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        ))
+                        .children(self.audio_export.credit_status.clone()),
                 )
             }
             ExportPrompt::SilentTracks(_, silent) => (

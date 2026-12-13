@@ -222,11 +222,40 @@ impl SingerPanel {
                 .gap(px(6.))
                 .children(voices.iter().enumerate().map(|(index, (name, path))| {
                     let path = path.clone();
-                    button(("singer-voice-choice", index), name.clone()).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.run_singer_action(track, Action::Choose(path.clone()), cx);
-                        },
-                    ))
+                    let entry = path.clone();
+                    let title = name.clone();
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .flex_shrink_0()
+                        .child(
+                            button(("singer-voice-choice", index), name.clone())
+                                .min_h(px(44.))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.run_singer_action(track, Action::Choose(path.clone()), cx);
+                                })),
+                        )
+                        .when(
+                            matches!(
+                                BackendKind::from_path(&entry),
+                                Some(BackendKind::DiffSinger | BackendKind::LeapSinger)
+                            ),
+                            |row| {
+                                row.child(
+                                    button(
+                                        ("voice-documents", index),
+                                        Key::SingerDocuments.get(ui_language()),
+                                    )
+                                    .min_h(px(44.))
+                                    .on_click(cx.listener(
+                                        move |v, _, _, cx| {
+                                            v.read_voice_documents(title.clone(), &entry, cx);
+                                        },
+                                    )),
+                                )
+                            },
+                        )
                 }))
                 .child(
                     button(
@@ -284,6 +313,48 @@ impl PianoRoll {
         if self.message.is_none() {
             self.show_panel(super::Panel::Sound, cx);
         }
+    }
+
+    fn read_voice_documents(&mut self, title: String, entry: &Path, cx: &mut Context<Self>) {
+        let (Ok(editor), Ok(projects)) = (&self.editor, self.project_library()) else {
+            return;
+        };
+        let lang = ui_language();
+        let Some(read) = editor
+            .session()
+            .voice_notice_reader(entry, &projects.voices_directory())
+        else {
+            self.show_voice_notice(title, Key::MobileZipMissing.get(lang).into(), cx);
+            return;
+        };
+        self.document_transfer = Some(Key::MobileZipReading.get(lang));
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let text = cx
+                .background_executor()
+                .spawn(async move {
+                    let docs = read();
+                    if docs.is_empty() {
+                        return Key::MobileZipMissing.get(lang).to_owned();
+                    }
+                    docs.into_iter()
+                        .map(|(name, text)| {
+                            format!(
+                                "{}\n\n{}",
+                                name.display(),
+                                text.unwrap_or_else(|| Key::MobileZipUnreadable.get(lang).into())
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                })
+                .await;
+            let _ = view.update(cx, |v, cx| {
+                v.document_transfer = None;
+                v.show_voice_notice(title, text, cx);
+            });
+        })
+        .detach();
     }
 
     fn show_singer_voices(&mut self, cx: &mut Context<Self>) {

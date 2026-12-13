@@ -1,11 +1,14 @@
 //! Choices and labels shared by the desktop and mobile audio export forms.
 
+#[cfg(target_os = "android")]
+use crate::gpui;
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::{
     AudioExportFormat, AudioPreferences, ExportNormalize, ExportPreferences, Mp3Bitrate,
     OfflineOptions, Project, VorbisQuality, WavBitDepth,
 };
 use auris_session::{RenderJob, stem_tracks};
+use gpui::{Div, IntoElement, div, prelude::*};
 
 /// The part of a song to be written by the audio export form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -177,4 +180,59 @@ pub(crate) fn depth_key(depth: WavBitDepth) -> Key {
         WavBitDepth::Int24 => Key::WavPcm24,
         WavBitDepth::Float32 => Key::WavFloat32,
     }
+}
+
+/// A reviewable draft, since the selected voice may have changed since the last take.
+pub(crate) fn voice_credits<E: IntoElement>(
+    session: &auris_session::Session,
+    language: Language,
+    copy: impl FnOnce(String) -> E,
+) -> Option<Div> {
+    let mut lines = Vec::new();
+    for track in &session.project().tracks {
+        if track.mixer.mute || !track.kind.is_singer() {
+            continue;
+        }
+        let Ok(Some(info)) = session.singer_voice_info(track.id) else {
+            continue;
+        };
+        let backend = match info.backend {
+            auris_session::BackendKind::Voicevox => Key::VoiceBackendVoicevox,
+            auris_session::BackendKind::DiffSinger => Key::VoiceBackendDiffSinger,
+            auris_session::BackendKind::LeapSinger => Key::VoiceBackendLeapSinger,
+        }
+        .get(language);
+        let speaker = info
+            .speaker
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let name = info.name.trim();
+        let voice = match speaker {
+            Some(s) if info.backend == auris_session::BackendKind::Voicevox || name.is_empty() => {
+                s.to_owned()
+            }
+            Some(s) if s != name => format!("{name} ({s})"),
+            _ => name.to_owned(),
+        };
+        let line = format!("{backend}:{voice}");
+        if !voice.is_empty() && !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let text = lines.join("\n");
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_shrink_0()
+            .text_sm()
+            .child(Key::ExportVoiceCreditHelp.get(language))
+            .child(div().child(text.clone()))
+            .child(copy(text)),
+    )
 }

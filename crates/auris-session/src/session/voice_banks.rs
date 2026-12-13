@@ -56,6 +56,27 @@ impl Session {
         crate::library::installed_voices_in(&roots)
     }
 
+    /// Prepare a background reader for the local documents beside a selectable offline voice.
+    /// Only project banks and direct children of the supplied private library qualify.
+    pub fn voice_notice_reader(
+        &self,
+        entry: &Path,
+        library: &Path,
+    ) -> Option<
+        impl FnOnce() -> std::collections::BTreeMap<PathBuf, Option<String>> + Send + 'static + use<>,
+    > {
+        let base = if self.is_project_voice_bank(entry) {
+            self.project_folder()?
+        } else if offline_entry(entry) && entry.parent()?.parent()? == library {
+            library
+        } else {
+            return None;
+        };
+        let base = base.to_owned();
+        let entry = entry.to_owned();
+        Some(move || read_notices(&base, std::iter::once(entry.as_path())))
+    }
+
     /// Checks whether the path names an offline bank already owned by the open project.
     pub fn is_project_voice_bank(&self, entry: &Path) -> bool {
         self.project_folder()
@@ -260,14 +281,24 @@ pub(crate) fn notices<'a>(
     project: &Path,
     entries: impl Iterator<Item = &'a Path>,
 ) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+    read_notices(
+        project,
+        entries.filter(|entry| is_managed_entry(entry, project)),
+    )
+}
+
+fn read_notices<'a>(
+    project: &Path,
+    entries: impl Iterator<Item = &'a Path>,
+) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+    if !fs::symlink_metadata(project).is_ok_and(|m| m.is_dir() && !redirected(&m)) {
+        return Default::default();
+    }
     let mut result = std::collections::BTreeMap::new();
     let mut remaining = 1024 * 1024;
     let mut visited = HashSet::new();
     let mut budget = 4096;
     for entry in entries {
-        if !is_managed_entry(entry, project) {
-            continue;
-        }
         let Some(root) = entry.parent() else {
             continue;
         };
