@@ -49,6 +49,32 @@ fn arpeggio_reports_ineffective_strum_and_effective_expression_without_changing_
 }
 
 #[test]
+fn short_lead_preserves_a_stable_pitch_between_gestures() {
+    let (session, id) = fixture();
+    let mut clip = session.project().midi_clip(id).unwrap().1.clone();
+    clip.notes = vec![Note::new(64, Ticks::ZERO, Ticks(120))];
+    let (mut stack, _) = auris_core::builtin_performance_preset("lead_guitar")
+        .unwrap()
+        .stack_for(3, true);
+    effects::fit_lead_gestures(&clip, session.project(), &mut stack);
+    assert!(stack.iter().any(|stage| matches!(stage,NoteTransform::Pitch{settings} if settings.scoop_ms <= 20. && settings.fall_ms <= 20.)));
+}
+
+#[test]
+fn written_roll_reports_real_spread_without_grouping_an_arpeggio() {
+    let (session, id) = fixture();
+    let mut clip = session.project().midi_clip(id).unwrap().1.clone();
+    clip.recipe = Some(ClipRecipe::new(ClipPreset::Chords, 42));
+    clip.recipe.as_mut().unwrap().strum = 16;
+    clip.notes = (0..3)
+        .map(|i| Note::new(60 + i as u8, Ticks(i * 120), Ticks(480 - i * 120)))
+        .collect();
+    assert!((effects::written_stroke(&clip, 178.0).unwrap() - 84.27).abs() < 0.1);
+    clip.recipe.as_mut().unwrap().strum = 0;
+    assert_eq!(effects::written_stroke(&clip, 178.0), None);
+}
+
+#[test]
 fn chord_strum_reports_actual_onset_changes_and_readback_agrees() {
     let (mut session, clip) = fixture();
     session

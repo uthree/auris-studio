@@ -676,6 +676,7 @@ impl Session {
             );
         }
         self.history.clear();
+        self.pinned_score = None;
         self.path = None;
         self.dirty = false;
         // History is cleared, so nothing can bring the old document's audio back; keeping the
@@ -744,6 +745,7 @@ impl Session {
             return None;
         }
         self.history.clear();
+        self.pinned_score = None;
         self.sound_scope = crate::transient_id::transient_id("session");
         self.path = None;
         self.clear_sources();
@@ -963,6 +965,7 @@ impl Session {
         let path = &document_path(path);
         let project = load_project(path)?;
         self.history.clear();
+        self.pinned_score = None;
         self.clear_sources();
         self.path = Some(path.to_path_buf());
         self.dirty = false;
@@ -1027,6 +1030,7 @@ impl Session {
             return None;
         }
         self.history.clear();
+        self.pinned_score = None;
         self.clear_sources();
         self.path = Some(result.path);
         self.dirty = false;

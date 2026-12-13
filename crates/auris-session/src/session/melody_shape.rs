@@ -45,6 +45,28 @@ struct Section {
     label: String,
     pitches: Vec<i32>,
     opening_return: Option<Value>,
+    lower_voice: Vec<Value>,
+}
+
+// Offer a short sketch only where harmony is known. Stay near a third
+// below, preferring a smooth line through changes. Never write the take.
+fn lower_voice(project: &Project, notes: &[(Ticks, i32)]) -> Vec<Value> {
+    let mut previous: Option<i32> = None;
+    notes
+        .iter()
+        .take(8)
+        .filter_map(|&(at, lead)| {
+            let chord = project.harmony.chord_at(at)?;
+            let pitch = (3..=7)
+                .map(|gap| lead - gap)
+                .filter(|&p| p >= 0 && chord.contains_midi(p))
+                .min_by_key(|&p| {
+                    previous.map_or(0, |last| (p - last).abs()) + (lead - p - 4).abs()
+                })?;
+            previous = Some(pitch);
+            Some(json!({"tick":at.raw(),"midi":pitch}))
+        })
+        .collect()
 }
 
 // Find a short restatement even when the answer changes the rest of the line.
@@ -144,6 +166,11 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
         let part = &notes[start..stop];
         if !part.is_empty() {
             sections.push(Section {
+                lower_voice: if source.kind.as_singer().is_some() && is_chorus(&span.label) {
+                    lower_voice(project, part)
+                } else {
+                    Vec::new()
+                },
                 label: span.label,
                 pitches: part.iter().map(|&(_, pitch)| pitch).collect(),
                 opening_return: opening_return(project, part),
@@ -243,6 +270,7 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
             ));
         }
     }
+    let seconds = |at| project.tempo_map.ticks_to_seconds(at).0;
     let (lines, form_warnings) = super::melody_form::melody_form(project, track);
     warnings.extend(form_warnings);
     let report: Vec<Value> = sections
@@ -251,6 +279,7 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
             json!({
                 "section": section.label, "notes": section.pitches.len(),
                 "opening_return": section.opening_return,
+                "lower_voice_sketch": section.lower_voice,
                 "low": midi_name(section.low()), "high": midi_name(section.high()),
                 "range_semitones": section.high() - section.low(),
                 "mean_pitch": (section.mean() * 10.0).round() / 10.0,
@@ -261,6 +290,8 @@ pub fn melody_shape(project: &Project, track: TrackId) -> Result<Value, String> 
         .collect();
     Ok(json!({
         "track": track.0, "sections": report, "chorus_lifts": lifts, "lines": lines, "warnings": warnings,
+        "intro_seconds": (seconds(first)*10.0).round()/10.0,
+        "outro_seconds": ((seconds(song_end)-seconds(last_end))*10.0).round()/10.0,
         "intro_bars": (intro_bars * 10.0).round() / 10.0,
         "outro_bars": (outro_bars * 10.0).round() / 10.0,
         "note": "Top written notes. Lift compares to the preceding section. opening_return finds the first four notes again in the same section with identical onset spacing. It prefers matching intervals, then the same pitch ordering (contour). Null is not a fault.",
@@ -305,6 +336,33 @@ mod tests {
 
     fn song(verse: &[u8], chorus: &[u8]) -> (Project, TrackId) {
         framed(verse, chorus, 8, 8)
+    }
+
+    #[test]
+    fn frame_reports_elapsed_time() {
+        let (project, track) = song(&[60, 62, 64, 65], &[67, 69, 71, 72]);
+        let report = melody_shape(&project, track).unwrap();
+        assert_eq!(report["intro_seconds"], 16.0);
+        assert!(report["outro_seconds"].as_f64().unwrap() >= 16.0);
+    }
+
+    #[test]
+    fn lower_voice_needs_a_chord_and_obeys_changes() {
+        use auris_core::theory::numeral::Numeral;
+        let mut project = Project::new("Test", 48000.0);
+        let notes = [(Ticks::ZERO, 67), (Ticks::QUARTER, 67)];
+        assert!(lower_voice(&project, &notes).is_empty());
+        project
+            .harmony
+            .chords
+            .set_point(Ticks::ZERO, Numeral::parse("I"));
+        project
+            .harmony
+            .chords
+            .set_point(Ticks::QUARTER, Numeral::parse("V"));
+        let sketch = lower_voice(&project, &notes);
+        assert_eq!(sketch[0]["midi"], 64);
+        assert_eq!(sketch[1]["midi"], 62);
     }
 
     #[test]

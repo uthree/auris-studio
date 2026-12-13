@@ -273,6 +273,51 @@ fn pitch_report(
     })
 }
 
+/// Leave at least half the typical note stable between entrance and release.
+pub(super) fn fit_lead_gestures(clip: &MidiClip, project: &Project, stack: &mut [NoteTransform]) {
+    let mut lengths: Vec<_> = clip
+        .playable_notes()
+        .take(NOTE_LIMIT)
+        .map(|note| {
+            let at = clip.start + note.start;
+            ((project.tempo_map.ticks_to_seconds(at + note.length).0
+                - project.tempo_map.ticks_to_seconds(at).0)
+                * 1000.0) as f32
+        })
+        .collect();
+    let mid = lengths.len() / 2;
+    if lengths.is_empty() {
+        return;
+    }
+    let typical = *lengths.select_nth_unstable_by(mid, f32::total_cmp).1;
+    let budget = (typical * 0.25).max(10.0);
+    for stage in stack {
+        if let NoteTransform::Pitch { settings } = stage {
+            settings.scoop_ms = settings.scoop_ms.min(budget);
+            settings.fall_ms = settings.fall_ms.min(budget);
+            settings.glide_ms = settings.glide_ms.min(budget);
+        }
+    }
+}
+
+/// Generated strokes share a release even when their attacks are staggered.
+/// Measure the written spread, since generation can shorten the recipe's delay.
+pub(super) fn written_stroke(clip: &MidiClip, bpm: f64) -> Option<f64> {
+    if clip.recipe.as_ref()?.strum == 0 || bpm <= 0.0 {
+        return None;
+    }
+    let mut ends = BTreeMap::new();
+    for note in clip.playable_notes().take(NOTE_LIMIT) {
+        let (lo, hi) = ends
+            .entry(note.start + note.length)
+            .or_insert((note.start, note.start));
+        *lo = (*lo).min(note.start);
+        *hi = (*hi).max(note.start);
+    }
+    let width = ends.values().map(|(lo, hi)| (*hi - *lo).raw()).max()?;
+    (width > 0).then(|| width as f64 * 60_000.0 / (bpm * Ticks::QUARTER.raw() as f64))
+}
+
 pub(super) fn measure(
     clip: &MidiClip,
     stack: &[NoteTransform],
@@ -332,6 +377,10 @@ pub(super) fn measure(
         let unchanged = onsets + durations + velocities + pitches + removed + added == 0;
         let strum = matches!(stage, NoteTransform::Strum { .. });
         let mut warnings: Vec<String> = Vec::new();
+        let written_ms = strum.then(|| written_stroke(clip, context.bpm)).flatten();
+        if let Some(ms) = written_ms {
+            warnings.push(format!("Generated notes already span up to {ms:.1} ms per shared release. Performance strum groups only simultaneous attacks. For alternating strokes use recipe strum=0 and regenerate only an unedited take. Keep deliberate rolls as written."));
+        }
         if strum && chord_groups == 0 {
             warnings.push("Strum spreads simultaneous pitches; no simultaneous chord groups were found in the inspected notes.".into());
         }
@@ -344,7 +393,7 @@ pub(super) fn measure(
         if let Some(median) = spread.as_ref().and_then(|s| s["median_ms"].as_f64())
             && median < f64::from(crate::lint::TIGHT_STRUM_MS)
         {
-            warnings.push(format!("Chords are struck from first to last string in {median} ms (median); under about 15 ms a listener hears every string at once. Widen spread_ms or set string_ms."));
+            warnings.push(format!("Chords are struck from first to last string in {median} ms (median). You may hear every string at once. Keep a tight attack for fast strokes or try more spread_ms or string_ms if the pulse allows."));
         }
         let pitch = matches!(stage, NoteTransform::Pitch { .. })
             .then(|| pitch_report(clip, stack, stage_index, voice, project));
@@ -360,7 +409,7 @@ pub(super) fn measure(
             "changed_onsets":onsets,"changed_durations":durations,"changed_velocities":velocities,
             "changed_pitches":pitches,"added_notes":added,"removed_notes":removed,
             "note_events_unchanged":unchanged,"warnings":warnings,
-            "strum_spread":spread,
+            "strum_spread":spread,"written_strum_max_ms":written_ms,
             "pitch":pitch}));
         notes = slots.into_iter().flatten().take(NOTE_LIMIT + 1).collect();
         complete &= notes.len() <= NOTE_LIMIT;

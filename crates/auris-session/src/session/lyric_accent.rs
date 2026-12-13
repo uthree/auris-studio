@@ -365,6 +365,34 @@ pub(super) fn sung_lines(project: &Project, track: TrackId) -> Result<Vec<Vec<Su
     Ok(lines)
 }
 
+/// Notes store kana. Recover the original spelling and word boundaries only
+/// when the song-wide captions actually read as this singer's phonemes.
+pub(super) fn matching_lyrics<'a>(
+    project: &Project,
+    dictionary: &JapaneseDictionary,
+    mut notes: impl DoubleEndedIterator<Item = &'a SungNote> + Clone,
+) -> Option<String> {
+    let sung = notes.clone();
+    let first = notes.next()?;
+    let last = notes.next_back().unwrap_or(first);
+    let spans = project.lyrics.spans_in(first.at, last.at + last.length);
+    if spans.first()?.change != first.at {
+        return None;
+    }
+    let text = spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let phrases = dictionary.accent_phrases(&text).ok()?;
+    let matches = phrases
+        .iter()
+        .flat_map(|p| &p.moras)
+        .flat_map(|m| &m.phonemes)
+        .eq(sung.flat_map(|note| &note.phonemes));
+    matches.then_some(text)
+}
+
 /// The phrases' moras' texts and levels, flattened, or `None` when an accent is unknown.
 fn flat_levels(phrases: &[AccentPhrase]) -> Option<(Vec<String>, Vec<bool>)> {
     let mut texts = Vec::new();
@@ -483,6 +511,7 @@ fn measure_line(
         });
     }
     let (bar, _, _) = project.signatures.bar_beat_at(notes[0].at);
+    let text = matching_lyrics(project, dictionary, notes.iter()).unwrap_or(text);
     let mut line = LineAccent {
         line: 0,
         section: None,
@@ -689,7 +718,23 @@ mod tests {
         session
             .write_lyrics_with_reading(clip, &indices, text, None)
             .unwrap();
+        // Match the live lyric command, which also stores the original spelling.
+        let lines = session.written_lyric_lines(clip, &indices, text, None);
+        session.annotate_written_lines(&lines);
         Some((session, track))
+    }
+
+    #[test]
+    fn a_caption_with_different_words_cannot_replace_the_sung_line() {
+        let Some((mut session, track)) = singing("さくら", &[60, 62, 64]) else {
+            return;
+        };
+        session
+            .project
+            .lyrics
+            .write_line(Ticks::ZERO, Ticks::QUARTER * 3, "ひかり");
+        let report = session.lyric_accent(track, &[]).unwrap();
+        assert_eq!(report.lines[0].text, "さくら");
     }
 
     #[test]

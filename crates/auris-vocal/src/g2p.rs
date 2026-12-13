@@ -161,6 +161,26 @@ impl JapaneseDictionary {
     /// Punctuation contributes no moras — splitting a lyric at 、 and 。 is the caller's
     /// business, who is cutting *musical* phrases, not accentual ones.
     pub fn accent_phrases(&self, text: &str) -> Result<Vec<AccentPhrase>, VocalError> {
+        self.analyze_phrases(text, None)
+    }
+
+    /// Return the spoken phrases and zero-based mora offsets of single-mora
+    /// particles, using the same tokenization for both.
+    pub fn phrases_with_particles(
+        &self,
+        text: &str,
+    ) -> Result<(Vec<AccentPhrase>, Vec<usize>), VocalError> {
+        let mut particles = Vec::new();
+        let phrases = self.analyze_phrases(text, Some(&mut particles))?;
+        Ok((phrases, particles))
+    }
+
+    fn analyze_phrases(
+        &self,
+        text: &str,
+        mut particles: Option<&mut Vec<usize>>,
+    ) -> Result<Vec<AccentPhrase>, VocalError> {
+        let mut offset = 0;
         let refused = |detail: String| VocalError::Text {
             text: text.to_string(),
             detail,
@@ -232,6 +252,13 @@ impl JapaneseDictionary {
                 .and_then(|mora| mora.phonemes.last())
                 .filter(|phoneme| VOWELS.contains(&phoneme.as_str()))
                 .cloned();
+            if let Some(indices) = &mut particles
+                && moras.len() == 1
+                && matches!(node.get_pos(), jpreprocess_core::pos::POS::Joshi(_))
+            {
+                indices.push(offset);
+            }
+            offset += moras.len();
             match (node.get_chain_flag(), phrases.last_mut()) {
                 (Some(true), Some(last)) => {
                     last.words.push(last.moras.len());

@@ -88,9 +88,19 @@ rhythm from them before choosing pitches:
 Japanese spends a note on every mora, so it needs more notes than English for the same words
 (金田一 1967 gives this as one reason it sits awkwardly in Western song forms). So
 write fewer words per line rather than packing every subdivision, and let a held arrival
-carry the important word. Since the rhythm cannot be heard while writing, read it:
+carry the important word. Check the rhythm on the page first.
 `lyric_rhythm` draws every sung line on its beat grid, one token per slot, and reports moras per
 second, held endings and the short notes that may lose their vowel in synthesis.
+
+With a Japanese dictionary, check the report's notes for a particle twice as long as
+its neighbors, a leap onto a final particle or a long run without a breath. A spoken
+phrase boundary is only a candidate for a rest. Try shortening the particle and
+moving the spare time to the end of the clause before changing pitches.
+
+When audio input is available, sing and listen to the pickup and hook with the
+chosen voice. Compare the words you hear to the lyric. If a correction hurts the
+hook, recover the preferred version and refresh the vocal take. Without audio
+input, verify the sung coverage and the alignment of notes and syllables.
 
 ### Cadence plan
 
@@ -197,6 +207,11 @@ Calling two unrelated phrases "motif A" does not make them related.
 Open with the chorus hook played by an instrument, or with its first two bars, so the chorus
 is already familiar when it arrives. Copy the chorus melody clip to the intro with
 `edit_clip`, move it to an instrument track, and thin it to the hook's first phrase.
+
+For a fast full song budget the opening in seconds. At 178 BPM in 4/4, twelve bars
+take about sixteen seconds. Let the second phrase answer the teaser or introduce
+the rhythm section. Save the full vocal payoff for the chorus. In the outro,
+change the answer and leave time for the last chord to decay.
 
 ### Drop chorus (落ちサビ)
 
@@ -315,7 +330,9 @@ a deliberate rub or distortion that serves the style stays.
 
 Mark the end of a section with a one-beat or one-bar drum fill and land the next section's
 first beat with a crash. Not every transition: the strongest ones (into a chorus, out of the
-drop chorus) earn them.
+drop chorus) earn them. Try pulling the band back for one beat before a sung pickup.
+Time a slide or a noise swell to end before the first consonant. Keep the next chorus
+recognizable while changing the drum subdivision or the backing response.
 
 ### Drum groove by section
 
@@ -410,13 +427,20 @@ Compare with the insert bypassed at a matched level (`enable_effect`) before kee
 
 A hand sweeping a pick across strings never strikes them at once. Apply a guitar performance
 preset (`rock_rhythm_guitar`, `acoustic_strum`, `funk_cutting_guitar`) via
-`set_performance`, then tune its `strum`. Keep `spread_ms`, the time from the first string
-to the last, at the preset's value or wider: listeners need about 15 to 20 ms to tell which of
-two sounds came first, so a chord spread over 7 ms is heard as one hit. `string_ms` sets the
+`set_performance`, then tune its `strum`. Start with simultaneous notes (generation
+`settings.strum=0`). A written roll can leave no chord for the performance to alternate.
+Check `written_strum_max_ms` and preserve intentional rolls. Fit `spread_ms` between strokes,
+allowing time for the last string to sound even at the fastest subdivision. `string_ms` sets the
 time per string instead, so a six-string chord takes longer than a three-string power chord.
 `variation` changes each stroke's speed and string spacing a little; at zero every chord is
 struck identically. Alternate the direction on the strumming clock, with lighter upstrokes on
 fewer strings (`up_notes`, `up_velocity`).
+
+For doubled rhythm guitars, make a second performance with its own seed and
+pick accents. Pan the takes apart. Check amp and cabinet tone in the band, then
+match the pair's combined level to the single guitar before judging width. Fold
+to mono to check the riff and lead. If other parts vary between renders, print
+a shared backing once and audition the guitar takes over it.
 
 ### Generated takes are drafts
 

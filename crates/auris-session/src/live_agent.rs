@@ -99,6 +99,21 @@ fn clip_pickup(
     Ok(pickup)
 }
 
+/// Last verified stopping point for repeated agent calls on the same document.
+pub(crate) struct SettledMix {
+    revision: u64,
+    target: f32,
+    ceiling: f32,
+    lufs: f32,
+    peak: f32,
+}
+
+impl SettledMix {
+    fn matches(&self, revision: u64, target: f32, ceiling: f32) -> bool {
+        self.revision == revision && self.target == target && self.ceiling == ceiling
+    }
+}
+
 /// What `normalize_mix` adds to its answer when the target it was given is one the song's
 /// style does not hold: `verify_render` and the linter judge the mix by the style's range, so a
 /// mix normalized to a level outside it reaches the level asked for and still fails.
@@ -352,7 +367,7 @@ pub enum Command {
     },
     /// List or restore material from earlier versions of this song, supplied by the host (a workshop edit that names earlier candidates as sources). list shows each source's note clips with in_current and matches_current; restore copies the named clips' notes, lyrics and phonemes exactly into the current score as one Undo edit, keeping each clip's position and length. Clip IDs carry over between versions, so a clip restores into the same ID unless into names another. Use this instead of rewriting remembered notes; re-sing restored singer clips.
     SourceMaterial {
-        /// List, or restore named clips from one source.
+        /// List, pin the current score before a trial, or restore named clips from one source.
         operation: crate::session::source_material::Operation,
     },
     /// Measure a melody section by section (register, range, leaps, chorus lift, intro/outro bars, line form, entries, syncopation, cadence and development warnings). Set score=true to also include score lint, lyric_rhythm, lyric_accent and ready_to_sing in one call.
@@ -371,7 +386,7 @@ pub enum Command {
         #[serde(default)]
         accents: Vec<crate::session::lyric_accent::AccentOverride>,
     },
-    /// Draw a singer track's lines on their beat grid, one token per slot with the moras each note sings, so the rhythm can be read rather than heard, and measure how the Japanese lyric sits in time, section by section: moras per second, the shortest mora, which lines end on a held mora, ん or diphthong い held at least twice as long as the mora before it inside a line (a note: songs do it, if less often than with other moras), moras too short to keep their vowel in synthesis (a warning), and rests of a sixteenth or more inside one word, such as マフ・ラー (a note once, a warning from two in a section; needs the Japanese dictionary). Spots list clip and note for edit_notes. Read it after the lyrics are written onto the melody. It measures timing only, never the accent: read lyric_accent as well, and read both again after editing the lead's notes, since a mora moved to another note is sung at that note's pitch. Changes nothing.
+    /// Draw a singer track's lines on their beat grid, one token per slot with the moras each note sings, so the rhythm can be read rather than heard, and measure how the Japanese lyric sits in time, section by section: moras per second, the shortest mora, which lines end on a held mora, ん or diphthong い held at least twice as long as the mora before it inside a line (a note: songs do it, if less often than with other moras), moras too short to keep their vowel in synthesis (a warning), and rests of a sixteenth or more inside one word, such as マフ・ラー (a note once, a warning from two in a section; needs the Japanese dictionary). Spots list clip and note for edit_notes. Read it after the lyrics are written onto the melody. With the dictionary, notes also suggest checking sustained particles, upward leaps on final particles and unbroken runs across spoken phrases. Treat these as optional. For pitch accent read lyric_accent as well, and read both again after editing the lead's notes, since a mora moved to another note is sung at that note's pitch. Changes nothing.
     LyricRhythm {
         /// The singer track whose sung lyrics to draw and measure.
         track: u64,
@@ -1993,6 +2008,15 @@ impl Session {
                 let off_style = off_style_target(target_lufs, style.loudness).unwrap_or_default();
                 let target_lufs = target_lufs.unwrap_or_else(|| style.loudness_target());
                 let ceiling_db = ceiling_db.unwrap_or(crate::session::NEW_DOCUMENT_CEILING_DB);
+                if let Some(last) = self.settled_mix.as_ref()
+                    && last.matches(self.revision(), target_lufs, ceiling_db)
+                {
+                    return Ok(format!(
+                        "Unchanged mix. Reusing measured {:.1} LUFS, {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP. No further gain pass needed. Check the balance before any more edits.{off_style}",
+                        last.lufs, last.peak, target_lufs, ceiling_db
+                    ));
+                }
+                self.settled_mix = None;
                 let report = self.normalize_mix(target_lufs, ceiling_db).map_err(error)?;
                 let reached = report.after.lufs.unwrap_or(f32::NEG_INFINITY);
                 let stage = match (report.limited, target_lufs - reached > 1.0) {
@@ -2002,11 +2026,23 @@ impl Session {
                     }
                     (false, false) => "",
                 };
-                let guidance = if (reached - target_lufs).abs() <= 0.8
+                let within = (reached - target_lufs).abs() <= 0.8;
+                let stalled = report.offset_db.abs() < 0.05 && target_lufs - reached > 0.8;
+                if (within || stalled)
                     && report.after.true_peak_db <= ceiling_db + 0.1
+                    && reached.is_finite()
                 {
+                    self.settled_mix = Some(SettledMix {
+                        revision: self.revision(),
+                        target: target_lufs,
+                        ceiling: ceiling_db,
+                        lufs: reached,
+                        peak: report.after.true_peak_db,
+                    });
+                }
+                let guidance = if within && self.settled_mix.is_some() {
                     " Within target tolerance; do not call normalize_mix again unless you change sounds or faders."
-                } else if report.offset_db.abs() < 0.05 && target_lufs - reached > 0.8 {
+                } else if stalled {
                     " Ceiling-limited (0 dB headroom left); calling normalize_mix again will move 0 dB — tame loud track peaks or adjust the limiter first."
                 } else {
                     ""
@@ -2698,6 +2734,42 @@ mod tests {
         };
         assert!(normalize(&mut session, Some(-20.0)).contains("outside this style"));
         assert!(!normalize(&mut session, None).contains("outside this style"));
+    }
+
+    #[test]
+    fn unchanged_agent_mix_reuses_a_verified_result_only_for_the_same_request() {
+        let mut session = session();
+        let track = session.add_default_instrument_track("Keys").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        session
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER * 2))
+            .unwrap();
+        let command = || Command::NormalizeMix {
+            target_lufs: Some(-23.0),
+            ceiling_db: Some(-1.0),
+        };
+        session.agent_command(command()).unwrap();
+        let last = session.settled_mix.as_ref().unwrap();
+        assert!(!last.matches(session.revision(), -14.0, -1.0));
+        assert!(!last.matches(session.revision(), -23.0, -2.0));
+        let revision = session.revision();
+        assert!(
+            session
+                .agent_command(command())
+                .unwrap()
+                .contains("Reusing measured")
+        );
+        assert_eq!(session.revision(), revision);
+        session.add_singer_track("Extra");
+        assert!(
+            !session
+                .settled_mix
+                .as_ref()
+                .unwrap()
+                .matches(session.revision(), -23.0, -1.0)
+        );
     }
 
     #[test]

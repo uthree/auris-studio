@@ -496,6 +496,12 @@ impl Session {
 
                 let (mut stack, skipped, preset_name) = if let Some(listed) = &listed_preset {
                     let (mut stack, skipped) = listed.preset.stack_for(cid.0, melodic);
+                    if listed.builtin
+                        && listed.preset.name == "lead_guitar"
+                        && let Some((_, clip)) = self.project().midi_clip(cid)
+                    {
+                        effects::fit_lead_gestures(clip, self.project(), &mut stack);
+                    }
                     if edit.drum_voice.is_some() {
                         stack.retain(|s| !matches!(s, NoteTransform::ForDrumVoice { .. }));
                     }
@@ -551,6 +557,16 @@ impl Session {
                 if !total_skipped.contains(s) {
                     total_skipped.push(s);
                 }
+            }
+            if item
+                .outer
+                .iter()
+                .any(|t| matches!(t, NoteTransform::Strum { .. }))
+                && let Some((_, clip)) = self.project().midi_clip(item.clip)
+                && let Some(ms) =
+                    effects::written_stroke(clip, self.project().tempo_map.bpm_at(clip.start))
+            {
+                instrument_warnings.push(format!("Clip {} already spreads attacks by up to {ms:.1} ms. Inspect before layering strum. Use recipe strum=0 for alternating strokes, or preserve the written roll.",item.clip.0));
             }
             // Warn on newly introduced unsuited stages when explicit settings were supplied.
             if item.preset_name.is_none() {
