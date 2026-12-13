@@ -1460,6 +1460,7 @@ impl AurisApp {
                         })
                         .children(audio_export_ui::voice_credits(
                             &self.session,
+                            dialog.target,
                             self.language(),
                             |text| {
                                 atelier::CopyButton::new("copy-voice-credits", text)

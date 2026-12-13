@@ -182,17 +182,35 @@ pub(crate) fn depth_key(depth: WavBitDepth) -> Key {
     }
 }
 
+// Each stem is rendered in isolation, regardless of the listening solo switches.
+// Mix, cycle and section renders use the graph's routing-aware solo resolution.
+fn credit_tracks(
+    project: &Project,
+    target: AudioExportTarget,
+) -> impl Iterator<Item = &auris_session::prelude::Track> {
+    let solo = (target != AudioExportTarget::Stems && project.has_solo())
+        .then(|| project.solo_resolution());
+    project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, track)| {
+            (track.kind.is_singer()
+                && !track.mixer.mute
+                && solo.as_ref().is_none_or(|heard| heard[index]))
+            .then_some(track)
+        })
+}
+
 /// A reviewable draft, since the selected voice may have changed since the last take.
 pub(crate) fn voice_credits<E: IntoElement>(
     session: &auris_session::Session,
+    target: AudioExportTarget,
     language: Language,
     copy: impl FnOnce(String) -> E,
 ) -> Option<Div> {
     let mut lines = Vec::new();
-    for track in &session.project().tracks {
-        if track.mixer.mute || !track.kind.is_singer() {
-            continue;
-        }
+    for track in credit_tracks(session.project(), target) {
         // A stale take still plays the original voice, even with no model installed.
         if let Some(label) = track.kind.as_singer().and_then(rendered_voicevox_credit) {
             let line = format!("{}:{}", Key::VoiceBackendVoicevox.get(language), label);
@@ -269,7 +287,42 @@ fn voicevox_credit_name(label: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{rendered_voicevox_credit, voicevox_credit_name};
+    use super::{
+        AudioExportTarget, Project, credit_tracks, rendered_voicevox_credit, voicevox_credit_name,
+    };
+
+    #[test]
+    fn export_credits_follow_solo_except_when_writing_separate_stems() {
+        let mut project = Project::new("Credits", 48_000.0);
+        let lead = project.add_singer_track("Lead", "preview");
+        let harmony = project.add_singer_track("Harmony", "preview");
+        let muted = project.add_singer_track("Muted", "preview");
+        project.add_audio_track("Drums");
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == muted)
+            .unwrap()
+            .mixer
+            .mute = true;
+        let ids = |p: &Project, target| credit_tracks(p, target).map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&project, AudioExportTarget::Mix), [lead, harmony]);
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == lead)
+            .unwrap()
+            .mixer
+            .solo = true;
+        for target in [
+            AudioExportTarget::Mix,
+            AudioExportTarget::Cycle,
+            AudioExportTarget::Sections,
+        ] {
+            assert_eq!(ids(&project, target), [lead]);
+        }
+        assert_eq!(ids(&project, AudioExportTarget::Stems), [lead, harmony]);
+    }
 
     #[test]
     fn export_preserves_rendered_voice_without_a_current_model() {

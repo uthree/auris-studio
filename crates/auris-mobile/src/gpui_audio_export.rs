@@ -283,6 +283,7 @@ impl PianoRoll {
                     self.render_export_options(*request, project, cx)
                         .children(audio_export_ui::voice_credits(
                             self.editor.as_ref().ok()?.session(),
+                            request.target,
                             ui_language(),
                             |text| {
                                 button(
