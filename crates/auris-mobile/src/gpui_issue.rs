@@ -17,7 +17,7 @@ pub(super) struct Report {
     status: Option<String>,
 }
 
-fn copy(markdown: &str) -> Result<(), String> {
+fn copy(markdown: &str, open_github: bool) -> Result<bool, String> {
     mobile_jni::with_env(|env| {
         let activity = mobile_jni::activity(env)?;
         let text = env.new_string(markdown).map_err(|e| e.to_string())?;
@@ -30,9 +30,23 @@ fn copy(markdown: &str) -> Result<(), String> {
             )
             .and_then(|v| v.z())
             .map_err(|e| e.to_string())?;
-        copied
-            .then_some(())
-            .ok_or_else(|| "Could not copy the draft".into())
+        if !copied {
+            return Err("Could not copy the draft".into());
+        }
+        if !open_github {
+            return Ok(true);
+        }
+        let destination = env
+            .new_string(issue_ui::NEW_ISSUE)
+            .map_err(|e| e.to_string())?;
+        env.call_method(
+            &activity,
+            jni_str!("openIssuePage"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(&destination)],
+        )
+        .and_then(|v| v.z())
+        .map_err(|e| e.to_string())
     })
 }
 
@@ -184,21 +198,29 @@ impl Report {
             .on_click(cx.listener(|v, _, _, cx| v.leave_issue(cx))),
         );
         if let Some(markdown) = &self.preview {
-            body = body.child(lines(markdown));
-            actions = actions.child(
-                button("issue-copy", t(Key::IssueCopy)).on_click(cx.listener(|v, _, _, cx| {
-                    if let Some(report) = &mut v.issue
-                        && let Some(text) = &report.preview
-                    {
-                        report.status = Some(
-                            copy(text)
-                                .err()
-                                .unwrap_or_else(|| Key::IssueCopied.get(ui_language()).into()),
-                        );
-                        cx.notify();
-                    }
-                })),
-            );
+            body = body
+                .child(lines(issue_ui::handoff_help(ui_language())))
+                .child(lines(markdown));
+            for (id, key, open) in [
+                ("issue-copy", Key::IssueCopy, false),
+                ("issue-github", Key::IssueGithub, true),
+            ] {
+                actions = actions.child(button(id, t(key)).h_auto().min_h(px(40.)).on_click(
+                    cx.listener(move |v, _, _, cx| {
+                        if let Some(report) = &mut v.issue
+                            && let Some(text) = &report.preview
+                        {
+                            let copied = Key::IssueCopied.get(ui_language());
+                            report.status = Some(match copy(text, open) {
+                                Ok(true) => copied.into(),
+                                Ok(false) => format!("{copied} · {}", issue_ui::NEW_ISSUE),
+                                Err(error) => error,
+                            });
+                            cx.notify();
+                        }
+                    }),
+                ));
+            }
         } else if self.reviewing {
             let excerpt = self.excerpt.as_deref().unwrap_or_default();
             body =

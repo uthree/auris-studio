@@ -897,7 +897,7 @@ impl Render for IssueReportWindow {
                     div()
                         .text_xs()
                         .text_color(theme.text_muted)
-                        .child(self.t(Key::IssueGithubHelp)),
+                        .child(issue_ui::handoff_help(self.language)),
                 )
                 .child(
                     div()
@@ -932,7 +932,7 @@ impl Render for IssueReportWindow {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     this.draft.markdown(),
                                 ));
-                                cx.open_url("https://github.com/uthree/auris-studio/issues/new");
+                                cx.open_url(issue_ui::NEW_ISSUE);
                             }),
                         )),
                 );

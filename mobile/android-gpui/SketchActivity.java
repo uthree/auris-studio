@@ -108,6 +108,15 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    public boolean openIssuePage(String destination) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(destination)));
+            return true;
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
     public boolean copyIssueDraft(String text) {
         try {
             ClipData data = ClipData.newPlainText("Auris Studio", text);

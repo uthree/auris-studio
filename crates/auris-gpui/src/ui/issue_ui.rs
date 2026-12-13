@@ -29,3 +29,21 @@ pub(super) fn proposal(
         .child(suggestion.title.clone())
         .child(suggestion.explanation.clone())
 }
+
+/// Keep the destination independent of draft text and private excerpts.
+pub(super) const NEW_ISSUE: &str = "https://github.com/uthree/auris-studio/issues/new";
+
+pub(super) fn handoff_help(lang: auris_i18n::Language) -> &'static str {
+    auris_i18n::Key::IssueGithubHelp.get(lang)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn issue_destination_has_no_draft_or_query_parameters() {
+        assert_eq!(
+            super::NEW_ISSUE,
+            "https://github.com/uthree/auris-studio/issues/new"
+        );
+    }
+}
