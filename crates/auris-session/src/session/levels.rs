@@ -951,12 +951,26 @@ mod tests {
 
     #[test]
     fn normalizing_leans_on_the_master_limiter_instead_of_stopping_at_the_first_drum_hit() {
-        let mut bare = written_by_hand(true);
+        // Put the drum kit forward enough that its snare transient caps an unlimited mix well
+        // below the loudness target, independent of the default piano's attack crest factor.
+        let drum_forward = |strip_master| {
+            let mut session = written_by_hand(strip_master);
+            let drums = session
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.name == "Drums")
+                .unwrap()
+                .id;
+            session.write_fader(drums, 6.0);
+            session
+        };
+        let mut bare = drum_forward(true);
         let without = bare
             .normalize_mix(TARGET_LUFS, -1.0)
             .expect("the mix renders");
         assert!(!without.limited);
-        let mut limited = written_by_hand(false);
+        let mut limited = drum_forward(false);
         let with = limited
             .normalize_mix(TARGET_LUFS, -1.0)
             .expect("the mix renders");

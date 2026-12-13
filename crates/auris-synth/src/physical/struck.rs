@@ -3,19 +3,19 @@
 //! A hammer is thrown at a unison of stiff strings, and the force between them for the few
 //! milliseconds they touch is solved in `hammer`. That force sets every partial of every string
 //! going; the strings of a note share a bridge, and `unison` has already taken them apart into
-//! the motions that do not mix, so what rings afterwards is a bank of independent phasors â€” up
+//! the motions that do not mix, so what rings afterwards is a bank of independent phasors — up
 //! to ninety-six partials of three strings each on the piano. What they do to the bridge
 //! drives the soundboard.
 //!
 //! A piano is more than its sounding strings. The blow itself knocks the case and the
 //! keybed, which ring for a moment on their own; a damper falls on each string when its key
 //! comes up, unless the
-//! pedal is holding them all off; and every string whose damper is up answers the others â€”
+//! pedal is holding them all off; and every string whose damper is up answers the others —
 //! the wash under a pedalled chord, and the faint ring of the top octaves, which have no
 //! dampers at all. Each of those is here as the thing it is.
 //!
-//! How fast a piano's partials die across the keyboard â€” the strings' own loss, what the bridge
-//! takes from the motion a unison shares, and the internal friction that takes the top â€” is
+//! How fast a piano's partials die across the keyboard — the strings' own loss, what the bridge
+//! takes from the motion a unison shares, and the internal friction that takes the top — is
 //! measured, not designed: the curves below were fitted to recordings of a Steinway B from the
 //! University of Iowa Musical Instrument Samples, one value for each C.
 //!
@@ -25,8 +25,8 @@
 //! middle one and moves it less.
 //!
 //! What is voiced is what a technician voices. The hammers' felt is needled against the same
-//! recordings â€” the published felt, thrown at these strings, is a good deal harder than this
-//! Steinway's, most of all in the fifth octave â€” and each register is brought up to where the
+//! recordings — the published felt, thrown at these strings, is a good deal harder than this
+//! Steinway's, most of all in the fifth octave — and each register is brought up to where the
 //! recorded one stands. Both are a number for each C, in [`FELT`] and [`REGISTER`]. The
 //! whole-keyboard measure that found them is `tools/eval/piano_register.py`, and what it
 //! reads on this piano is in `docs/physical-instruments.md`.
@@ -115,7 +115,7 @@ const CASE_SPAN: (f32, f32) = (55.0, 5_000.0);
 /// wood damping so upper modes die as a crisp wooden knock rather than ringing like a metal pipe.
 const CASE_DECAY: f32 = 165.0;
 const CASE_HF_DECAY: f32 = 0.11;
-/// Modes of the key-strike wooden soundboard/rim bloom (50â€“3,600 Hz) that supply the sustained
+/// Modes of the key-strike wooden soundboard/rim bloom (50–3,600 Hz) that supply the sustained
 /// sub-fundamental and inter-partial wooden cloud heard on a concert grand without prolonging
 /// pedal-stop knocks.
 const BLOOM_MODES: usize = 64;
@@ -133,7 +133,7 @@ const SOUNDBOARD_KNOCK: f32 = 0.25;
 /// without turning papery.
 const CASE_ROLLOFF_HZ: f32 = 2_800.0;
 /// Below this the case moves less air, down to a wooden rim floor so treble blows retain
-/// their low-frequency thump without disturbing the 125â€“250 Hz band.
+/// their low-frequency thump without disturbing the 125–250 Hz band.
 const CASE_FLOOR: f32 = 360.0;
 const CASE_LOW_FLOOR: f32 = 0.12;
 /// Velocity exponent applied to the case/keybed knock on top of hammer momentum. Because hammer
@@ -221,8 +221,8 @@ const BRIDGE_SLOPE: f32 = -0.1426;
 const FRICTION: f32 = 0.9172;
 /// Where that friction stops growing as the square of frequency, in kilohertz, and levels
 /// off towards what it is at the knee. Above [`HF_FRICTION_FROM`] kHz an extra high-frequency
-/// damping term takes over so 5â€“14 kHz partials fade like the recorded Steinway without
-/// speeding up the 2â€“4 kHz tail.
+/// damping term takes over so 5–14 kHz partials fade like the recorded Steinway without
+/// speeding up the 2–4 kHz tail.
 const FRICTION_KNEE: f32 = 5.0;
 /// Frequency above which extra high-frequency internal damping starts, in kilohertz.
 const HF_FRICTION_FROM: f32 = 3.5;
@@ -317,7 +317,7 @@ const SPREAD: f32 = 0.05;
 /// the same place however hard the key is struck and belongs to no transverse partial, the
 /// level as the energy in every such peak against the energy in the partials. A wound string's
 /// winding adds mass and no stiffness, so its longitudinal mode lies far lower than a plain
-/// wire's would, and where it lies depends on how heavily each string is wound â€” which is why
+/// wire's would, and where it lies depends on how heavily each string is wound — which is why
 /// neither column is smooth. Above the bass break (E3 upward) the plain steel wire's first
 /// longitudinal mode follows `c_L / (2 L)` (~4.1 kHz at C4 to ~14.5 kHz at C6), supplying the
 /// inharmonic phantom partials (sum and difference tones) beside each transverse partial.
@@ -1015,7 +1015,7 @@ struct Free {
 /// Every string of the piano that is free to ring when another is struck.
 ///
 /// With the pedal down that is all of them, and each is far too finely tuned to answer much of
-/// any one note â€” but there are two hundred and thirty of them with partials every few hertz
+/// any one note — but there are two hundred and thirty of them with partials every few hertz
 /// between them, so what answers is a faint, very long reverberation tuned to the piano
 /// itself. A string here is a single wave going round a delay line, which gives it every one
 /// of its partials for the cost of one.
@@ -1198,7 +1198,7 @@ impl Sympathetic {
 ///
 /// A hammer's blow does not all go into its strings. The key lands on the keybed, the action
 /// recoils, the frame takes what the strings send to their near end, and the wood rings: a
-/// quarter of a second of pitchless knock under every note, much the same whichever key it is â€”
+/// quarter of a second of pitchless knock under every note, much the same whichever key it is —
 /// which is why it is nothing beside a bass note and half of what is heard of the top octave.
 /// It is a small bank of modes of its own. Across the middle and treble, an independent key
 /// impact drives it shortly after the note starts. At the ends of the keyboard the drive blends
@@ -1553,7 +1553,7 @@ impl Hiss {
 ///
 /// A damper stops its strings by friction, and felt dragged over wire hisses for as long as
 /// the wire moves under it: as loud as the strings swing, so it dies with them, in the tenth
-/// of a second a damper takes. A damper that only brushes them â€” a half pedal â€” rubs for as
+/// of a second a damper takes. A damper that only brushes them — a half pedal — rubs for as
 /// long as it brushes, more lightly.
 #[derive(Clone, Copy, Debug, Default)]
 struct Felt {
@@ -1693,7 +1693,7 @@ pub(super) struct Struck {
     /// The string each key last struck, so its release lowers the damper it raised.
     ///
     /// A key's own string in the standard tuning. A tuning can send a key to sound anywhere,
-    /// and the string that sounds is the one nearest the pitch â€” its damper is the one the key
+    /// and the string that sounds is the one nearest the pitch — its damper is the one the key
     /// lifts, and the one the key's release must let fall.
     raised: [u8; 128],
 }
@@ -1922,7 +1922,7 @@ impl Struck {
     /// impedance `Z` pulling with force `F` at frequency `f` loses energy at a rate set by the
     /// bridge's give. Working that backwards from the measured decay, the bridge's velocity
     /// for a unit of what the hammer put into the partial is the decay rate over the
-    /// impedance of every string that shares it â€” and the partial's frequency drops out.
+    /// impedance of every string that shares it — and the partial's frequency drops out.
     fn give(&self, key: f32, fundamental: f32, order: f32) -> f32 {
         let strings = self.struck_strings(fundamental);
         if self.is_piano() {
@@ -2962,7 +2962,7 @@ impl Engine for Struck {
             }
             knocked = board_knock || from_pedal;
             // Bridge vibration continuously excites both the wooden rim/damped-string bloom cloud
-            // (0.05â€“3.6 kHz) and the undamped duplex/treble wires (1.4â€“9.5 kHz) at a faint level
+            // (0.05–3.6 kHz) and the undamped duplex/treble wires (1.4–9.5 kHz) at a faint level
             // so inter-partial acoustic warmth sustains naturally with the note (scaled by body).
             let bloom_bridge = BLOOM_BRIDGE_DRIVE * self.settings.body;
             if bloom_bridge > 0.0 {
