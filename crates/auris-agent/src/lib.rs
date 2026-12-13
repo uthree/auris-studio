@@ -396,6 +396,7 @@ pub use worker::{
     load_history_background,
 };
 mod backends;
+mod compact_reply;
 mod compaction;
 mod host;
 mod live_mcp;
@@ -545,7 +546,13 @@ fn strip_markup(text: &str) -> String {
 /// File-free editing and reference tools for the rig agent.
 /// `hearing` offers `listen`, and only with a bridge: the desktop is what renders the audition
 /// and the bridge is what carries its audio into the next request.
-fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: bool) -> Agent {
+fn armed(
+    builder: AgentBuilder,
+    bridge: Option<Bridge>,
+    prompt: &str,
+    hearing: bool,
+    compact_reads: bool,
+) -> Agent {
     let mut builder = builder.preamble(prompt).dynamic_tools(Vec::new());
     let withheld = bridge
         .as_ref()
@@ -580,6 +587,12 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
             });
             definition.description = description.into();
         }
+        let selectable = compact_reads && compact_reply::supports(&definition.name);
+        if selectable {
+            definition.parameters["properties"]["full_response"] = serde_json::json!({
+                "type":"boolean", "description":"Return original detail instead of compact inspection."
+            });
+        }
         let tool_name = definition.name.clone();
         let bridge = bridge.clone();
         let name =
@@ -589,6 +602,12 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
             definition.description,
             definition.parameters,
             move |mut args| {
+                let full = selectable
+                    && args
+                        .as_object_mut()
+                        .and_then(|fields| fields.remove("full_response"))
+                        .is_some_and(|value| value == true);
+                let compact = selectable && !full && compact_reply::is_read(&tool_name, &args);
                 let origin = args
                     .as_object_mut()
                     .and_then(|args| args.remove("__auris_call_origin"))
@@ -654,7 +673,9 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
                         if let Some(call_id) = &call_id {
                             bridge.stash_result_media(call_id, "images", vec![image]);
                         }
-                        return Ok(ToolOutput::text(text));
+                        return Ok(ToolOutput::text(compact_reply::present(
+                            &name, text, compact,
+                        )));
                     }
                     if name == "modulation_spectrum" && reply["ok"] == true {
                         let report =
@@ -669,7 +690,7 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
                         return Ok(ToolOutput::text(text));
                     }
                     edit_reply(reply)
-                        .map(ToolOutput::text)
+                        .map(|text| ToolOutput::text(compact_reply::present(&name, text, compact)))
                         .map_err(|e| ToolExecutionError::other(e.0))
                 })
             },
@@ -694,7 +715,13 @@ fn build_for_worker(
     hearing: bool,
 ) -> Result<Agent, String> {
     build_with(options, |builder| {
-        armed(builder, bridge, &options.system_prompt, hearing)
+        armed(
+            builder,
+            bridge,
+            &options.system_prompt,
+            hearing,
+            options.provider == Provider::Ollama,
+        )
     })
 }
 
