@@ -459,6 +459,51 @@ impl PianoRoll {
                 .render_agent_choices(message.id, card, picked, preview, cx)
                 .child(copy);
         }
+        if let ConversationContent::Tool {
+            name,
+            args,
+            ok: true,
+            ..
+        } = &message.content
+            && name == "edit_project"
+            && args.contains("modulation_spectrum")
+            && serde_json::from_str::<serde_json::Value>(args)
+                .is_ok_and(|v| v["action"] == "modulation_spectrum")
+        {
+            let id = message.id;
+            let conversation = conversation.to_owned();
+            return div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(4.))
+                .p(px(8.))
+                .bg(rgb(0x292e39))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(Key::AgentTranscriptTool.get(ui_language()))
+                        .child(copy),
+                )
+                .child(
+                    button(
+                        ("agent-spectrum", id as usize),
+                        Key::ToolbarSpectrum.get(ui_language()),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let Some(ConversationContent::Tool { detail, .. }) = view
+                            .transcript_for_action(&conversation, preview)
+                            .and_then(|c| c.transcript.messages.iter().find(|m| m.id == id))
+                            .map(|m| &m.content)
+                        else {
+                            return;
+                        };
+                        view.open_agent_file_preview(Source::Spectrum(detail.clone()), cx);
+                    })),
+                );
+        }
         let files = match &message.content {
             ConversationContent::User { attachments, .. } => attachments.as_slice(),
             _ => &[],

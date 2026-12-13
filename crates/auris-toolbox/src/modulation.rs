@@ -56,14 +56,19 @@ fn rhythm_line(rhythm: &std::collections::BTreeMap<String, f64>) -> String {
         .join(", ")
 }
 
-/// Paint every region as a panel of frequency bands and summarise the peaks in text.
-pub fn present(report: &ModulationReport) -> Result<Presentation, String> {
+/// Draw the same modulation panels for local previews and agent responses.
+pub fn picture(report: &ModulationReport) -> Result<RgbImage, String> {
+    panels(report).map(|(pixels, _)| pixels)
+}
+
+fn panels(report: &ModulationReport) -> Result<(RgbImage, Vec<String>), String> {
     let regions = report.regions.len();
     if regions == 0 || regions > 16 {
         return Err("Invalid modulation report".into());
     }
     let bands = report.regions[0].bands.len();
     if bands == 0
+        || bands > 30
         || report
             .regions
             .iter()
@@ -166,6 +171,15 @@ pub fn present(report: &ModulationReport) -> Result<Presentation, String> {
         RATE_UNIT,
         crate::axes::INK,
     );
+    Ok((pixels, band_labels))
+}
+
+/// Paint every region as a panel of frequency bands and summarise the peaks in text.
+pub fn present(report: &ModulationReport) -> Result<Presentation, String> {
+    let (pixels, band_labels) = panels(report)?;
+    let regions = report.regions.len();
+    let bands = report.regions[0].bands.len();
+    let height = pixels.height();
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(
@@ -337,6 +351,7 @@ mod tests {
             .decode(&presentation.png)
             .unwrap();
         let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(picture(&report).unwrap(), image);
         // 720 / 2 - 24 = 336 rows per panel, 33 per band, clamped to 24.
         let stride = HEADER + 240 + GAP;
         assert_eq!(image.dimensions(), (WIDTH, stride * 2 - GAP + BOTTOM));

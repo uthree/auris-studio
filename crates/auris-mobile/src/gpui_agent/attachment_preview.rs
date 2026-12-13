@@ -2,7 +2,7 @@
 
 use crate::gpui_roll::ui_language;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -31,6 +31,7 @@ use super::{
 };
 
 pub(super) enum Source {
+    Spectrum(String),
     Draft(StagedAttachment),
     Workshop {
         store: auris_session::workshop::Store,
@@ -44,14 +45,33 @@ pub(super) enum Source {
 }
 
 impl Source {
-    fn path(&self) -> &Path {
+    fn title(&self) -> String {
         match self {
-            Self::Draft(file) => &file.path,
-            Self::Workshop { path, .. } | Self::Archive { path, .. } => path,
+            Self::Spectrum(_) => Key::VisualizerSpectrum.get(ui_language()).to_owned(),
+            Self::Draft(file) => file_name(&file.path),
+            Self::Workshop { path, .. } | Self::Archive { path, .. } => file_name(path),
         }
     }
 
     fn load(self, rate: f64) -> Result<Content, String> {
+        let path = match &self {
+            Self::Spectrum(detail) => {
+                let failed = || Key::SpectrogramFailed.get(ui_language()).to_owned();
+                let report = serde_json::from_str(detail).map_err(|_| failed())?;
+                let picture = auris_toolbox::modulation::picture(&report).map_err(|_| failed())?;
+                // RenderImage reads BGRA bytes, as in decode_preview_picture.
+                let pixels =
+                    image::RgbaImage::from_fn(picture.width(), picture.height(), |x, y| {
+                        let [red, green, blue] = picture.get_pixel(x, y).0;
+                        image::Rgba([blue, green, red, 255])
+                    });
+                return Ok(Content::Image(Arc::new(RenderImage::new(vec![
+                    image::Frame::new(pixels),
+                ]))));
+            }
+            Self::Draft(file) => &file.path,
+            Self::Workshop { path, .. } | Self::Archive { path, .. } => path,
+        };
         // Untrusted saved metadata may name arbitrary files, including paths on another computer.
         if let Self::Workshop { store, path } = &self
             && store
@@ -73,7 +93,7 @@ impl Source {
                 .get(ui_language())
                 .replace("{path}", &file_name(path)));
         }
-        Ok(match load_attachment_preview(self.path(), rate)? {
+        Ok(match load_attachment_preview(path, rate)? {
             AttachmentPreview::Text(text) => Content::Text(text),
             AttachmentPreview::Picture(pixels) => {
                 Content::Image(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
@@ -212,7 +232,7 @@ impl PianoRoll {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         self.agent.file_preview = Some(PreviewPane {
             serial,
-            title: file_name(source.path()),
+            title: source.title(),
             content: None,
             audio: OutputPreviewOptions::default(),
             muted: false,
