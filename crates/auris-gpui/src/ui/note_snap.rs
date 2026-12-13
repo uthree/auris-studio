@@ -1,27 +1,14 @@
 //! Piano-roll grid policy shared by note creation, movement, resizing and painting.
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::PianoRollGrid;
 use auris_session::prelude::*;
 
-use gpui::px;
+pub(crate) use crate::ui::roll_grid::grid_step;
 
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::roll_grid::{NOTE_GRIDS, fixed_note_grid};
-use crate::ui::timeline::TimelineView;
-
-fn grid_label(choice: PianoRollGrid, language: Language) -> &'static str {
-    let key = match choice {
-        PianoRollGrid::Smart => Key::SnapSmart,
-        PianoRollGrid::Bar => Key::SnapBar,
-        PianoRollGrid::Beat => Key::SnapBeat,
-        PianoRollGrid::Division => Key::SnapDivision,
-        PianoRollGrid::Off => Key::GridFree,
-        _ => return fixed_note_grid(choice).map_or("", |(label, _)| label),
-    };
-    key.get(language)
-}
+use crate::ui::roll_grid::{NOTE_GRIDS, grid_label};
 
 /// A song-relative snap grid. Its origin follows the current time-signature segment.
 #[derive(Clone, Copy, Debug)]
@@ -50,29 +37,6 @@ impl NoteSnap {
         } else {
             self.position(edge + travel) - edge
         }
-    }
-}
-
-/// Grid spacing for both editing and drawing, including signature-aware bars and beats.
-pub(crate) fn grid_step(
-    view: &TimelineView,
-    signature: TimeSignature,
-    choice: PianoRollGrid,
-    division: Ticks,
-) -> Ticks {
-    use PianoRollGrid::*;
-    let whole = TICKS_PER_QUARTER * 4;
-    match choice {
-        Smart => [256, 128, 64, 32, 16, 8, 4, 2, 1]
-            .into_iter()
-            .map(|denominator| Ticks(whole / denominator))
-            .find(|step| step.raw() as f32 * view.pixels_per_tick() >= 7.0)
-            .unwrap_or_else(|| view.grid_step(signature, px(7.0))),
-        Bar => signature.ticks_per_bar(),
-        Beat => signature.ticks_per_beat(),
-        Division => division.max(Ticks(1)),
-        Off => Ticks(1),
-        _ => fixed_note_grid(choice).expect("fixed note division").1,
     }
 }
 
@@ -195,6 +159,7 @@ impl AurisApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::timeline::TimelineView;
 
     fn absolute() -> NoteSnap {
         NoteSnap {

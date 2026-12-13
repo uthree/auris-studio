@@ -30,7 +30,7 @@ use super::{
     arrangement_paint::region_tint,
     button, drum_page, drum_page_controls,
     pointer_input::{Pointer, pointer_input, pointer_input_with_kind},
-    roll_grid::fixed_note_grid,
+    roll_grid::{NOTE_GRIDS, grid_label, grid_step},
     roll_note::{
         AUDITION_VELOCITY, dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar,
         resize_grab,
@@ -39,15 +39,6 @@ use super::{
     time_axis::TimelineView,
     transport::RulerGesture,
 };
-
-const MOBILE_GRIDS: [PianoRollGrid; 6] = [
-    PianoRollGrid::Eighth,
-    PianoRollGrid::Sixteenth,
-    PianoRollGrid::ThirtySecond,
-    PianoRollGrid::EighthTriplet,
-    PianoRollGrid::SixteenthTriplet,
-    PianoRollGrid::ThirtySecondTriplet,
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RollMenu {
@@ -633,7 +624,13 @@ impl PianoRoll {
         let (start, end) = timeline.visible_range(body_width);
         let view_length = (end - start).max(Ticks(1));
         let visible_bar = (signatures.bar_of(start) - bars.start()) as usize;
-        let (grid_label, cell) = fixed_note_grid(self.grid.division).expect("mobile roll division");
+        let grid_label = grid_label(self.grid.division, ui_language());
+        let cell = grid_step(
+            &timeline,
+            signatures.signature_at(start),
+            self.grid.division,
+            Ticks(TICKS_PER_QUARTER / 4),
+        );
         let octave = self.grid.octave;
         let rows = editor.octave_rows(octave);
         let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
@@ -1181,7 +1178,9 @@ impl PianoRoll {
             .flex_col()
             .flex_none()
             .gap(px(4.))
-            .child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
+            .when(self.grid.menu != Some(RollMenu::Grid), |tools| {
+                tools.child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
+            })
             .when(self.grid.menu != Some(RollMenu::Edit), |tools| {
                 tools.child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
             })
@@ -1420,23 +1419,43 @@ impl PianoRoll {
             })
         };
         let children = match self.grid.menu {
-            Some(RollMenu::Grid) => Some(div().flex().flex_wrap().gap(px(6.)).children(
-                MOBILE_GRIDS.into_iter().map(|division| {
-                    let (label, _) = fixed_note_grid(division).expect("mobile roll division");
-                    button(label, label)
-                        .bg(rgb(if division == self.grid.division {
-                            0x26635f
-                        } else {
-                            0x354760
+            Some(RollMenu::Grid) => {
+                let choices = [
+                    PianoRollGrid::Smart,
+                    PianoRollGrid::Bar,
+                    PianoRollGrid::Beat,
+                ]
+                .into_iter()
+                .chain(NOTE_GRIDS.map(|(choice, _, _)| choice));
+                Some(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .children(choices.map(|division| {
+                            let label = super::roll_grid::grid_label(division, ui_language());
+                            button(label, label)
+                                .px(px(6.))
+                                .min_w(px(45.))
+                                .justify_center()
+                                .bg(rgb(if division == self.grid.division {
+                                    0x26635f
+                                } else {
+                                    0x354760
+                                }))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.grid.division = division;
+                                    view.grid.menu = None;
+                                    view.grid.note_drag = None;
+                                    cx.notify();
+                                }))
                         }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.grid.division = division;
-                            view.grid.menu = None;
-                            view.grid.note_drag = None;
-                            cx.notify();
-                        }))
-                }),
-            )),
+                        .child(
+                            button("close-grid", Key::Close.get(ui_language()))
+                                .on_click(toggle(RollMenu::Grid)),
+                        ),
+                )
+            }
             Some(RollMenu::Quantize) => Some(
                 div().flex().flex_wrap().gap(px(6.)).children(
                     [
@@ -1513,7 +1532,7 @@ impl PianoRoll {
             }
             Some(RollMenu::Edit) | None => None,
         };
-        if self.grid.menu == Some(RollMenu::Adjust) {
+        if matches!(self.grid.menu, Some(RollMenu::Adjust | RollMenu::Grid)) {
             return children.unwrap_or_else(div);
         }
         div()

@@ -1,11 +1,17 @@
-//! Fixed note divisions for piano-roll grid controls on desktop and mobile.
+//! Note divisions and zoom-dependent spacing for piano-roll grid controls on desktop and mobile.
 
 use auris_session::{
     PianoRollGrid,
     prelude::{TICKS_PER_QUARTER, Ticks},
 };
 
+use super::time_axis::TimelineView;
+#[cfg(target_os = "android")]
+use crate::gpui;
 use PianoRollGrid::*;
+use auris_i18n::{Key, Language};
+use auris_session::prelude::TimeSignature;
+use gpui::px;
 
 const WHOLE_TICKS: i64 = 4 * TICKS_PER_QUARTER;
 
@@ -31,4 +37,61 @@ pub(super) fn fixed_note_grid(choice: PianoRollGrid) -> Option<(&'static str, Ti
         .iter()
         .find(|(grid, _, _)| *grid == choice)
         .map(|(_, label, step)| (*label, *step))
+}
+
+pub(super) fn grid_label(choice: PianoRollGrid, language: Language) -> &'static str {
+    let key = match choice {
+        PianoRollGrid::Smart => Key::SnapSmart,
+        PianoRollGrid::Bar => Key::SnapBar,
+        PianoRollGrid::Beat => Key::SnapBeat,
+        PianoRollGrid::Division => Key::SnapDivision,
+        PianoRollGrid::Off => Key::GridFree,
+        _ => return fixed_note_grid(choice).map_or("", |(label, _)| label),
+    };
+    key.get(language)
+}
+
+/// Grid spacing for both editing and drawing, including signature-aware bars and beats.
+pub(crate) fn grid_step(
+    view: &TimelineView,
+    signature: TimeSignature,
+    choice: PianoRollGrid,
+    division: Ticks,
+) -> Ticks {
+    let whole = TICKS_PER_QUARTER * 4;
+    match choice {
+        Smart => [256, 128, 64, 32, 16, 8, 4, 2, 1]
+            .into_iter()
+            .map(|denominator| Ticks(whole / denominator))
+            .find(|step| step.raw() as f32 * view.pixels_per_tick() >= 7.0)
+            .unwrap_or_else(|| view.grid_step(signature, px(7.0))),
+        Bar => signature.ticks_per_bar(),
+        Beat => signature.ticks_per_beat(),
+        Division => division.max(Ticks(1)),
+        Off => Ticks(1),
+        _ => fixed_note_grid(choice).expect("fixed note division").1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_choices_follow_meter_and_zoom_without_changing_fixed_lengths() {
+        let mut view = TimelineView::default();
+        let meter = TimeSignature::new(6, 8);
+        let step = |view: &TimelineView, choice| grid_step(view, meter, choice, Ticks(240));
+        assert_eq!(step(&view, Bar), Ticks(2880));
+        assert_eq!(step(&view, Beat), Ticks(480));
+        let smart = step(&view, Smart);
+        view.pixels_per_beat *= 4.;
+        assert!(step(&view, Smart) < smart);
+        for (choice, label, length) in NOTE_GRIDS {
+            assert_eq!(step(&view, choice), length);
+            assert_eq!(fixed_note_grid(choice), Some((label, length)));
+        }
+        assert_eq!(step(&view, WholeTriplet), Ticks(2560));
+        assert_eq!(step(&view, SixtyFourthTriplet), Ticks(40));
+    }
 }
