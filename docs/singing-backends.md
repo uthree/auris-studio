@@ -47,7 +47,25 @@ Word grouping uses `dsdict.yaml` vowel types when supplied, and Japanese vowel a
 paths such as `../shared/model.onnx` are resolved relative to their configuration; background
 loading requires their canonical targets to remain inside the selected voicebank folder.
 
-Auris supplies the written pitch and phoneme timings. Pitch is extended through silence in
+For score renders, an optional `dsdur/dsconfig.yaml` supplies a linguistic encoder and
+a duration predictor (`dur`). Auris fits the predicted phoneme lengths to the score,
+placing pickup consonants before the vowel beat when space permits. Across a rest, pickup consonants retain their host length
+within the available pause. Between sung notes, Auris reserves that length when the
+preceding syllable has room for it. Notes with explicit
+phoneme lengths retain their timing. Set `predict_dur: false` in the main bank config
+to keep the host timings.
+
+Auris also detects an optional `dspitch/dsconfig.yaml`. Its `linguistic` and
+`pitch` ONNX graphs use the acoustic frame grid. The predictor receives separate note and
+phoneme durations, MIDI keys and, when supported, rest flags and full expressiveness.
+Auris applies the track's tuning and pitch edits to the predicted contour before variance,
+acoustic and vocoder inference. The take retains that contour for inspection.
+
+Set `pitch_strength: 0.5` in the **main** `dsconfig.yaml` to halve the predicted
+deviation from each written pitch in semitones. The range is 0 to 1 (default 1).
+Zero or `predict_pitch: false` uses the host pitch, as do banks without a pitch model.
+Reload the bank after changing these settings. Direct frame renders keep both supplied
+pitch and timing. Pitch is extended through silence in
 log-frequency space, and the frame dynamics scale the synthesized waveform. Optional key-shift
 and speed embeddings receive neutral values. Modern scalar `steps`/`depth` and legacy one-element
 `speedup`/`depth` inputs are accepted; depth respects the voicebank's `max_depth`. DiffSinger graphs

@@ -1,4 +1,4 @@
-//! DiffSinger linguistic and variance predictors and their deployment resources.
+//! DiffSinger linguistic, pitch and variance predictors and their deployment resources.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +11,7 @@ use ort::value::Tensor;
 use serde::Deserialize;
 
 use super::open_session;
+mod duration;
 use super::{
     DEFAULT_STEPS, DiffScore, DsConfig, arrange, control_shape, load_error, read_lines,
     unsafe_access,
@@ -216,7 +217,14 @@ impl Resources {
     }
 }
 
-pub(super) struct VarianceBackend {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Role {
+    Duration,
+    Pitch,
+    Variance,
+}
+
+pub(super) struct Predictor {
     pub(super) model_components: BTreeMap<String, auris_core::synthesis::SynthesisComponent>,
     linguistic: Session,
     predictor: Session,
@@ -241,14 +249,19 @@ struct DictionarySymbol {
     kind: String,
 }
 
-impl VarianceBackend {
+impl Predictor {
     pub(super) fn load(
         root: &Path,
         acoustic: &DsConfig,
+        role: Role,
         acceleration: Acceleration,
         automatic: bool,
     ) -> Result<Self, SingError> {
-        let relative = if root.join("dsvariance/dsconfig.yaml").is_file() {
+        let relative = if role == Role::Duration {
+            "dsdur/dsconfig.yaml"
+        } else if role == Role::Pitch {
+            "dspitch/dsconfig.yaml"
+        } else if root.join("dsvariance/dsconfig.yaml").is_file() {
             "dsvariance/dsconfig.yaml"
         } else {
             "dsconfig.yaml"
@@ -257,23 +270,28 @@ impl VarianceBackend {
         let mut safe = true;
         let checked = resource_path(root, root, relative, automatic, &mut safe)?;
         let config: DsConfig =
-            serde_yaml_ng::from_str(&read_text_file(&checked, "DiffSinger variance config")?)
+            serde_yaml_ng::from_str(&read_text_file(&checked, "DiffSinger predictor config")?)
                 .map_err(|error| load_error(error.to_string()))?;
         if config.sample_rate != acoustic.sample_rate || config.hop_size != acoustic.hop_size {
             return Err(SingError::Metadata(
-                "DiffSinger variance and acoustic frame clocks must match".into(),
+                "DiffSinger predictor and acoustic frame clocks must match".into(),
             ));
         }
         let owner = path
             .parent()
-            .ok_or_else(|| load_error("variance config has no parent"))?;
+            .ok_or_else(|| load_error("predictor config has no parent"))?;
         let phonemes = resource_path(root, owner, &config.phonemes, automatic, &mut safe)?;
         let linguistic_path = resource_path(root, owner, &config.linguistic, automatic, &mut safe)?;
-        let predictor_path = resource_path(root, owner, &config.variance, automatic, &mut safe)?;
+        let (model, key, encoder_key) = match role {
+            Role::Duration => (&config.dur, "duration", "duration_linguistic"),
+            Role::Pitch => (&config.pitch, "pitch", "pitch_linguistic"),
+            Role::Variance => (&config.variance, "variance", "linguistic"),
+        };
+        let predictor_path = resource_path(root, owner, model, automatic, &mut safe)?;
         let symbols = read_lines(&phonemes)?;
         if !symbols.iter().any(|symbol| symbol == "SP") {
             return Err(SingError::Metadata(
-                "DiffSinger variance vocabulary has no SP token".into(),
+                "DiffSinger predictor vocabulary has no SP token".into(),
             ));
         }
         let resources = Resources::load(root, owner, &config, automatic)?;
@@ -308,50 +326,71 @@ impl VarianceBackend {
         };
         let mut model_components = BTreeMap::from([
             (
-                "linguistic".into(),
+                encoder_key.into(),
                 crate::backend::model_component(&linguistic_path),
             ),
-            (
-                "variance".into(),
-                crate::backend::model_component(&predictor_path),
-            ),
+            (key.into(), crate::backend::model_component(&predictor_path)),
         ]);
         let (linguistic, linguistic_gpu) = open_session(&linguistic_path, acceleration)?;
         let (predictor, predictor_gpu) = open_session(&predictor_path, acceleration)?;
         crate::backend::observe_model_metadata(
             model_components
-                .get_mut("linguistic")
+                .get_mut(encoder_key)
                 .expect("linguistic component"),
             &linguistic,
         );
         crate::backend::observe_model_metadata(
-            model_components
-                .get_mut("variance")
-                .expect("variance component"),
+            model_components.get_mut(key).expect("variance component"),
             &predictor,
         );
-        if crate::backend::hash_artifact(&linguistic_path) != model_components["linguistic"].sha256
-            || crate::backend::hash_artifact(&predictor_path) != model_components["variance"].sha256
+        if crate::backend::hash_artifact(&linguistic_path) != model_components[encoder_key].sha256
+            || crate::backend::hash_artifact(&predictor_path) != model_components[key].sha256
         {
             return Err(SingError::Metadata(
                 "Predictor files changed while loading".into(),
             ));
         }
-        let channels: Vec<_> = ["energy", "breathiness", "voicing", "tension"]
-            .into_iter()
-            .filter(|name| predictor.inputs().iter().any(|input| input.name() == *name))
-            .map(str::to_owned)
-            .collect();
-        for name in acoustic.variance_names() {
-            if !channels.iter().any(|channel| channel == name)
-                || !predictor
-                    .outputs()
-                    .iter()
-                    .any(|output| output.name() == format!("{name}_pred"))
-            {
-                return Err(SingError::Metadata(format!(
-                    "DiffSinger variance model cannot predict required {name}"
-                )));
+        let channels: Vec<_> = if role == Role::Pitch {
+            vec!["pitch".to_owned()]
+        } else {
+            ["energy", "breathiness", "voicing", "tension"]
+                .into_iter()
+                .filter(|name| predictor.inputs().iter().any(|input| input.name() == *name))
+                .map(str::to_owned)
+                .collect()
+        };
+        if role == Role::Duration
+            && !predictor
+                .outputs()
+                .iter()
+                .any(|o| o.name() == "ph_dur_pred")
+        {
+            return Err(SingError::Metadata(
+                "DiffSinger duration model has no ph_dur_pred output".into(),
+            ));
+        }
+        if role == Role::Pitch
+            && !predictor
+                .outputs()
+                .iter()
+                .any(|output| output.name() == "pitch_pred")
+        {
+            return Err(SingError::Metadata(
+                "DiffSinger pitch model has no pitch_pred output".into(),
+            ));
+        }
+        if role == Role::Variance {
+            for name in acoustic.variance_names() {
+                if !channels.iter().any(|channel| channel == name)
+                    || !predictor
+                        .outputs()
+                        .iter()
+                        .any(|output| output.name() == format!("{name}_pred"))
+                {
+                    return Err(SingError::Metadata(format!(
+                        "DiffSinger variance model cannot predict required {name}"
+                    )));
+                }
             }
         }
         Ok(Self {
@@ -375,15 +414,14 @@ impl VarianceBackend {
         self.on_gpu
     }
 
-    pub(super) fn predict(
+    fn encode(
         &mut self,
-        frames: &SingerFrames,
-        range: std::ops::Range<usize>,
-        speaker: Option<&str>,
-    ) -> Result<BTreeMap<String, Vec<f32>>, SingError> {
-        let score = arrange(frames, range, &self.symbols)?;
+        score: &DiffScore,
+        groups: Option<(Vec<i64>, Vec<i64>)>,
+    ) -> Result<(Tensor<f32>, Option<Tensor<bool>>), SingError> {
+        let groups_needed = groups.is_some();
         let n = score.tokens.len();
-        let count = score.f0.len();
+
         let mut inputs = ort::inputs!["tokens" => Tensor::from_array(([1, n], score.tokens.clone())).map_err(inference)?];
         if self
             .linguistic
@@ -391,7 +429,8 @@ impl VarianceBackend {
             .iter()
             .any(|input| input.name() == "word_div")
         {
-            let (div, dur) = word_groups(&score, &self.symbols, self.vowels.as_ref());
+            let (div, dur) =
+                groups.unwrap_or_else(|| word_groups(score, &self.symbols, self.vowels.as_ref()));
             inputs.push((
                 "word_div".into(),
                 Tensor::from_array(([1, div.len()], div))
@@ -413,7 +452,7 @@ impl VarianceBackend {
             ));
         }
         self.resources
-            .add_languages(&mut inputs, &score, &self.symbols)?;
+            .add_languages(&mut inputs, score, &self.symbols)?;
         let encoded = self.linguistic.run(inputs).map_err(inference)?;
         let encoder = encoded.get("encoder_out").ok_or_else(|| {
             SingError::Inference("DiffSinger linguistic model has no encoder_out".into())
@@ -429,25 +468,121 @@ impl VarianceBackend {
                 "DiffSinger linguistic output has invalid dimensions or values".into(),
             ));
         }
-        let pitch: Vec<_> = score
-            .f0
-            .iter()
-            .map(|f0| 69.0 + 12.0 * (f0 / 440.0).log2())
-            .collect();
+        let encoder = Tensor::from_array((shape.to_vec(), values.to_vec())).map_err(inference)?;
+        let mask = if groups_needed && let Some(mask) = encoded.get("x_masks") {
+            let (shape, values) = mask.try_extract_tensor::<bool>().map_err(inference)?;
+            if **shape != [1, n as i64] {
+                return Err(SingError::Inference(
+                    "DiffSinger linguistic mask has invalid dimensions".into(),
+                ));
+            }
+            Some(Tensor::from_array(([1, n], values.to_vec())).map_err(inference)?)
+        } else {
+            None
+        };
+        Ok((encoder, mask))
+    }
+
+    pub(super) fn predict(
+        &mut self,
+        frames: &SingerFrames,
+        range: std::ops::Range<usize>,
+        speaker: Option<&str>,
+        notes: Option<&auris_vocal::SingerScore>,
+    ) -> Result<BTreeMap<String, Vec<f32>>, SingError> {
+        let score = arrange(frames, range, &self.symbols)?;
+        let n = score.tokens.len();
+        let count = score.f0.len();
+        let (encoder, _) = self.encode(&score, None)?;
         let mut inputs = ort::inputs![
-            "encoder_out" => Tensor::from_array((shape.to_vec(), values.to_vec())).map_err(inference)?,
+            "encoder_out" => encoder,
             "ph_dur" => Tensor::from_array(([1, n], score.durations.clone())).map_err(inference)?,
-            "pitch" => Tensor::from_array(([1, count], pitch)).map_err(inference)?,
-            "retake" => Tensor::from_array(([1, count, self.channels.len()], vec![true; count * self.channels.len()])).map_err(inference)?,
         ];
-        for name in &self.channels {
+        let pitch = if let Some(notes) = notes {
+            let has = |name: &str| {
+                self.predictor
+                    .inputs()
+                    .iter()
+                    .any(|input| input.name() == name)
+            };
+            let size = [1, notes.notes.len()];
+            let durations: Vec<i64> = notes
+                .notes
+                .iter()
+                .map(|note| i64::from(note.frame_length))
+                .collect();
+            let rest: Vec<bool> = notes.notes.iter().map(|note| note.key.is_none()).collect();
+            // Pad rests with a neighbouring key. The rest mask carries the distinction.
+            let mut key = notes.notes.iter().find_map(|note| note.key).unwrap_or(60);
+            let midi: Vec<f32> = notes
+                .notes
+                .iter()
+                .map(|note| {
+                    key = note.key.unwrap_or(key);
+                    f32::from(key)
+                })
+                .collect();
             inputs.push((
-                name.clone().into(),
-                Tensor::from_array(([1, count], vec![0.0_f32; count]))
+                "note_midi".into(),
+                Tensor::from_array((size, midi)).map_err(inference)?.into(),
+            ));
+            inputs.push((
+                "note_dur".into(),
+                Tensor::from_array((size, durations))
                     .map_err(inference)?
                     .into(),
             ));
-        }
+            if has("note_rest") {
+                inputs.push((
+                    "note_rest".into(),
+                    Tensor::from_array((size, rest)).map_err(inference)?.into(),
+                ));
+            }
+            if has("expr") {
+                inputs.push((
+                    "expr".into(),
+                    Tensor::from_array(([1, count], vec![1.0_f32; count]))
+                        .map_err(inference)?
+                        .into(),
+                ));
+            }
+            inputs.push((
+                "retake".into(),
+                Tensor::from_array(([1, count], vec![true; count]))
+                    .map_err(inference)?
+                    .into(),
+            ));
+            vec![60.0_f32; count]
+        } else {
+            inputs.push((
+                "retake".into(),
+                Tensor::from_array((
+                    [1, count, self.channels.len()],
+                    vec![true; count * self.channels.len()],
+                ))
+                .map_err(inference)?
+                .into(),
+            ));
+            for name in &self.channels {
+                inputs.push((
+                    name.clone().into(),
+                    Tensor::from_array(([1, count], vec![0.0_f32; count]))
+                        .map_err(inference)?
+                        .into(),
+                ));
+            }
+            score
+                .f0
+                .iter()
+                .map(|f0| 69.0 + 12.0 * (f0 / 440.0).log2())
+                .collect()
+        };
+        inputs.push((
+            "pitch".into(),
+            Tensor::from_array(([1, count], pitch))
+                .map_err(inference)?
+                .into(),
+        ));
         let (name, value) = if self.continuous {
             ("steps", DEFAULT_STEPS)
         } else {
@@ -469,7 +604,7 @@ impl VarianceBackend {
         for name in &self.channels {
             let output_name = format!("{name}_pred");
             let output = outputs.get(&output_name).ok_or_else(|| {
-                SingError::Inference(format!("DiffSinger variance model has no {output_name}"))
+                SingError::Inference(format!("DiffSinger predictor has no {output_name}"))
             })?;
             let (shape, values) = output.try_extract_tensor::<f32>().map_err(inference)?;
             if **shape != [1, count as i64]
@@ -510,7 +645,7 @@ fn matching_speaker(speakers: &[String], wanted: Option<&str>) -> Result<usize, 
                 return Ok(index);
             }
             return Err(SingError::Metadata(
-                "DiffSinger variance speaker suffix is ambiguous".into(),
+                "DiffSinger predictor speaker suffix is ambiguous".into(),
             ));
         }
     }
@@ -518,7 +653,7 @@ fn matching_speaker(speakers: &[String], wanted: Option<&str>) -> Result<usize, 
         return Ok(0);
     }
     Err(SingError::Metadata(
-        "DiffSinger acoustic speaker has no matching variance embedding".into(),
+        "DiffSinger acoustic speaker has no matching predictor embedding".into(),
     ))
 }
 

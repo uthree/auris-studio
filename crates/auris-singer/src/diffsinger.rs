@@ -30,7 +30,8 @@ fn open_session(path: &Path, acceleration: Acceleration) -> Result<(Session, boo
 }
 
 mod variance;
-use variance::{Resources, VarianceBackend};
+use crate::{CurveGenerator, CurvePrediction, CurveSource, CurveSources, SingingRender};
+use variance::{Predictor, Resources, Role};
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -57,6 +58,11 @@ struct DsConfig {
     max_depth: Option<f32>,
     linguistic: String,
     variance: String,
+    dur: String,
+    predict_dur: Option<bool>,
+    pitch: String,
+    predict_pitch: Option<bool>,
+    pitch_strength: f32,
     speakers: Option<Vec<String>>,
 }
 
@@ -84,6 +90,11 @@ impl Default for DsConfig {
             max_depth: None,
             linguistic: String::new(),
             variance: String::new(),
+            dur: String::new(),
+            predict_dur: None,
+            pitch: String::new(),
+            predict_pitch: None,
+            pitch_strength: 1.0,
             speakers: None,
         }
     }
@@ -184,7 +195,9 @@ pub(crate) struct DiffSingerBackend {
     mel_factor: f32,
     automatic_access_safe: bool,
     resources: Resources,
-    variance: Option<VarianceBackend>,
+    variance: Option<Predictor>,
+    duration: Option<Predictor>,
+    pitch: Option<Predictor>,
 }
 
 impl DiffSingerBackend {
@@ -234,9 +247,10 @@ impl DiffSingerBackend {
         let variance = if config.variance_names().is_empty() {
             None
         } else {
-            Some(VarianceBackend::load(
+            Some(Predictor::load(
                 root,
                 &config,
+                Role::Variance,
                 acceleration,
                 automatic,
             )?)
@@ -244,6 +258,26 @@ impl DiffSingerBackend {
         if let Some(variance) = &variance {
             resources.safe &= variance.safe();
         }
+
+        let duration =
+            if config.predict_dur != Some(false) && root.join("dsdur/dsconfig.yaml").is_file() {
+                let predictor =
+                    Predictor::load(root, &config, Role::Duration, acceleration, automatic)?;
+                resources.safe &= predictor.safe();
+                Some(predictor)
+            } else {
+                None
+            };
+        let pitch = if config.pitch_strength > 0.0
+            && config.predict_pitch != Some(false)
+            && root.join("dspitch/dsconfig.yaml").is_file()
+        {
+            let predictor = Predictor::load(root, &config, Role::Pitch, acceleration, automatic)?;
+            resources.safe &= predictor.safe();
+            Some(predictor)
+        } else {
+            None
+        };
 
         let bundled_vocoder = Path::new("dsvocoder/vocoder.yaml");
         let bundled_candidate = root.join(bundled_vocoder);
@@ -358,7 +392,9 @@ impl DiffSingerBackend {
             acceleration,
             on_gpu: acoustic_gpu
                 || vocoder_gpu
-                || variance.as_ref().is_some_and(VarianceBackend::on_gpu),
+                || variance.as_ref().is_some_and(Predictor::on_gpu)
+                || pitch.as_ref().is_some_and(Predictor::on_gpu)
+                || duration.as_ref().is_some_and(Predictor::on_gpu),
             mel_factor,
             automatic_access_safe: primary_access_safe
                 && checked_vocoder_config.is_some()
@@ -366,6 +402,8 @@ impl DiffSingerBackend {
                 && resources.safe,
             resources,
             variance,
+            duration,
+            pitch,
         })
     }
 
@@ -390,7 +428,7 @@ impl DiffSingerBackend {
                 .speakers
                 .get(speaker as usize)
                 .map(String::as_str);
-            let curves = variance.predict(frames, range.clone(), speaker_name)?;
+            let curves = variance.predict(frames, range.clone(), speaker_name, None)?;
             for name in self.config.variance_names() {
                 let values = curves.get(name).ok_or_else(|| {
                     SingError::Inference(format!(
@@ -536,6 +574,16 @@ impl SingingBackend for DiffSingerBackend {
     fn synthesis_settings(&self, _speaker: u32) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("steps".into(), DEFAULT_STEPS.to_string()),
+            ("predict_dur".into(), self.duration.is_some().to_string()),
+            (
+                "pitch_strength".into(),
+                if self.pitch.is_some() {
+                    self.config.pitch_strength
+                } else {
+                    0.0
+                }
+                .to_string(),
+            ),
             (
                 "continuous_acceleration".into(),
                 self.config.use_continuous_acceleration.to_string(),
@@ -559,7 +607,22 @@ impl SingingBackend for DiffSingerBackend {
                 .components
                 .extend(variance.model_components.clone());
         }
+        if let Some(duration) = &self.duration {
+            identity
+                .components
+                .extend(duration.model_components.clone());
+        }
+        if let Some(pitch) = &self.pitch {
+            identity.components.extend(pitch.model_components.clone());
+        }
         identity
+    }
+    fn capabilities(&self) -> crate::VoiceCapabilities {
+        let mut capabilities = self.kind().capabilities();
+        if self.pitch.is_some() {
+            capabilities.curves = PitchGenerator::SOURCES;
+        }
+        capabilities
     }
     fn seed_support(&self) -> auris_core::synthesis::SynthesisSeedSupport {
         auris_core::synthesis::SynthesisSeedSupport::Unsupported
@@ -586,11 +649,23 @@ impl SingingBackend for DiffSingerBackend {
     fn sing_with(
         &mut self,
         frames: &SingerFrames,
-        _score: Option<&SingerScore>,
+        score: Option<&SingerScore>,
+        speaker: u32,
+        seed: u64,
+        progress: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<Vec<f32>, SingError> {
+        self.sing_render_with(frames, score, speaker, seed, progress)
+            .map(|render| render.samples)
+    }
+
+    fn sing_render_with(
+        &mut self,
+        frames: &SingerFrames,
+        score: Option<&SingerScore>,
         speaker: u32,
         _seed: u64,
         progress: &mut dyn FnMut(usize, usize) -> bool,
-    ) -> Result<Vec<f32>, SingError> {
+    ) -> Result<SingingRender, SingError> {
         validate_frames(frames)?;
         if speaker >= self.info.n_speakers {
             return Err(SingError::NoSuchSpeaker {
@@ -611,15 +686,69 @@ impl SingingBackend for DiffSingerBackend {
             });
         }
         let hop = self.config.hop_size as usize;
+        let score = score.filter(|_| self.pitch.is_some() || self.duration.is_some());
+        if let Some(score) = score {
+            crate::curves::validate_input(frames, score)?;
+        }
         let length = checked_sample_count(frames.len(), hop, "DiffSinger rendered audio")?;
         let mut out = try_zeroed_f32(length, "DiffSinger rendered audio")?;
         let chunks = chunk_ranges(frames, MAX_CHUNK_FRAMES);
+        let mut backend_pitch =
+            score
+                .filter(|_| self.pitch.is_some())
+                .map(|_| auris_core::SingerPitch {
+                    hop_seconds: frames.hop_seconds,
+                    hz: vec![0.0; frames.len()],
+                });
+        let mut cursor = (0, 0);
         let total = chunks.len();
         for (index, range) in chunks.into_iter().enumerate() {
             if !progress(index, total) {
                 return Err(SingError::Cancelled);
             }
-            let samples = match self.sing_chunk(frames, range.clone(), speaker) {
+            let notes = score.map(|score| chunk_score(score, range.clone(), &mut cursor));
+            let mut render = |backend: &mut Self| {
+                let Some(notes) = &notes else {
+                    return backend.sing_chunk(frames, range.clone(), speaker);
+                };
+                let mut input = SingerFrames {
+                    hop_seconds: frames.hop_seconds,
+                    inventory: frames.inventory.clone(),
+                    phonemes: frames.phonemes[range.clone()].to_vec(),
+                    f0_hz: frames.f0_hz[range.clone()].to_vec(),
+                    energy: frames.energy[range.clone()].to_vec(),
+                };
+                let name = backend
+                    .resources
+                    .speakers
+                    .get(speaker as usize)
+                    .map(String::as_str);
+                let spans = if let Some(duration) = &mut backend.duration {
+                    duration.retime(&mut input, notes, name)?
+                } else {
+                    vec![]
+                };
+                if backend_pitch.is_none() {
+                    return backend.sing_chunk(&input, 0..input.len(), speaker);
+                }
+                let mut generator = PitchGenerator {
+                    strength: backend.config.pitch_strength,
+                    spans,
+                    predictor: backend.pitch.as_mut().ok_or_else(|| {
+                        load_error("DiffSinger pitch predictor disappeared during retry")
+                    })?,
+                    speaker: name,
+                };
+                let prepared = generator.prepare_curves(&input, notes, speaker, 0)?;
+                for (dst, hz) in input.f0_hz.iter_mut().zip(&prepared.pitch_hz) {
+                    *dst = *hz as f32;
+                }
+                if let Some(pitch) = &mut backend_pitch {
+                    pitch.hz[range.clone()].copy_from_slice(&prepared.pitch_hz);
+                }
+                backend.sing_chunk(&input, 0..input.len(), speaker)
+            };
+            let samples = match render(self) {
                 Ok(samples) => samples,
                 Err(error) if self.on_gpu && self.acceleration == Acceleration::Auto => {
                     log::warn!("the GPU refused DiffSinger ({error}); retrying on CPU");
@@ -627,7 +756,7 @@ impl SingingBackend for DiffSingerBackend {
                         Self::load(&self.path, Acceleration::Cpu, self.automatic_access_safe)?;
                     cpu.acceleration = Acceleration::Auto;
                     *self = cpu;
-                    self.sing_chunk(frames, range.clone(), speaker)?
+                    render(self)?
                 }
                 Err(error) => return Err(error),
             };
@@ -645,7 +774,104 @@ impl SingingBackend for DiffSingerBackend {
         if !progress(total, total) {
             return Err(SingError::Cancelled);
         }
-        Ok(out)
+        Ok(SingingRender {
+            samples: out,
+            backend_pitch,
+            provenance: None,
+        })
+    }
+}
+
+// The render visits ordered, disjoint ranges. Keep a partially consumed note for the next range.
+fn chunk_score(
+    score: &SingerScore,
+    range: std::ops::Range<usize>,
+    cursor: &mut (usize, usize),
+) -> SingerScore {
+    let (index, start) = cursor;
+    let mut result = SingerScore::default();
+    while let Some(note) = score.notes.get(*index) {
+        if *start >= range.end {
+            break;
+        }
+        let end = *start + note.frame_length as usize;
+        if end > range.start {
+            result.notes.push(auris_vocal::SingerNote {
+                timing_pinned: note.timing_pinned
+                    || (note.key.is_some() && (*start < range.start || end > range.end)),
+                key: note.key,
+                frame_length: (end.min(range.end) - (*start).max(range.start)) as u32,
+                lyric: String::new(),
+            });
+        }
+        if end > range.end {
+            break;
+        }
+        *index += 1;
+        *start = end;
+    }
+    result
+}
+
+struct PitchGenerator<'a> {
+    strength: f32,
+    spans: Vec<crate::ExpressionSpan>,
+    predictor: &'a mut Predictor,
+    speaker: Option<&'a str>,
+}
+
+impl CurveGenerator for PitchGenerator<'_> {
+    type Context = ();
+    const SOURCES: CurveSources = CurveSources {
+        pitch: CurveSource::Backend,
+        energy: CurveSource::Host,
+    };
+    fn generate_curves(
+        &mut self,
+        frames: &SingerFrames,
+        score: &SingerScore,
+        _speaker: u32,
+        _seed: u64,
+    ) -> Result<CurvePrediction<()>, SingError> {
+        let curves = self
+            .predictor
+            .predict(frames, 0..frames.len(), self.speaker, Some(score))?;
+        let mut pitch = Vec::with_capacity(frames.len());
+        // Scale deviations in semitones before applying the user's pitch edits.
+        // Early consonants belong to the approaching note, even over a rest.
+        let mut keys: Vec<_> = score
+            .notes
+            .iter()
+            .flat_map(|note| std::iter::repeat_n(note.key, note.frame_length as usize))
+            .collect();
+        for span in &self.spans {
+            let key = keys[span.control_frame];
+            keys[span.frames.clone()].fill(key);
+        }
+        for ((&midi, &phone), key) in curves["pitch"].iter().zip(&frames.phonemes).zip(keys) {
+            if phone == 0 {
+                pitch.push(0.0);
+                continue;
+            }
+            let midi = key.map_or(midi, |key| {
+                midi + (f32::from(key) - midi) * (1.0 - self.strength)
+            });
+            let hz = auris_core::plugin::pitch_to_hz(midi);
+            if !hz.is_finite() || hz <= 0.0 {
+                return Err(SingError::Inference(
+                    "DiffSinger pitch prediction is outside the MIDI domain".into(),
+                ));
+            }
+            pitch.push(f64::from(hz));
+        }
+        Ok(CurvePrediction {
+            pitch_hz: Some(pitch),
+            energy: None,
+            leading_frames: 0,
+            trailing_frames: 0,
+            expression_spans: std::mem::take(&mut self.spans),
+            context: (),
+        })
     }
 }
 
@@ -656,16 +882,12 @@ struct DiffScore {
     f0: Vec<f32>,
 }
 
-fn arrange(
-    frames: &SingerFrames,
-    range: std::ops::Range<usize>,
-    symbols: &[String],
-) -> Result<DiffScore, SingError> {
+fn inventory_tokens(frames: &SingerFrames, symbols: &[String]) -> Vec<Option<i64>> {
     let silence = symbols
         .iter()
         .position(|symbol| symbol == "SP")
         .expect("validated") as i64;
-    let ids: Vec<Option<i64>> = frames
+    frames
         .inventory
         .iter()
         .map(|symbol| {
@@ -675,21 +897,33 @@ fn arrange(
                 diffsinger_symbol(symbol, symbols).map(|id| id as i64)
             }
         })
-        .collect();
+        .collect()
+}
+
+fn token_at(frames: &SingerFrames, ids: &[Option<i64>], at: usize) -> Result<i64, SingError> {
+    let entry = frames.phonemes[at] as usize;
+    ids.get(entry).copied().flatten().ok_or_else(|| {
+        let symbol = frames
+            .inventory
+            .get(entry)
+            .map_or("<invalid>", String::as_str);
+        SingError::Inference(format!(
+            "DiffSinger phonemes.txt does not contain `{symbol}` or its Japanese alias"
+        ))
+    })
+}
+
+fn arrange(
+    frames: &SingerFrames,
+    range: std::ops::Range<usize>,
+    symbols: &[String],
+) -> Result<DiffScore, SingError> {
+    let ids = inventory_tokens(frames, symbols);
     let mut tokens = Vec::new();
     let mut durations = Vec::new();
     let mut f0 = Vec::with_capacity(range.len());
     for at in range {
-        let entry = frames.phonemes[at] as usize;
-        let token = ids.get(entry).copied().flatten().ok_or_else(|| {
-            let symbol = frames
-                .inventory
-                .get(entry)
-                .map_or("<invalid>", String::as_str);
-            SingError::Inference(format!(
-                "DiffSinger phonemes.txt does not contain `{symbol}` or its Japanese alias"
-            ))
-        })?;
+        let token = token_at(frames, &ids, at)?;
         if tokens.last() == Some(&token) {
             *durations
                 .last_mut()
@@ -813,6 +1047,11 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
 }
 
 fn validate_config(config: &DsConfig) -> Result<(), SingError> {
+    if !(0.0..=1.0).contains(&config.pitch_strength) {
+        return Err(SingError::Metadata(
+            "DiffSinger pitch_strength must be between 0 and 1".into(),
+        ));
+    }
     if config.phonemes.is_empty() || config.acoustic.is_empty() || config.vocoder.is_empty() {
         return Err(SingError::Metadata(
             "DiffSinger dsconfig.yaml must name phonemes, acoustic, and vocoder".into(),
@@ -995,6 +1234,36 @@ mod tests {
         assert_eq!(diffsinger_symbol("ɯ", &symbols), Some(1));
         assert_eq!(diffsinger_symbol("ɕ", &symbols), Some(3));
         assert_eq!(diffsinger_symbol("ja/sh", &symbols), Some(2));
+    }
+
+    #[test]
+    fn notes_crossing_chunk_edges_keep_their_key_and_exact_frame_count() {
+        let score = SingerScore {
+            notes: [(None, 100), (Some(67), 2500), (None, 800), (Some(64), 20)]
+                .map(|(key, frame_length)| auris_vocal::SingerNote {
+                    timing_pinned: false,
+                    key,
+                    frame_length,
+                    lyric: String::new(),
+                })
+                .to_vec(),
+        };
+        let mut cursor = (0, 0);
+        for (range, expected) in [
+            (80..2100, vec![(None, 20), (Some(67), 2000)]),
+            (2100..2620, vec![(Some(67), 500), (None, 20)]),
+            (3380..3420, vec![(None, 20), (Some(64), 20)]),
+        ] {
+            let chunk = chunk_score(&score, range, &mut cursor);
+            assert_eq!(
+                chunk
+                    .notes
+                    .iter()
+                    .map(|n| (n.key, n.frame_length))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]

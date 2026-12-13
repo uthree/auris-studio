@@ -2029,6 +2029,7 @@ impl Session {
         let tail = (PREVIEW_TAIL_SECONDS / frames.hop_seconds).ceil() as u32;
         let held = (frames.len() as u32).saturating_sub(tail);
         let mut notes = vec![auris_vocal::SingerNote {
+            timing_pinned: false,
             key: None,
             frame_length: 1,
             lyric: String::new(),
@@ -2037,6 +2038,7 @@ impl Session {
             // The key nearest where the note sounds, as the song's score has it.
             let sounding = self.project.tuning.sounding_pitch(pitch);
             notes.push(auris_vocal::SingerNote {
+                timing_pinned: false,
                 key: Some(sounding.round().clamp(0.0, 127.0) as u8),
                 frame_length: held - 1,
                 lyric: "ア".into(),
@@ -2044,6 +2046,7 @@ impl Session {
         }
         if tail > 0 {
             notes.push(auris_vocal::SingerNote {
+                timing_pinned: false,
                 key: None,
                 frame_length: tail,
                 lyric: String::new(),
