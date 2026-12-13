@@ -1618,6 +1618,23 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn change_rhythm_cell(
+        &mut self,
+        clip: ClipId,
+        voice: &str,
+        step: Option<usize>,
+    ) -> Result<()> {
+        if self.roll_clip() != Some(clip) {
+            return Err("The selected clip has changed".into());
+        }
+        match step {
+            Some(index) => self.session.toggle_clip_rhythm_step(clip, voice, index)?,
+            None => self.session.reset_clip_rhythm_row(clip, voice)?,
+        };
+        Ok(())
+    }
+
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn set_part_rhythm(&mut self, clip: ClipId, text: &str) -> Result<()> {
         self.session.set_clip_rhythm(clip, text)?;

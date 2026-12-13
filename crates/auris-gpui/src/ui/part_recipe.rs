@@ -1,6 +1,58 @@
 //! Generation controls shared by the desktop inspector and the touch UI.
 
+use auris_i18n::Key;
 use auris_session::prelude::*;
+
+impl Dial {
+    /// What the row is called.
+    pub fn label(self) -> Key {
+        match self {
+            Dial::Density => Key::PartDensity,
+            Dial::Syncopation => Key::PartSyncopation,
+            Dial::Intensity => Key::PartIntensity,
+            Dial::Dynamics => Key::PartDynamics,
+            Dial::Fill => Key::PartFill,
+            Dial::Centre => Key::PartCentre,
+        }
+    }
+}
+
+/// The name a preset goes by on screen.
+pub(crate) fn preset_key(preset: ClipPreset) -> Key {
+    match preset {
+        ClipPreset::Lead => Key::PresetLead,
+        ClipPreset::Chords => Key::PresetChords,
+        ClipPreset::Pad => Key::PresetPad,
+        ClipPreset::Arp => Key::PresetArp,
+        ClipPreset::Bass => Key::PresetBass,
+        ClipPreset::Drums => Key::PresetDrums,
+        ClipPreset::Kick => Key::PresetKick,
+        ClipPreset::Snare => Key::PresetSnare,
+        ClipPreset::Hat => Key::PresetHat,
+    }
+}
+
+/// The note value a subdivision goes by on screen.
+pub(crate) fn subdivision_key(subdivision: Subdivision) -> Key {
+    match subdivision {
+        Subdivision::Eighth => Key::SubdivisionEighth,
+        Subdivision::Sixteenth => Key::SubdivisionSixteenth,
+        Subdivision::EighthTriplet => Key::SubdivisionEighthTriplet,
+        Subdivision::SixteenthTriplet => Key::SubdivisionSixteenthTriplet,
+    }
+}
+
+/// The shared label for a measured sound or an independent kit writer.
+pub(crate) fn role_key(role: DrumRole) -> Key {
+    match role {
+        DrumRole::Kick => Key::RoleKick,
+        DrumRole::Snare => Key::RoleSnare,
+        DrumRole::ClosedHat => Key::DrumClosedHat,
+        DrumRole::OpenHat => Key::DrumOpenHat,
+        DrumRole::Crash => Key::RoleCrash,
+        DrumRole::Tom => Key::DrumTom,
+    }
+}
 
 /// Accompaniment reads pitches from nonempty melodic clips only.
 pub(crate) fn can_accompany(project: &Project, clip: ClipId) -> bool {
@@ -279,4 +331,18 @@ pub(crate) fn next_seed(project: &Project) -> u64 {
         .map(|recipe| recipe.seed)
         .max()
         .map_or(1, |highest| highest.wrapping_add(1))
+}
+
+/// Beat numbers are only printed above the first subdivision of each beat.
+pub(crate) fn rhythm_heading(step: usize, steps_per_beat: usize) -> String {
+    if step.is_multiple_of(steps_per_beat) {
+        (step / steps_per_beat + 1).to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The marker shared by the desktop matrix and the touch grid.
+pub(crate) fn rhythm_mark(active: bool) -> &'static str {
+    if active { "●" } else { "" }
 }

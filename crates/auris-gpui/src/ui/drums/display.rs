@@ -5,17 +5,7 @@ use auris_session::{DrumKitAnalysis, prelude::DrumRole};
 
 use super::state::Outcome;
 
-/// The shared label for a measured sound or an independent kit writer.
-pub(crate) fn role_key(role: DrumRole) -> Key {
-    match role {
-        DrumRole::Kick => Key::RoleKick,
-        DrumRole::Snare => Key::RoleSnare,
-        DrumRole::ClosedHat => Key::DrumClosedHat,
-        DrumRole::OpenHat => Key::DrumOpenHat,
-        DrumRole::Crash => Key::RoleCrash,
-        DrumRole::Tom => Key::DrumTom,
-    }
-}
+pub(crate) use super::super::part_recipe::role_key;
 
 pub(super) fn analysis_controls(outcome: Option<&Outcome>) -> (Key, Key, bool) {
     match outcome {

@@ -375,7 +375,11 @@ impl PianoRoll {
             .child(
                 button(
                     "arrangement-zoom",
-                    if state.overview { "4 bars" } else { "Overview" },
+                    if state.overview {
+                        Key::MobileFourBars.get(ui_language())
+                    } else {
+                        Key::MobileOverview.get(ui_language())
+                    },
                 )
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.arrangement.overview = !view.arrangement.overview;
@@ -404,17 +408,21 @@ impl PianoRoll {
             )
             .child(history_controls(cx))
             .children((!state.overview && state.page > 0).then(|| {
-                button("arrangement-prev", "Prev").on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.page -= 1;
-                    cx.notify();
-                }))
+                button("arrangement-prev", Key::MobilePrevious.get(ui_language())).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.arrangement.page -= 1;
+                        cx.notify();
+                    }),
+                )
             }))
             .children(
                 (!state.overview && state.page < u32::MAX / PAGE_BARS - 1).then(|| {
-                    button("arrangement-next", "Next").on_click(cx.listener(|view, _, _, cx| {
-                        view.arrangement.page += 1;
-                        cx.notify();
-                    }))
+                    button("arrangement-next", Key::MobileNext.get(ui_language())).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.arrangement.page += 1;
+                            cx.notify();
+                        }),
+                    )
                 }),
             );
         let extra = div()
@@ -424,13 +432,13 @@ impl PianoRoll {
             .child(super::history::open_button(cx))
             .child(super::problems::open_button(cx))
             .child(
-                button("timing", "Timing")
+                button("timing", Key::MobileTiming.get(ui_language()))
                     .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),
             )
             .child(
                 super::part::edit_part_button(Some(editor), Panel::Arrangement, cx).unwrap_or_else(
                     || {
-                        button("edit-part", "Part")
+                        button("edit-part", Key::PartHeading.get(ui_language()))
                             .bg(rgb(0x262e3d))
                             .text_color(rgb(0x788190))
                     },
@@ -439,9 +447,13 @@ impl PianoRoll {
 
         #[cfg(target_os = "android")]
         let extra = extra
-            .child(button("import-audio", "Import Audio").on_click(cx.listener(
-                |view, _, _, cx| view.import_media(super::media::ImportMedia::Audio, cx),
-            )))
+            .child(
+                button("import-audio", Key::CmdImportAudio.get(ui_language())).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.import_media(super::media::ImportMedia::Audio, cx)
+                    }),
+                ),
+            )
             .child(self.punch_toggle("arrangement-punch", cx));
 
         let selected_audio = editor
@@ -453,10 +465,7 @@ impl PianoRoll {
             let end = start + clip.content_length;
             let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
             let can_split = start < cursor && cursor < end;
-            #[cfg(target_os = "android")]
-            let split_label = auris_i18n::Key::MenuSplitAtPlayhead.get(ui_language());
-            #[cfg(not(target_os = "android"))]
-            let split_label = "Split at Playhead";
+            let split_label = Key::MenuSplitAtPlayhead.get(ui_language());
             let split = button("audio-clip-split", split_label);
             let split = if can_split {
                 split.on_click(cx.listener(move |view, _, _, cx| {
@@ -790,10 +799,12 @@ impl PianoRoll {
                                     .any(|clip| clip.start <= at && at < clip.start + clip.length)
                             });
                             if !can_write {
-                                view.message = Some("Choose an instrument track".into());
+                                view.message =
+                                    Some(Key::MobilePickInstrumentTrack.get(ui_language()).into());
                                 cx.notify();
                             } else if occupied {
-                                view.message = Some("Tap an empty part of a track".into());
+                                view.message =
+                                    Some(Key::MobileTapEmptyTrack.get(ui_language()).into());
                                 cx.notify();
                             } else {
                                 state.write_mode = false;
@@ -892,7 +903,7 @@ impl PianoRoll {
             }
             cx.notify();
         });
-        let draw = button("draw-clip", "Draw Clip")
+        let draw = button("draw-clip", Key::MobileDrawClip.get(ui_language()))
             .flex_1()
             .bg(rgb(if state.draw_mode { 0x26635f } else { 0x354760 }))
             .on_click(cx.listener(|view, _, _, cx| {
@@ -902,7 +913,7 @@ impl PianoRoll {
                 view.message = None;
                 cx.notify();
             }));
-        let write = button("write-part", "Write Part")
+        let write = button("write-part", Key::MobileWritePart.get(ui_language()))
             .bg(rgb(if state.write_mode { 0x26635f } else { 0x354760 }))
             .on_click(cx.listener(|view, _, _, cx| {
                 let state = &mut view.arrangement;
@@ -911,7 +922,7 @@ impl PianoRoll {
                 state.write_press = None;
                 view.message = state
                     .write_mode
-                    .then(|| "Tap an empty part of a track".into());
+                    .then(|| Key::MobileTapEmptyTrack.get(ui_language()).into());
                 cx.notify();
             }));
         #[cfg(target_os = "android")]
@@ -920,10 +931,12 @@ impl PianoRoll {
             .child(self.arrangement_spectrum_controls(editor.track(), cx));
         let extra = extra
             .child(
-                button("harmony-panel", "Harmony").on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.show_harmony = true;
-                    view.show_panel(Panel::Harmony, cx);
-                })),
+                button("harmony-panel", Key::MenuHarmony.get(ui_language())).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.arrangement.show_harmony = true;
+                        view.show_panel(Panel::Harmony, cx);
+                    },
+                )),
             )
             .child(automation_action)
             .children({
@@ -975,7 +988,11 @@ impl PianoRoll {
                     .child(
                         button(
                             "arrangement-more",
-                            if state.more_controls { "Less" } else { "More" },
+                            if state.more_controls {
+                                Key::MobileLess.get(ui_language())
+                            } else {
+                                Key::MobileMore.get(ui_language())
+                            },
                         )
                         .bg(rgb(if state.more_controls {
                             0x26635f
@@ -1028,7 +1045,7 @@ impl PianoRoll {
                             .flex_shrink_0()
                             .text_size(px(12.))
                             .pt(px(5.))
-                            .child("Loop"),
+                            .child(Key::InspectorLoop.get(ui_language())),
                     )
                     .child(ruler),
             )
@@ -1287,7 +1304,11 @@ fn clip_element(
         .as_ref()
         .map(|audio| (audio.length_frames, audio.fades, audio.curves));
     let mut title = if unavailable {
-        format!("{} (Missing audio)", clip.name)
+        format!(
+            "{} ({})",
+            clip.name,
+            Key::MobileMissingAudio.get(ui_language())
+        )
     } else {
         clip.name.to_owned()
     };

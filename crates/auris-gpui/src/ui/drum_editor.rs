@@ -110,16 +110,7 @@ fn rows_for(
     rows
 }
 
-fn role_key(role: DrumRole) -> Key {
-    match role {
-        DrumRole::Kick => Key::RoleKick,
-        DrumRole::Snare => Key::RoleSnare,
-        DrumRole::ClosedHat => Key::DrumClosedHat,
-        DrumRole::OpenHat => Key::DrumOpenHat,
-        DrumRole::Crash => Key::RoleCrash,
-        DrumRole::Tom => Key::DrumTom,
-    }
-}
+use super::part_recipe::role_key;
 
 fn row_at(y: Pixels, scroll: f32, count: usize) -> Option<usize> {
     let y = f32::from(y) + scroll;

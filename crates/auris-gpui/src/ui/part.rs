@@ -36,20 +36,6 @@ fn dial_keyboard_step(dial: Dial) -> f32 {
     }
 }
 
-impl Dial {
-    /// What the row is called.
-    pub fn label(self) -> Key {
-        match self {
-            Dial::Density => Key::PartDensity,
-            Dial::Syncopation => Key::PartSyncopation,
-            Dial::Intensity => Key::PartIntensity,
-            Dial::Dynamics => Key::PartDynamics,
-            Dial::Fill => Key::PartFill,
-            Dial::Centre => Key::PartCentre,
-        }
-    }
-}
-
 /// The recipe under the pad: right adds complexity and up plays harder.
 fn with_part_position(
     recipe: &ClipRecipe,

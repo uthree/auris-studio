@@ -1,3 +1,10 @@
+use super::ui_language;
+use auris_i18n::Key as TextKey;
+
+fn t(key: TextKey) -> &'static str {
+    key.get(ui_language())
+}
+
 use auris_session::prelude::{SignatureMap, Ticks};
 
 use crate::{
@@ -26,30 +33,44 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
         .flex_wrap()
         .gap(px(6.))
         .child(
-            button("harmony-back", "Arrangement")
+            button("harmony-back", t(TextKey::MenuArrangement))
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx))),
         )
         .child(history_controls(cx));
-    let key_actions = div().flex().items_center().justify_between().child("Keys");
+    let key_actions = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(t(TextKey::CmdShowKeyLane));
     let chord_actions = div()
         .flex()
         .flex_wrap()
         .gap(px(6.))
         .items_center()
         .justify_between()
-        .child("Chords");
+        .child(t(TextKey::CmdShowChordLane));
     #[cfg(target_os = "android")]
-    let key_actions = key_actions.child(add_button("add-key", "+ Key", HarmonyKind::Key, cx));
+    let key_actions = key_actions.child(add_button(
+        "add-key",
+        format!("+ {}", t(TextKey::CmdShowKeyLane)),
+        HarmonyKind::Key,
+        cx,
+    ));
     #[cfg(target_os = "android")]
     let chord_actions = chord_actions.child(
         div()
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .child(add_button("add-chord", "+ Chord", HarmonyKind::Chord, cx))
+            .child(add_button(
+                "add-chord",
+                format!("+ {}", t(TextKey::CurrentChord)),
+                HarmonyKind::Chord,
+                cx,
+            ))
             .child(add_button(
                 "add-progression",
-                "Stamp progression",
+                t(TextKey::MenuWriteProgression).to_owned(),
                 HarmonyKind::Progression,
                 cx,
             )),
@@ -69,26 +90,32 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
                 .map(|(index, point)| {
                     let at = point.tick;
                     harmony_row(at, signatures)
-                        .child(button(("key-value", index), point.key.to_text()).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.edit_harmony_value(HarmonyKind::Key, at, cx);
-                            }),
-                        ))
-                        .children((at != Ticks::ZERO).then(|| {
-                            button(("remove-key", index), "Remove").on_click(cx.listener(
+                        .child(
+                            button(
+                                ("key-value", index),
+                                auris_i18n::audio::key_name(&point.key.to_text(), ui_language()),
+                            )
+                            .on_click(cx.listener(
                                 move |view, _, _, cx| {
-                                    view.edit(|editor| editor.remove_harmony_key(at), cx);
+                                    view.edit_harmony_value(HarmonyKind::Key, at, cx);
                                 },
-                            ))
+                            )),
+                        )
+                        .children((at != Ticks::ZERO).then(|| {
+                            button(("remove-key", index), t(TextKey::MenuRemove)).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.remove_harmony_key(at), cx);
+                                }),
+                            )
                         }))
                 }),
         )
         .child(chord_actions)
-        .children(chords.is_empty().then_some("No chords"))
+        .children(chords.is_empty().then_some(t(TextKey::AnalysisNoChord)))
         .children(chords.iter().enumerate().map(|(index, point)| {
             let at = point.tick;
             let caption = point.chord.map_or_else(
-                || "No chord".to_string(),
+                || t(TextKey::AnalysisNoChord).to_string(),
                 |numeral| format!("{}  ({numeral})", numeral.name_in(harmony.key_at(at))),
             );
             let row = harmony_row(at, signatures)
@@ -100,7 +127,7 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
                     )),
                 )
                 .child(
-                    button(("remove-chord", index), "Remove").on_click(cx.listener(
+                    button(("remove-chord", index), t(TextKey::MenuRemove)).on_click(cx.listener(
                         move |view, _, _, cx| {
                             view.edit(|editor| editor.remove_harmony_chord(at), cx);
                         },
@@ -108,7 +135,7 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
                 );
             #[cfg(target_os = "android")]
             let row = row.child(
-                button(("move-chord", index), "Move")
+                button(("move-chord", index), t(TextKey::EditMoveChord))
                     .on_click(cx.listener(move |view, _, _, cx| view.move_harmony_chord(at, cx))),
             );
             row
@@ -128,7 +155,7 @@ fn harmony_row(at: Ticks, signatures: &SignatureMap) -> Div {
 #[cfg(target_os = "android")]
 fn add_button(
     id: &'static str,
-    label: &'static str,
+    label: String,
     kind: HarmonyKind,
     cx: &Context<PianoRoll>,
 ) -> crate::gpui::Stateful<Div> {
@@ -159,11 +186,16 @@ pub(super) fn harmony_lanes(
         .bg(rgb(0x202632))
         .children(keys.iter().enumerate().map(|(index, &(starts, at, key))| {
             let ends = keys.get(index + 1).map_or(to, |&(tick, _, _)| tick);
-            lane_block(fraction(starts), fraction(ends), key.to_text(), 0x354760)
-                .id(("harmony-key-block", index))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit_harmony_value(HarmonyKind::Key, at, cx);
-                }))
+            lane_block(
+                fraction(starts),
+                fraction(ends),
+                auris_i18n::audio::key_name(&key.to_text(), ui_language()),
+                0x354760,
+            )
+            .id(("harmony-key-block", index))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.edit_harmony_value(HarmonyKind::Key, at, cx);
+            }))
         }));
     let chord_lane = div()
         .relative()
@@ -202,8 +234,18 @@ pub(super) fn harmony_lanes(
         .flex_col()
         .flex_shrink_0()
         .gap(px(3.))
-        .child(div().flex().child(label("Key")).child(key_lane))
-        .child(div().flex().child(label("Chords")).child(chord_lane))
+        .child(
+            div()
+                .flex()
+                .child(label(t(TextKey::CmdShowKeyLane)))
+                .child(key_lane),
+        )
+        .child(
+            div()
+                .flex()
+                .child(label(t(TextKey::CmdShowChordLane)))
+                .child(chord_lane),
+        )
 }
 
 fn lane_block(from: f32, to: f32, name: String, color: u32) -> Div {
@@ -238,7 +280,7 @@ impl PianoRoll {
         let position = format_position(initial, editor.signatures());
         let shown = position.clone();
         self.request_text(
-            "Position (bar.beat)",
+            t(TextKey::HintPosition),
             &position,
             move |view, text, cx| {
                 let Ok(editor) = &view.editor else {
@@ -252,7 +294,8 @@ impl PianoRoll {
                 if let Some(at) = at {
                     choose(view, at, cx);
                 } else {
-                    view.message = Some("Enter a valid position such as 2.3".into());
+                    view.message =
+                        Some(auris_i18n::messages::not_a_position(ui_language(), text).into());
                     cx.notify();
                 }
             },
@@ -290,16 +333,14 @@ impl PianoRoll {
         };
         let harmony = editor.harmony();
         let (title, initial) = match kind {
-            HarmonyKind::Key => ("Key (e.g. F# minor)", harmony.key_at(at).to_text()),
+            HarmonyKind::Key => (t(TextKey::HintKey), harmony.key_at(at).to_text()),
             HarmonyKind::Chord => (
-                "Chord (e.g. V7 or G7)",
+                t(TextKey::SetChordTitle),
                 harmony
                     .numeral_at(at)
                     .map_or_else(String::new, |numeral| numeral.to_text()),
             ),
-            HarmonyKind::Progression => {
-                ("Progression (e.g. | I | IV V |)", "| I | IV V |".to_owned())
-            }
+            HarmonyKind::Progression => (t(TextKey::HintProgression), "| I | IV V |".to_owned()),
         };
         self.request_editor_text(
             title,

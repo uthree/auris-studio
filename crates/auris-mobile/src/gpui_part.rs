@@ -1,3 +1,10 @@
+use super::ui_language;
+use auris_i18n::Key;
+
+fn t(key: Key) -> &'static str {
+    key.get(ui_language())
+}
+
 use auris_session::prelude::{
     ClipId, ClipPreset, ClipRecipe, Subdivision, Ticks, TrackId, groove_catalog,
 };
@@ -25,6 +32,7 @@ pub(super) struct PartState {
     from_roll: bool,
     slider: Option<(ClipId, Dial, f32)>,
     choosing_groove: bool,
+    rhythm: Option<(ClipId, usize)>,
 }
 
 impl PianoRoll {
@@ -52,7 +60,7 @@ pub(super) fn edit_part_button(
 ) -> Option<Stateful<Div>> {
     editor?.selected_part()?;
     Some(
-        button("edit-part", "Part").on_click(cx.listener(move |view, _, _, cx| {
+        button("edit-part", t(Key::PartHeading)).on_click(cx.listener(move |view, _, _, cx| {
             view.show_panel(Panel::Part, cx);
             view.part.from_roll = from == Panel::Roll;
         })),
@@ -77,12 +85,12 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
 
     if let Some((track, at)) = state.place {
         let Some(target) = editor.project().track(track) else {
-            return panel.child("The track is no longer present");
+            return panel.child(t(Key::ErrorUnknownTrack));
         };
         let bar = editor.signatures().bar_of(at);
         return panel
-            .child("Write a Part Here\u{2026}")
-            .child(format!("{} / Bar {bar}", target.name))
+            .child(t(Key::MenuGenerateClip))
+            .child(format!("{} / {} {bar}", target.name, t(Key::SnapBar)))
             .child(option_buttons(
                 "write-role",
                 presets(target.kind.is_drum()),
@@ -108,6 +116,11 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
         return panel.child(history_controls(cx));
     };
     let id = clip.id;
+    if let Some((target, page)) = state.rhythm
+        && target == id
+    {
+        return rhythm_grid(editor, id, page, cx);
+    }
     let drums = recipe.preset.is_drums();
     let allow_dial = |dial| !drums || drum_control_applies(recipe, dial);
     let controls =
@@ -119,27 +132,38 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
                     .gap(px(6.))
                     .items_center()
                     .child(clip.name.clone())
-                    .child(format!("{} notes", clip.notes.len()))
+                    .child(auris_i18n::messages::note_count(
+                        ui_language(),
+                        clip.notes.len(),
+                    ))
                     .when(!state.from_roll, |row| {
-                        row.child(button("part-roll", "Roll").on_click(
+                        row.child(button("part-roll", t(Key::MobileRoll)).on_click(
                             cx.listener(|view, _, _, cx| view.show_panel(Panel::Roll, cx)),
                         ))
                     }),
             )
             .children(
                 (clip.notes.is_empty() && !drums && editor.harmony().is_empty())
-                    .then_some("Add chords in Harmony and write the part again."),
+                    .then_some(t(Key::MobileAddPartChords)),
             )
             .children(
                 editor
                     .part_hand_edited(id)
-                    .then_some("Edited by hand \u{2014} writing it again replaces the edits"),
+                    .then_some(t(Key::PartEditedByHand)),
             )
             .child(take_controls(id, recipe.seed, cx))
             .child(history_controls(cx))
+            .child(
+                button("part-rhythm-grid", t(Key::PartRhythmEdit)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.part.rhythm = Some((id, 0));
+                        cx.notify();
+                    },
+                )),
+            )
             .child(recipe_options(
                 id,
-                "Preset",
+                t(Key::PartPreset),
                 presets(drums),
                 recipe.preset,
                 cx,
@@ -158,18 +182,9 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
         .when(takes_a_subdivision(recipe.preset), |controls| {
             controls.child(recipe_options(
                 id,
-                "Subdivision",
-                Subdivision::ALL.map(|value| {
-                    (
-                        value,
-                        match value {
-                            Subdivision::Eighth => "1/8",
-                            Subdivision::Sixteenth => "1/16",
-                            Subdivision::EighthTriplet => "1/8T",
-                            Subdivision::SixteenthTriplet => "1/16T",
-                        },
-                    )
-                }),
+                t(Key::PartSubdivision),
+                Subdivision::ALL
+                    .map(|value| (value, t(super::part_recipe::subdivision_key(value)))),
                 recipe.subdivision,
                 cx,
                 |recipe, value| recipe.subdivision = value,
@@ -178,7 +193,7 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
         .when(takes_an_octave(recipe.preset), |controls| {
             controls.child(recipe_options(
                 id,
-                "Octave",
+                t(Key::PartOctave),
                 octave_choices().map(|value| (value, octave_text(value))),
                 recipe.octave,
                 cx,
@@ -190,12 +205,12 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
                 .child(dial_row(id, Dial::Centre, recipe, state.slider, cx))
                 .child(recipe_options(
                     id,
-                    "Notes per chord",
+                    t(Key::PartVoices),
                     voice_choices().map(|value| {
                         (
                             value,
                             if value == 0 {
-                                "Auto".into()
+                                t(Key::PartVoicesAuto).into()
                             } else {
                                 value.to_string()
                             },
@@ -207,16 +222,16 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
                 ))
                 .child(recipe_options(
                     id,
-                    "Root below",
-                    [(false, "Off"), (true, "On")],
+                    t(Key::PartLowRoot),
+                    [(false, t(Key::ValueOff)), (true, t(Key::ValueOn))],
                     recipe.low_root,
                     cx,
                     |recipe, value| recipe.low_root = value,
                 ))
                 .child(recipe_options(
                     id,
-                    "Strum",
-                    strum_choices().map(|value| (value, strum_text(value, "Off"))),
+                    t(Key::PartStrum),
+                    strum_choices().map(|value| (value, strum_text(value, t(Key::ValueOff)))),
                     recipe.strum,
                     cx,
                     |recipe, value| recipe.strum = value,
@@ -235,22 +250,7 @@ fn presets(drums: bool) -> impl Iterator<Item = (ClipPreset, &'static str)> {
     ClipPreset::ALL
         .into_iter()
         .filter(move |preset| preset.is_drums() == drums)
-        .map(|preset| {
-            (
-                preset,
-                match preset {
-                    ClipPreset::Lead => "Lead",
-                    ClipPreset::Chords => "Chords",
-                    ClipPreset::Pad => "Pad",
-                    ClipPreset::Arp => "Arpeggio",
-                    ClipPreset::Bass => "Bass",
-                    ClipPreset::Drums => "Drums",
-                    ClipPreset::Kick => "Kick",
-                    ClipPreset::Snare => "Snare",
-                    ClipPreset::Hat => "Hi-hat",
-                },
-            )
-        })
+        .map(|preset| (preset, t(super::part_recipe::preset_key(preset))))
 }
 
 fn option_buttons<T: Copy + PartialEq + 'static, L: Into<crate::gpui::SharedString>>(
@@ -322,14 +322,7 @@ fn dial_row(
     preview: Option<(ClipId, Dial, f32)>,
     cx: &Context<PianoRoll>,
 ) -> Div {
-    let label = match dial {
-        Dial::Density => "Density",
-        Dial::Syncopation => "Syncopation",
-        Dial::Intensity => "Intensity",
-        Dial::Dynamics => "Dynamics",
-        Dial::Fill => "Fill",
-        Dial::Centre => "Centre note",
-    };
+    let label = t(dial.label());
     let mut draft;
     let recipe =
         if let Some((_, _, value)) = preview.filter(|(clip, key, _)| *clip == id && *key == dial) {
@@ -397,12 +390,12 @@ fn dial_row(
 }
 
 fn take_controls(id: ClipId, seed: u64, cx: &Context<PianoRoll>) -> Div {
-    let seed_text = format!("Take {seed}");
+    let seed_text = format!("{} {seed}", t(Key::PartTake));
     #[cfg(target_os = "android")]
     let seed_control =
         button("take-number", seed_text).on_click(cx.listener(move |view, _, _, cx| {
             view.request_text(
-                "Take number",
+                t(Key::PartTakeNumber),
                 &seed.to_string(),
                 move |view, text, cx| {
                     view.apply_part_edit(
@@ -410,7 +403,7 @@ fn take_controls(id: ClipId, seed: u64, cx: &Context<PianoRoll>) -> Div {
                             let value = text
                                 .trim()
                                 .parse::<u64>()
-                                .map_err(|_| "Enter a whole, non-negative take number")?;
+                                .map_err(|_| t(Key::MobileInvalidTake))?;
                             editor.edit_part(id, |recipe| recipe.with_seed(value))
                         },
                         cx,
@@ -430,7 +423,7 @@ fn take_controls(id: ClipId, seed: u64, cx: &Context<PianoRoll>) -> Div {
         .flex_shrink_0()
         .child(seed_control)
         .child(
-            button("previous-take", "Previous take").on_click(cx.listener(
+            button("previous-take", t(Key::PartPreviousTake)).on_click(cx.listener(
                 move |view, _, _, cx| {
                     view.apply_part_edit(
                         |editor| {
@@ -443,20 +436,26 @@ fn take_controls(id: ClipId, seed: u64, cx: &Context<PianoRoll>) -> Div {
                 },
             )),
         )
-        .child(button("another-take", "Another Take").on_click(cx.listener(
-            move |view, _, _, cx| {
-                view.apply_part_edit(|editor| editor.next_part_take(id), cx);
-            },
-        )))
         .child(
-            button("write-again", "Write It Again").on_click(cx.listener(move |view, _, _, cx| {
-                view.apply_part_edit(|editor| editor.rewrite_part(id), cx);
-            })),
+            button("another-take", t(Key::MenuRerollClip)).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.apply_part_edit(|editor| editor.next_part_take(id), cx);
+                },
+            )),
         )
         .child(
-            button("keep-part", "Keep This One").on_click(cx.listener(move |view, _, _, cx| {
-                view.apply_part_edit(|editor| editor.keep_part(id), cx);
-            })),
+            button("write-again", t(Key::MenuRegenerateClip)).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.apply_part_edit(|editor| editor.rewrite_part(id), cx);
+                },
+            )),
+        )
+        .child(
+            button("keep-part", t(Key::MenuFreezeClip)).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.apply_part_edit(|editor| editor.keep_part(id), cx);
+                },
+            )),
         )
 }
 
@@ -464,8 +463,12 @@ fn groove_row(id: ClipId, current: &str, choosing: bool, cx: &Context<PianoRoll>
     let grooves = groove_catalog();
     let known = grooves.iter().find(|groove| groove.name == current);
     let label = format!(
-        "Groove: {}",
-        known.map_or(current, |groove| groove.description)
+        "{} · {}",
+        t(Key::PartGroove),
+        known.map_or(current, |groove| auris_i18n::audio::theory_description(
+            groove.description,
+            ui_language()
+        ))
     );
     div()
         .flex()
@@ -481,9 +484,12 @@ fn groove_row(id: ClipId, current: &str, choosing: bool, cx: &Context<PianoRoll>
         .children(choosing.then(|| {
             option_buttons(
                 "grooves",
-                grooves
-                    .iter()
-                    .map(|groove| (groove.name, groove.description)),
+                grooves.iter().map(|groove| {
+                    (
+                        groove.name,
+                        auris_i18n::audio::theory_description(groove.description, ui_language()),
+                    )
+                }),
                 known.map(|groove| groove.name),
                 cx,
                 move |view, name, cx| {
@@ -504,13 +510,17 @@ fn groove_row(id: ClipId, current: &str, choosing: bool, cx: &Context<PianoRoll>
 
 #[cfg(target_os = "android")]
 fn rhythm_row(id: ClipId, rhythm: Option<String>, cx: &Context<PianoRoll>) -> Div {
-    let label = format!("Rhythm: {}", rhythm.as_deref().unwrap_or("Automatic"));
+    let label = format!(
+        "{} · {}",
+        t(Key::PartRhythm),
+        rhythm.as_deref().unwrap_or(t(Key::PartRhythmAuto))
+    );
     div()
         .flex_shrink_0()
         .child(
             button("part-rhythm", label).on_click(cx.listener(move |view, _, _, cx| {
                 view.request_text(
-                    "Rhythm (x X o .)",
+                    &format!("{} (x X o .)", t(Key::PartRhythm)),
                     rhythm.as_deref().unwrap_or(""),
                     move |view, text, cx| {
                         view.apply_part_edit(|editor| editor.set_part_rhythm(id, text), cx);
@@ -519,4 +529,155 @@ fn rhythm_row(id: ClipId, rhythm: Option<String>, cx: &Context<PianoRoll>) -> Di
                 );
             })),
         )
+}
+
+// Keep a whole number of beats visible without shrinking the touch targets.
+fn rhythm_page(steps: usize, beat: usize, page: usize) -> std::ops::Range<usize> {
+    let width = (8 / beat).max(1) * beat;
+    let start = page.min(steps.saturating_sub(1) / width) * width;
+    start..(start + width).min(steps)
+}
+
+fn rhythm_grid(editor: &Editor, id: ClipId, page: usize, cx: &Context<PianoRoll>) -> Div {
+    let row = || div().flex().items_center().flex_wrap().gap(px(4.));
+    let mut panel = div().flex().flex_col().gap(px(6.)).child(
+        row()
+            .child(
+                button("close-rhythm", t(Key::PartHeading)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.part.rhythm = None;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(history_controls(cx)),
+    );
+    let Ok(grid) = editor.session().clip_rhythm_grid(id) else {
+        return panel.child(t(Key::PartRhythmUnavailable));
+    };
+    let Some(first) = grid.rows.first() else {
+        return panel.child(t(Key::PartRhythmNoVoices));
+    };
+    let steps = first.steps.len();
+    let visible = rhythm_page(steps, grid.steps_per_beat, page);
+    let nav = |name, key, target| {
+        button(name, t(key)).on_click(cx.listener(move |view, _, _, cx| {
+            view.part.rhythm = Some((id, target));
+            cx.notify();
+        }))
+    };
+    panel = panel.child(
+        row()
+            .when(visible.start > 0, |r| {
+                r.child(nav(
+                    "rhythm-prev",
+                    Key::MobilePrevious,
+                    page.saturating_sub(1),
+                ))
+            })
+            .child(format!(
+                "{}  {}–{} / {}",
+                t(Key::PartRhythm),
+                visible.start + 1,
+                visible.end,
+                steps
+            ))
+            .when(visible.end < steps, |r| {
+                r.child(nav("rhythm-next", Key::MobileNext, page + 1))
+            }),
+    );
+    let line = || div().flex().gap(px(3.)).w_full().flex_shrink_0();
+    panel = panel.child(line().children(visible.clone().map(|step| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_center()
+            .child(super::part_recipe::rhythm_heading(
+                step,
+                grid.steps_per_beat,
+            ))
+    })));
+    for (index, voice) in grid.rows.into_iter().enumerate() {
+        let label = t(voice
+            .role
+            .map_or(Key::PartRhythm, super::part_recipe::role_key));
+        let action = |step| {
+            let name = voice.voice.clone();
+            cx.listener(move |view, _, _, cx| {
+                view.apply_part_edit(|editor| editor.change_rhythm_cell(id, &name, step), cx);
+            })
+        };
+        panel = panel.child(
+            row()
+                .child(label)
+                .when(voice.editable, |r| {
+                    r.child(
+                        button(("rhythm-auto", index), t(Key::PartRhythmAuto))
+                            .when(voice.automatic, |b| b.bg(rgb(0x26635f)))
+                            .on_click(action(None)),
+                    )
+                })
+                .when(!voice.editable, |r| r.child(t(Key::PartRhythmFixed))),
+        );
+        panel = panel.child(line().children(visible.clone().map(|step| {
+            let active = voice.steps[step];
+            button(
+                ("rhythm-cell", index * steps + step),
+                super::part_recipe::rhythm_mark(active),
+            )
+            .flex_1()
+            .min_w_0()
+            .px(px(0.))
+            .justify_center()
+            .rounded_none()
+            .border_1()
+            .border_color(rgb(if step % grid.steps_per_beat == 0 {
+                0xa2b4cd
+            } else {
+                0x40516a
+            }))
+            .when(active, |b| b.bg(rgb(0x26635f)))
+            .when(voice.editable, |b| b.on_click(action(Some(step))))
+            .when(!voice.editable, |b| b.opacity(0.6))
+        })));
+    }
+    panel.child(t(Key::PartRhythmGridHint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rhythm_pages_keep_triplets_together_and_cover_the_partial_last_page() {
+        assert_eq!(rhythm_page(15, 3, 0), 0..6);
+        assert_eq!(rhythm_page(15, 3, 1), 6..12);
+        assert_eq!(rhythm_page(15, 3, 2), 12..15);
+        assert_eq!(rhythm_page(16, 4, 1), 8..16);
+    }
+
+    #[test]
+    fn drum_cells_edit_one_voice_and_undo_and_reset_restore_automatic_rhythm() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(temp.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        editor
+            .write_part(editor.track(), editor.timeline_end(), ClipPreset::Drums, 2)
+            .unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let before = editor.session().clip_rhythm_grid(clip).unwrap();
+        assert!(before.rows.len() >= 2);
+        let voice = &before.rows[0].voice;
+        editor.change_rhythm_cell(clip, voice, Some(9)).unwrap();
+        let after = editor.session().clip_rhythm_grid(clip).unwrap();
+        assert_ne!(after.rows[0].steps[9], before.rows[0].steps[9]);
+        assert_eq!(after.rows[1].steps, before.rows[1].steps);
+        assert!(!after.rows[0].automatic);
+        editor.undo();
+        assert!(editor.session().clip_rhythm_grid(clip).unwrap().rows[0].automatic);
+        editor.redo();
+        editor.change_rhythm_cell(clip, voice, None).unwrap();
+        assert!(editor.session().clip_rhythm_grid(clip).unwrap().rows[0].automatic);
+    }
 }
