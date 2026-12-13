@@ -1078,6 +1078,26 @@ impl AgentPanel {
         self.settings.check_ready().is_ok()
     }
 
+    pub(super) fn report_prompts(&self) -> String {
+        use auris_session::issue_report::bounded;
+        let Some(active) = &self.history.active else {
+            return String::new();
+        };
+        let mut prompts = active
+            .transcript
+            .messages
+            .iter()
+            .rev()
+            .filter_map(|m| match &m.content {
+                ConversationContent::User { text, .. } => Some(bounded(text, 1500)),
+                _ => None,
+            })
+            .take(12)
+            .collect::<Vec<_>>();
+        prompts.reverse();
+        bounded(&prompts.join("\n\nUser request:\n"), 6000)
+    }
+
     pub(super) fn workshop_store(&self) -> Result<auris_session::workshop::Store, String> {
         let root = self
             .path

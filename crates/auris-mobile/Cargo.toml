@@ -17,7 +17,7 @@ required-features = ["gpui-experiment"]
 test = false
 
 [features]
-gpui-experiment = ["dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-flow", "dep:gpui-mobile", "dep:image", "dep:serde", "dep:url"]
+gpui-experiment = ["dep:android_logger", "dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-flow", "dep:gpui-mobile", "dep:image", "dep:serde", "dep:url"]
 gpui-desktop-probe = ["dep:auris-i18n", "dep:gpui"]
 
 [[example]]
@@ -29,6 +29,7 @@ auris-i18n = { workspace = true, optional = true }
 gpui = { version = "=0.2.2", features = ["runtime_shaders"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", optional = true }
 android-activity = { version = "0.6", features = ["native-activity"], optional = true }
 async-channel = { version = "2.5", optional = true }
 auris-agent = { workspace = true, optional = true }

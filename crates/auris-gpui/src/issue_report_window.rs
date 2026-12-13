@@ -137,23 +137,7 @@ impl AurisApp {
             .flatten()
             .collect(),
         );
-        let logs = crate::logbook::book()
-            .entries()
-            .iter()
-            .rev()
-            .take(100)
-            .map(|e| {
-                format!(
-                    "{}s {} {}: {}",
-                    e.seconds,
-                    e.level,
-                    e.target,
-                    bounded(&e.message, 1000)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let logs = redact(&logs, &private_paths);
+        let logs = issue_ui::usage_logs(&private_paths);
         let crash_text = crash
             .as_ref()
             .map(|crash| issue_ui::crash_excerpt(&crash.text, &private_paths));
@@ -331,24 +315,9 @@ impl IssueReportWindow {
         let spawned = std::thread::Builder::new()
             .name("auris-report-context".into())
             .spawn(move || {
-                let result = match kind {
-                    ContextKind::MusicPreferences => {
-                        auris_session::issue_report::preference_preview()
-                    }
-                    ContextKind::CompositionPrompts => (|| {
-                        let mut result = prompts;
-                        let document = auris_session::workshop::Store::library()
-                            .active_thread()?
-                            .load()?;
-                        for message in document.messages.iter().filter(|m| m.user).rev().take(12) {
-                            result.push_str("\n\nSong request:\n");
-                            result.push_str(&bounded(&message.text, 1500));
-                        }
-                        Ok(result)
-                    })(),
-                    ContextKind::UsageLogs | ContextKind::CrashReport => Ok(String::new()),
-                }
-                .map(|text| redact(&text, &paths));
+                let result = issue_ui::load_context(kind, prompts, &paths, || {
+                    Ok(auris_session::workshop::Store::library())
+                });
                 let _ = sender.send(result);
             });
         if let Err(error) = spawned {
@@ -503,15 +472,6 @@ impl IssueReportWindow {
             .into_any_element()
     }
 
-    fn category_key(kind: ContextKind) -> Key {
-        match kind {
-            ContextKind::UsageLogs => Key::IssueLogs,
-            ContextKind::CompositionPrompts => Key::IssuePrompts,
-            ContextKind::MusicPreferences => Key::IssuePreferences,
-            ContextKind::CrashReport => Key::IssueCrashReport,
-        }
-    }
-
     fn context_row(&self, kind: ContextKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = &self.theme;
         let included = self.draft.includes(kind);
@@ -526,7 +486,7 @@ impl IssueReportWindow {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.t(Self::category_key(kind))),
+                            .child(self.t(issue_ui::category_key(kind))),
                     )
                     .child(div().text_xs().text_color(theme.text_muted).child(self.t(
                         if included {

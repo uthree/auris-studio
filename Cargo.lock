@@ -912,6 +912,7 @@ name = "auris-mobile"
 version = "0.26.0"
 dependencies = [
  "android-activity",
+ "android_logger",
  "async-channel 2.5.0",
  "auris-agent",
  "auris-i18n",

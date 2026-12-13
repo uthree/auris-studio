@@ -9,10 +9,13 @@ use jni::{jni_sig, jni_str, objects::JValue};
 const CRASH: ContextKind = ContextKind::CrashReport;
 
 pub(super) struct Report {
+    identity: std::sync::Arc<()>,
     draft: Draft,
     proposal: Option<auris_session::issue_report::Suggestion>,
-    excerpt: Option<String>,
-    reviewing: bool,
+    excerpts: [Option<String>; ContextKind::ALL.len()],
+    reviewing: Option<ContextKind>,
+    paths: Vec<String>,
+    pending: Option<std::sync::Arc<()>>,
     preview: Option<String>,
     status: Option<String>,
 }
@@ -91,10 +94,19 @@ impl PianoRoll {
             )),
         );
         self.issue = Some(Report {
+            identity: Default::default(),
             draft,
             proposal: None,
-            excerpt: crash.map(|c| issue_ui::crash_excerpt(&c.text, &paths)),
-            reviewing: self.reviewing_crash,
+            excerpts: std::array::from_fn(|index| {
+                if index == CRASH.index() {
+                    crash.map(|c| issue_ui::crash_excerpt(&c.text, &paths))
+                } else {
+                    None
+                }
+            }),
+            reviewing: self.reviewing_crash.then_some(CRASH),
+            paths,
+            pending: None,
             preview: None,
             status: None,
         });
@@ -104,8 +116,8 @@ impl PianoRoll {
         if let Some(report) = &mut self.issue {
             report.status = None;
             if report.preview.take().is_none() {
-                if report.reviewing {
-                    report.reviewing = false;
+                if report.reviewing.take().is_some() {
+                    report.pending = None;
                 } else {
                     self.issue = None;
                 }
@@ -113,14 +125,66 @@ impl PianoRoll {
         }
         cx.notify();
     }
+    fn review_issue_context(&mut self, kind: ContextKind, cx: &mut Context<Self>) {
+        let Some(report) = &mut self.issue else {
+            return;
+        };
+        report.reviewing = Some(kind);
+        report.status = None;
+        cx.notify();
+        if report.excerpts[kind.index()].is_some() {
+            return;
+        }
+        let token = std::sync::Arc::new(());
+        report.pending = Some(token.clone());
+        let paths = report.paths.clone();
+        let prompts = if kind == ContextKind::CompositionPrompts {
+            self.agent.report_prompts()
+        } else {
+            String::new()
+        };
+        let store = self.agent.workshop_store();
+        let job = cx.background_executor().spawn(async move {
+            issue_ui::load_context(kind, prompts, &paths, || store)
+                .map_err(|e| auris_session::issue_report::redact(&e, &paths))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            let _ = view.update(cx, |view, cx| {
+                let Some(report) = &mut view.issue else {
+                    return;
+                };
+                if !report
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| std::sync::Arc::ptr_eq(p, &token))
+                {
+                    return;
+                }
+                report.pending = None;
+                match result {
+                    Ok(text) => report.excerpts[kind.index()] = Some(text),
+                    Err(error) => report.status = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn edit_issue(&mut self, key: Key, cx: &mut Context<Self>) {
         let Some(report) = &self.issue else {
             return;
         };
+        let identity = report.identity.clone();
+        let reviewing = report.reviewing;
         let value = match key {
             Key::IssueTitle => report.draft.title.clone(),
             Key::IssueDescription => report.draft.description.clone(),
-            _ => report.excerpt.clone().unwrap_or_default(),
+            _ => report
+                .reviewing
+                .and_then(|kind| report.excerpts[kind.index()].clone())
+                .unwrap_or_default(),
         };
         self.request_text_with_mode(
             key.get(ui_language()),
@@ -130,6 +194,11 @@ impl PianoRoll {
                 let Some(report) = &mut view.issue else {
                     return;
                 };
+                if !std::sync::Arc::ptr_eq(&identity, &report.identity)
+                    || reviewing != report.reviewing
+                {
+                    return;
+                }
                 report.preview = None;
                 report.status = None;
                 match key {
@@ -142,8 +211,11 @@ impl PianoRoll {
                         issue_ui::fields(&mut report.draft, &title, value);
                     }
                     _ => {
-                        report.draft.revoke_context(CRASH);
-                        report.excerpt = Some(auris_session::issue_report::bounded(value, 12000));
+                        if let Some(kind) = report.reviewing {
+                            report.draft.revoke_context(kind);
+                            report.excerpts[kind.index()] =
+                                Some(auris_session::issue_report::bounded(value, 12000));
+                        }
                     }
                 }
                 cx.notify();
@@ -173,7 +245,7 @@ impl Report {
         let preview = self.preview.is_some();
         let id = if preview {
             "issue-markdown"
-        } else if self.reviewing {
+        } else if self.reviewing.is_some() {
             "issue-context"
         } else {
             "issue-form"
@@ -189,7 +261,7 @@ impl Report {
         let mut actions = div().flex().flex_wrap().gap(px(8.)).child(
             button(
                 "issue-back",
-                t(if preview || self.reviewing {
+                t(if preview || self.reviewing.is_some() {
                     Key::WorkshopBack
                 } else {
                     Key::Close
@@ -221,15 +293,32 @@ impl Report {
                     }),
                 ));
             }
-        } else if self.reviewing {
-            let excerpt = self.excerpt.as_deref().unwrap_or_default();
-            body =
-                body.child(lines(t(Key::IssuePrivacy)))
-                    .child(button("edit-excerpt", t(Key::IssueCrashReport)).on_click(
-                        cx.listener(|v, _, _, cx| v.edit_issue(Key::IssueCrashReport, cx)),
-                    ))
+        } else if let Some(kind) = self.reviewing {
+            let excerpt = self.excerpts[kind.index()].as_deref().unwrap_or_default();
+            body = body.child(lines(t(Key::IssuePrivacy)));
+            if self.pending.is_some() {
+                body = body.child(lines(t(Key::IssueLoading)));
+            } else if self.status.is_none() {
+                if excerpt.is_empty() {
+                    body = body.child(lines(t(Key::IssueNoContext)));
+                }
+                body = body
+                    .child(
+                        button("edit-excerpt", t(issue_ui::category_key(kind)))
+                            .block()
+                            .w_full()
+                            .py_2()
+                            .text_sm()
+                            .h_auto()
+                            .min_h(px(44.))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.edit_issue(issue_ui::category_key(kind), cx)
+                            })),
+                    )
                     .child(lines(excerpt));
-            let included = self.draft.includes(CRASH);
+            }
+            let included = self.draft.includes(kind);
             if included || !excerpt.trim().is_empty() {
                 actions = actions.child(
                     button(
@@ -240,16 +329,16 @@ impl Report {
                             Key::IssueAllowContext
                         }),
                     )
-                    .on_click(cx.listener(|v, _, _, cx| {
+                    .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(report) = &mut v.issue
-                            && let Some(text) = &report.excerpt
+                            && let Some(text) = &report.excerpts[kind.index()]
                         {
-                            if report.draft.includes(CRASH) {
-                                report.draft.revoke_context(CRASH);
+                            if report.draft.includes(kind) {
+                                report.draft.revoke_context(kind);
                             } else {
-                                report.draft.approve_context(CRASH, text.clone());
+                                report.draft.approve_context(kind, text.clone());
                             }
-                            report.reviewing = false;
+                            report.reviewing = None;
                             cx.notify();
                         }
                     })),
@@ -306,22 +395,31 @@ impl Report {
                     )
                     .child(lines(value));
             }
-            if self.excerpt.is_some() {
-                body =
-                    body.child(lines(t(Key::IssuePrivacy)))
-                        .child(button("issue-excerpt", t(Key::IssueCrashReport)).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                if let Some(report) = &mut v.issue {
-                                    report.reviewing = true;
-                                    cx.notify();
-                                }
-                            }),
-                        ))
-                        .child(lines(t(if self.draft.includes(CRASH) {
-                            Key::IssueIncluded
-                        } else {
-                            Key::IssueExcluded
-                        })));
+            body = body.child(lines(t(Key::IssuePrivacy)));
+            for kind in ContextKind::ALL {
+                if kind == CRASH && self.excerpts[kind.index()].is_none() {
+                    continue;
+                }
+                body = body
+                    .child(
+                        button(
+                            ("issue-excerpt", kind.index()),
+                            t(issue_ui::category_key(kind)),
+                        )
+                        .block()
+                        .w_full()
+                        .py_2()
+                        .text_sm()
+                        .h_auto()
+                        .min_h(px(44.))
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |v, _, _, cx| v.review_issue_context(kind, cx))),
+                    )
+                    .child(lines(t(if self.draft.includes(kind) {
+                        Key::IssueIncluded
+                    } else {
+                        Key::IssueExcluded
+                    })));
             }
             if issue_ui::ready(&self.draft) {
                 actions = actions.child(button("issue-preview", t(Key::IssuePreview)).on_click(

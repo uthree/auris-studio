@@ -27,6 +27,9 @@ mod gpui_agent;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_android;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/log_ring.rs"]
+mod logbook;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_audio_focus;

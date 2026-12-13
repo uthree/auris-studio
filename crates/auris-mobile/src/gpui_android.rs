@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use ::jni::{jni_sig, jni_str, objects::JString};
 use auris_session::SessionOptions;
 use gpui_mobile::{
-    android::{init_logger, jni},
+    android::jni,
     gpui::{Application, WindowOptions, prelude::*},
     packages::path_provider,
 };
@@ -12,22 +12,41 @@ use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
-    if let Some(root) = app.internal_data_path() {
-        // Set the native environment before starting application workers or loading plugins.
-        // On a translated ABI, Java's Os.setenv updates the VM's environment, which can
-        // differ from the one read by packaged native libraries.
-        let dictionary = root
-            .join(auris_session::library::DICTIONARY_FOLDER)
-            .join(auris_session::library::JAPANESE_DICTIONARY.sha256);
-        unsafe {
-            std::env::set_var("XDG_DATA_HOME", root);
-            std::env::set_var(auris_session::library::DICTIONARY_DIR_VAR, dictionary);
-        }
-    }
-    init_logger();
-    // Chain the desktop writer onto logcat once, even if Android recreates the activity.
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
+        if let Some(root) = app.internal_data_path() {
+            // Set the native environment before starting application workers or loading plugins.
+            // On a translated ABI, Java's Os.setenv updates the VM's environment, which can
+            // differ from the one read by packaged native libraries.
+            let dictionary = root
+                .join(auris_session::library::DICTIONARY_FOLDER)
+                .join(auris_session::library::JAPANESE_DICTIONARY.sha256);
+            unsafe {
+                std::env::set_var("XDG_CONFIG_HOME", &root);
+                std::env::set_var("XDG_DATA_HOME", root);
+                std::env::set_var(auris_session::library::DICTIONARY_DIR_VAR, dictionary);
+            }
+        }
+        // Keep only this process's own records, never the device-wide logcat stream.
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Info)
+                .with_tag("gpui-android")
+                .format(|out, record| {
+                    let message = record.args().to_string();
+                    // A periodic event-loop heartbeat would displace useful diagnostics.
+                    if !(record.target() == "gpui_mobile::android::jni"
+                        && message.starts_with("run_event_loop: heartbeat"))
+                    {
+                        crate::logbook::book().push(
+                            record.level(),
+                            record.target(),
+                            auris_session::issue_report::bounded(&message, 1000),
+                        );
+                    }
+                    write!(out, "{}: {}", record.target(), message)
+                }),
+        );
         use auris_session::diagnostics;
         jni::install_panic_hook();
         if let Some(root) = app.internal_data_path() {
