@@ -34,6 +34,9 @@ impl Bank {
             "legacy.onnx",
             "speaker.onnx",
             "variance.onnx",
+            "pitch.onnx",
+            "duration.onnx",
+            "duration_encoder.onnx",
             "linguistic_word.onnx",
             "linguistic_phone.onnx",
         ] {
@@ -229,4 +232,128 @@ fn invalid_embeddings_and_auxiliary_path_escapes_fail_before_inference() {
         VoiceModel::load_for_automatic_access(&bank.entry(), Acceleration::Cpu),
         Err(SingError::UnsafeAutomaticAccess { .. })
     ));
+}
+
+#[test]
+fn optional_pitch_model_preserves_edits_and_raw_frame_renders() {
+    use auris_singer::CurveSource;
+    use auris_vocal::{SingerNote, SingerScore};
+    let mut bank = Bank::new(false, false);
+    let dir = bank.root.join("dspitch");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("dsconfig.yaml"), "phonemes: ../phonemes.json\nlinguistic: ../linguistic_phone.onnx\npitch: ../pitch.onnx\nuse_continuous_acceleration: true\n").unwrap();
+    let mut voice =
+        VoiceModel::load_for_automatic_access(&bank.entry(), Acceleration::Cpu).unwrap();
+    assert_eq!(voice.capabilities().curves.pitch, CurveSource::Backend);
+    assert_eq!(voice.capabilities().curves.energy, CurveSource::Host);
+    let mut frames = phrase();
+    let raw = voice.sing(&frames, 0, 0).unwrap();
+    assert!((raw[0] - expected(false)).abs() < 1e-5);
+    frames.f0_hz[1] = 440.0;
+    frames.phonemes[5] = 0;
+    frames.f0_hz[5] = 0.0;
+    let mut score = SingerScore {
+        notes: vec![
+            SingerNote {
+                timing_pinned: false,
+                key: Some(57),
+                frame_length: 5,
+                lyric: "a".into(),
+            },
+            SingerNote {
+                timing_pinned: false,
+                key: None,
+                frame_length: 1,
+                lyric: String::new(),
+            },
+        ],
+    };
+    let render = voice
+        .sing_render_with(&frames, &score, 0, 0, |_, _| true)
+        .unwrap();
+    let pitch = render.backend_pitch.unwrap();
+    assert_eq!(pitch.hz.len(), 6);
+    assert!((pitch.hz[0] - 233.08188).abs() < 0.001);
+    assert!((pitch.hz[1] - 466.16376).abs() < 0.001);
+    assert_eq!(pitch.hz[5], 0.0);
+    assert!(render.samples[512] > render.samples[0]);
+    bank.config["pitch_strength"] = json!(0.5);
+    let mut half = bank.load().unwrap();
+    let pitch = half
+        .sing_render_with(&frames, &score, 0, 0, |_, _| true)
+        .unwrap()
+        .backend_pitch
+        .unwrap();
+    assert!((pitch.hz[0] - 226.44649).abs() < 0.001);
+    assert!((pitch.hz[1] - 452.89298).abs() < 0.001);
+    assert_eq!(pitch.hz[5], 0.0);
+    bank.config["pitch_strength"] = json!(0.0);
+    assert_eq!(
+        bank.load().unwrap().capabilities().curves.pitch,
+        CurveSource::Host
+    );
+    for invalid in [-0.1, 1.1] {
+        bank.config["pitch_strength"] = json!(invalid);
+        assert!(bank.load().is_err());
+    }
+    bank.config["pitch_strength"] = json!(1.0);
+    score.notes.pop();
+    assert!(voice.sing_score(&frames, &score, 0, 0).is_err());
+    bank.config["predict_pitch"] = json!(false);
+    let mut disabled = bank.load().unwrap();
+    assert_eq!(disabled.capabilities().curves.pitch, CurveSource::Host);
+    assert_eq!(disabled.sing(&phrase(), 0, 0).unwrap(), raw);
+}
+
+#[test]
+fn duration_predictor_moves_only_unpinned_score_phonemes() {
+    use auris_vocal::{SingerNote, SingerScore};
+    let mut bank = Bank::new(false, false);
+    let dir = bank.root.join("dsdur");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("dsconfig.yaml"),
+        "phonemes: ../phonemes.json\nlinguistic: ../duration_encoder.onnx\ndur: ../duration.onnx\n",
+    )
+    .unwrap();
+    let mut voice =
+        VoiceModel::load_for_automatic_access(&bank.entry(), Acceleration::Cpu).unwrap();
+    let mut frames = phrase();
+    frames.phonemes = vec![0, 0, 0, 2, 1, 1];
+    frames.energy = vec![0., 0., 0., 0.5, 1., 1.];
+    frames.f0_hz[..3].fill(0.);
+    let mut notes = SingerScore {
+        notes: vec![
+            SingerNote {
+                key: None,
+                timing_pinned: false,
+                frame_length: 3,
+                lyric: String::new(),
+            },
+            SingerNote {
+                key: Some(57),
+                timing_pinned: false,
+                frame_length: 3,
+                lyric: "ka".into(),
+            },
+        ],
+    };
+    let original = voice.sing(&frames, 0, 0).unwrap();
+    let predicted = voice.sing_score(&frames, &notes, 0, 0).unwrap();
+    assert_eq!(predicted.len(), original.len());
+    // The one-frame onset can borrow only the final frame of the rest.
+    assert_eq!(predicted[512], 0.);
+    assert_eq!(original[2 * 512], 0.);
+    assert!(predicted[2 * 512] > 0.);
+    notes.notes[1].timing_pinned = true;
+    assert_eq!(voice.sing_score(&frames, &notes, 0, 0).unwrap(), original);
+    bank.config["predict_dur"] = json!(false);
+    notes.notes[1].timing_pinned = false;
+    assert_eq!(
+        bank.load()
+            .unwrap()
+            .sing_score(&frames, &notes, 0, 0)
+            .unwrap(),
+        original
+    );
 }

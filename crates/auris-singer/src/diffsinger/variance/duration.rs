@@ -1,0 +1,267 @@
+//! Align DiffSinger duration predictions to vowel onsets on the score clock.
+use std::ops::Range;
+
+use auris_vocal::{SingerFrames, SingerScore, is_syllabic};
+use ort::value::Tensor;
+
+use super::{DiffScore, Predictor, inference, matching_speaker};
+use crate::diffsinger::{inventory_tokens, token_at};
+use crate::{ExpressionSpan, SingError};
+
+struct Phone {
+    source: Range<usize>,
+    note_start: usize,
+    midi: i64,
+}
+
+struct Group {
+    frames: Range<usize>,
+    phones: Range<usize>,
+    rest: bool,
+    pinned: bool,
+}
+
+// Keep note boundaries even when two adjacent syllables have identical tokens.
+fn layout(frames: &SingerFrames, notes: &SingerScore) -> (Vec<Phone>, Vec<Group>) {
+    let mut phones = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut start = 0;
+    for note in &notes.notes {
+        let end = start + note.frame_length as usize;
+        let mut first = phones.len();
+        let mut at = start;
+        for run in frames.phonemes[start..end].chunk_by(|a, b| a == b) {
+            phones.push(Phone {
+                source: at..at + run.len(),
+                note_start: start,
+                midi: i64::from(note.key.unwrap_or(0)),
+            });
+            at += run.len();
+        }
+        // A pickup consonant belongs to the incoming syllable but uses time
+        // before the vowel. Do not borrow from an edited or truncated note.
+        if !note.timing_pinned
+            && note.key.is_some()
+            && let Some(previous) = groups.last_mut()
+            && !previous.pinned
+            && let Some(onset) = phones[first..].iter().position(|p| {
+                let id = frames.phonemes[p.source.start];
+                is_syllabic(&frames.inventory[id as usize])
+            })
+            && previous.phones.len() + onset <= previous.frames.len()
+        {
+            first += onset;
+            previous.phones.end = first;
+        }
+        groups.push(Group {
+            frames: start..end,
+            phones: first..phones.len(),
+            rest: note.key.is_none(),
+            pinned: note.timing_pinned,
+        });
+        start = end;
+    }
+    (phones, groups)
+}
+
+impl Predictor {
+    pub(in crate::diffsinger) fn retime(
+        &mut self,
+        frames: &mut SingerFrames,
+        notes: &SingerScore,
+        speaker: Option<&str>,
+    ) -> Result<Vec<ExpressionSpan>, SingError> {
+        let (phones, groups) = layout(frames, notes);
+        if groups
+            .iter()
+            .all(|g| g.pinned || g.phones.len() == 1 && phones[g.phones.start].source == g.frames)
+        {
+            return Ok(vec![]);
+        }
+        let n = phones.len();
+        let ids = inventory_tokens(frames, &self.symbols);
+        let score = DiffScore {
+            tokens: phones
+                .iter()
+                .map(|p| token_at(frames, &ids, p.source.start))
+                .collect::<Result<_, _>>()?,
+            durations: phones.iter().map(|p| p.source.len() as i64).collect(),
+            f0: vec![0.0; n],
+        };
+        let div = groups.iter().map(|g| g.phones.len() as i64).collect();
+        let dur = groups.iter().map(|g| g.frames.len() as i64).collect();
+        let (encoder, mask) = self.encode(&score, Some((div, dur)))?;
+        let mask = mask.ok_or_else(|| {
+            SingError::Inference("DiffSinger duration encoder has no x_masks".into())
+        })?;
+        let midi: Vec<_> = phones.iter().map(|p| p.midi).collect();
+        let mut inputs = ort::inputs![
+            "encoder_out"=>encoder,
+            "x_masks"=>mask,
+            "ph_midi"=>Tensor::from_array(([1,n],midi)).map_err(inference)?,
+        ];
+        if !self.resources.speakers.is_empty() {
+            let id = matching_speaker(&self.resources.speakers, speaker)?;
+            self.resources.add_inputs(&mut inputs, &score, id as u32)?;
+        }
+        let result = self.predictor.run(inputs).map_err(inference)?;
+        let predicted = result
+            .get("ph_dur_pred")
+            .ok_or_else(|| SingError::Inference("Missing DiffSinger ph_dur_pred".into()))?;
+        let (shape, weights) = predicted.try_extract_tensor::<f32>().map_err(inference)?;
+        if **shape != [1, n as i64] || weights.len() != n || weights.iter().any(|v| !v.is_finite())
+        {
+            return Err(SingError::Inference(
+                "DiffSinger duration output must contain one finite value per phoneme".into(),
+            ));
+        }
+        Ok(apply(frames, &phones, &groups, weights))
+    }
+}
+
+fn apply(
+    frames: &mut SingerFrames,
+    phones: &[Phone],
+    groups: &[Group],
+    weights: &[f32],
+) -> Vec<ExpressionSpan> {
+    let old = frames.clone();
+    let mut spans = Vec::new();
+    for group in groups {
+        if group.pinned {
+            continue;
+        }
+        let runs = &phones[group.phones.clone()];
+        let weights = &weights[group.phones.clone()];
+        let count = group.frames.len();
+        let mut lengths: Vec<f64> = weights.iter().map(|v| f64::from(v.max(0.0))).collect();
+        // The model can allocate most of a pause to the next consonant.
+        // Keep its host length across silence and place its end on the beat.
+        if group.rest {
+            let mut remaining = count;
+            for i in (1..runs.len()).rev() {
+                let length = runs[i].source.len().min(remaining - i);
+                lengths[i] = length as f64;
+                remaining -= length;
+            }
+            lengths[0] = remaining as f64;
+        }
+        // Reserve the original onset lengths when the preceding syllable
+        // can afford them. Even a very short group must keep every phone.
+        let mut minimum: Vec<_> = runs
+            .iter()
+            .map(|p| {
+                if p.note_start == group.frames.end {
+                    p.source.len()
+                } else {
+                    1
+                }
+            })
+            .collect();
+        let mut reserved = minimum.iter().sum::<usize>();
+        if reserved > count {
+            minimum.fill(1);
+            reserved = runs.len();
+        }
+        let total = lengths.iter().sum::<f64>();
+        if total == 0.0 {
+            lengths.fill(1.0);
+        }
+        let total = lengths.iter().sum::<f64>();
+        let mut at = group.frames.start;
+        let mut sum = 0.0;
+        for (i, (phone, length)) in runs.iter().zip(lengths).enumerate() {
+            sum += length;
+            reserved -= minimum[i];
+            // Round cumulative boundaries within the remaining frame budget.
+            let end = (group.frames.start + (count as f64 * sum / total).round() as usize)
+                .clamp(at + minimum[i], group.frames.end - reserved);
+            let src = &phone.source;
+            frames.phonemes[at..end].fill(old.phonemes[src.start]);
+            for t in at..end {
+                frames.energy[t] = old.energy[src.start + (t - at) * src.len() / (end - at)];
+            }
+            if phone.note_start > at {
+                frames.f0_hz[at..end].fill(old.f0_hz[phone.note_start]);
+                spans.push(ExpressionSpan {
+                    frames: at..end,
+                    control_frame: phone.note_start,
+                });
+            }
+            at = end;
+        }
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auris_vocal::SingerNote;
+
+    fn syllable(pinned: bool) -> (SingerFrames, SingerScore) {
+        let frames = SingerFrames {
+            hop_seconds: 0.01,
+            inventory: vec!["sil".into(), "k".into(), "a".into()],
+            phonemes: vec![0, 0, 0, 0, 0, 1, 1, 2, 2, 2],
+            energy: vec![0., 0., 0., 0., 0., 0.2, 0.4, 0.7, 0.8, 0.9],
+            f0_hz: vec![0., 0., 0., 0., 0., 440., 440., 440., 440., 440.],
+        };
+        let notes = SingerScore {
+            notes: vec![
+                SingerNote {
+                    timing_pinned: false,
+                    key: None,
+                    frame_length: 5,
+                    lyric: String::new(),
+                },
+                SingerNote {
+                    timing_pinned: pinned,
+                    key: Some(69),
+                    frame_length: 5,
+                    lyric: "ka".into(),
+                },
+            ],
+        };
+        (frames, notes)
+    }
+
+    #[test]
+    fn pickup_borrows_only_from_the_end_of_a_rest() {
+        let (mut frames, notes) = syllable(false);
+        let (phones, groups) = layout(&frames, &notes);
+        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.]);
+        assert_eq!(frames.phonemes, [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
+        assert_eq!(&frames.energy[3..6], &[0.2, 0.4, 0.7]);
+        assert_eq!(spans[0].frames, 3..5);
+        assert_eq!(spans[0].control_frame, 5);
+    }
+
+    #[test]
+    fn long_pause_does_not_turn_an_onset_into_a_sustained_nasal() {
+        let (mut frames, notes) = syllable(false);
+        frames.inventory[1] = "m".into();
+        let (phones, groups) = layout(&frames, &notes);
+        apply(&mut frames, &phones, &groups, &[0.5, 29., 7.]);
+        assert_eq!(frames.phonemes, [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn a_short_prediction_keeps_the_onset_between_two_vowels() {
+        let (mut frames, mut notes) = syllable(false);
+        notes.notes[0].key = Some(67);
+        frames.phonemes[..5].fill(2);
+        let (phones, groups) = layout(&frames, &notes);
+        apply(&mut frames, &phones, &groups, &[12., 0.1, 5.]);
+        assert_eq!(frames.phonemes, [2, 2, 2, 1, 1, 2, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn manual_timing_never_moves_even_with_extreme_predictions() {
+        let (mut frames, notes) = syllable(true);
+        let before = frames.clone();
+        let (phones, groups) = layout(&frames, &notes);
+        assert!(apply(&mut frames, &phones, &groups, &[1., 100., 0.]).is_empty());
+        assert_eq!(frames, before);
+    }
+}
