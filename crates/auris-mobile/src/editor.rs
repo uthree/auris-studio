@@ -2727,6 +2727,22 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn update_performance(
+        &mut self,
+        clip: ClipId,
+        stack: Vec<auris_session::prelude::NoteTransform>,
+    ) -> Result<()> {
+        self.session.set_clip_transforms(clip, stack)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn freeze_performance(&mut self, clip: ClipId) -> Result<()> {
+        self.session.freeze_clip_transforms(clip)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn apply_preset(&mut self, clip: ClipId, name: &str) -> Result<()> {
         self.session.apply_performance_preset(clip, name)?;
         Ok(())

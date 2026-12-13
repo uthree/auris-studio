@@ -1,54 +1,13 @@
 //! Controls for a continuous strumming hand and partial upstrokes.
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::performance::{PerformDial, rank};
+use crate::ui::performance::PerformDial;
 use crate::ui::widgets::disclosure;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, prelude::*};
 
-/// Reads a configurable strum or an older attack-clock stroke.
-pub(crate) fn strum_settings(stack: &[NoteTransform]) -> Strum {
-    stack
-        .iter()
-        .find_map(|t| match t {
-            NoteTransform::Strum { settings } => Some(settings.clone()),
-            NoteTransform::Stroke {
-                spread_ms,
-                direction,
-            } => Some(Strum {
-                spread_ms: *spread_ms,
-                direction: *direction,
-                clock: StrumClock::Attacks,
-                ..Strum::default()
-            }),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
-/// Replaces a strumming stage in its original stack position.
-pub(crate) fn with_strum_settings(stack: &[NoteTransform], settings: Strum) -> Vec<NoteTransform> {
-    let mut out = stack.to_vec();
-    let stage = NoteTransform::Strum { settings };
-    let at = out.iter().position(|t| {
-        matches!(
-            t,
-            NoteTransform::Strum { .. } | NoteTransform::Stroke { .. }
-        )
-    });
-    if let Some(at) = at {
-        out[at] = stage;
-    } else {
-        let at = out
-            .iter()
-            .position(|t| rank(t) > rank(&stage))
-            .unwrap_or(out.len());
-        out.insert(at, stage);
-    }
-    out
-}
-
+pub(crate) use super::performance_dials::{strum_settings, with_strum_settings};
 fn clock_key(clock: StrumClock) -> Key {
     match clock {
         StrumClock::Attacks => Key::PerformStrumAttacks,

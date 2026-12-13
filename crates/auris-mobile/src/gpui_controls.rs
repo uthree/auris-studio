@@ -43,6 +43,7 @@ pub(super) enum Panel {
     TimbreMap,
     SoundFonts,
     Parameters,
+    Performance,
     PerformancePresets,
     #[cfg(target_os = "android")]
     SavePerformance,
@@ -97,6 +98,7 @@ impl Panel {
             Self::SavePerformance => auris_i18n::Key::PerformPresetSave.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::DeletePerformance => auris_i18n::Key::PerformPresetDelete.get(ui_language()),
+            Self::Performance => auris_i18n::Key::PerformHeading.get(ui_language()),
             Self::PerformancePresets => auris_i18n::Key::PerformPresetMenu.get(ui_language()),
             Self::Parameters => auris_i18n::Key::MobileParameters.get(ui_language()),
             Self::Mixer => auris_i18n::Key::Mixer.get(ui_language()),
@@ -316,6 +318,7 @@ impl PianoRoll {
             self.sample_layers = None;
             self.layer_drag = None;
             self.parameter_preview = None;
+            self.performance_preview = None;
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
@@ -344,12 +347,18 @@ impl PianoRoll {
                 .child(self.render_timbre_finder(_window, cx))
                 .into_any_element();
         }
+        #[cfg(target_os = "android")]
+        let content = content.when(
+            matches!(self.panel, Panel::Parameters | Panel::Performance),
+            |list| list.child(slider_scroll_capture(cx)),
+        );
         let content = content
             .id(("controls", self.panel as usize))
             // The transfer screen temporarily replaces the editor during a file pick.
-            .when(self.panel == Panel::Parameters, |list| {
-                list.track_scroll(&self.parameter_scroll)
-            })
+            .when(
+                matches!(self.panel, Panel::Parameters | Panel::Performance),
+                |list| list.track_scroll(&self.parameter_scroll),
+            )
             .overflow_y_scroll();
         #[cfg(target_os = "android")]
         if self.panel == Panel::SoundFonts
@@ -580,6 +589,11 @@ impl PianoRoll {
             Panel::SavePerformance | Panel::DeletePerformance => {
                 content.child(manage_performance(editor, self.panel, cx))
             }
+            Panel::Performance => content.child(super::performance::panel(
+                editor,
+                self.performance_preview,
+                cx,
+            )),
             Panel::PerformancePresets => content.child(performance_presets(editor, cx)),
             Panel::Parameters => {
                 let content =
@@ -602,10 +616,20 @@ impl PianoRoll {
                             "perform-preset",
                             format!("{} · {label}", Key::PerformPresetMenu.get(ui_language())),
                         )
+                        .flex_shrink_0()
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.show_panel(Panel::PerformancePresets, cx)
                         }))
                     }));
+                let content = content.when(editor.roll_clip().is_some(), |list| {
+                    list.child(
+                        button("perform-open", Panel::Performance.label())
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.show_panel(Panel::Performance, cx)
+                            })),
+                    )
+                });
                 let track = editor.track();
                 let content = if editor.current_instrument() == Some(SFX_ID) {
                     content
@@ -1445,4 +1469,84 @@ pub(super) fn slider_bar(
         }
         cx.notify();
     })
+}
+
+#[cfg(any(test, target_os = "android"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SliderAxis {
+    Adjust,
+    Scroll(Pixels),
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn slider_axis(dx: Pixels, dy: Pixels, offset: Pixels) -> Option<SliderAxis> {
+    if dx.abs().max(dy.abs()) < px(5.) {
+        None
+    } else if dy.abs() > dx.abs() {
+        Some(SliderAxis::Scroll(offset))
+    } else {
+        Some(SliderAxis::Adjust)
+    }
+}
+
+// GPUI offers touch drags on contact, before the direction is known. Keep
+// vertical motion on the list even when the starting slider scrolls away.
+#[cfg(target_os = "android")]
+fn slider_scroll_capture(cx: &Context<PianoRoll>) -> impl IntoElement {
+    use crate::gpui::{DispatchPhase, TouchDragEvent, TouchPhase};
+    let capture = cx.listener(|view, event: &TouchDragEvent, _, cx| {
+        if event.phase == TouchPhase::Started {
+            view.slider_axis = None;
+            return;
+        }
+        if view.slider_axis.is_none()
+            && view.performance_preview.is_none()
+            && view.parameter_preview.is_none()
+        {
+            return;
+        }
+        let delta = event.position - event.start_position;
+        let mut offset = view.parameter_scroll.offset();
+        let axis = view
+            .slider_axis
+            .or_else(|| slider_axis(delta.x, delta.y, offset.y));
+        view.slider_axis = match event.phase {
+            TouchPhase::Ended | TouchPhase::Cancelled => None,
+            _ => axis,
+        };
+        if let Some(SliderAxis::Scroll(start)) = axis {
+            view.performance_preview = None;
+            view.parameter_preview = None;
+            offset.y = (start + delta.y).clamp(-view.parameter_scroll.max_offset().y, px(0.));
+            view.parameter_scroll.set_offset(offset);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    });
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    capture(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+#[cfg(test)]
+#[test]
+fn slider_scroll_distinguishes_jitter_from_a_vertical_swipe() {
+    assert_eq!(slider_axis(px(1.), px(3.), px(-20.)), None);
+    assert_eq!(
+        slider_axis(px(4.), px(-15.), px(-20.)),
+        Some(SliderAxis::Scroll(px(-20.)))
+    );
+    assert_eq!(
+        slider_axis(px(-15.), px(4.), px(-20.)),
+        Some(SliderAxis::Adjust)
+    );
 }

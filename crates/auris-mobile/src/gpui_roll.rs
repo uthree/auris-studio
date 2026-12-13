@@ -116,6 +116,8 @@ mod mixer;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/mixer_routing_ui.rs"]
 mod mixer_routing_ui;
+#[path = "gpui_performance.rs"]
+mod performance;
 #[cfg(target_os = "android")]
 #[path = "gpui_pins.rs"]
 mod pins;
@@ -206,6 +208,8 @@ mod param_widget;
 mod part;
 #[path = "../../auris-gpui/src/ui/part_recipe.rs"]
 pub(crate) mod part_recipe;
+#[path = "../../auris-gpui/src/ui/performance_dials.rs"]
+mod performance_dials;
 #[path = "../../auris-gpui/src/ui/picker_label.rs"]
 mod picker_label;
 #[path = "gpui_pointer_input.rs"]
@@ -379,6 +383,9 @@ pub(super) struct PianoRoll {
     pad_choke: Option<(auris_session::prelude::TrackId, u8)>,
     sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
     layer_drag: Option<layer::LayerDrag>,
+    #[cfg(target_os = "android")]
+    slider_axis: Option<controls::SliderAxis>,
+    performance_preview: Option<performance::Preview>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
     part: part::PartState,
@@ -567,6 +574,9 @@ impl PianoRoll {
             pad_choke: None,
             sample_layers: None,
             layer_drag: None,
+            #[cfg(target_os = "android")]
+            slider_axis: None,
+            performance_preview: None,
             parameter_preview: None,
             parameter_choice: None,
             part: part::PartState::default(),

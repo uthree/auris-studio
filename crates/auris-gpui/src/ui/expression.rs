@@ -1,54 +1,13 @@
 //! Independent expression controls and MIDI groove reference selection.
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::performance::{PerformDial, rank};
+use crate::ui::performance::PerformDial;
 use crate::ui::widgets::disclosure;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, prelude::*};
 
-pub(crate) fn expression_settings(stack: &[NoteTransform], seed: u64) -> Expression {
-    stack
-        .iter()
-        .find_map(|stage| match stage {
-            NoteTransform::Expression { settings } => Some(settings.clone()),
-            NoteTransform::Humanize { amount, seed } => Some(Expression {
-                timing: *amount,
-                velocity: *amount,
-                seed: *seed,
-                ..Expression::default()
-            }),
-            _ => None,
-        })
-        .unwrap_or(Expression {
-            seed,
-            ..Expression::default()
-        })
-}
-
-pub(crate) fn with_expression_settings(
-    stack: &[NoteTransform],
-    settings: Expression,
-) -> Vec<NoteTransform> {
-    let mut out = stack.to_vec();
-    let stage = NoteTransform::Expression { settings };
-    if let Some(at) = out.iter().position(|t| {
-        matches!(
-            t,
-            NoteTransform::Expression { .. } | NoteTransform::Humanize { .. }
-        )
-    }) {
-        out[at] = stage;
-    } else {
-        let at = out
-            .iter()
-            .position(|t| rank(t) > rank(&stage))
-            .unwrap_or(out.len());
-        out.insert(at, stage);
-    }
-    out
-}
-
+pub(crate) use super::performance_dials::{expression_settings, with_expression_settings};
 impl AurisApp {
     pub(crate) fn expression_detail_rows(
         &self,

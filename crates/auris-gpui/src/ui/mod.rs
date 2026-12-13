@@ -73,6 +73,7 @@ pub(crate) mod param_widget;
 pub mod part;
 mod part_recipe;
 pub mod performance;
+mod performance_dials;
 pub mod performance_presets;
 pub(crate) mod physical_bodies;
 pub(crate) mod physical_model;
