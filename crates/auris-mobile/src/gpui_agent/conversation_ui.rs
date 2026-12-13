@@ -583,6 +583,35 @@ impl PianoRoll {
                     )
                     .child(copy),
             );
+        let entry = entry.children(
+            self.agent
+                .auditions
+                .clips(conversation, id)
+                .iter()
+                .enumerate()
+                .map(|(index, clip)| {
+                    let clip = std::sync::Arc::clone(clip);
+                    let label = super::agent_transcript::audition_label(&clip.label)
+                        .unwrap_or(Key::HistoryListen);
+                    button(
+                        (
+                            if index == 0 {
+                                "agent-audition"
+                            } else {
+                                "agent-audition-after"
+                            },
+                            id as usize,
+                        ),
+                        label.get(ui_language()),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.open_agent_file_preview(
+                            Source::Audition(std::sync::Arc::clone(&clip)),
+                            cx,
+                        );
+                    }))
+                }),
+        );
         match detail {
             Some(detail) => entry
                 .child(

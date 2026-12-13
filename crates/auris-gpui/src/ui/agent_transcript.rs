@@ -2,6 +2,15 @@
 use auris_i18n::Key;
 use auris_session::conversations::ConversationContent as Content;
 
+/// Identify each half of the audio comparison in either agent panel.
+pub(super) fn audition_label(label: &str) -> Option<Key> {
+    match label {
+        "before" => Some(Key::AgentHeardBefore),
+        "after" => Some(Key::AgentHeardAfter),
+        _ => None,
+    }
+}
+
 /// A tool cancellation is terminal without pretending the tool itself failed.
 pub(super) fn tool_mark(ok: bool, line: &str) -> &'static str {
     if line.is_empty() {

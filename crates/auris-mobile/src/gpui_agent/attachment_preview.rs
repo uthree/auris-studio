@@ -31,6 +31,7 @@ use super::{
 };
 
 pub(super) enum Source {
+    Audition(Arc<auris_session::audio_audition::AuditionClip>),
     Spectrum(String),
     Inspection(String),
     Draft(StagedAttachment),
@@ -48,6 +49,10 @@ pub(super) enum Source {
 impl Source {
     fn title(&self) -> String {
         match self {
+            Self::Audition(clip) => super::agent_transcript::audition_label(&clip.label)
+                .unwrap_or(Key::HistoryListen)
+                .get(ui_language())
+                .to_owned(),
             Self::Spectrum(_) => Key::VisualizerSpectrum.get(ui_language()).to_owned(),
             Self::Inspection(_) => Key::VisualizerSpectrogram.get(ui_language()).to_owned(),
             Self::Draft(file) => file_name(&file.path),
@@ -57,6 +62,11 @@ impl Source {
 
     fn load(self, rate: f64) -> Result<Content, String> {
         let path = match &self {
+            Self::Audition(clip) => {
+                return clip
+                    .audio(rate)
+                    .map(|audio| Content::Audio(Arc::new(audio)));
+            }
             Self::Spectrum(detail) | Self::Inspection(detail) => {
                 let failed = || Key::SpectrogramFailed.get(ui_language()).to_owned();
                 let picture = if matches!(self, Self::Inspection(_)) {

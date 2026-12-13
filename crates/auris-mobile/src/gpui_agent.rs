@@ -51,6 +51,7 @@ const TOOLS: &[&str] = &[
     "lint_project",
     "modulation_spectrum",
     "inspect_audio",
+    "listen",
     "apply_lint_fixes",
     "ignore_lint",
     "read_notes",
@@ -132,6 +133,32 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::Listen {
+                start_bar,
+                bars,
+                compare_to,
+            } => {
+                let lang = ui_language();
+                let mut summary = format!(
+                    "{} · {} · WAV",
+                    Key::ProblemsMix.get(lang),
+                    bar_range(*start_bar, *bars)
+                );
+                if compare_to.is_some() {
+                    summary.push_str(&format!(
+                        " · {} + {}",
+                        Key::AgentHeardBefore.get(lang),
+                        Key::AgentHeardAfter.get(lang)
+                    ));
+                }
+                (
+                    "sending rendered audio",
+                    format!(
+                        "{summary}\n{}",
+                        Key::AgentAttachmentAudioRelayHint.get(lang)
+                    ),
+                )
+            }
             Command::InspectAudio {
                 section,
                 instance,
@@ -748,7 +775,8 @@ impl Approval {
             label,
             summary,
             command,
-            revision: parsed.is_mutating().then(|| editor.session().revision()),
+            revision: (parsed.is_mutating() || matches!(parsed, Command::Listen { .. }))
+                .then(|| editor.session().revision()),
             needs_confirmation: !matches!(
                 parsed,
                 Command::OfferChoices { .. } | Command::SuggestIssueReport { .. }
@@ -834,6 +862,7 @@ impl Drop for PendingAgentJob {
 
 pub(super) struct AgentPanel {
     job: Option<PendingAgentJob>,
+    auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
     settings: Connection,
     choosing_provider: bool,
@@ -869,6 +898,7 @@ impl AgentPanel {
         Self {
             settings,
             job: None,
+            auditions: Default::default(),
             pending_problem: None,
             choosing_provider: false,
             path,
@@ -1116,6 +1146,7 @@ impl AgentPanel {
     }
 
     fn pause_queue_for_connection_change(&mut self) {
+        self.auditions = Default::default();
         self.queue_paused = !self.history.queued().is_empty();
         self.history.forget_attachment_authorizations();
     }
@@ -1220,12 +1251,16 @@ impl AgentPanel {
 
     fn start(&mut self, prepared: Prepared, editor: &mut Editor) -> Result<(), String> {
         self.issue_invitation = None;
+        if let Some(active) = &self.history.active {
+            self.auditions.bind(editor, &active.info.id);
+        }
         let withheld_tools = auris_toolbox::live_agent::definitions()
             .into_iter()
             .map(|tool| tool.name)
             .chain([auris_toolbox::internet_search::NAME.into()])
             .filter(|name| {
                 !TOOLS.contains(&name.as_str())
+                    || (name == "listen" && self.settings.provider != Provider::Relay)
                     || (name == "lyric_accent" && editor.session().japanese_dictionary().is_none())
             })
             .collect();
@@ -1272,6 +1307,7 @@ impl AgentPanel {
                     "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
                     "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
                     "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
+                    "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
                     "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
@@ -1322,7 +1358,9 @@ impl AgentPanel {
                         format!(
                             "{} · {}",
                             Key::AgentDenyOnce.get(ui_language()),
-                            if approval.operation.name == "edit_project.inspect_audio" {
+                            if approval.operation.name == "edit_project.listen" {
+                                Key::HistoryListen.get(ui_language())
+                            } else if approval.operation.name == "edit_project.inspect_audio" {
                                 Key::VisualizerSpectrogram.get(ui_language())
                             } else if approval.operation.name == "edit_project.modulation_spectrum"
                             {
@@ -1435,6 +1473,49 @@ impl AgentPanel {
         Ok(())
     }
 
+    fn reply_audition(
+        &mut self,
+        args: &Value,
+        audition: auris_session::audio_audition::Audition,
+    ) -> Result<(), String> {
+        // Serialize directly to avoid a second full set of WAV strings in a JSON tree.
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            event: &'static str,
+            ok: bool,
+            audition: &'a auris_session::audio_audition::Audition,
+        }
+        let wire = serde_json::to_string(&Wire {
+            event: "edit_result",
+            ok: true,
+            audition: &audition,
+        })
+        .map_err(|error| error.to_string())?;
+        self.worker
+            .as_ref()
+            .ok_or("The agent is disconnected")?
+            .send(&wire)?;
+        self.history.push(
+            ConversationContent::Tool {
+                name: "edit_project".into(),
+                args: args.to_string(),
+                ok: true,
+                line: Key::HistoryListen.get(ui_language()).to_owned(),
+                detail: audition.text(),
+            },
+            self.settings.profile().model.clone(),
+        );
+        if let Some(message) = self
+            .history
+            .active
+            .as_ref()
+            .and_then(|c| c.transcript.messages.last())
+        {
+            self.auditions.remember(message.id, audition.clips);
+        }
+        Ok(())
+    }
+
     fn reply_tool(&mut self, args: &Value, result: Result<String, String>) -> Result<(), String> {
         let ok = result.is_ok();
         let detail = result.unwrap_or_else(|error| error);
@@ -1464,7 +1545,11 @@ impl AgentPanel {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
                 if let Some(approval) = Approval::from_event(&event, editor) {
-                    if approval.needs_confirmation {
+                    if approval.command["action"] == "listen"
+                        && self.settings.provider != Provider::Relay
+                    {
+                        self.reject(&event["id"], "Listening requires an audio-capable relay.")?;
+                    } else if approval.needs_confirmation {
                         self.pending = Some(approval);
                         self.scroll.scroll_to_bottom();
                     } else {
@@ -1492,7 +1577,7 @@ impl AgentPanel {
                         let command: Result<Command, _> = serde_json::from_value(command);
                         let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
                         match (command, lock) {
-                            (Ok(command),Ok(lock)) if command.needs_worker() || matches!(&command, Command::InspectAudio { .. }) =>{
+                            (Ok(command),Ok(lock)) if command.needs_worker() || matches!(&command, Command::InspectAudio { .. } | Command::Listen { .. }) =>{
                                 match self.start_agent_job(editor,command,event["command"].clone(),lock){
                                     Ok(())=>return Ok(()),
                                     Err(error)=>Err(error),
@@ -1669,6 +1754,9 @@ impl AgentPanel {
                 Err(mpsc::TryRecvError::Disconnected) => Err("Agent operation interrupted".into()),
             };
             let sent = match result {
+                Ok(agent_analysis::Reply::Audition(audition)) => {
+                    self.reply_audition(&job.command, audition)
+                }
                 Ok(agent_analysis::Reply::Inspection(report)) => {
                     self.history.push(
                         ConversationContent::Tool {
@@ -2103,7 +2191,7 @@ impl PianoRoll {
                 .child(
                     div()
                         .id(("approval-description", approval.id as usize))
-                        .max_h(px(88.))
+                        .max_h(px(120.))
                         .overflow_y_scroll()
                         .child(approval.summary.clone()),
                 )

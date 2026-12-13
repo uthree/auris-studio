@@ -502,11 +502,8 @@ impl AurisApp {
                 .iter()
                 .enumerate()
                 .filter_map(|(clip, recording)| {
-                    let label = match recording.clip.label.as_str() {
-                        "before" => Some(Key::AgentHeardBefore.get(language)),
-                        "after" => Some(Key::AgentHeardAfter.get(language)),
-                        _ => None,
-                    };
+                    let label = super::agent_transcript::audition_label(&recording.clip.label)
+                        .map(|key| key.get(language));
                     let player = app
                         .update(cx, |this, cx| {
                             this.render_audio_player(
