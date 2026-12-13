@@ -193,6 +193,14 @@ pub(crate) fn voice_credits<E: IntoElement>(
         if track.mixer.mute || !track.kind.is_singer() {
             continue;
         }
+        // A stale take still plays the original voice, even with no model installed.
+        if let Some(label) = track.kind.as_singer().and_then(rendered_voicevox_credit) {
+            let line = format!("{}:{}", Key::VoiceBackendVoicevox.get(language), label);
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+            continue;
+        }
         let Ok(Some(info)) = session.singer_voice_info(track.id) else {
             continue;
         };
@@ -238,6 +246,18 @@ pub(crate) fn voice_credits<E: IntoElement>(
     )
 }
 
+fn rendered_voicevox_credit(singer: &auris_session::prelude::SingerTrack) -> Option<&str> {
+    let evidence = singer.take.as_ref()?.provenance.as_deref()?;
+    if evidence.identity.backend != "voicevox" {
+        return None;
+    }
+    let label = evidence.settings.get("voicevox_style_name")?.trim();
+    if label.is_empty() || label.len() > 512 || label.contains(char::is_control) {
+        return None;
+    }
+    Some(voicevox_credit_name(label))
+}
+
 // VoicevoxStyle::label combines the character and style for selection. A character
 // shared by several styles should only appear once in the credit draft.
 fn voicevox_credit_name(label: &str) -> &str {
@@ -249,7 +269,26 @@ fn voicevox_credit_name(label: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::voicevox_credit_name;
+    use super::{rendered_voicevox_credit, voicevox_credit_name};
+
+    #[test]
+    fn export_preserves_rendered_voice_without_a_current_model() {
+        let mut singer: auris_session::prelude::SingerTrack =
+            serde_json::from_value(serde_json::json!({
+                "instrument_id":"preview", "clips":[],
+                "take":{"source":11,"fingerprint":1,"seed":2}
+            }))
+            .unwrap();
+        assert_eq!(rendered_voicevox_credit(&singer), None);
+        let take = singer.take.as_mut().unwrap();
+        take.provenance = Some(Default::default());
+        let evidence = take.provenance.as_mut().unwrap();
+        evidence.identity.backend = "voicevox".into();
+        evidence
+            .settings
+            .insert("voicevox_style_name".into(), "四国めたん / ノーマル".into());
+        assert_eq!(rendered_voicevox_credit(&singer), Some("四国めたん"));
+    }
 
     #[test]
     fn voicevox_credit_uses_the_character_across_styles() {

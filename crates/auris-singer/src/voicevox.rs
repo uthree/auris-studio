@@ -1053,6 +1053,11 @@ impl SingingBackend for VoicevoxBackend {
         let mut settings =
             BTreeMap::from([("frame_rate".into(), self.config.frame_rate.to_string())]);
         if let Some(style) = self.config.styles.get(speaker as usize) {
+            // Preserve the configured display label even if the track switches voices later.
+            let label = style.name.trim();
+            if !label.is_empty() && label.len() <= 512 && !label.contains(char::is_control) {
+                settings.insert("voicevox_style_name".into(), label.to_owned());
+            }
             settings.insert("query_style_id".into(), style.query_style_id.to_string());
             settings.insert("decode_style_id".into(), style.decode_style_id.to_string());
         }
@@ -1842,6 +1847,7 @@ mod tests {
             .unwrap()
             .provenance
             .unwrap();
+        assert_eq!(frozen.settings["voicevox_style_name"], "Fixture");
         assert_eq!(frozen.identity.model.id.value.as_deref(), Some("model-a"));
         assert_eq!(second.identity.model.id.value.as_deref(), Some("model-b"));
         assert_eq!(first.provenance.as_ref(), Some(&frozen));
