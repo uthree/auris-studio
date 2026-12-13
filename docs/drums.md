@@ -29,6 +29,13 @@ Beater hardness and strike position change the distribution of modal energy; dam
 resonance decay change how fast every band falls (100% is the measured rate).
 The level parameter keeps its existing identity in saved projects.
 
+The kit follows the GM map for alternate hits. Try acoustic bass drum (35), side stick (37),
+hand clap (39), electric snare (40), pedal hat (44), China (52), ride bell (53), splash (55),
+second crash (57) and second ride (59). These use the existing pad families with their own
+tuning, excitation and decay. The acoustic snare (38) modulates wire noise with head motion.
+Run `cargo run -p auris-synth --example drum_demo -- variants.wav --variants` to hear
+the isolated hits followed by a groove.
+
 Open the kit's instrument editor to see the actual modal displacement on a tilted surface
 grid and the first eight modal magnitudes. Up to four recent hits are displayed together,
 with separate membrane and plate geometry. Use Previous drum / Next drum to choose a pad,
