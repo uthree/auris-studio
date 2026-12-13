@@ -272,10 +272,9 @@ upper partials first, so at the bottom a note is its pick's click and a short, d
 reaches notes already sounding, and the open strings too. Above the middle it does nothing.
 Letting a key go is the fretting hand easing off: the note stops within **Release**. On the
 guitars and the bass a note played softer than **Mute Velocity** and let go within **Mute Length** is a
-dead note instead: the finger relaxes onto the string without leaving it, and every partial is
-gone within a couple of hundredths of a second — the chk of a muted strum. A bass's finger
-takes a little longer, a cycle and a half of its low E, so its dead note keeps a thump of
-pitch; a slapped one is stopped the same way. Nothing about such a
+dead note instead. The fretting finger stops most of the motion in a few milliseconds.
+A faint ring follows, with the high partials fading first. On bass the ring is stronger
+and lasts longer, including on slapped notes. Nothing about such a
 note is decided before its key comes up, since an instrument cannot know how long a note will
 be, so until then it is a soft pluck; write the chk short. **Mute Velocity** at zero turns this
 off. A finger that leaves a fretted note on a wound string (the lowest three of a guitar's, every
@@ -284,8 +283,9 @@ crosses the ridges of its winding as it goes: a squeak that rises with the hand'
 couple of kilohertz at the top, and stops short where the finger comes down. **Finger Noise**
 is how many of those notes squeak; the plain strings, open strings, harmonics and dead notes
 never do. A held note slid along a wound string drags the same finger over the same ridges for
-as long as it moves: a pitch bend that keeps going one way for more than a semitone and a half
-is that slide, and the squeak follows the hand, higher the faster it goes and lower up the neck,
+as long as it moves. The heavier bass windings add a broadband scratch to the winding tone.
+A pitch bend that keeps going one way for at least two and a half semitones triggers
+the slide, and the squeak follows the hand, higher the faster it goes and lower up the neck,
 where a semitone is a shorter move. A vibrato, which turns round inside that, and a bend sent
 all at once are not slides. Slides squeak whenever **Finger Noise** is above zero.
 **Fret Buzz** lowers the action, three quarters of the way at its top: a hard pluck then digs
