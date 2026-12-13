@@ -224,7 +224,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("level", -10.0),
                         ],
                     ),
-                    ("Guitar harmonics", &[("technique", 1.0), ("level", -8.0)]),
+                    ("Guitar harmonics", &[("technique", 1.0), ("level", -5.5)]),
                 ],
             ),
             family(

@@ -2060,6 +2060,16 @@ fn a_palm_at_the_bridge_shortens_a_held_note_and_takes_its_top_first() {
 }
 
 #[test]
+fn a_resting_palm_keeps_the_body_of_the_note_beyond_the_attack() {
+    // IDMT muted E and A strings still carry a low note after 200 ms.
+    for (model, key) in [(Model::ElectricGuitar, 45), (Model::Bass, 30)] {
+        let audio = rig(model, 48_000.0).render(24_000, &[controller(0, 75, 0.25), on(key, 0.7)]);
+        let drop = level_db(&audio[..1_440]) - level_db(&audio[10_560..12_960]);
+        assert!((3.0..19.0).contains(&drop), "{model:?}: {drop} dB");
+    }
+}
+
+#[test]
 fn a_palm_laid_on_a_ringing_string_stops_it_and_lifted_lets_the_next_ring() {
     let mut guitar = rig(Model::Guitar, 48_000.0);
     let e3 = hz(52);
@@ -3675,7 +3685,7 @@ fn a_low_bowed_string_comes_right_soon_after_its_attack_and_after_each_turn_of_t
 #[test]
 fn a_soft_note_let_go_at_once_is_a_dead_note() {
     // The chk of a muted strum: played softly and let go within the Mute Length, the fretting
-    // finger relaxes onto the string and stops it within a couple of hundredths of a second.
+    // finger arrests most of the motion and leaves a short, damped ring.
     // Anything harder, longer, or with the control at zero is let go as any note is. The
     // bass's finger takes a little longer, and a slapped dead note is stopped as a plucked one.
     for (model, key, technique) in [
@@ -3698,11 +3708,15 @@ fn a_soft_note_let_go_at_once_is_a_dead_note() {
                 - level_db(&audio[release - 2_400..release])
         };
         let dead = play(0.2, 2_400, 0.3);
-        assert!(
-            fall(&dead, 2_400) < -60.0,
-            "{model:?}: a dead note fell {} dB",
-            fall(&dead, 2_400)
-        );
+        // IDMT dead notes retain measurable energy 100-140 ms after onset.
+        let tail = level_db(&dead[4_800..6_720]) - level_db(&dead[..1_440]);
+        let range = if model == Model::Bass {
+            -36.0..-15.0
+        } else {
+            -48.0..-22.0
+        };
+        assert!(range.contains(&tail), "{model:?}: dead note tail {tail} dB");
+        assert!(level_db(&dead[16_800..]) < level_db(&dead[..1_440]) - 48.0);
         // Nothing is decided before the key comes up: until then it is a soft note.
         assert_eq!(dead[..2_400], play(0.2, 2_400, 0.0)[..2_400]);
         for (velocity, release, mute_velocity) in
@@ -3792,13 +3806,13 @@ fn a_plain_or_open_string_or_a_dead_note_makes_no_squeak() {
                 "{model:?} {key}"
             );
         }
-        let mut guitar = rig(model, 48_000.0);
-        guitar.instrument.set_param_by_key("finger_noise", 1.0);
-        let dead = guitar.render(24_000, &[on(dead_key, 0.2), off(2_400, dead_key)]);
-        assert!(
-            level_db(&dead[4_800..]) < -100.0,
-            "{model:?}: the dead note squeaked"
-        );
+        // Subtract the string's own muted ring when checking for a squeak.
+        let dead = |noise| {
+            let mut guitar = rig(model, 48_000.0);
+            guitar.instrument.set_param_by_key("finger_noise", noise);
+            guitar.render(24_000, &[on(dead_key, 0.2), off(2_400, dead_key)])
+        };
+        assert!(dead(1.0) == dead(0.0), "{model:?}: the dead note squeaked");
     }
 }
 
@@ -3811,8 +3825,9 @@ fn finger_noise_is_how_often_the_hand_squeaks() {
     let mut squeaks = 0;
     for _ in 0..60 {
         let events = [on(43, 0.7), off(4_800, 43)];
-        let with = guitar.render(9_600, &events);
-        let without = quiet.render(9_600, &events);
+        // Leave the full 200 ms after release so a squeak is counted only once.
+        let with = guitar.render(14_400, &events);
+        let without = quiet.render(14_400, &events);
         if with.iter().zip(&without).any(|(a, b)| a != b) {
             squeaks += 1;
         }
