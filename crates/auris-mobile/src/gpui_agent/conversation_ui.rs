@@ -502,39 +502,53 @@ impl PianoRoll {
                     )),
                 )
                 .children((expanded == Some(id)).then_some(detail)),
-            None => entry.child(text).children((!files.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(Key::AgentAttachedFiles.get(ui_language()))
-                    .children(files.iter().enumerate().map(|(index, path)| {
-                        let name = file_name(path);
-                        let Some(store) = self.agent.history.store().cloned() else {
-                            return div().text_ellipsis().child(name).into_any_element();
-                        };
-                        let conversation = conversation.to_owned();
-                        let path = path.clone();
-                        button(
-                            crate::gpui::SharedString::from(format!(
-                                "agent-open-file-{id}-{index}"
-                            )),
-                            "",
+            None => entry
+                .child(match &message.content {
+                    ConversationContent::Assistant { .. } => {
+                        crate::agent_messages::assistant_message(
+                            ("agent-message", id as usize),
+                            text,
+                            self.agent.busy && !preview,
                         )
-                        .child(div().flex_1().min_w_0().text_ellipsis().child(name))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.open_agent_file_preview(
-                                Source::Archive {
-                                    store: store.clone(),
-                                    conversation: conversation.clone(),
-                                    path: path.clone(),
-                                },
-                                cx,
-                            );
+                    }
+                    ConversationContent::User { .. } => {
+                        crate::agent_messages::user_message(("agent-message", id as usize), text)
+                    }
+                    _ => div().child(text).into_any_element(),
+                })
+                .children((!files.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(Key::AgentAttachedFiles.get(ui_language()))
+                        .children(files.iter().enumerate().map(|(index, path)| {
+                            let name = file_name(path);
+                            let Some(store) = self.agent.history.store().cloned() else {
+                                return div().text_ellipsis().child(name).into_any_element();
+                            };
+                            let conversation = conversation.to_owned();
+                            let path = path.clone();
+                            button(
+                                crate::gpui::SharedString::from(format!(
+                                    "agent-open-file-{id}-{index}"
+                                )),
+                                "",
+                            )
+                            .child(div().flex_1().min_w_0().text_ellipsis().child(name))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.open_agent_file_preview(
+                                    Source::Archive {
+                                        store: store.clone(),
+                                        conversation: conversation.clone(),
+                                        path: path.clone(),
+                                    },
+                                    cx,
+                                );
+                            }))
+                            .into_any_element()
                         }))
-                        .into_any_element()
-                    }))
-            })),
+                })),
         }
     }
 

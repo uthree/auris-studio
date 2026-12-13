@@ -1247,7 +1247,11 @@ impl PianoRoll {
                     .flex_shrink_0()
                     .p(px(6.))
                     .bg(rgb(if message.user { 0x243e45 } else { 0x29354a }))
-                    .child(message.text.clone()),
+                    .child(crate::agent_messages::workshop_message(
+                        ("song-workshop-message", index),
+                        message.user,
+                        message.text.clone(),
+                    )),
             );
             for (slot, file) in message.attachments.iter().enumerate() {
                 let thread = doc.thread_id.clone();

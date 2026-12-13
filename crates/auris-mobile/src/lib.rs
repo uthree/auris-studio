@@ -12,6 +12,13 @@ mod editor;
 mod agent_arguments;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_markdown;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/ui/agent_messages.rs"]
+mod agent_messages;
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod dictionary;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod projects;

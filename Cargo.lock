@@ -926,6 +926,7 @@ dependencies = [
  "jni 0.22.4",
  "log",
  "ndk-context",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tempfile",
