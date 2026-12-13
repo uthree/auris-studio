@@ -730,7 +730,7 @@ impl PianoRoll {
     ) {
         self.message = None;
         if let Err(error) = action(self, cx) {
-            self.message = Some(error.to_string().into());
+            self.message = Some(super::failure_text(error.as_ref()).into());
         }
         cx.notify();
     }

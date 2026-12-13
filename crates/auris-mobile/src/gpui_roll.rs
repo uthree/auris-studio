@@ -8,6 +8,15 @@ pub(super) fn initialize_language(tag: &str) {
     let _ = DEVICE_LANGUAGE.set(Language::from_locale(tag).unwrap_or_default());
 }
 
+fn failure_text(error: &(dyn std::error::Error + 'static)) -> String {
+    error
+        .downcast_ref::<auris_session::SessionError>()
+        .map_or_else(
+            || error.to_string(),
+            |e| session_error::error_text(e, ui_language()),
+        )
+}
+
 pub(crate) fn ui_language() -> Language {
     #[cfg(target_os = "android")]
     {
@@ -248,6 +257,8 @@ mod sampler;
 mod score_preview;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
+#[path = "../../auris-gpui/src/ui/session_error.rs"]
+mod session_error;
 #[path = "../../auris-gpui/src/ui/sfx_designer_ui.rs"]
 pub(super) mod sfx_designer_ui;
 #[cfg(target_os = "android")]
@@ -450,7 +461,7 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let message = match &editor {
             Ok(editor) => editor.opening_notice().map(Into::into),
-            Err(error) => Some(error.to_string().into()),
+            Err(error) => Some(failure_text(error.as_ref()).into()),
         }
         .or_else(|| recovery_error.map(Into::into));
         #[cfg(target_os = "android")]
@@ -605,7 +616,7 @@ impl PianoRoll {
         if let Ok(editor) = &mut self.editor {
             self.message = operation(editor)
                 .err()
-                .map(|error| error.to_string().into());
+                .map(|error| failure_text(error.as_ref()).into());
             cx.notify();
         }
     }

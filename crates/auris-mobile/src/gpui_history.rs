@@ -20,7 +20,55 @@ pub(super) fn open_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
         .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::History, cx)))
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn retry_version_name(error: &auris_session::SessionError) -> bool {
+    use auris_session::SessionError;
+    matches!(
+        error,
+        SessionError::InvalidVersionName | SessionError::VersionNameTaken(_)
+    )
+}
+
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    fn prompt_version_name(
+        &mut self,
+        initial: &str,
+        issue: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(editor) = &self.editor else { return };
+        let document = editor.document().to_owned();
+        let mut title = t(Key::HistoryNameVersion).to_owned();
+        if let Some(issue) = issue {
+            title.push('\n');
+            title.push_str(&issue);
+        }
+        self.request_text(
+            &title,
+            initial,
+            move |view, name, cx| {
+                let Ok(editor) = &view.editor else { return };
+                if view.panel != Panel::History || editor.document() != document {
+                    return;
+                }
+                match view.versions.name_version(editor.session(), name) {
+                    Ok(()) => view.message = None,
+                    Err(error) => {
+                        let explanation = super::session_error::error_text(&error, ui_language());
+                        if retry_version_name(&error) {
+                            view.prompt_version_name(name, Some(explanation), cx);
+                        } else {
+                            view.message = Some(explanation.into());
+                        }
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
     fn restore_past(&mut self, target: HistoryTarget<'_>) -> Result<String> {
         #[cfg(target_os = "android")]
         self.agent.can_leave_project()?;
@@ -84,7 +132,11 @@ impl PianoRoll {
     }
 
     fn history_feedback(&mut self, result: Result<String>, cx: &mut Context<Self>) {
-        self.message = Some(result.unwrap_or_else(|err| err.to_string()).into());
+        self.message = Some(
+            result
+                .unwrap_or_else(|err| super::failure_text(err.as_ref()))
+                .into(),
+        );
         cx.notify();
     }
 
@@ -109,25 +161,7 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let header = header.child(button("name-version", t(Key::HistoryNameVersion)).on_click(
             cx.listener(|view, _, _, cx| {
-                let Ok(editor) = &view.editor else { return };
-                let document = editor.document().to_owned();
-                view.request_text(
-                    t(Key::HistoryNameVersion),
-                    "",
-                    move |view, name, cx| {
-                        let Ok(editor) = &view.editor else { return };
-                        if view.panel != Panel::History || editor.document() != document {
-                            return;
-                        }
-                        view.message = view
-                            .versions
-                            .name_version(editor.session(), name)
-                            .err()
-                            .map(|e| e.to_string().into());
-                        cx.notify();
-                    },
-                    cx,
-                );
+                view.prompt_version_name("", None, cx);
             }),
         ));
         let mut panel = div()
@@ -285,7 +319,16 @@ mod tests {
         let version = panel.versions.iter().find(|v| v.id == id).unwrap();
         let reference = version.reference();
         assert_eq!(version.name.as_deref(), Some("verse"));
-        assert!(panel.name_version(editor.session(), "verse").is_err());
+        let duplicate = panel.name_version(editor.session(), "verse").unwrap_err();
+        let invalid = panel.name_version(editor.session(), "verse 2").unwrap_err();
+        assert!(retry_version_name(&duplicate) && retry_version_name(&invalid));
+        assert!(!retry_version_name(&auris_session::SessionError::NoPath));
+        let lang = auris_i18n::Language::Japanese;
+        assert_eq!(
+            super::super::session_error::error_text(&invalid, lang),
+            Key::ErrorVersionName.get(lang)
+        );
+        assert!(super::super::session_error::error_text(&duplicate, lang).contains("verse"));
         panel.refresh_comparison(editor.session());
         assert_eq!(
             panel.comparison.as_ref().unwrap().lines(ui_language()),
