@@ -855,14 +855,20 @@ fn transcript_text(entries: &[ChatEntry], language: auris_i18n::Language) -> Str
     agent_transcript::markdown(entries.iter().map(|entry| entry_text(entry, language)))
 }
 
-fn entry_text(entry: &ChatEntry, language: auris_i18n::Language) -> String {
-    let content = match entry {
+fn clipboard_content(
+    entry: &ChatEntry,
+    language: auris_i18n::Language,
+) -> auris_session::conversations::ConversationContent {
+    match entry {
         ChatEntry::Error(message) => auris_session::conversations::ConversationContent::Error {
             text: crate::i18n::agent_error_text(message, language, false),
         },
         _ => entry.saved_content(language),
-    };
-    agent_transcript::entry_text(&content, language)
+    }
+}
+
+fn entry_text(entry: &ChatEntry, language: auris_i18n::Language) -> String {
+    agent_transcript::entry_text(&clipboard_content(entry, language), language)
 }
 
 /// What the window should do after one event has been absorbed.
@@ -4494,14 +4500,10 @@ impl AurisApp {
                 },
             )
             .map(|this| {
-                // A message is copied as it was written; anything else as the conversation
-                // copy writes it, which for a tool call includes its arguments and result.
-                let (label, text) = match entry {
-                    ChatEntry::Agent(text) | ChatEntry::You { text, .. } => {
-                        (Key::AgentCopyMarkdown, text.clone())
-                    }
-                    other => (Key::AgentCopyText, entry_text(other, self.language())),
-                };
+                let content = clipboard_content(entry, self.language());
+                let action = agent_transcript::MessageCopy::new(&content);
+                let label = action.label();
+                let text = action.text(self.language());
                 this.on_mouse_down(
                     MouseButton::Right,
                     Self::opens_menu(cx, move |this, at| {

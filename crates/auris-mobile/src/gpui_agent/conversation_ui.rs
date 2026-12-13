@@ -23,13 +23,28 @@ impl PianoRoll {
         if conversation.transcript.messages.is_empty() {
             return None;
         }
-        let id = conversation.info.id.clone();
-        Some(
-            button(
-                "agent-copy-conversation",
-                Key::AgentCopyConversation.get(ui_language()),
-            )
+        Some(self.transcript_copy_button(&conversation.info.id, preview, None, cx))
+    }
+
+    fn transcript_copy_button(
+        &self,
+        conversation: &str,
+        preview: bool,
+        message: Option<&ConversationMessage>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = conversation.to_owned();
+        let label = message.map_or(Key::AgentCopyConversation, |m| {
+            super::agent_transcript::MessageCopy::new(&m.content).label()
+        });
+        let message_id = message.map(|m| m.id);
+        let button_id = message_id.map_or_else(
+            || crate::gpui::ElementId::from("agent-copy-conversation"),
+            |mid| crate::gpui::ElementId::from(("agent-copy-message", mid as usize)),
+        );
+        button(button_id, label.get(ui_language()))
             .flex_shrink_0()
+            .text_size(px(13.))
             .on_click(cx.listener(move |view, _, _, cx| {
                 let history = &view.agent.history;
                 let current = if preview {
@@ -44,14 +59,22 @@ impl PianoRoll {
                     return;
                 };
                 let language = ui_language();
-                let text = super::agent_transcript::saved_markdown(&current.transcript, language);
+                // Resolve streamed content at tap time and reject stale conversation IDs.
+                let text = if let Some(mid) = message_id {
+                    let Some(row) = current.transcript.messages.iter().find(|row| row.id == mid)
+                    else {
+                        return;
+                    };
+                    super::agent_transcript::MessageCopy::new(&row.content).text(language)
+                } else {
+                    super::agent_transcript::saved_markdown(&current.transcript, language)
+                };
                 view.agent.status = Some(match crate::gpui_android::copy_private_text(&text) {
                     Ok(()) => Key::CopiedToClipboard.get(language).into(),
                     Err(error) => error,
                 });
                 cx.notify();
-            })),
-        )
+            }))
     }
 
     pub(super) fn render_conversation_header(&self, cx: &Context<Self>) -> Div {
@@ -390,8 +413,11 @@ impl PianoRoll {
         preview: bool,
         cx: &Context<Self>,
     ) -> Div {
+        let copy = self.transcript_copy_button(conversation, preview, Some(message), cx);
         if let ConversationContent::Choices { card, picked, .. } = &message.content {
-            return self.render_agent_choices(message.id, card, picked, preview, cx);
+            return self
+                .render_agent_choices(message.id, card, picked, preview, cx)
+                .child(copy);
         }
         let files = match &message.content {
             ConversationContent::User { attachments, .. } => attachments.as_slice(),
@@ -446,7 +472,20 @@ impl PianoRoll {
             .gap(px(4.))
             .p(px(8.))
             .bg(rgb(0x292e39))
-            .children(key.map(|key| key.get(ui_language())));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .children(key.map(|key| key.get(ui_language()))),
+                    )
+                    .child(copy),
+            );
         match detail {
             Some(detail) => entry
                 .child(

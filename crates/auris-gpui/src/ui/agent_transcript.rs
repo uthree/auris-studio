@@ -88,6 +88,35 @@ fn fenced(body: &str) -> String {
     format!("{fence}\n{}\n{fence}", body.trim_end_matches('\n'))
 }
 
+/// Copy the original Markdown for authored messages, or the complete expanded log entry.
+pub(super) enum MessageCopy<'a> {
+    Markdown(&'a str),
+    Log(&'a Content),
+}
+
+impl<'a> MessageCopy<'a> {
+    pub(super) fn new(content: &'a Content) -> Self {
+        match content {
+            Content::User { text, .. } | Content::Assistant { text } => Self::Markdown(text),
+            _ => Self::Log(content),
+        }
+    }
+
+    pub(super) fn label(&self) -> Key {
+        match self {
+            Self::Markdown(_) => Key::AgentCopyMarkdown,
+            Self::Log(_) => Key::AgentCopyText,
+        }
+    }
+
+    pub(super) fn text(&self, language: auris_i18n::Language) -> String {
+        match self {
+            Self::Markdown(text) => (*text).to_owned(),
+            Self::Log(content) => entry_text(content, language),
+        }
+    }
+}
+
 /// Append one displayed message at a time without retaining a second complete copy.
 pub(super) fn markdown(entries: impl Iterator<Item = String>) -> String {
     let mut text = String::new();
@@ -118,6 +147,34 @@ pub(super) fn saved_markdown(
 mod tests {
     use super::*;
     use auris_session::conversations::{ConversationMessage, ConversationTranscript};
+
+    #[test]
+    fn single_message_preserves_markdown_and_expands_folded_tool_results() {
+        let language = auris_i18n::Language::English;
+        let body = " **C** → G  \n";
+        for content in [
+            Content::User {
+                text: body.into(),
+                attachments: vec!["reference.wav".into()],
+            },
+            Content::Assistant { text: body.into() },
+        ] {
+            let action = MessageCopy::new(&content);
+            assert_eq!(action.label(), Key::AgentCopyMarkdown);
+            assert_eq!(action.text(language), body);
+        }
+        let tool = Content::Tool {
+            name: "inspect".into(),
+            args: "parameters".into(),
+            ok: true,
+            line: "done".into(),
+            detail: "full result".into(),
+        };
+        let action = MessageCopy::new(&tool);
+        assert_eq!(action.label(), Key::AgentCopyText);
+        let text = action.text(language);
+        assert!(text.contains("parameters") && text.contains("full result"));
+    }
 
     #[test]
     fn saved_conversation_copies_messages_without_composer_state() {
