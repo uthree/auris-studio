@@ -760,6 +760,11 @@ impl PianoRoll {
         let rows: Vec<_> = rows.into_iter().skip(page * 12).take(12).collect();
         let editable = self.grid.layer.editable();
         let playback = self.grid.playback(editor, clip);
+        let pitch_trace = if !editable && !drum && !editor.is_singer() && playback.is_some() {
+            self.grid.playback.borrow().as_ref().map(|p| p.bend.clone())
+        } else {
+            None
+        };
         let notes: Rc<[RollNote]> = if editable {
             editor.roll_notes().collect::<Vec<_>>().into()
         } else {
@@ -1011,6 +1016,24 @@ impl PianoRoll {
                                 } else {
                                     paint_note(window, grid, visible, false, false);
                                 }
+                            }
+                            if let (Some(bend), Some(&top_pitch)) =
+                                (&pitch_trace, grid.pitches.first())
+                            {
+                                super::score_preview::PitchTrace {
+                                    visible: local_start
+                                        ..=(local_start + view_length).min(clip_length),
+                                    top_pitch,
+                                    top: grid.area.origin.y,
+                                    row_height: grid.row_height(),
+                                    color: rgb(0xffcc70).into(),
+                                }
+                                .paint(
+                                    window,
+                                    playback,
+                                    bend,
+                                    |at| grid.x(at),
+                                );
                             }
                         }
                         if let Some(overlay) = &overlay {

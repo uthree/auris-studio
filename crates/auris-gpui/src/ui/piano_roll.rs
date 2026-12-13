@@ -366,52 +366,6 @@ fn within_ornament_handle(dx: f32, dy: f32) -> bool {
     dx.abs() <= ORNAMENT_GRAB / 2.0 && dy.abs() <= ORNAMENT_GRAB / 2.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_performed_pitch(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    notes: &[Note],
-    bend: &[CurvePoint],
-    clip_start: Ticks,
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    color: gpui::Hsla,
-) {
-    if bend.is_empty() {
-        return;
-    }
-    for note in notes {
-        let start = note.start;
-        let end = note.end() - Ticks(1);
-        if clip_start + end < view.scroll_ticks
-            || clip_start + start > view.x_to_tick(bounds.size.width)
-        {
-            continue;
-        }
-        let mut points = vec![(start, auris_session::prelude::curve_at(bend, start))];
-        points.extend(
-            bend.iter()
-                .filter(|p| p.at > start && p.at < end)
-                .map(|p| (p.at, p.value)),
-        );
-        points.push((end, auris_session::prelude::curve_at(bend, end)));
-        let drawn: Vec<_> = points
-            .into_iter()
-            .map(|(at, value)| {
-                point(
-                    bounds.origin.x + view.tick_to_x(clip_start + at),
-                    bounds.origin.y
-                        + px(
-                            (pitch_view.top_pitch as f32 - (f32::from(note.pitch) + value) + 0.5)
-                                * pitch_view.row_height,
-                        ),
-                )
-            })
-            .collect();
-        paint::polyline(window, &drawn, px(1.5), color);
-    }
-}
-
 impl AurisApp {
     /// The selected clip's track's sung geometry — pitch contour and phoneme cuts — cached
     /// against the revision.
@@ -939,16 +893,13 @@ impl AurisApp {
                                                 );
                                             }
                                             if performed && !singing {
-                                                paint_performed_pitch(
-                                                    window,
-                                                    bounds,
-                                                    &notes,
-                                                    &performed_bend,
-                                                    clip_start,
-                                                    &view,
-                                                    &pitch_view,
-                                                    theme.accent,
-                                                );
+                                                super::score_preview::PitchTrace {
+    visible: (view.scroll_ticks-clip_start)..=(view.x_to_tick(bounds.size.width)-clip_start),
+    top_pitch:pitch_view.top_pitch,
+    top:bounds.origin.y,
+    row_height:px(pitch_view.row_height),
+    color:theme.accent,
+}.paint(window,&notes,&performed_bend,|at| bounds.origin.x + view.tick_to_x(clip_start+at));
                                             }
                                             if let Some(geometry) = &geometry {
                                                 let pitch_spans = note_pitch_spans(
