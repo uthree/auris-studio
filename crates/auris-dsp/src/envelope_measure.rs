@@ -171,10 +171,17 @@ impl EnvelopeProbe {
             return true;
         }
         let settle = (SETTLE_SECONDS / WINDOW_SECONDS) as usize;
-        if n < peak_at + settle || n < settle {
+        // After a drop, a beat minimum can look flat for one window.
+        // Confirm it over two windows without delaying a steady organ.
+        let confirm = if peak - levels[n - 1] > SETTLED_DB / 2.0 {
+            2 * settle
+        } else {
+            settle
+        };
+        if n - peak_at < confirm {
             return false;
         }
-        let recent = &levels[n - settle..];
+        let recent = &levels[n - confirm..];
         let (low, high) = recent
             .iter()
             .fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
@@ -280,21 +287,27 @@ fn analyze(raw: &[f64], off: usize) -> Option<MeasuredEnvelope> {
     sorted.sort_by(f64::total_cmp);
     let sustain_level = sorted[sorted.len() / 2];
     let sustain_db = (sustain_level - peak).clamp(-120.0, 0.0);
-    let falling = slope(tail_of_hold).is_some_and(|s| s < -DECAYING_DB_PER_SECOND);
+    // At the time limit the last beat may even be rising. Check the
+    // longer trend used for extrapolation before reporting a sustain.
+    let after = &held[peak_at..];
+    let timed_out = off as f64 * WINDOW_SECONDS >= MAX_HOLD_SECONDS;
+    // Keep three seconds of a four-second ring to span slow beats,
+    // but skip more of the attack transient on shorter captures.
+    let skip = if timed_out {
+        after.len() / 4
+    } else {
+        after.len() / 2
+    };
+    let late_slope = slope(&after[skip..]);
+    let falling = slope(tail_of_hold).is_some_and(|s| s < -DECAYING_DB_PER_SECOND)
+        || (timed_out && late_slope.is_some_and(|s| s < -SETTLED_DB / (2.0 * SETTLE_SECONDS)));
     let died = sustain_db <= -RANGE_DB;
     let decaying = falling || died;
 
     let (decay_ms, decay_estimated) = if decaying {
         match held[peak_at..].iter().position(|v| *v <= peak - RANGE_DB) {
             Some(i) => (ms(i), false),
-            None => {
-                // The later half of the fall is the note's own decay, not the attack's overshoot.
-                let after = &held[peak_at..];
-                (
-                    extrapolate(RANGE_DB, slope(&after[after.len() / 2..])),
-                    true,
-                )
-            }
+            None => (extrapolate(RANGE_DB, late_slope), true),
         }
     } else {
         let settled = held[peak_at..]
@@ -416,6 +429,13 @@ mod tests {
         assert!((e.decay_ms - 6000.0).abs() < 600.0, "{e:?}");
         assert!((e.sustain_db + 40.0).abs() < 2.0, "{e:?}");
         assert!((e.release_ms - 300.0).abs() < 60.0, "{e:?}");
+    }
+
+    #[test]
+    fn a_slow_fall_is_not_a_sustain() {
+        let e = capture(0.003, 2.5, -200.0, 0.3);
+        assert!(e.decaying && e.decay_estimated, "{e:?}");
+        assert!((e.decay_ms - 24_000.0).abs() < 1000.0, "{e:?}");
     }
 
     #[test]
