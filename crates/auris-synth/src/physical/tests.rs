@@ -1562,6 +1562,64 @@ fn a_marimba_bar_decays_as_measured_and_aluminium_rings_far_longer() {
 }
 
 #[test]
+fn the_marimba_bass_attack_rings_high_then_gives_way_to_the_fundamental() {
+    // Iowa yarn ff, first 60 ms: near 10x is strongest at C3, while
+    // even the first overtone at C5 is about 37 dB below the note.
+    let play = |key| whole(Model::Mallet).render(9_600, &[on(key, 1.0)]);
+    let relative = |samples: &[f32], key, ratio| {
+        let fundamental = hz(key);
+        goertzel(samples, 48_000.0, fundamental * ratio) / goertzel(samples, 48_000.0, fundamental)
+    };
+    let low = play(48);
+    let high = play(72);
+    assert!(relative(&low[..2_880], 48, 9.9) > 0.65);
+    assert!(relative(&low[2_880..], 48, 9.9) < 0.2);
+    assert!(relative(&high[..2_880], 72, 4.0) < 0.035);
+}
+
+#[test]
+fn soft_yarn_and_metal_bars_keep_distinct_attack_spectra() {
+    let level = |bar, hardness, body, key, velocity, ratio| {
+        let mut instrument = whole(Model::Mallet);
+        instrument.set_param("bar", bar);
+        instrument.set_param("hardness", hardness);
+        instrument.set_param("body", body);
+        let audio = instrument.render(2_880, &[on(key, velocity)]);
+        let f = hz(key);
+        goertzel(&audio, 48_000.0, f * ratio) / goertzel(&audio, 48_000.0, f)
+    };
+    // Relative to the fundamental, so reducing the volume alone cannot pass.
+    assert!(level(0.0, 0.35, 0.7, 60, 0.35, 4.0) < 0.04);
+    assert!(level(1.0, 0.35, 0.7, 60, 1.0, 10.0) > 0.5);
+    assert!(level(3.0, 0.8, 0.7, 72, 1.0, 7.2) > 0.5);
+    assert!(level(4.0, 0.5, 0.6, 60, 0.8, 6.067) > 0.2);
+    assert!(level(4.0, 0.85, 0.2, 84, 0.8, 6.267) < 0.06);
+}
+
+#[test]
+fn a_xylophones_low_register_keeps_ringing_after_the_knock() {
+    let mut instrument = whole(Model::Mallet);
+    instrument.set_param("bar", 2.0);
+    instrument.set_param("hardness", 0.7);
+    let audio = instrument.render(21_600, &[on(72, 1.0)]);
+    let loss = 20.0 * (rms(&audio[2_400..4_800]) / rms(&audio[19_200..])).log10();
+    assert!((16.0..28.0).contains(&loss), "C5 lost {loss} dB");
+}
+
+#[test]
+fn the_tube_builds_up_after_the_bar_is_struck() {
+    let play = |body| {
+        let mut mallet = rig(Model::Mallet, 48_000.0);
+        mallet.set_param("body", body);
+        mallet.render(2_400, &[on(60, 0.8)])
+    };
+    let dry = play(0.0);
+    let wet = play(0.7);
+    assert!(rms(&wet[..96]) < 1.4 * rms(&dry[..96]));
+    assert!(rms(&wet[1_200..]) > 2.0 * rms(&dry[1_200..]));
+}
+
+#[test]
 fn a_harder_mallet_is_brighter_and_the_middle_of_a_bar_is_purest() {
     let overtone = |hardness: f32, velocity: f32, position: f32| {
         let mut mallet = rig(Model::Mallet, 48_000.0);
