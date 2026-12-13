@@ -36,7 +36,7 @@ impl PianoRoll {
         Ok(if missing == 0 {
             message
         } else {
-            format!("{message} · Missing assets: {missing}")
+            format!("{message} · {} · {missing}", t(Key::MissingAudioTitle))
         })
     }
 
@@ -75,14 +75,11 @@ impl PianoRoll {
             Ok(t(Key::HistoryHearingSong).into())
         } else {
             let n = editor.listen_to_version(reference)?;
-            let label = if n == 0 {
-                Key::HistoryHearing
-            } else {
-                Key::HistoryHearingMissing
-            };
-            Ok(t(label)
-                .replace("{version}", reference)
-                .replace("{n}", &n.to_string()))
+            Ok(super::history_ui::hearing_status(
+                ui_language(),
+                reference,
+                n,
+            ))
         }
     }
 

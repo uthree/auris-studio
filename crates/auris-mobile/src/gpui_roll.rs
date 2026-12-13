@@ -449,7 +449,7 @@ impl PianoRoll {
         let (recovery, recovery_error) = recovery::Recovery::startup(projects.as_ref(), cx);
         #[cfg(target_os = "android")]
         let message = match &editor {
-            Ok(editor) => editor.missing_notice().map(Into::into),
+            Ok(editor) => editor.opening_notice().map(Into::into),
             Err(error) => Some(error.to_string().into()),
         }
         .or_else(|| recovery_error.map(Into::into));

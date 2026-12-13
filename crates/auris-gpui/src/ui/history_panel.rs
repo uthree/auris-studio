@@ -65,12 +65,11 @@ impl AurisApp {
             return;
         }
         match self.session.audition_version(reference) {
-            Ok(0) => self.set_status(self.t(Key::HistoryHearing).replace("{version}", reference)),
-            Ok(missing) => self.set_status(
-                self.t(Key::HistoryHearingMissing)
-                    .replace("{version}", reference)
-                    .replace("{n}", &missing.to_string()),
-            ),
+            Ok(missing) => self.set_status(super::history_ui::hearing_status(
+                self.language(),
+                reference,
+                missing,
+            )),
             Err(error) => self.set_failed_status(self.failure(Key::HistoryListen, &error)),
         }
     }

@@ -8,6 +8,18 @@ use auris_session::versions::{Author, Reason, Summary, Version};
 use gpui::{Div, Hsla, div, prelude::*};
 use std::path::PathBuf;
 
+/// Report which version is playing and whether any files are silent.
+pub(crate) fn hearing_status(language: Language, reference: &str, missing: usize) -> String {
+    let key = if missing == 0 {
+        Key::HistoryHearing
+    } else {
+        Key::HistoryHearingMissing
+    };
+    key.get(language)
+        .replace("{n}", &missing.to_string())
+        .replace("{version}", reference)
+}
+
 /// What the panel remembers between frames.
 #[derive(Default)]
 pub(crate) struct HistoryPanel {

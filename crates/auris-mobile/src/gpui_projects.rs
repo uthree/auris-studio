@@ -611,7 +611,7 @@ impl PianoRoll {
                                 .editor
                                 .as_ref()
                                 .ok()
-                                .and_then(Editor::missing_notice)
+                                .and_then(Editor::opening_notice)
                                 .map(Into::into);
                             Ok(())
                         });
@@ -824,7 +824,7 @@ impl PianoRoll {
     ) -> Result<Option<String>> {
         self.prepare_project_switch()?;
         let editor = self.project_library()?.install_import(folder)?;
-        let notice = editor.missing_notice();
+        let notice = editor.opening_notice();
         self.replace_project(Ok(editor));
         self.close_projects(cx);
         Ok(notice)

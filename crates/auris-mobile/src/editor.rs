@@ -326,19 +326,23 @@ impl Editor {
         &self.missing_assets
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn missing_notice(&self) -> Option<String> {
+    #[cfg(any(
+        all(target_os = "android", feature = "gpui-experiment"),
+        all(test, feature = "gpui-desktop-probe")
+    ))]
+    pub(super) fn opening_notice(&self) -> Option<String> {
         let missing = self.missing_assets();
-        if missing.is_empty() {
+        let foreign = self.session.saved_by_another_build();
+        if missing.is_empty() && foreign.is_none() {
             return None;
         }
         let name = self.document.file_name()?.to_string_lossy();
         let status = crate::gpui_roll::missing_assets::missing_status(missing);
         let language = crate::gpui_roll::ui_language();
-        Some(if self.needs_save_as() {
+        Some(if self.session.path().is_none() {
             status.recovered(language, &name)
         } else {
-            status.opened(language, &name, None)
+            status.opened(language, &name, foreign)
         })
     }
 
@@ -3612,6 +3616,41 @@ mod tests {
         assert!(editor.notes().any(|note| note == (0, pitch)));
         editor.undo();
         assert_eq!(editor.rows().last().unwrap().label, "Tambourine");
+    }
+
+    #[test]
+    #[cfg(feature = "gpui-desktop-probe")]
+    fn opening_notices_distinguish_current_older_and_unstamped_projects() {
+        use auris_i18n::messages;
+        let lang = crate::gpui_roll::ui_language();
+        let root = tempfile::tempdir().unwrap();
+        let path =
+            Editor::new_document(&root.path().join("Song.auris"), SessionOptions::headless())
+                .unwrap()
+                .document;
+        let open = || {
+            Editor::open_document(&path, SessionOptions::headless())
+                .unwrap()
+                .opening_notice()
+        };
+        assert!(open().is_none());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let older = text.replace(env!("CARGO_PKG_VERSION"), "0.1.0");
+        std::fs::write(&path, older).unwrap();
+        assert_eq!(
+            open(),
+            Some(messages::opened_from_build(lang, "Song.auris", "0.1.0"))
+        );
+        let unsigned = text
+            .lines()
+            .filter(|line| !line.contains("saved_by"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, unsigned).unwrap();
+        assert_eq!(
+            open(),
+            Some(messages::opened_from_older_build(lang, "Song.auris"))
+        );
     }
 
     #[test]

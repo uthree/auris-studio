@@ -304,7 +304,7 @@ impl PianoRoll {
             view.suspend_audio()?;
             let editor = view.project_library()?.startup();
             let message = match &editor {
-                Ok(editor) => editor.missing_notice(),
+                Ok(editor) => editor.opening_notice(),
                 Err(error) => Some(error.to_string()),
             };
             view.replace_project(editor);
