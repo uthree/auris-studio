@@ -579,7 +579,7 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
             "Release",
             0.01,
             4.0,
-            if piano { 0.2 } else { 0.085 },
+            if piano { 0.32 } else { 0.085 },
         )
         .with_unit(ParamUnit::Seconds),
         ParamDescriptor::new(P_STIFFNESS, "stiffness", "String Stiffness", 0.0, 3.0, 1.0)
@@ -734,6 +734,8 @@ struct Voice {
     /// How much of its damper is on the strings, from none (0) to all of it (1). A half pedal
     /// leaves a released note between the two.
     damped: f32,
+    /// Grip requested by the key and pedals. The felt takes time to seat.
+    grip: f32,
     /// Struck with the soft pedal down: one string of a three-string unison is left out.
     shifted: bool,
     pan: f32,
@@ -1988,7 +1990,7 @@ impl Struck {
         for n in 0..partials {
             let order = (n + 1) as f32;
             let hz = fundamental * partial_ratio(order, stiffness);
-            let own = self.own_loss(key, fundamental, hz, order, stiffness) + damper;
+            let intrinsic = self.own_loss(key, fundamental, hz, order, stiffness);
             let bridge = self.bridge_loss(key, order, hz);
             let give = self.give(key, fundamental, order);
             // The measured table, per key and per partial, laid over the laws above: what the
@@ -2004,12 +2006,15 @@ impl Struck {
             } else {
                 Partial::default()
             };
-            // The table's loss may take away what the bridge drains as well as what the string
-            // loses itself: the slow motions of a unison die by the bridge, and a partial whose
-            // aftersound outlasts the laws' can only be given back there. Each motion's whole
-            // decay stays at or above zero.
-            let own = own + table.loss_db * NEPERS_PER_DB;
-            let give = give * 10.0_f32.powf(table.gain_db / 20.0);
+            let own = intrinsic + table.loss_db * NEPERS_PER_DB;
+            // Restore upper partials at the bridge without brightening the
+            // mechanical knock or increasing the background in quiet passages.
+            let treble_db = if self.is_piano() {
+                4.0 * ((hz - 2_800.0) / 1_500.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let give = give * 10.0_f32.powf((table.gain_db + treble_db) / 20.0);
             let bridge = bridge * 10.0_f32.powf(table.bridge_db / 20.0);
             // Per-partial micro-perturbation of unison detuning above the soundboard's dense
             // modal region (~1.5 kHz): breaks the synchronous hyperbolic beating arcs
@@ -2109,7 +2114,10 @@ impl Struck {
                     continue;
                 };
                 *hz_slot = hz + normal.shift / TAU;
-                *nepers_slot = (own + normal.decay).max(0.0);
+                // A fit to a short beating partial can imply negative loss.
+                // Keep the wire's own dissipation even for the slowest motion
+                // and apply the damper independently of the fitted correction.
+                *nepers_slot = (own + normal.decay).max(intrinsic) + damper;
                 #[cfg(feature = "physical-calibration")]
                 if let Some(mass) = voice.coupled.modal_mass() {
                     // A positive approximation of each mode's collocated residue. Sum
@@ -2129,7 +2137,7 @@ impl Struck {
                         order,
                         hz,
                         string as f32,
-                        own / NEPERS_PER_DB,
+                        (*nepers_slot - normal.decay) / NEPERS_PER_DB,
                         normal.decay / NEPERS_PER_DB,
                         normal.heard.0.hypot(normal.heard.1),
                     ]);
@@ -2210,7 +2218,11 @@ impl Struck {
         if voice.key > HIGHEST_DAMPER || caught {
             0.0
         } else {
-            self.performance.damping()
+            // As the felt lifts it brushes the wire for only part of a cycle.
+            // Reduce the effective contact as well as the pressure. The two
+            // end stops still give the full release rate and a free string.
+            let resting = 1.0 - self.performance.lift();
+            resting * resting * resting.sqrt()
         }
     }
 
@@ -2221,25 +2233,33 @@ impl Struck {
             return;
         };
         let has_damper = !(self.is_piano() && voice.key > HIGHEST_DAMPER);
-        let (change, key) = (target - voice.damped, f32::from(voice.key));
-        let (damper, rate) = (self.damper(key), self.rate);
         let voice = &mut self.voices[index];
         voice.deferred = !voice.held && has_damper && target < 0.5;
         #[cfg(feature = "physical-calibration")]
-        let (target, change) = if self.damper_gap > 0.0 && target > 0.0 && target < 1.0 {
+        let target = if self.damper_gap > 0.0 && target > 0.0 && target < 1.0 {
             // The existing modal velocity norm is a proxy for the note's swing. A
             // partially raised damper stops drawing energy once the motion misses it.
             let swing = voice.moving / voice.loudest.max(f32::MIN_POSITIVE);
-            let gap = self.damper_gap * (1.0 - target.sqrt());
+            let gap = self.damper_gap * self.performance.lift();
             let contact = ((swing - gap) / (0.5 * gap)).clamp(0.0, 1.0);
-            let applied = target * contact;
-            (applied, applied - voice.damped)
+            target * contact
         } else {
-            (target, change)
+            target
         };
+        voice.grip = target;
+        if !self.is_piano() || target < self.voices[index].damped {
+            self.apply_grip(index, target);
+        }
+    }
+
+    fn apply_grip(&mut self, index: usize, target: f32) {
+        let voice = &self.voices[index];
+        let change = target - voice.damped;
         if change.abs() > 1.0e-6 {
+            let damper = self.damper(f32::from(voice.key));
+            let voice = &mut self.voices[index];
             voice.damped = target;
-            voice.damp(damper * change, rate);
+            voice.damp(damper * change, self.rate);
         }
     }
 
@@ -2336,6 +2356,7 @@ impl Engine for Struck {
             voice.held = false;
             voice.deferred = false;
             voice.damped = 0.0;
+            voice.grip = 0.0;
             voice.declick = Declick::default();
             voice.mute.open();
             voice.last = 0.0;
@@ -2474,7 +2495,12 @@ impl Engine for Struck {
         // mezzo-forte as below it.
         let speed = if piano {
             let span = dial(dials::SPEED_LAW, TOUCH);
-            dial(dials::SPEED, GRAND_SPEED) * 10.0_f32.powf(span * (note.velocity - 1.0) / 20.0)
+            // Ease the speed curve for quiet playing on plain strings. Keep the
+            // pianissimo endpoint and the mezzo-forte and louder strikes fixed.
+            let plain = ((key - 40.0) / 18.0).clamp(0.0, 1.0);
+            let quiet = (1.0 - (5.0 * note.velocity - 1.0).abs()).max(0.0);
+            let speed_db = span * (note.velocity - 1.0) + 2.5 * plain * quiet;
+            dial(dials::SPEED, GRAND_SPEED) * 10.0_f32.powf(speed_db / 20.0)
         } else {
             FULL_SPEED * note.velocity
         };
@@ -2533,6 +2559,7 @@ impl Engine for Struck {
         voice.held = true;
         voice.deferred = false;
         voice.damped = 0.0;
+        voice.grip = 0.0;
         voice.shifted = shifted;
         voice.sounding = true;
         voice.moving = 0.0;
@@ -2640,6 +2667,9 @@ impl Engine for Struck {
             voice.knock =
                 self.case
                     .strike(string, blow.mass * blow.speed, voice.knock, note.velocity);
+            if let Some(radiation) = &mut self.radiation {
+                radiation.open();
+            }
             self.bloom.open();
             self.duplex.open();
         }
@@ -2688,6 +2718,9 @@ impl Engine for Struck {
             voice.deferred = false;
         }
         if self.is_piano() && !self.voices.iter().any(|voice| voice.held) {
+            if let Some(radiation) = &mut self.radiation {
+                radiation.silence(rate);
+            }
             self.bloom.silence(rate);
             self.duplex.silence(rate);
         }
@@ -2751,6 +2784,15 @@ impl Engine for Struck {
                 if self.damper_gap > 0.0 && self.voices[index].sounding && !self.voices[index].held
                 {
                     self.settle_damper(index);
+                }
+                let voice = &self.voices[index];
+                // Seat the felt in control ticks so pedal samples arriving at
+                // different rates cannot accelerate the fall. Lifting it in
+                // settle_damper immediately catches what is still ringing.
+                if voice.sounding && voice.grip - voice.damped > 1.0e-6 {
+                    let seconds = (0.2 * self.settings.release).min(0.04);
+                    let step = TICK as f32 / (self.rate * seconds);
+                    self.apply_grip(index, (voice.damped + step).min(voice.grip));
                 }
                 let voice = &mut self.voices[index];
                 if !voice.sounding || voice.is_striking() {

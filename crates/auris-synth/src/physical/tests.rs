@@ -612,6 +612,15 @@ fn a_stiff_string_runs_sharp_of_its_harmonics() {
 }
 
 #[test]
+fn a_held_bass_note_keeps_losing_energy_after_the_initial_beats() {
+    let mut piano = whole(Model::Piano);
+    piano.set_param("sympathetic", 0.0);
+    let audio = piano.render(12 * 48_000, &[on(37, 0.65)]);
+    let drop = level_db(&audio[..48_000]) - level_db(&audio[10 * 48_000..]);
+    assert!(drop > 12.0, "C#2 lost only {drop} dB over ten seconds");
+}
+
+#[test]
 fn a_piano_note_falls_fast_and_then_slow_and_longest_in_the_bass() {
     let mut piano = rig(Model::Piano, 48_000.0);
     let middle = piano.render(8 * 48_000, &[on(60, 0.65)]);
@@ -744,6 +753,31 @@ fn the_pedal_holds_released_keys_and_catches_one_already_fading() {
         level_db(&caught[tail.clone()]) > level_db(&stopped[tail]) + 20.0,
         "the pedal did not lift the damper"
     );
+}
+
+#[test]
+fn a_quick_pedal_change_catches_a_chord_before_the_felt_is_seated() {
+    let tail = |gap: u32| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("pedal_noise", 0.0);
+        piano.set_param("damper_noise", 0.0);
+        piano.set_param("sympathetic", 0.0);
+        let mut events = vec![controller(0, 64, 1.0)];
+        let chord = [55, 60, 64];
+        events.extend(chord.map(|key| on(key, 0.7)));
+        events.extend(chord.map(|key| off(4_800, key)));
+        if gap != 0 {
+            events.push(controller(9_600, 64, 0.0));
+            events.push(controller(9_600 + gap, 64, 1.0));
+        }
+        let audio = piano.render(36_000, &events);
+        level_db(&audio[19_200..])
+    };
+    let held = tail(0);
+    let caught = tail(960);
+    let stopped = tail(4_800);
+    assert!((0.4..2.5).contains(&(held - caught)), "{held} vs {caught}");
+    assert!(caught - stopped > 12.0, "{caught} vs {stopped}");
 }
 
 #[test]
