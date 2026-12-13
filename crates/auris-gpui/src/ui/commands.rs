@@ -15,7 +15,7 @@ use auris_session::prelude::*;
 use auris_session::session::{MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT};
 use auris_session::{DeliveryShaping, RecoverySnapshot, SingerTakeState};
 
-use crate::ui::missing_assets::{MissingStatus, missing_status, notice_lines, wants_notice};
+use crate::ui::missing_assets::{missing_status, notice_lines, wants_notice};
 use crate::ui::silent_export::PendingExport;
 use gpui::{Context, Window};
 
@@ -1095,28 +1095,11 @@ impl AurisApp {
                             // an absent audio file is a silent track right now, and the version note
                             // matters the day a regenerate button is pressed, not before.
                             let foreign = this.session.saved_by_another_build().map(str::to_string);
-                            this.set_status(match (missing_status(&missing), foreign) {
-                                (MissingStatus::Nothing, Some(version)) if version.is_empty() => {
-                                    messages::opened_from_older_build(language, &shown)
-                                }
-                                (MissingStatus::Nothing, Some(version)) => {
-                                    messages::opened_from_build(language, &shown, &version)
-                                }
-                                (MissingStatus::Nothing, None) => {
-                                    messages::opened(language, &shown)
-                                }
-                                (MissingStatus::Audio(path), _) => {
-                                    messages::opened_missing_one(language, &shown, path)
-                                }
-                                (MissingStatus::SoundFont { file, tracks }, _) => {
-                                    messages::opened_missing_soundfont(
-                                        language, &shown, file, tracks,
-                                    )
-                                }
-                                (MissingStatus::Several(count), _) => {
-                                    messages::opened_missing_many(language, &shown, count)
-                                }
-                            });
+                            this.set_status(missing_status(&missing).opened(
+                                language,
+                                &shown,
+                                foreign.as_deref(),
+                            ));
                             this.show_missing_notice(&missing);
                             this.relink_plugins(cx);
                         }
@@ -1187,20 +1170,9 @@ impl AurisApp {
                                 this.resync_selection();
                                 this.reset_view();
                                 let language = this.language();
-                                this.set_status(match missing_status(&missing) {
-                                    MissingStatus::Nothing => messages::recovered(language, &name),
-                                    MissingStatus::Audio(path) => {
-                                        messages::recovered_missing_one(language, &name, path)
-                                    }
-                                    MissingStatus::SoundFont { file, tracks } => {
-                                        messages::recovered_missing_soundfont(
-                                            language, &name, file, tracks,
-                                        )
-                                    }
-                                    MissingStatus::Several(count) => {
-                                        messages::recovered_missing_many(language, &name, count)
-                                    }
-                                });
+                                this.set_status(
+                                    missing_status(&missing).recovered(language, &name),
+                                );
                                 this.show_missing_notice(&missing);
                                 this.relink_plugins(cx);
                                 cx.notify();

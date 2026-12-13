@@ -322,17 +322,23 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment"))]
-    pub(super) fn missing_audio_notice(&self) -> Option<String> {
-        let mut missing = self
-            .missing_assets
-            .iter()
-            .filter(|asset| asset.kind == auris_session::MissingAssetKind::Audio);
-        let first = missing.next()?;
-        let more = missing.count();
-        Some(if more == 0 {
-            format!("Missing audio: {}", first.file_name())
+    pub(super) fn missing_assets(&self) -> &[auris_session::MissingAsset] {
+        &self.missing_assets
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn missing_notice(&self) -> Option<String> {
+        let missing = self.missing_assets();
+        if missing.is_empty() {
+            return None;
+        }
+        let name = self.document.file_name()?.to_string_lossy();
+        let status = crate::gpui_roll::missing_assets::missing_status(missing);
+        let language = crate::gpui_roll::ui_language();
+        Some(if self.needs_save_as() {
+            status.recovered(language, &name)
         } else {
-            format!("Missing audio: {} and {more} more", first.file_name())
+            status.opened(language, &name, None)
         })
     }
 

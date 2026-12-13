@@ -198,6 +198,8 @@ mod midi;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/midi_ui.rs"]
 mod midi_ui;
+#[path = "../../auris-gpui/src/ui/missing_assets.rs"]
+pub(crate) mod missing_assets;
 #[cfg(target_os = "android")]
 #[path = "gpui_music_analysis.rs"]
 mod music_analysis;
@@ -447,7 +449,7 @@ impl PianoRoll {
         let (recovery, recovery_error) = recovery::Recovery::startup(projects.as_ref(), cx);
         #[cfg(target_os = "android")]
         let message = match &editor {
-            Ok(editor) => editor.missing_audio_notice().map(Into::into),
+            Ok(editor) => editor.missing_notice().map(Into::into),
             Err(error) => Some(error.to_string().into()),
         }
         .or_else(|| recovery_error.map(Into::into));

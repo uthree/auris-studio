@@ -240,14 +240,10 @@ impl PianoRoll {
                         Ok((editor, cleanup)) => {
                             view.recovery.remove(&snapshot);
                             let name = recovery_ui::name(&snapshot, ui_language());
-                            let notice = editor.missing_audio_notice();
+                            let message=super::missing_assets::missing_status(editor.missing_assets()).recovered(ui_language(),&name);
                             view.replace_project(Ok(editor));
                             view.close_projects(cx);
-                            let message = messages::recovered(ui_language(), name);
-                            view.message = Some(match notice {
-                                Some(notice) => format!("{message}. {notice}"),
-                                None => message,
-                            }.into());
+                            view.message=Some(message.into());
                             Some(cleanup)
                         }
                         Err(error) => {
@@ -308,7 +304,7 @@ impl PianoRoll {
             view.suspend_audio()?;
             let editor = view.project_library()?.startup();
             let message = match &editor {
-                Ok(editor) => editor.missing_audio_notice(),
+                Ok(editor) => editor.missing_notice(),
                 Err(error) => Some(error.to_string()),
             };
             view.replace_project(editor);

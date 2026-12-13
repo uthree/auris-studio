@@ -472,13 +472,6 @@ impl PianoRoll {
             Ok(entries) => entries,
             Err(error) => return content.child(error.to_string()),
         };
-        if entries.is_empty() {
-            return content.child(if deleted {
-                auris_i18n::Key::MobileNoDeletedProjects.get(ui_language())
-            } else {
-                auris_i18n::Key::MobileNoProjects.get(ui_language())
-            });
-        }
         let list = div()
             .id("project-list")
             .flex()
@@ -487,6 +480,35 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(6.));
+        let list = list.when_some(
+            open.filter(|editor| !deleted && !editor.missing_assets().is_empty()),
+            |list, editor| {
+                let missing = editor.missing_assets();
+                let lines = super::missing_assets::notice_lines(ui_language(), missing, |id| {
+                    editor.project().track(id).map(|t| t.name.clone())
+                });
+                list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(4.))
+                        .p_2()
+                        .when(super::missing_assets::wants_notice(missing), |notice| {
+                            notice.bg(rgb(0x392e28)).text_color(rgb(0xffcc70))
+                        })
+                        .child(Key::MissingAudioTitle.get(ui_language()))
+                        .children(lines.into_iter().map(|line| div().child(line))),
+                )
+            },
+        );
+        if entries.is_empty() {
+            return content.child(list.child(if deleted {
+                auris_i18n::Key::MobileNoDeletedProjects.get(ui_language())
+            } else {
+                auris_i18n::Key::MobileNoProjects.get(ui_language())
+            }));
+        }
         content.child(list.children(entries.iter().map(|entry| {
             self.project_row(entry, open.is_some_and(|editor| entry.is_open(editor)), cx)
         })))
@@ -589,7 +611,7 @@ impl PianoRoll {
                                 .editor
                                 .as_ref()
                                 .ok()
-                                .and_then(Editor::missing_audio_notice)
+                                .and_then(Editor::missing_notice)
                                 .map(Into::into);
                             Ok(())
                         });
@@ -802,7 +824,7 @@ impl PianoRoll {
     ) -> Result<Option<String>> {
         self.prepare_project_switch()?;
         let editor = self.project_library()?.install_import(folder)?;
-        let notice = editor.missing_audio_notice();
+        let notice = editor.missing_notice();
         self.replace_project(Ok(editor));
         self.close_projects(cx);
         Ok(notice)

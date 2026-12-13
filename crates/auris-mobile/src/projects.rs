@@ -840,7 +840,7 @@ mod tests {
         let mut editor = library
             .install_import(staging.document.parent().unwrap())
             .unwrap();
-        assert!(editor.missing_audio_notice().is_none());
+        assert!(editor.missing_assets().is_empty());
         assert!(editor.timeline_end() > second_at);
         let late = editor
             .track_rows()
@@ -877,9 +877,13 @@ mod tests {
         let copied = written.document.parent().unwrap();
         fs::remove_file(copied.join("Audio/Second.wav")).unwrap();
         let mut partial = library.install_import(copied).unwrap();
-        assert_eq!(
-            partial.missing_audio_notice().as_deref(),
-            Some("Missing audio: Second.wav")
+        assert!(
+            partial
+                .missing_assets()
+                .iter()
+                .any(|asset| asset.kind == auris_session::MissingAssetKind::Audio
+                    && asset.file_name() == "Second.wav"
+                    && asset.tracks.contains(&late))
         );
         assert!(
             partial
