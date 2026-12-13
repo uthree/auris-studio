@@ -967,7 +967,7 @@ impl AgentPanel {
                     if self.busy || !self.history.queued().is_empty() {
                         Key::AgentQueue.get(ui_language())
                     } else {
-                        "Message to the agent"
+                        Key::WorkshopMessage.get(ui_language())
                     },
                     self.history
                         .draft
@@ -1294,7 +1294,23 @@ impl AgentPanel {
             self.reject(&json!(approval.id), "The user declined this operation.")?;
             self.history.push(
                 ConversationContent::Status {
-                    text: format!("Denied {}.", approval.label),
+                    text: if ui_language() == auris_i18n::Language::English {
+                        format!("Denied {}.", approval.label)
+                    } else {
+                        format!(
+                            "{} · {}",
+                            Key::AgentDenyOnce.get(ui_language()),
+                            if approval.operation.name == "edit_project.modulation_spectrum" {
+                                Key::VisualizerSpectrum.get(ui_language())
+                            } else {
+                                approval
+                                    .operation
+                                    .name
+                                    .strip_prefix("edit_project.")
+                                    .unwrap_or(&approval.operation.name)
+                            }
+                        )
+                    },
                 },
                 String::new(),
             );
@@ -2075,9 +2091,9 @@ impl PianoRoll {
                             button(
                                 "agent-approval-details",
                                 if approval.details {
-                                    "Hide details"
+                                    Key::ToolbarHide.get(ui_language())
                                 } else {
-                                    "Details"
+                                    Key::AgentToolArguments.get(ui_language())
                                 },
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
