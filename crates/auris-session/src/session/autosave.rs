@@ -1482,6 +1482,29 @@ impl Session {
         )
     }
 
+    /// Close an interrupted editing session without overwriting the user's document.
+    ///
+    /// A replacement window can already be running when the previous one closes.
+    /// Release the lease only after publishing the last committed edit, even before
+    /// the periodic autosave is due. Retain any previous snapshot if writing fails.
+    pub fn close_for_recovery(mut self) -> Result<bool, SessionError> {
+        if !self.autosave {
+            return Ok(false);
+        }
+        self.revert_transaction();
+        if !self.is_dirty() {
+            return Ok(false);
+        }
+        let saved = self
+            .ensure_recovery_workspace()
+            .and_then(|()| self.save_autosave());
+        let retained = self.work_dir.registered && self.autosave_path().is_file();
+        if retained {
+            self.work_dir.keep_for_recovery();
+        }
+        saved.map(|()| retained)
+    }
+
     /// The private recovery document autosave writes.
     pub fn autosave_path(&self) -> std::path::PathBuf {
         self.work_dir.path().join(AUTOSAVE_FILE)
@@ -2255,6 +2278,36 @@ mod tests {
             Some(std::path::absolute(saved).unwrap().as_path())
         );
         assert_eq!(snapshots[0].document(), document);
+    }
+
+    #[test]
+    fn closing_for_recovery_preserves_only_unsaved_work_before_the_first_timer() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = tempfile::tempdir().unwrap();
+        let mut options = crate::SessionOptions::headless();
+        options.autosave = true;
+        options.recovery_directory = Some(registry.path().to_owned());
+        options.autosave_interval = Duration::from_secs(3600);
+        let mut session = Session::new(options.clone()).unwrap();
+        let path = session
+            .save_as(&root.path().join("Original.auris"))
+            .unwrap()
+            .document;
+        let bytes = std::fs::read(&path).unwrap();
+        session.add_default_instrument_track("Last edit").unwrap();
+        assert!(session.begin_autosave_job().unwrap().is_none());
+        assert!(session.close_for_recovery().unwrap());
+        let snapshots = recovery_snapshots_in(registry.path()).unwrap();
+        assert_eq!(snapshots.len(), 1);
+        let mut next = Session::new(options.clone()).unwrap();
+        next.recover_autosave(&snapshots[0]).unwrap();
+        assert_eq!(next.project().tracks.last().unwrap().name, "Last edit");
+        assert!(next.path().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut clean = Session::new(options).unwrap();
+        clean.open(&path).unwrap();
+        assert!(!clean.close_for_recovery().unwrap());
+        assert!(recovery_snapshots_in(registry.path()).unwrap().is_empty());
     }
 
     #[test]

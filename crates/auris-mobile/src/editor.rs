@@ -2665,6 +2665,13 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn close_for_recovery(
+        self,
+    ) -> std::result::Result<bool, auris_session::SessionError> {
+        self.session.close_for_recovery()
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn autosave_job(
         &mut self,
     ) -> std::result::Result<Option<auris_session::AutosaveJob>, auris_session::SessionError> {

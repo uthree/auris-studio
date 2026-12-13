@@ -56,8 +56,13 @@ pub(super) enum RecoveryDialog {
     DiscardCurrent,
 }
 
+// Android may start a replacement Activity before the old GPUI window
+// releases its workspace lease. Notify the replacement to scan again.
+static RELEASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[derive(Default)]
 pub(super) struct Recovery {
+    releases: usize,
     snapshots: Vec<RecoverySnapshot>,
     pub(super) dialog: RecoveryDialog,
 }
@@ -70,6 +75,7 @@ impl Recovery {
         let Some(projects) = projects else {
             return (Self::default(), None);
         };
+        let releases = RELEASES.load(Ordering::Acquire);
         let directory = projects.recovery_directory();
         let cleanup = Session::begin_recovery_quarantine_cleanup_at(&directory);
         cx.background_executor()
@@ -86,7 +92,14 @@ impl Recovery {
                 } else {
                     RecoveryDialog::Snapshot
                 };
-                (Self { snapshots, dialog }, None)
+                (
+                    Self {
+                        releases,
+                        snapshots,
+                        dialog,
+                    },
+                    None,
+                )
             }
             Err(error) => (Self::default(), Some(error.to_string())),
         }
@@ -102,6 +115,49 @@ impl Recovery {
 }
 
 impl PianoRoll {
+    pub(super) fn preserve_interrupted_project(&mut self) {
+        self.autosave.reset();
+        if let Ok(editor) = std::mem::replace(&mut self.editor, Err("Window closed".into())) {
+            match editor.close_for_recovery() {
+                Ok(false) => return,
+                Ok(true) => log::info!("Saved interrupted Android project for recovery"),
+                Err(error) => log::error!("Could not save interrupted project: {error}"),
+            }
+            RELEASES.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn refresh_recovery(&mut self, cx: &mut Context<Self>) {
+        let releases = RELEASES.load(Ordering::Acquire);
+        if releases == self.recovery.releases
+            || !matches!(self.recovery.dialog, RecoveryDialog::Hidden)
+        {
+            return;
+        }
+        let Some(projects) = &self.projects else {
+            return;
+        };
+        self.recovery.releases = releases;
+        match Session::recovery_snapshots_at(&projects.recovery_directory()) {
+            Ok(snapshots) => {
+                let new = snapshots
+                    .iter()
+                    .any(|s| !self.recovery.snapshots.contains(s));
+                self.recovery.snapshots = snapshots;
+                if new
+                    && !self
+                        .editor
+                        .as_ref()
+                        .is_ok_and(|editor| editor.session().is_dirty())
+                {
+                    self.recovery.dialog = RecoveryDialog::Snapshot;
+                }
+                cx.notify();
+            }
+            Err(error) => self.autosave.set_error(&error, cx),
+        }
+    }
+
     pub(super) fn watch_autosave(cx: &mut Context<Self>) -> Task<()> {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -111,6 +167,7 @@ impl PianoRoll {
                     if view.document_transfer.is_some() {
                         return None;
                     }
+                    view.refresh_recovery(cx);
                     let editor = view.editor.as_mut().ok()?;
                     match editor.autosave_job() {
                         Ok(Some(job)) => {

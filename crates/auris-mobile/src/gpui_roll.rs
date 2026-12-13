@@ -379,6 +379,16 @@ impl PianoRoll {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "android")]
+        {
+            cx.on_app_quit(|view, _| {
+                view.preserve_interrupted_project();
+                std::future::ready(())
+            })
+            .detach();
+            cx.on_release(|view, _| view.preserve_interrupted_project())
+                .detach();
+        }
         cx.observe_window_activation(window, |view, window, cx| {
             #[cfg(target_os = "android")]
             {
