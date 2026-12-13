@@ -503,6 +503,18 @@ impl Automation {
         self.lanes.extend(copies);
     }
 
+    /// Puts a whole lane in, replacing the one already driving its target.
+    pub fn insert_lane(&mut self, lane: AutomationLane) {
+        match self
+            .lanes
+            .iter_mut()
+            .find(|held| held.target == lane.target)
+        {
+            Some(held) => *held = lane,
+            None => self.lanes.push(lane),
+        }
+    }
+
     /// Drops every lane matching a predicate, for the removals that are not a whole track — an
     /// effect taken out of a chain takes its parameters' curves with it.
     pub fn remove_lanes_where(&mut self, mut doomed: impl FnMut(ParamTarget) -> bool) -> bool {

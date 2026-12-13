@@ -77,6 +77,8 @@ pub enum Edit {
     DeleteTrack,
     /// A track was copied.
     DuplicateTrack,
+    /// Bars of another project were laid into this one.
+    PlaceExcerpt,
     /// A layer was added on another track's notes.
     AddLayerTrack,
     /// How a layer shapes its source's notes was changed.

@@ -38,6 +38,11 @@ pub use comment::{Comment, CommentId, Comments};
 mod curve;
 /// Stored drum sound assignments, separate from acoustic measurements.
 pub mod drum;
+mod excerpt;
+pub use excerpt::{
+    Carry, Excerpt, ExcerptAssets, MAX_EXCERPT_TRACKS, NoAssets, PlaceOptions, PlacedTrack,
+    Placement, SkippedPart,
+};
 mod expression;
 mod ghost;
 mod glissando;
