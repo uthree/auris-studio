@@ -18,7 +18,7 @@ use std::f32::consts::TAU;
 
 use auris_core::motion::{MOTION_SCOPE, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
-use auris_dsp::DcBlocker;
+use auris_dsp::{Biquad, BiquadCoefficients, DcBlocker};
 
 use super::calibration::dial;
 use super::dials;
@@ -95,8 +95,8 @@ impl Pipe {
             // long: the tone is rounder than a whistle's at the top, its low notes carry a
             // strong octave, the breath is more audible, and it brightens more as it is blown
             // harder. Fitted to the first ten harmonics of the Iowa MIS flute, without
-            // vibrato, at pp, mf and ff. A piccolo is voiced as the flute is, an octave up:
-            // there is no recording of one to fit it to.
+            // vibrato, at pp, mf and ff. The piccolo shares the bore model but has its
+            // own jet response and register compensation.
             1 | 2 => Self {
                 offset: 0.224,
                 corner_hz: 6_802.0,
@@ -105,7 +105,7 @@ impl Pipe {
                 over: 1.03,
                 over_law: 1.475,
                 breathy: if instrument == 1 { 1.6 } else { 1.2 },
-                level: if instrument == 1 { 0.792 } else { 0.377 },
+                level: if instrument == 1 { 1.087 } else { 0.49 },
                 register_hz: if instrument == 1 { 523.0 } else { 1_046.0 },
                 litres: if instrument == 1 { 1.0 } else { 0.7 },
             },
@@ -257,6 +257,7 @@ struct Voice {
     oversampling: usize,
     decimator: Decimator,
     blocker: DcBlocker,
+    octave: Biquad,
     key: f32,
     /// The key a slurred line is sounding, which portamento slides toward a new one.
     slid: f32,
@@ -304,6 +305,7 @@ impl Default for Voice {
             oversampling: 1,
             decimator: Decimator::default(),
             blocker: DcBlocker::default(),
+            octave: Biquad::default(),
             key: 72.0,
             pitch: 72.0,
             slid: 72.0,
@@ -329,6 +331,7 @@ impl Default for Voice {
 
 impl Voice {
     fn clear(&mut self) {
+        self.octave.reset();
         self.pipe.clear();
         self.jet.clear();
         self.low = 0.0;
@@ -496,12 +499,6 @@ impl Flutes {
         voice.vibrato = (voice.vibrato + voice.vibrato_rate / ticks_per_second).fract();
         let vib_wave = (TAU * voice.vibrato).sin();
         voice.drift += (voice.noise.next() * 2.5 - voice.drift) * 0.02;
-        let cents = voice.drift + pitch_depth * vib_wave;
-        let fundamental = hertz(voice.pitch + cents / 100.0).clamp(LOWEST_HZ, internal * 0.2);
-        let pipe = settings.pipe;
-        let corner =
-            (pipe.corner_hz * (fundamental / 600.0).powf(pipe.corner_law)).max(2.5 * fundamental);
-        let pole = lowpass_pole(corner, internal);
         let breath_mod = 1.0 + (0.14 * vib_amount).min(0.28) * vib_wave;
         let breath = (settings.pressure
             * (0.1 + 0.9 * voice.velocity)
@@ -510,6 +507,25 @@ impl Flutes {
             * voice.support
             * breath_mod)
             .clamp(0.0, 1.0);
+        let whistle = settings.instrument == 0;
+
+        // The pitch settles as the jet builds and falls as the player lets go.
+        let deficit = if voice.held {
+            (-seconds / settings.attack.max(0.001)).exp()
+        } else {
+            (1.0 - voice.breath / breath.max(0.001)).clamp(0.0, 1.0)
+        };
+        let scoop = match settings.instrument {
+            1 => 18.0,
+            2 => 10.0,
+            _ => 12.0,
+        };
+        let cents = voice.drift + pitch_depth * vib_wave - scoop * deficit;
+        let fundamental = hertz(voice.pitch + cents / 100.0).clamp(LOWEST_HZ, internal * 0.2);
+        let pipe = settings.pipe;
+        let corner =
+            (pipe.corner_hz * (fundamental / 600.0).powf(pipe.corner_law)).max(2.5 * fundamental);
+        let pole = lowpass_pole(corner, internal);
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
@@ -528,7 +544,51 @@ impl Flutes {
             (settings.release * 0.3).max(0.004)
         };
         let turn = TAU * fundamental / internal;
-        let offset = 1.2 * settings.jet + pipe.offset;
+
+        let edge = 1.2 * settings.jet;
+        let offset = edge + pipe.offset;
+        let (offset, spread, drive) = match settings.instrument {
+            1 => {
+                // Iowa MIS non-vibrato flute: the low octave carries a strong
+                // second partial. High notes thin out except under hard blowing.
+                let high = ((voice.pitch - 68.0) / 16.0).clamp(0.0, 1.0);
+                let force = (breath * 2.0).min(1.0);
+                // Shape the radiated wave outside the feedback loop so the
+                // octave can ring without forcing a register jump.
+                let boost = (1.0 - high) * (2.0 + 8.0 * force);
+                voice.octave.set_coefficients(BiquadCoefficients::peaking(
+                    f64::from(rate),
+                    2.0 * fundamental,
+                    4.0,
+                    boost,
+                ));
+                (
+                    (offset * (1.28 - 0.58 * high)).min(1.42),
+                    1.0 - high * (0.59 - 0.66 * force.powi(4)),
+                    0.94 - high * (0.8 - 0.42 * force.powi(6)),
+                )
+            }
+            2 => {
+                // VSCO 2 piccolo sustains have a much weaker octave and
+                // lose upper partials rapidly as the sounding pitch rises.
+                let high = ((voice.pitch - 79.0) / 16.0).clamp(0.0, 1.0);
+                (
+                    offset * (0.48 - 0.25 * high),
+                    0.78 - 0.43 * high,
+                    0.45 - 0.29 * high,
+                )
+            }
+            _ => {
+                // The third partial recedes across the first octave of a D
+                // whistle, then the even partials weaken near the octave.
+                let high = ((voice.pitch - 74.0) / 12.0).clamp(0.0, 1.0);
+                (
+                    edge * (1.0 - 0.85 * high.powi(3)) + pipe.offset,
+                    1.75 - 1.05 * high,
+                    1.0,
+                )
+            }
+        };
         let reflection = 0.93;
         // How strongly the jet must be deflected for the pipe to sound at all: enough to make
         // up what a round trip loses, through whatever part of the jet's profile the edge
@@ -536,17 +596,18 @@ impl Flutes {
         // tone so nearly a sine — the jet is barely driven into saturation — and a faster jet
         // is deflected further by the same wave, so blowing harder is brighter.
         let profile = (1.0 - offset.tanh().powi(2)).max(0.2);
-        let jet_pole = lowpass_pole(pipe.jet_corner * fundamental, internal);
+        let jet_pole = lowpass_pole(spread * pipe.jet_corner * fundamental, internal);
         let threshold = (1.0 / (reflection * lowpass_gain(pole, turn)) - MOUTH).max(0.05)
             / (profile * lowpass_gain(jet_pole, turn));
         // A tongued start: the first moments of a note are blown harder, which is the chiff.
         let chiff = 1.0 + 1.2 * (-seconds / 0.03).exp();
+        let steady_air = if whistle { 0.0585 } else { 0.045 };
         voice.wind = Wind {
             breath: if blowing { breath } else { 0.0 },
             ramp: 1.0 - (-1.0 / (time.max(0.001) * internal)).exp(),
             offset,
             gain: threshold
-                * (pipe.over + pipe.over_law * breath * breath)
+                * (pipe.over + pipe.over_law * drive * breath * breath)
                 * chiff
                 * (1.0 - FLUTTER_UNDER * (1.0 - roll) / FLUTTER)
                 * performance.speaking(),
@@ -560,7 +621,7 @@ impl Flutes {
             pole,
             reflection,
             loudness: pipe.level * (pipe.register_hz / fundamental).powf(0.5).clamp(0.4, 2.5),
-            air_mix: settings.noise * pipe.breathy * (0.045 + 0.14 * (-seconds / 0.028).exp()),
+            air_mix: settings.noise * pipe.breathy * (steady_air + 0.14 * (-seconds / 0.028).exp()),
             air_hp: lowpass_pole(2_200.0_f32.min(internal * 0.35), internal),
             air_lp: lowpass_pole(8_500.0_f32.min(internal * 0.42), internal),
         };
@@ -618,6 +679,12 @@ impl Engine for Flutes {
     }
 
     fn configure(&mut self, params: &ParamBank) {
+        let instrument = params.at(P_INSTRUMENT).round().clamp(0.0, 2.0) as usize;
+        if self.settings.instrument != instrument {
+            for voice in &mut self.voices {
+                voice.octave = Biquad::default();
+            }
+        }
         self.settings = Settings {
             pressure: params.at(P_PRESSURE),
             jet: params.at(P_JET),
@@ -626,8 +693,8 @@ impl Engine for Flutes {
             release: params.at(P_RELEASE),
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
-            pipe: Pipe::dialled(params.at(P_INSTRUMENT).round().clamp(0.0, 2.0) as usize),
-            instrument: params.at(P_INSTRUMENT).round().clamp(0.0, 2.0) as usize,
+            pipe: Pipe::dialled(instrument),
+            instrument,
             lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
             key_noise: params.at(P_KEY_NOISE),
         };
@@ -754,6 +821,11 @@ impl Engine for Flutes {
                     voice.decimator.process(first, second)
                 } else {
                     voice.step()
+                };
+                let heard = if self.settings.instrument == 1 {
+                    voice.octave.process_sample(heard)
+                } else {
+                    heard
                 };
                 voice.loudness += (voice.wind.loudness - voice.loudness) * self.pan_step;
                 let heard = voice.blocker.next(heard) * voice.mute.next() * scale * voice.loudness;

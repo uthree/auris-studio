@@ -266,9 +266,80 @@ struct Settings {
 }
 
 impl Settings {
+    /// Effective radiation of the bell, fitted to the Iowa MIS steady tones.
+    /// Only the outgoing wave sees these changes. The returning wave still
+    /// sets the playing threshold and tuning using the physical bore.
+    fn radiation(&self, pitch: f32, breath: f32) -> Radiation {
+        // At the default pressure, pp, mf and ff give about 0.4, 0.7 and 1.0.
+        let force = ((breath - 0.7) / 0.3).clamp(-1.0, 1.0);
+        match self.instrument {
+            1 => {
+                // The hand in the horn bell darkens the middle dynamic.
+                // Low, loud notes still need the buzz above the bell resonance.
+                let low = ((60.0 - pitch) / 12.0).clamp(0.0, 1.0);
+                Radiation {
+                    corner: 0.08 + 0.24 * low,
+                    resonance: 0.15,
+                    air: -0.42 + 0.35 * force.powi(2) + 0.28 * low,
+                    steepness: 0.62 + 0.38 * force.powi(2),
+                    level: 1.0,
+                }
+            }
+            TROMBONE => {
+                // A narrow peak carries the middle partials at low pressure.
+                // The spectrum broadens as the player blows through it.
+                let register = ((pitch - 50.0) / 12.0).clamp(-1.0, 1.0);
+                Radiation {
+                    corner: 0.35 + 0.1 * register,
+                    resonance: 0.85 - 0.48 * force,
+                    air: 0.18 + 0.18 * force + 0.3 * register,
+                    steepness: 1.0,
+                    level: 1.0,
+                }
+            }
+            3 => {
+                let low = ((36.0 - pitch) / 12.0).clamp(0.0, 1.0);
+                Radiation {
+                    corner: -0.08 + 0.2 * low,
+                    resonance: -0.35 + 0.25 * force,
+                    air: 0.06 + 0.55 * force.max(0.0),
+                    steepness: 1.0 + 0.25 * force.max(0.0),
+                    level: 1.0,
+                }
+            }
+            _ => {
+                // The trumpet resonance stands out most in soft low notes.
+                let register = ((pitch - 67.0) / 12.0).clamp(-1.0, 1.0);
+                Radiation {
+                    corner: 0.04,
+                    resonance: 0.22 - 0.48 * force - 0.18 * register,
+                    air: -0.09 - 0.09 * force,
+                    steepness: 1.0,
+                    level: 1.0 + 0.16 * force,
+                }
+            }
+        }
+    }
+
+    fn output_highpass(&self, rate: f32) -> DcBlocker {
+        // The lowest tuba notes radiate little of the fundamental compared
+        // to the rest of the wave. Use the output pole for this extra slope.
+        DcBlocker::new(if self.instrument == 3 { 100.0 } else { 12.0 }, rate)
+    }
+
     fn bore(&self) -> Bore {
         Bore::of(self.instrument)
     }
+}
+
+/// Offsets in octaves for bell frequency, Q and air cutoff, followed
+/// by linear multipliers for wave steepening and output gain.
+struct Radiation {
+    corner: f32,
+    resonance: f32,
+    air: f32,
+    steepness: f32,
+    level: f32,
 }
 
 /// How deep a rolled tongue cuts the breath at each roll.
@@ -297,8 +368,8 @@ struct Wind {
     /// The high-pass the sound leaves the bell through: a bell radiates little below the
     /// frequency at which it stops reflecting, and most just above it.
     bell: Biquad,
-    /// Samples a unit of pressure shortens the trip to the bell by.
-    steepening: f32,
+    /// Change in travel time per unit pressure per internal sample.
+    steepening_step: f32,
     /// Pole of each of the [`AIR_STAGES`] low-passes on what is radiated.
     air: f32,
     /// Output gain for this note's register.
@@ -423,6 +494,7 @@ struct Voice {
     hiss: f32,
     delay: f32,
     delay_step: f32,
+    steepening: f32,
     /// Cents the lips have been heard to pull the note sharp by, which the tube is moved by.
     trim: f32,
     ear: Ear,
@@ -475,6 +547,7 @@ impl Default for Voice {
             hiss: 0.0,
             delay: 0.0,
             delay_step: 0.0,
+            steepening: 0.0,
             trim: 0.0,
             ear: Ear::default(),
             oversampling: 1,
@@ -585,8 +658,9 @@ impl Voice {
         // stands above the tube's steady pressure, not the steady pressure itself.
         self.steady += wind.settle * (leaving - self.steady);
         let swing = (leaving - self.steady).clamp(-STEEPEST, STEEPEST);
-        let trip = 0.5 * self.delay + wind.steepening * STEEPEST;
-        let arriving = self.carry.step(leaving, trip - wind.steepening * swing);
+        self.steepening += wind.steepening_step;
+        let trip = 0.5 * self.delay + self.steepening * STEEPEST;
+        let arriving = self.carry.step(leaving, trip - self.steepening * swing);
         // The bell lets out what it does not send back: little of the low part of the wave,
         // and less the lower it is, as a mouth smaller than the wavelength radiates.
         let mut radiated = wind.bell.run(&mut self.out, arriving);
@@ -819,6 +893,17 @@ impl Brass {
         } else {
             0.0
         };
+        let sound = settings.radiation(voice.pitch, breath);
+        // Moving the arrival time abruptly piles samples up into a false
+        // wavefront. Glide to the new travel time over one control tick.
+        let steepening = dial(dials::BRASS_STEEPENING, bore.steepening)
+            * sound.steepness
+            * settings.brassiness
+            * 2.0
+            * internal;
+        if start || voice.delay == 0.0 {
+            voice.steepening = steepening;
+        }
         voice.wind = Wind {
             mouth: if voice.held {
                 supported * kick * roll * speaking
@@ -834,13 +919,17 @@ impl Brass {
             lip_damping: TAU * tuning * fundamental / internal / lip_q,
             area,
             settle: 1.0 - lowpass_pole(fundamental * 0.25, internal),
-            bell: Biquad::highpass(bell_hz, dial(dials::BRASS_BELL_Q, bore.bell_q), internal),
-            steepening: dial(dials::BRASS_STEEPENING, bore.steepening)
-                * settings.brassiness
-                * 2.0
-                * internal,
-            air: lowpass_pole(dial(dials::BRASS_AIR_HZ, bore.air_hz), internal),
-            gain: bore.level * (REGISTER_HZ / fundamental).powf(0.3).clamp(0.4, 2.5),
+            bell: Biquad::highpass(
+                bell_hz * sound.corner.exp2(),
+                dial(dials::BRASS_BELL_Q, bore.bell_q) * sound.resonance.exp2(),
+                internal,
+            ),
+            steepening_step: (steepening - voice.steepening) / (TICK * voice.oversampling) as f32,
+            air: lowpass_pole(
+                dial(dials::BRASS_AIR_HZ, bore.air_hz) * sound.air.exp2(),
+                internal,
+            ),
+            gain: sound.level * bore.level * (REGISTER_HZ / fundamental).powf(0.3).clamp(0.4, 2.5),
         };
         // The loop is one period of the note, less what its filters take, moved by what the
         // lips were heard to pull.
@@ -891,6 +980,7 @@ impl Engine for Brass {
     }
 
     fn configure(&mut self, params: &ParamBank) {
+        let previous = self.settings.instrument;
         self.settings = Settings {
             instrument: params.at(P_INSTRUMENT).round().clamp(0.0, 3.0) as usize,
             pressure: params.at(P_PRESSURE),
@@ -903,6 +993,11 @@ impl Engine for Brass {
             lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
             key_noise: params.at(P_KEY_NOISE),
         };
+        if previous != self.settings.instrument {
+            for voice in &mut self.voices {
+                voice.blocker = self.settings.output_highpass(self.rate);
+            }
+        }
     }
 
     fn start(&mut self, index: usize, note: &Note, quality: Quality) {
@@ -932,7 +1027,7 @@ impl Engine for Brass {
         voice.support = support;
         voice.level = 1.0;
         voice.decimator.reset();
-        voice.blocker = DcBlocker::new(12.0, rate);
+        voice.blocker = self.settings.output_highpass(rate);
         voice.noise.seed(note.seed);
         voice.vibrato = 0.0;
         voice.vibrato_rate = 4.8 + 0.6 * voice.noise.next().abs();

@@ -33,7 +33,7 @@ use std::f32::consts::TAU;
 
 use auris_core::motion::{MOTION_SCOPE, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
-use auris_dsp::DcBlocker;
+use auris_dsp::{Biquad, BiquadCoefficients, DcBlocker};
 
 use super::calibration::dial;
 use super::dials;
@@ -123,8 +123,8 @@ impl Cane {
                 register_hz: 600.0,
                 litres: 1.6,
             },
-            // No recording of a cor anglais was fitted: it stands between the oboe and the
-            // bassoon, each of its numbers the geometric mean of theirs.
+            // The cor anglais bore stands between the oboe and the
+            // bassoon. Its radiation is fitted separately to the SSO sustains.
             2 => Self {
                 conical: true,
                 tip_hz: 1_956.0,
@@ -307,10 +307,66 @@ struct Settings {
     /// Whether the tongue is rolled against the breath: a flutter-tongue.
     flutter: bool,
     cane: Cane,
+    instrument: usize,
     /// Litres a chest holds that a player can use, when they have to breathe.
     lungs: Option<f32>,
     /// How loud the keys or valves are heard, from none to all a close microphone hears.
     key_noise: f32,
+}
+
+impl Settings {
+    /// The tone holes and bell radiate a different spectrum from the one
+    /// at the reed. Keep these resonances out of the tuning feedback loop.
+    /// Return the two filters and a linear gain to balance their output.
+    fn radiation(
+        &self,
+        hz: f32,
+        breath: f32,
+        rate: f32,
+    ) -> (BiquadCoefficients, BiquadCoefficients, f32) {
+        let rate = f64::from(rate);
+        let peak = |f, q, db| BiquadCoefficients::peaking(rate, f, q, db);
+        let shelf = |f, db| BiquadCoefficients::high_shelf(rate, f, 0.71, db);
+        let force = ((breath - 0.2) / 0.3).clamp(0.0, 1.0);
+        match self.instrument {
+            1 => {
+                // Oboe: a prominent middle band and a softer top at pianissimo.
+                (
+                    peak(1350.0, 2.0, 3.0 + 10.0 * (2.0 * force).min(1.0)),
+                    shelf(2100.0, -12.0 + 20.0 * force),
+                    0.88 - 0.35 * (2.0 * force).min(1.0),
+                )
+            }
+            2 => {
+                // Cor anglais: a lower main resonance and a second band near 2 kHz.
+                (peak(950.0, 2.3, 10.0), peak(2000.0, 2.0, 5.0), 0.63)
+            }
+            3 => {
+                // Bassoon: the low register carries a second partial while
+                // the fundamental stays behind the middle of the spectrum.
+                let low = ((126.0 - hz) / 30.0).clamp(0.0, 1.0);
+                let high = ((hz - 120.0) / 45.0).clamp(0.0, 1.0);
+                (
+                    peak(hz, 2.0, -5.0 - 8.0 * high),
+                    peak(2.0 * hz, 1.6, 11.0 * low),
+                    1.0 + 0.2 * high,
+                )
+            }
+            _ => {
+                // The closed clarinet bore suppresses the octave most strongly
+                // in the chalumeau register. Harder blowing restores the top.
+                let low = ((450.0 - hz) / 170.0).clamp(0.0, 1.0);
+                (
+                    peak(2.0 * hz, 4.0, -13.0 * low),
+                    shelf(
+                        3.0 * hz,
+                        -13.0 + (22.0 - 6.0 * low) * (1.8 * force).min(1.0),
+                    ),
+                    0.96,
+                )
+            }
+        }
+    }
 }
 
 /// How much a rolled tongue takes away at each roll: of the pressure the breath has over what
@@ -383,6 +439,7 @@ struct Voice {
     oversampling: usize,
     decimator: Decimator,
     blocker: DcBlocker,
+    radiation: [Biquad; 2],
     key: f32,
     /// The key a slurred line is sounding, which portamento slides toward a new one.
     slid: f32,
@@ -432,6 +489,7 @@ impl Default for Voice {
             oversampling: 1,
             decimator: Decimator::default(),
             blocker: DcBlocker::default(),
+            radiation: [Biquad::default(); 2],
             key: 60.0,
             pitch: 60.0,
             slid: 60.0,
@@ -498,6 +556,7 @@ fn reed_flow(embouchure: f32, unloaded: f32, guess: f32) -> (f32, f32) {
 impl Voice {
     fn clear(&mut self) {
         self.bore.clear();
+        self.radiation = [Biquad::default(); 2];
         self.tip.clear();
         self.tip_delay = 0.0;
         self.ear.clear();
@@ -680,6 +739,9 @@ impl Reeds {
             * voice.support
             * breath_mod)
             .clamp(0.0, 1.0);
+        let (body, colour, trim) = settings.radiation(fundamental, breath, rate);
+        voice.radiation[0].set_coefficients(body);
+        voice.radiation[1].set_coefficients(colour);
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
@@ -784,7 +846,8 @@ impl Reeds {
             reflection,
             air: lowpass_pole(cane.air_hz, internal),
             conical: cane.conical,
-            gain: cane.level
+            gain: trim
+                * cane.level
                 * opening
                 * (cane.register_hz / fundamental).powf(0.35).clamp(0.5, 2.5),
             threshold,
@@ -865,6 +928,12 @@ impl Engine for Reeds {
     }
 
     fn configure(&mut self, params: &ParamBank) {
+        let instrument = params.at(P_INSTRUMENT).round().clamp(0.0, 3.0) as usize;
+        if self.settings.instrument != instrument {
+            for voice in &mut self.voices {
+                voice.radiation = [Biquad::default(); 2];
+            }
+        }
         self.settings = Settings {
             pressure: params.at(P_PRESSURE),
             reed: params.at(P_REED),
@@ -873,7 +942,8 @@ impl Engine for Reeds {
             release: params.at(P_RELEASE),
             vibrato: params.at(P_VIBRATO),
             flutter: params.at(P_TECHNIQUE) >= 0.5,
-            cane: Cane::dialled(params.at(P_INSTRUMENT).round().clamp(0.0, 3.0) as usize),
+            cane: Cane::dialled(instrument),
+            instrument,
             lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
             key_noise: params.at(P_KEY_NOISE),
         };
@@ -999,6 +1069,8 @@ impl Engine for Reeds {
                 } else {
                     voice.step()
                 };
+                let [body, colour] = &mut voice.radiation;
+                let heard = colour.process_sample(body.process_sample(heard));
                 voice.gain += (voice.wind.gain - voice.gain) * self.pan_step;
                 let heard = voice.blocker.next(heard) * voice.mute.next() * DRIVE * voice.gain;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;

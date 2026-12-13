@@ -1719,6 +1719,24 @@ fn every_note_of_a_clarinet_speaks_at_the_softest_breath() {
 }
 
 #[test]
+fn whistle_partials_recede_across_the_first_octave() {
+    // The ESMUC D scale in folk-notes.json has a prominent third at the
+    // bottom and a much weaker second at the octave.
+    let partials = |pitch| {
+        let mut whistle = rig(Model::TinWhistle, 48_000.0);
+        let audio = whistle.render(38_400, &[on(pitch, 0.8)]);
+        let body = &audio[14_400..];
+        let fundamental = hz(pitch);
+        let level = goertzel(body, 48_000.0, fundamental);
+        [2.0, 3.0].map(|n| goertzel(body, 48_000.0, n * fundamental) / level)
+    };
+    let low = partials(74);
+    let high = partials(86);
+    assert!(low[1] > 0.18 && low[1] > 1.7 * high[1], "{low:?} {high:?}");
+    assert!(high[0] < 0.35 * low[0], "{low:?} {high:?}");
+}
+
+#[test]
 fn a_whistle_is_nearly_a_sine_with_breath_in_it() {
     for pitch in [74_u8, 79, 86, 93] {
         for velocity in [0.35, 0.95] {
@@ -3065,6 +3083,27 @@ fn a_brass_note_speaks_within_a_tenth_of_a_second() {
 }
 
 #[test]
+fn brass_radiation_balances_the_partials_across_registers() {
+    // Ratios of partial amplitudes on steady Iowa MIS calibration notes.
+    // Compare with a neighbouring strong partial where the fundamental is weak.
+    let ratio = |instrument, pitch, velocity, a: f64, b: f64| {
+        let mut player = brass(instrument);
+        let audio = player.render(40_800, &[on(pitch, velocity)]);
+        let body = &audio[14_400..38_400];
+        let f = hz(pitch);
+        windowed(body, 48_000.0, a * f) / windowed(body, 48_000.0, b * f)
+    };
+    let trumpet = ratio(0.0, 68, 0.3, 3.0, 2.0);
+    assert!((0.95..1.4).contains(&trumpet), "trumpet: {trumpet}");
+    let horn = ratio(1.0, 66, 0.65, 8.0, 1.0);
+    assert!((0.001..0.007).contains(&horn), "horn: {horn}");
+    let trombone = ratio(2.0, 50, 0.3, 5.0, 2.0);
+    assert!((0.6..1.2).contains(&trombone), "trombone: {trombone}");
+    let tuba = ratio(3.0, 36, 1.0, 1.0, 6.0);
+    assert!((0.04..0.1).contains(&tuba), "tuba: {tuba}");
+}
+
+#[test]
 fn the_brass_instruments_sound_unlike_one_another_on_the_same_note() {
     // On the one note they share, the horn's hand and wide bell leave it the darkest and the
     // trumpet's small bright bell the brightest.
@@ -3097,6 +3136,29 @@ fn woodwind(model: Model, instrument: f32) -> Rig {
 }
 
 #[test]
+fn flute_and_piccolo_have_distinct_registers() {
+    let partial = |instrument, pitch, velocity, number: f64| {
+        let mut player = woodwind(Model::TinWhistle, instrument);
+        let audio = player.render(38_400, &[on(pitch, velocity)]);
+        let body = &audio[14_400..];
+        let f = hz(pitch);
+        goertzel(body, 48_000.0, number * f) / goertzel(body, 48_000.0, f)
+    };
+    // The low flute octave blooms with pressure, while a softly played
+    // high flute loses its third partial. The piccolo has a weaker octave.
+    let soft = partial(1.0, 65, 0.3, 2.0);
+    let loud = partial(1.0, 65, 1.0, 2.0);
+    assert!(loud > 0.5 && loud > 2.0 * soft, "{soft} to {loud}");
+    let high = partial(1.0, 86, 0.3, 3.0);
+    assert!(high < 0.06, "{high}");
+    let piccolo = partial(2.0, 91, 0.65, 2.0);
+    assert!(
+        piccolo < 0.06 && piccolo < 0.6 * partial(1.0, 91, 0.65, 2.0),
+        "{piccolo}"
+    );
+}
+
+#[test]
 fn every_flute_and_double_reed_speaks_in_tune_across_its_range_at_every_dynamic() {
     for (model, instrument, low, high) in WOODWINDS {
         for pitch in (low..=high).step_by(4) {
@@ -3116,6 +3178,29 @@ fn every_flute_and_double_reed_speaks_in_tune_across_its_range_at_every_dynamic(
             }
         }
     }
+}
+
+#[test]
+fn reed_radiation_preserves_each_instruments_characteristic_partials() {
+    let relative = |instrument, pitch, harmonic: f64| {
+        let mut player = woodwind(Model::Clarinet, instrument);
+        let audio = player.render(40_800, &[on(pitch, 0.65)]);
+        let body = &audio[14_400..38_400];
+        let f = hz(pitch);
+        let cents = peak_cents(body, 48_000.0, f, -100..=100);
+        let tuned = f * (cents / 1200.0).exp2();
+        goertzel(body, 48_000.0, tuned * harmonic) / goertzel(body, 48_000.0, tuned)
+    };
+    // A weak octave in the chalumeau register, then the principal
+    // formants of the oboe, cor anglais and bassoon respectively.
+    let octave = relative(0.0, 60, 2.0);
+    assert!(octave < 0.05, "clarinet: {octave}");
+    let oboe = relative(1.0, 69, 3.0);
+    assert!(oboe > 1.5, "oboe: {oboe}");
+    let cor = relative(2.0, 59, 4.0);
+    assert!(cor > 0.7, "cor anglais: {cor}");
+    let bassoon = relative(3.0, 53, 3.0);
+    assert!(bassoon > 2.0, "bassoon: {bassoon}");
 }
 
 #[test]
