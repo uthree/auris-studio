@@ -73,6 +73,36 @@ pub(crate) fn grid_step(
     }
 }
 
+/// A song-relative snap grid. Its origin follows the current time-signature segment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NoteSnap {
+    /// Distance between adjacent grid positions; one tick means free editing.
+    pub(crate) grid: Ticks,
+    /// Song position from which grid positions are counted.
+    pub(crate) origin: Ticks,
+    /// Whether edits preserve the original edge's offset from the grid.
+    pub(crate) relative: bool,
+}
+
+impl NoteSnap {
+    /// An absolute song position on the grid, used when creating a note.
+    pub(crate) fn position(self, tick: Ticks) -> Ticks {
+        self.origin + (tick - self.origin).snap_nearest(self.grid)
+    }
+
+    /// Movement of the grabbed edge; the same delta is applied to the whole selection.
+    pub(crate) fn delta(self, edge: Ticks, travel: Ticks) -> Ticks {
+        if travel == Ticks::ZERO {
+            return Ticks::ZERO;
+        }
+        if self.relative {
+            travel.snap_nearest(self.grid)
+        } else {
+            self.position(edge + travel) - edge
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

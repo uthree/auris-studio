@@ -286,7 +286,12 @@ mod tests {
             },
             start: Ticks(0),
             length: Ticks(960),
-            cell: Ticks(120),
+            snap: &|_| crate::gpui_roll::roll_grid::NoteSnap {
+                grid: Ticks(120),
+                origin: Ticks::ZERO,
+                relative: false,
+            },
+            snap_ends: true,
             pitches: &[71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60],
         };
         let (_, tick, pitch) =

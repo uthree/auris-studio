@@ -30,7 +30,7 @@ use super::{
     arrangement_paint::region_tint,
     button, drum_page, drum_page_controls,
     pointer_input::{Pointer, pointer_input, pointer_input_with_kind},
-    roll_grid::{NOTE_GRIDS, grid_label, grid_step},
+    roll_grid::{NOTE_GRIDS, NoteSnap, grid_label, grid_step},
     roll_note::{
         AUDITION_VELOCITY, dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar,
         resize_grab,
@@ -170,12 +170,12 @@ struct DrumStroke {
 }
 
 impl DrumStroke {
-    fn begin(clip: ClipId, tool: DrumTool, grid: Grid<'_>, x: Pixels, clip_start: Ticks) -> Self {
+    fn begin(clip: ClipId, tool: DrumTool, grid: Grid<'_>, x: Pixels, clip_length: Ticks) -> Self {
         let step = paint_step(
-            grid.cell,
+            (grid.snap)(grid.tick(x)).grid,
             f32::from(grid.area.size.width) / grid.length.raw() as f32,
         );
-        let anchor = ((grid.tick(x) + clip_start).snap_nearest(grid.cell) - clip_start).max_zero();
+        let anchor = grid.cell_start(x, clip_length);
         Self {
             clip,
             tool,
@@ -242,6 +242,8 @@ pub(super) struct GridState {
     pub(super) bar: usize,
     octave: i8,
     division: PianoRollGrid,
+    relative: bool,
+    snap_ends: bool,
     menu: Option<RollMenu>,
     velocity: bool,
     drum_tool: Option<DrumTool>,
@@ -266,6 +268,8 @@ impl Default for GridState {
             bar: 0,
             octave: 4,
             division: PianoRollGrid::Sixteenth,
+            relative: false,
+            snap_ends: true,
             menu: None,
             velocity: false,
             drum_tool: None,
@@ -378,19 +382,24 @@ impl NoteDrag {
             return None;
         }
         let travel = (self.current.x - self.origin.x) / grid.area.size.width.max(px(1.));
-        let delta =
-            Ticks((travel * grid.length.raw() as f32).round() as i64).snap_nearest(grid.cell);
+        let travel = Ticks((travel * grid.length.raw() as f32).round() as i64);
+        let delta = |edge| (grid.snap)(edge + travel).delta(edge, travel);
         match self.action {
             DragAction::Create | DragAction::Paste | DragAction::Band | DragAction::Pan => None,
             DragAction::Move(note) => Some((
                 note,
                 RollEdit::Move {
-                    delta,
+                    delta: delta(note.start),
                     pitch: grid.pitch(self.current.y)?,
                 },
             )),
             DragAction::Resize(note) => {
-                Some((note, RollEdit::Resize(note.start + note.length + delta)))
+                let end = note.start + note.length;
+                let shift = if grid.snap_ends { delta(end) } else { travel };
+                Some((
+                    note,
+                    RollEdit::Resize((end + shift).max(note.start + Ticks(1))),
+                ))
             }
             DragAction::Velocity(note) => Some((
                 note,
@@ -408,7 +417,8 @@ struct Grid<'a> {
     area: Bounds<Pixels>,
     start: Ticks,
     length: Ticks,
-    cell: Ticks,
+    snap: &'a dyn Fn(Ticks) -> NoteSnap,
+    snap_ends: bool,
     pitches: &'a [u8],
 }
 
@@ -431,8 +441,8 @@ impl Grid<'_> {
 
     fn run_point(self, pos: Point<Pixels>, length: Ticks) -> Option<(Ticks, f32)> {
         Some((
-            self.tick(pos.x)
-                .snap_nearest(self.cell)
+            (self.snap)(self.tick(pos.x))
+                .position(self.tick(pos.x))
                 .clamp(Ticks::ZERO, length),
             self.pitch(pos.y)? as f32,
         ))
@@ -453,11 +463,16 @@ impl Grid<'_> {
         self.start + tick_in_bar(self.area, x, self.length)
     }
 
-    fn cell_start(self, x: Pixels) -> Ticks {
-        self.tick(x)
-            .min(self.start + self.length - Ticks(1))
-            .snap_floor(self.cell)
-            .max_zero()
+    fn cell_start(self, x: Pixels, clip_length: Ticks) -> Ticks {
+        let at = self.tick(x);
+        let snap = (self.snap)(at);
+        let nearest = snap.position(at);
+        // A tap in the last half-cell must still create a note inside the clip.
+        if nearest >= clip_length {
+            (snap.origin + (at - snap.origin).snap_floor(snap.grid)).max_zero()
+        } else {
+            nearest.max_zero()
+        }
     }
 
     fn x(self, tick: Ticks) -> Pixels {
@@ -625,12 +640,24 @@ impl PianoRoll {
         let view_length = (end - start).max(Ticks(1));
         let visible_bar = (signatures.bar_of(start) - bars.start()) as usize;
         let grid_label = grid_label(self.grid.division, ui_language());
-        let cell = grid_step(
-            &timeline,
-            signatures.signature_at(start),
-            self.grid.division,
-            Ticks(TICKS_PER_QUARTER / 4),
-        );
+        let division = self.grid.division;
+        let relative_snap = self.grid.relative;
+        let snap_ends = self.grid.snap_ends;
+        let project_grid = editor.session().project().grid;
+        let clip_origin = editor.clip_start();
+        let meter = signatures.clone();
+        let axis = timeline.clone();
+        // Convert the song's meter origin to clip coordinates once per target.
+        let snap = move |at: Ticks| {
+            let song = (clip_origin + at).max_zero();
+            NoteSnap {
+                grid: grid_step(&axis, meter.signature_at(song), division, project_grid),
+                origin: meter.change_at(song) - clip_origin,
+                relative: relative_snap,
+            }
+        };
+        let cell = snap(start - clip_origin).grid;
+        let drawn_snap = snap.clone();
         let octave = self.grid.octave;
         let rows = editor.octave_rows(octave);
         let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
@@ -740,7 +767,8 @@ impl PianoRoll {
                             area,
                             start: local_start,
                             length: view_length,
-                            cell,
+                            snap: &drawn_snap,
+                            snap_ends,
                             pitches: &pitches,
                         };
                         paint_grid(window, grid, &dark, &drawn_beats, clip_start, playhead);
@@ -882,7 +910,8 @@ impl PianoRoll {
                     area,
                     start: local_start,
                     length: view_length,
-                    cell,
+                    snap: &snap,
+                    snap_ends,
                     pitches: &hit_pitches,
                 };
                 #[cfg(target_os = "android")]
@@ -896,11 +925,7 @@ impl PianoRoll {
                         local_start,
                         view_length,
                         grid.pitch(position.y),
-                        |at| {
-                            ((at + clip_start).snap_nearest(cell) - clip_start)
-                                .max_zero()
-                                .min(clip_length)
-                        },
+                        |at| snap(at).position(at).max_zero().min(clip_length),
                         cx,
                     );
                     return;
@@ -934,7 +959,7 @@ impl PianoRoll {
                             view.grid.drum_stroke = (Ticks::ZERO..clip_length)
                                 .contains(&grid.tick(position.x))
                                 .then(|| {
-                                    DrumStroke::begin(clip, tool, grid, position.x, clip_start)
+                                    DrumStroke::begin(clip, tool, grid, position.x, clip_length)
                                 });
                         }
                         if let Some(stroke) =
@@ -1102,8 +1127,9 @@ impl PianoRoll {
                                 let mut pasted = Vec::new();
                                 view.edit(
                                     |editor| {
-                                        pasted =
-                                            editor.paste_roll_notes(grid.cell_start(position.x))?;
+                                        pasted = editor.paste_roll_notes(
+                                            grid.cell_start(position.x, clip_length),
+                                        )?;
                                         Ok(())
                                     },
                                     cx,
@@ -1123,12 +1149,16 @@ impl PianoRoll {
                             && (Ticks::ZERO..clip_length).contains(&grid.tick(position.x))
                             && let Some(pitch) = grid.pitch(position.y)
                         {
-                            let start = grid.cell_start(position.x);
+                            let start = grid.cell_start(position.x, clip_length);
                             view.grid.selected.clear();
                             let mut created = false;
                             view.edit(
                                 |editor| {
-                                    created = editor.toggle_roll_note(start, cell, pitch)?;
+                                    created = editor.toggle_roll_note(
+                                        start,
+                                        snap(grid.tick(position.x)).grid,
+                                        pitch,
+                                    )?;
                                     Ok(())
                                 },
                                 cx,
@@ -1424,6 +1454,8 @@ impl PianoRoll {
                     PianoRollGrid::Smart,
                     PianoRollGrid::Bar,
                     PianoRollGrid::Beat,
+                    PianoRollGrid::Division,
+                    PianoRollGrid::Off,
                 ]
                 .into_iter()
                 .chain(NOTE_GRIDS.map(|(choice, _, _)| choice));
@@ -1450,6 +1482,27 @@ impl PianoRoll {
                                     cx.notify();
                                 }))
                         }))
+                        .children([(Key::SnapAbsolute, false), (Key::SnapRelative, true)].map(
+                            |(key, relative)| {
+                                let label = key.get(ui_language());
+                                button(label, label)
+                                    .px(px(6.))
+                                    .when(self.grid.relative == relative, |b| b.bg(rgb(0x26635f)))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.grid.relative = relative;
+                                        cx.notify();
+                                    }))
+                            },
+                        ))
+                        .child(
+                            button("snap-ends", Key::SnapNoteLengthsShort.get(ui_language()))
+                                .px(px(6.))
+                                .when(self.grid.snap_ends, |b| b.bg(rgb(0x26635f)))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.grid.snap_ends = !view.grid.snap_ends;
+                                    cx.notify();
+                                })),
+                        )
                         .child(
                             button("close-grid", Key::Close.get(ui_language()))
                                 .on_click(toggle(RollMenu::Grid)),
@@ -2338,16 +2391,20 @@ fn paint_grid(
         };
         window.paint_quad(fill(area, rgb(color)));
     };
-    // Editing and quantizing count subdivisions from the clip, while beat lines follow the song.
-    let first = start.snap_floor(grid.cell);
-    let end = start + grid.length;
-    for at in (first.raw()..end.raw()).step_by(grid.cell.raw() as usize) {
-        if Ticks(at) >= start {
-            line(Ticks(at), 1., 0x1c2029);
-        }
-    }
+    // Restart at meter changes. Free editing never paints one line per tick.
     for beat in beats {
         let local = beat.start - clip_start;
+        let snap = (grid.snap)(local);
+        let step = snap.grid;
+        if step > Ticks(1) && grid.x(local + step) - grid.x(local) >= px(1.) {
+            let first = snap.origin + (local - snap.origin).snap_floor(step);
+            let end = (beat.end - clip_start).min(start + grid.length);
+            for at in (first.raw()..end.raw()).step_by(step.raw() as usize) {
+                if Ticks(at) > local && Ticks(at) >= start {
+                    line(Ticks(at), 1., 0x1c2029);
+                }
+            }
+        }
         if local >= start {
             line(local, 1., 0x75859c);
         }
@@ -2402,6 +2459,79 @@ mod run_tests {
     use super::*;
 
     #[test]
+    fn drag_uses_the_destination_meter_and_respects_relative_and_free_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let mut note = editor.roll_notes().next().unwrap();
+        note.start = Ticks(70);
+        note.length = Ticks(100);
+        let policy = |at: Ticks, relative| NoteSnap {
+            grid: if at < Ticks(250) {
+                Ticks(240)
+            } else {
+                Ticks(120)
+            },
+            origin: if at < Ticks(250) {
+                Ticks(-30)
+            } else {
+                Ticks(250)
+            },
+            relative,
+        };
+        let grid = Grid {
+            area: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(960.), px(80.)),
+            },
+            start: Ticks::ZERO,
+            length: Ticks(960),
+            snap: &|at| policy(at, false),
+            snap_ends: true,
+            pitches: &[60],
+        };
+        let relative_policy = |at| policy(at, true);
+        let drag = |action, grid| {
+            let (_, edit) = NoteDrag {
+                origin: point(px(70.), px(10.)),
+                current: point(px(320.), px(10.)),
+                action,
+                scroll_origin: Ticks::ZERO,
+            }
+            .note_edit(grid)
+            .unwrap();
+            edit.preview(note, Ticks(960))
+        };
+        assert_eq!(grid.cell_start(px(181.), Ticks(960)), Ticks(210));
+        assert_eq!(grid.cell_start(px(958.), Ticks(960)), Ticks(850));
+        assert_eq!(drag(DragAction::Move(note), grid).start, Ticks(370));
+        assert_eq!(
+            drag(
+                DragAction::Move(note),
+                Grid {
+                    snap: &relative_policy,
+                    ..grid
+                }
+            )
+            .start,
+            Ticks(310)
+        );
+        assert_eq!(drag(DragAction::Resize(note), grid).length, Ticks(300));
+        assert_eq!(
+            drag(
+                DragAction::Resize(note),
+                Grid {
+                    snap_ends: false,
+                    ..grid
+                }
+            )
+            .length,
+            Ticks(350)
+        );
+    }
+
+    #[test]
     fn revealing_notes_uses_clip_local_bars_and_keeps_the_score_intact() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor =
@@ -2452,11 +2582,17 @@ mod run_tests {
             },
             start: Ticks(120),
             length: Ticks(960),
-            cell: Ticks(120),
+            snap: &|_| NoteSnap {
+                grid: Ticks(120),
+                origin: Ticks::ZERO,
+                relative: false,
+            },
+            snap_ends: true,
             pitches: &pitches,
         };
         let at = |tick, row| point(grid.x(Ticks(tick)), px(30. + row as f32 * 40.));
-        let mut stroke = DrumStroke::begin(clip, DrumTool::Paint, grid, at(240, 0).x, Ticks::ZERO);
+        let mut stroke =
+            DrumStroke::begin(clip, DrumTool::Paint, grid, at(240, 0).x, editor.length());
         for pos in [at(240, 0), at(720, 0), at(360, 0), at(720, 1)] {
             stroke.sample(grid, pos, editor.length(), &[]);
         }
@@ -2466,7 +2602,8 @@ mod run_tests {
         stroke.commit(&mut editor).unwrap();
         let notes = editor.roll_notes().collect::<Vec<_>>();
         assert_eq!(notes.len(), 6);
-        let mut erase = DrumStroke::begin(clip, DrumTool::Erase, grid, at(720, 0).x, Ticks::ZERO);
+        let mut erase =
+            DrumStroke::begin(clip, DrumTool::Erase, grid, at(720, 0).x, editor.length());
         for pos in [at(720, 0), at(240, 0)] {
             erase.sample(grid, pos, editor.length(), &notes);
         }
@@ -2493,7 +2630,12 @@ mod run_tests {
             },
             start: Ticks(120),
             length: Ticks(960),
-            cell: Ticks(120),
+            snap: &|_| NoteSnap {
+                grid: Ticks(120),
+                origin: Ticks::ZERO,
+                relative: false,
+            },
+            snap_ends: true,
             pitches: &[71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60],
         };
         let pos = |tick, pitch| point(grid.x(Ticks(tick)), grid.run_y(pitch));
