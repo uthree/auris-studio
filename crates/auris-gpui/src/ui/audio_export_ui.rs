@@ -209,9 +209,10 @@ pub(crate) fn voice_credits<E: IntoElement>(
             .filter(|s| !s.is_empty());
         let name = info.name.trim();
         let voice = match speaker {
-            Some(s) if info.backend == auris_session::BackendKind::Voicevox || name.is_empty() => {
-                s.to_owned()
+            Some(s) if info.backend == auris_session::BackendKind::Voicevox => {
+                voicevox_credit_name(s).to_owned()
             }
+            Some(s) if name.is_empty() => s.to_owned(),
             Some(s) if s != name => format!("{name} ({s})"),
             _ => name.to_owned(),
         };
@@ -235,4 +236,30 @@ pub(crate) fn voice_credits<E: IntoElement>(
             .child(div().child(text.clone()))
             .child(copy(text)),
     )
+}
+
+// VoicevoxStyle::label combines the character and style for selection. A character
+// shared by several styles should only appear once in the credit draft.
+fn voicevox_credit_name(label: &str) -> &str {
+    label
+        .split_once(" / ")
+        .filter(|(singer, style)| !singer.trim().is_empty() && !style.trim().is_empty())
+        .map_or(label, |(singer, _)| singer.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::voicevox_credit_name;
+
+    #[test]
+    fn voicevox_credit_uses_the_character_across_styles() {
+        for label in [
+            "ずんだもん / ノーマル",
+            "ずんだもん / あまあま (3001)",
+            "ずんだもん",
+        ] {
+            assert_eq!(voicevox_credit_name(label), "ずんだもん");
+        }
+        assert_eq!(voicevox_credit_name("Legacy/Custom"), "Legacy/Custom");
+    }
 }
