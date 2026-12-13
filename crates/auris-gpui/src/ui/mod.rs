@@ -101,6 +101,7 @@ mod roll_grid;
 mod roll_note;
 pub(crate) mod roll_singing;
 mod sample_map_ui;
+mod score_preview;
 mod sfx_designer;
 mod sfx_designer_ui;
 mod technique_choices;

@@ -242,6 +242,8 @@ mod roll_singing;
 mod sample_map_ui;
 #[path = "gpui_sampler.rs"]
 mod sampler;
+#[path = "../../auris-gpui/src/ui/score_preview.rs"]
+mod score_preview;
 #[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
 mod selection_geometry;
 #[path = "../../auris-gpui/src/ui/sfx_designer_ui.rs"]

@@ -185,6 +185,49 @@ impl PianoRoll {
             .child(list)
     }
 
+    pub(super) fn performed_bend_lane(
+        &self,
+        view: LaneWindow,
+        points: std::sync::Arc<Vec<CurvePoint>>,
+    ) -> Div {
+        let playhead = self.playhead;
+        div()
+            .flex()
+            .flex_none()
+            .h(LANE_HEIGHT)
+            .child(
+                div()
+                    .w(view.gutter)
+                    .flex_none()
+                    .truncate()
+                    .child(curve_tag(ClipCurve::Bend, ui_language())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .bg(rgb(0x202733))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |area, (), window, _| {
+                                paint_curve(
+                                    window,
+                                    area,
+                                    view,
+                                    ClipCurve::Bend,
+                                    &points,
+                                    Handles::Hidden,
+                                    playhead,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+    }
+
     pub(super) fn render_curve_lane(&self, view: LaneWindow, cx: &Context<Self>) -> Option<Div> {
         let which = self.curve_lane.shown?;
         let editor = self.editor.as_ref().ok()?;
@@ -222,7 +265,15 @@ impl PianoRoll {
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, _| {
-                        paint_curve(window, area, view, which, &drawn, highlight, playhead);
+                        paint_curve(
+                            window,
+                            area,
+                            view,
+                            which,
+                            &drawn,
+                            Handles::Editable(highlight),
+                            playhead,
+                        );
                     },
                 )
                 .size_full(),
@@ -367,13 +418,18 @@ impl PianoRoll {
     }
 }
 
+enum Handles {
+    Hidden,
+    Editable(Option<Ticks>),
+}
+
 fn paint_curve(
     window: &mut Window,
     area: Bounds<Pixels>,
     view: LaneWindow,
     which: ClipCurve,
     points: &[CurvePoint],
-    selected: Option<Ticks>,
+    handles: Handles,
     playhead: Option<Ticks>,
 ) {
     let at = |tick, value| {
@@ -410,18 +466,20 @@ fn paint_curve(
             window.paint_path(path, rgb(0x52c9bc));
         }
     }
-    for point in points.iter().filter(|point| point.at <= view.clip_length) {
-        let centre = at(point.at, point.value);
-        if centre.x < area.left() || centre.x > area.right() {
-            continue;
+    if let Handles::Editable(selected) = handles {
+        for point in points.iter().filter(|point| point.at <= view.clip_length) {
+            let centre = at(point.at, point.value);
+            if centre.x < area.left() || centre.x > area.right() {
+                continue;
+            }
+            let selected = Some(point.at) == selected;
+            let r = px(if selected { 5. } else { 3.5 });
+            let dot = Bounds::new(centre - crate::gpui::point(r, r), size(r * 2., r * 2.));
+            window.paint_quad(
+                fill(dot, rgb(if selected { 0xffcf7c } else { 0x52c9bc }))
+                    .corner_radii(Corners::all(r)),
+            );
         }
-        let selected = Some(point.at) == selected;
-        let r = px(if selected { 5. } else { 3.5 });
-        let dot = Bounds::new(centre - crate::gpui::point(r, r), size(r * 2., r * 2.));
-        window.paint_quad(
-            fill(dot, rgb(if selected { 0xffcf7c } else { 0x52c9bc }))
-                .corner_radii(Corners::all(r)),
-        );
     }
     if let Some(tick) = playhead {
         let x = view.x(area, tick - view.clip_start);

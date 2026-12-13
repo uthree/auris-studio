@@ -35,6 +35,7 @@ use super::{
         AUDITION_VELOCITY, dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar,
         resize_grab,
     },
+    score_preview::{ScoreLayer, ScorePreview},
     selection_geometry::{band_bounds, spans_overlap},
     time_axis::TimelineView,
     transport::RulerGesture,
@@ -257,6 +258,8 @@ impl Default for RollPreferences {
 }
 
 pub(super) struct GridState {
+    layer: ScoreLayer,
+    playback: std::cell::RefCell<Option<ScorePreview>>,
     sung: SungState,
     pub(super) bar: usize,
     octave: i8,
@@ -281,6 +284,8 @@ pub(super) struct GridState {
 impl Default for GridState {
     fn default() -> Self {
         Self {
+            layer: ScoreLayer::Source,
+            playback: Default::default(),
             sung: SungState::default(),
             bar: 0,
             octave: 4,
@@ -305,6 +310,40 @@ impl Default for GridState {
 }
 
 impl GridState {
+    fn playback(
+        &self,
+        editor: &Editor,
+        id: ClipId,
+    ) -> Option<std::sync::Arc<Vec<auris_session::prelude::Note>>> {
+        let clip = editor.session().midi_clip(id)?;
+        if self.layer.editable() && !self.layer.compares(clip) {
+            return None;
+        }
+        let revision = editor.session().revision();
+        let mut slot = self.playback.borrow_mut();
+        if slot
+            .as_ref()
+            .is_none_or(|p| p.clip != id || p.revision != revision)
+        {
+            *slot = Some(ScorePreview::new(clip, editor.project(), revision));
+        }
+        slot.as_ref().map(|p| p.notes.clone())
+    }
+
+    fn switch_layer(&mut self, layer: ScoreLayer) {
+        if !layer.editable() {
+            self.forget_notes();
+            self.menu = None;
+            self.velocity = false;
+            self.drum_tool = None;
+            self.run_tool = None;
+        }
+        if layer == ScoreLayer::Source {
+            self.playback.get_mut().take();
+        }
+        self.layer = layer;
+    }
+
     #[cfg(any(target_os = "android", test))]
     pub(super) fn load(path: &std::path::Path) -> Self {
         let preferences = auris_session::settings::read_config_text(path)
@@ -348,6 +387,9 @@ impl GridState {
         indices: &BTreeSet<usize>,
         first: usize,
     ) -> Option<usize> {
+        if !self.layer.editable() {
+            self.switch_layer(ScoreLayer::Source);
+        }
         self.forget_notes();
         self.menu = None;
         self.drum_tool = None;
@@ -716,7 +758,13 @@ impl PianoRoll {
             Some(Self::octave_controls(octave, cx))
         };
         let rows: Vec<_> = rows.into_iter().skip(page * 12).take(12).collect();
-        let notes: Rc<[RollNote]> = editor.roll_notes().collect::<Vec<_>>().into();
+        let editable = self.grid.layer.editable();
+        let playback = self.grid.playback(editor, clip);
+        let notes: Rc<[RollNote]> = if editable {
+            editor.roll_notes().collect::<Vec<_>>().into()
+        } else {
+            Rc::default()
+        };
         let selected: Rc<[RollNote]> = self
             .grid
             .selected
@@ -735,7 +783,7 @@ impl PianoRoll {
         }
         let can_draw = !drum && editor.current_instrument().is_some();
         let active = can_draw && self.grid.run_tool.is_some();
-        let mut lines = if drum {
+        let mut lines = if drum || !editable {
             Vec::new()
         } else {
             editor.roll_glissandi(clip).to_vec()
@@ -748,7 +796,9 @@ impl PianoRoll {
         }
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
-        let overlay = self.grid.sung.overlay(editor, clip);
+        let overlay = editable
+            .then(|| self.grid.sung.overlay(editor, clip))
+            .flatten();
         let hit_overlay = overlay.clone();
         let handle_drag = self.grid.sung.drag.clone();
         let local_start = start - clip_start;
@@ -927,6 +977,42 @@ impl PianoRoll {
                                 }
                             }
                         }
+                        if let Some(playback) = &playback {
+                            for (index, note) in playback.iter().enumerate() {
+                                if note.start >= local_start + view_length
+                                    || note.start + note.length <= local_start
+                                    || note.start >= clip_length
+                                {
+                                    continue;
+                                }
+                                let visible = RollNote {
+                                    clip,
+                                    index,
+                                    start: note.start,
+                                    length: note.length.min(clip_length - note.start),
+                                    pitch: note.pitch,
+                                    velocity: note.velocity,
+                                };
+                                if editable {
+                                    if let Some(mut bounds) = grid.note_bounds(visible) {
+                                        bounds.origin.y += bounds.size.height * 0.33;
+                                        bounds.size.height =
+                                            (bounds.size.height * 0.34).max(px(2.));
+                                        window.paint_quad(fill(
+                                            bounds,
+                                            Hsla {
+                                                a: 0.8,
+                                                ..rgb(0xffcc70).into()
+                                            },
+                                        ));
+                                    }
+                                } else if drum {
+                                    draw_hit(window, visible, false)
+                                } else {
+                                    paint_note(window, grid, visible, false, false);
+                                }
+                            }
+                        }
                         if let Some(overlay) = &overlay {
                             overlay.paint(window, grid, handle_drag.as_ref());
                         }
@@ -955,6 +1041,9 @@ impl PianoRoll {
         let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
         let grid =
             pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
+                if !editable || !view.grid.layer.editable() {
+                    return;
+                }
                 let grid = Grid {
                     area,
                     start: local_start,
@@ -1238,40 +1327,87 @@ impl PianoRoll {
             });
 
         #[cfg(target_os = "android")]
-        let curve = self.render_curve_lane(
-            super::curve_lane::LaneWindow {
-                clip,
-                clip_start,
-                clip_length,
-                start,
-                end,
-                grid: cell,
-                gutter: key_width,
-            },
-            cx,
-        );
+        let lane = super::curve_lane::LaneWindow {
+            clip,
+            clip_start,
+            clip_length,
+            start,
+            end,
+            grid: cell,
+            gutter: key_width,
+        };
+        #[cfg(target_os = "android")]
+        let curve = if editable {
+            self.render_curve_lane(lane, cx)
+        } else {
+            self.grid
+                .playback
+                .borrow()
+                .as_ref()
+                .filter(|p| {
+                    p.clip == clip
+                        && p.revision == editor.session().revision()
+                        && !p.bend.is_empty()
+                })
+                .map(|p| self.performed_bend_lane(lane, p.bend.clone()))
+        };
         #[cfg(not(target_os = "android"))]
         let curve = None::<Div>;
-        let tools = div()
+        let tabs = div()
             .flex()
-            .flex_col()
-            .flex_none()
+            .flex_wrap()
             .gap(px(4.))
-            .when(
-                !matches!(self.grid.menu, Some(RollMenu::Grid | RollMenu::Quantize)),
-                |tools| tools.child(self.roll_actions(visible_bar, &bars, selected.clone(), cx)),
-            )
-            .when(self.grid.menu != Some(RollMenu::Edit), |tools| {
-                tools.child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
-            })
-            .children((self.grid.menu == Some(RollMenu::Edit)).then(|| {
-                self.roll_edit_menu(
-                    *bars.start() + visible_bar as u32,
-                    editor.clipboard(),
-                    selected,
-                    cx,
-                )
+            .children(ScoreLayer::TABS.map(|(layer, id, label)| {
+                button(id, label.get(ui_language()))
+                    .when(self.grid.layer == layer, |tab| tab.bg(rgb(0x29695e)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.grid.switch_layer(layer);
+                        #[cfg(target_os = "android")]
+                        if !layer.editable() {
+                            view.curve_lane = Default::default();
+                        }
+                        cx.notify();
+                    }))
             }));
+        let tools = if !editable {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(tabs)
+                .child(self.roll_actions(visible_bar, &bars, selected, cx))
+                .children(page_controls)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .when(self.grid.menu.is_none(), |tools| tools.child(tabs))
+                .gap(px(4.))
+                .when(
+                    !matches!(self.grid.menu, Some(RollMenu::Grid | RollMenu::Quantize)),
+                    |tools| {
+                        tools.child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
+                    },
+                )
+                .when(self.grid.menu != Some(RollMenu::Edit), |tools| {
+                    tools.child(self.roll_tools(
+                        page_controls,
+                        grid_label,
+                        cell,
+                        selected.clone(),
+                        cx,
+                    ))
+                })
+                .children((self.grid.menu == Some(RollMenu::Edit)).then(|| {
+                    self.roll_edit_menu(
+                        *bars.start() + visible_bar as u32,
+                        editor.clipboard(),
+                        selected,
+                        cx,
+                    )
+                }))
+        };
         #[cfg(target_os = "android")]
         let tools = if self.pins.active {
             div()
@@ -2077,6 +2213,22 @@ impl PianoRoll {
         } else {
             format!("{} {bar_number}", Key::SnapBar.get(ui_language()))
         };
+        if !self.grid.layer.editable() {
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .children(
+                    bar.checked_sub(1)
+                        .map(|previous| step(Key::MobilePrevious.get(ui_language()), previous)),
+                )
+                .child(position)
+                .children(
+                    (bar + 1 < bar_count)
+                        .then(|| step(Key::MobileNext.get(ui_language()), bar + 1)),
+                );
+        }
         let undo = button("roll-undo", auris_i18n::Key::CmdUndo.get(ui_language())).on_click(
             cx.listener(|view, _, _, cx| {
                 view.edit(
@@ -2589,6 +2741,47 @@ mod run_tests {
             RollPreferences::default()
         );
         assert!(grid.save_preferences(temp.path()).is_err());
+    }
+
+    #[test]
+    fn layer_switch_retains_source_and_refreshes_playback_after_undo() {
+        use super::super::performance_dials::{PerformDial, adjusted_stack};
+        use auris_session::prelude::PresetFamily;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let source = editor.roll_notes().next().unwrap();
+        let mut grid = GridState::default();
+        grid.selected.push(source);
+        grid.switch_layer(ScoreLayer::Overlay);
+        assert!(grid.playback(&editor, clip).is_none());
+        editor
+            .update_performance(
+                clip,
+                adjusted_stack(&[], PerformDial::Gate, 0.25, clip, PresetFamily::Keys),
+            )
+            .unwrap();
+        let played = grid.playback(&editor, clip).unwrap();
+        assert_ne!(played[0].length, source.length);
+        assert_eq!(grid.selected, vec![source]);
+        grid.switch_layer(ScoreLayer::Performed);
+        assert!(!grid.layer.editable());
+        assert!(grid.selected.is_empty());
+        assert!(std::sync::Arc::ptr_eq(
+            &played,
+            &grid.playback(&editor, clip).unwrap()
+        ));
+        assert_eq!(editor.roll_notes().next(), Some(source));
+        editor.undo();
+        assert_eq!(
+            grid.playback(&editor, clip).unwrap()[0].length,
+            source.length
+        );
+        grid.switch_layer(ScoreLayer::Source);
+        assert!(grid.playback.borrow().is_none());
     }
 
     #[test]
