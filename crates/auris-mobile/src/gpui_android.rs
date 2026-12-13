@@ -70,6 +70,34 @@ pub(crate) fn markdown_action(value: &str, open: bool) {
     }
 }
 
+/// Present one read-only snapshot so selection handles can span multiple messages.
+pub(crate) fn select_text(value: &str) -> std::result::Result<(), String> {
+    use ::jni::objects::JValue;
+    use auris_i18n::Key;
+    let language = crate::gpui_roll::ui_language();
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let mut string = |value: &str| env.new_string(value).map_err(|e| e.to_string());
+        let text = string(value)?;
+        let title = string(Key::AgentSelectText.get(language))?;
+        let close = string(Key::Close.get(language))?;
+        let failure = string(Key::AgentActionFailed.get(language))?;
+        env.call_method(
+            &activity,
+            jni_str!("selectTranscript"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+            &[
+                JValue::Object(&text),
+                JValue::Object(&title),
+                JValue::Object(&close),
+                JValue::Object(&failure),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
     static HOOK: std::sync::Once = std::sync::Once::new();

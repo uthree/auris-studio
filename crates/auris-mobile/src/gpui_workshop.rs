@@ -1241,6 +1241,43 @@ impl PianoRoll {
                 }
             }
         }
+        if !doc.messages.is_empty() {
+            let thread = doc.thread_id.clone();
+            body = body.child(
+                button("workshop-select-text", t(Key::AgentSelectText))
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let state = &mut view.workshop;
+                        let Some(doc) = state
+                            .snapshot
+                            .as_ref()
+                            .map(|s| &s.document)
+                            .filter(|doc| doc.thread_id == thread)
+                        else {
+                            return;
+                        };
+                        let mut text = String::new();
+                        for message in &doc.messages {
+                            if !text.is_empty() {
+                                text.push_str("\n\n");
+                            }
+                            if message.user {
+                                text.push_str(t(Key::AgentTranscriptYou));
+                                text.push('\n');
+                                text.push_str(&message.text);
+                            } else {
+                                text.push_str(t(Key::AgentTranscriptAgent));
+                                text.push('\n');
+                                text.push_str(&crate::agent_markdown::plain(&message.text));
+                            }
+                        }
+                        if let Err(error) = crate::gpui_android::select_text(&text) {
+                            state.error = Some(error);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         for (index, message) in doc.messages.iter().enumerate() {
             body = body.child(
                 div()

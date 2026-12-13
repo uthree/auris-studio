@@ -57,6 +57,7 @@ public final class SketchActivity extends NativeActivity {
     private boolean requestingMicrophone;
     private boolean microphoneGrantedOnFocus;
     private AlertDialog textDialog;
+    private AlertDialog transcriptDialog;
     private DocumentRequest documentRequest;
     private String projectDirectory;
     private static final int EXPORT_PROJECT = 1;
@@ -727,6 +728,45 @@ public final class SketchActivity extends NativeActivity {
         AgentCredentials.write(this, endpoint, credential);
     }
 
+    public void selectTranscript(String value, String title, String close, String failure) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || transcriptDialog != null) return;
+            android.widget.TextView text = new android.widget.TextView(this) {
+                @Override
+                public boolean onTextContextMenuItem(int id) {
+                    if (id != android.R.id.copy) return super.onTextContextMenuItem(id);
+                    int a = getSelectionStart();
+                    int b = getSelectionEnd();
+                    if (a < 0 || b < 0 || a == b) return false;
+                    String selected = getText().subSequence(Math.min(a, b), Math.max(a, b)).toString();
+                    if (!copyPrivateText(selected)) {
+                        android.widget.Toast.makeText(SketchActivity.this, failure,
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    } else {
+                        clearFocus();
+                    }
+                    return true;
+                }
+            };
+            int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+            text.setPadding(padding, padding, padding, padding);
+            text.setTextSize(16);
+            text.setTextIsSelectable(true);
+            text.setText(value);
+            android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+            scroll.addView(text);
+            transcriptDialog = new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setView(scroll)
+                    .setPositiveButton(close, null)
+                    .create();
+            transcriptDialog.setOnDismissListener(dialog -> {
+                if (transcriptDialog == dialog) transcriptDialog = null;
+            });
+            transcriptDialog.show();
+        });
+    }
+
     public void requestTextInput(String title, String current, boolean multiline, boolean secret) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
@@ -819,6 +859,9 @@ public final class SketchActivity extends NativeActivity {
         if (documentRequest != null) {
             finishDocumentPick(documentRequest.location, "", "");
             documentRequest = null;
+        }
+        if (transcriptDialog != null) {
+            transcriptDialog.dismiss();
         }
         if (textDialog != null) {
             textDialog.dismiss();

@@ -23,7 +23,56 @@ impl PianoRoll {
         if conversation.transcript.messages.is_empty() {
             return None;
         }
-        Some(self.transcript_copy_button(&conversation.info.id, preview, None, cx))
+        let id = conversation.info.id.clone();
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .child(self.transcript_copy_button(&id, preview, None, cx))
+                .child(
+                    button("agent-select-text", Key::AgentSelectText.get(ui_language()))
+                        .text_size(px(13.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let Some(current) = view.transcript_for_action(&id, preview) else {
+                                return;
+                            };
+                            let expanded = if preview {
+                                view.agent.preview_expanded
+                            } else {
+                                view.agent.expanded_message
+                            };
+                            let text = super::agent_transcript::selection_text(
+                                &current.transcript,
+                                expanded,
+                                ui_language(),
+                                crate::agent_markdown::plain,
+                            );
+                            if let Err(error) = crate::gpui_android::select_text(&text) {
+                                view.agent.status = Some(error);
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+    }
+
+    fn transcript_for_action(
+        &self,
+        id: &str,
+        preview: bool,
+    ) -> Option<&auris_session::conversations::Conversation> {
+        let history = &self.agent.history;
+        let current = if preview {
+            match &history.preview {
+                Some(Preview::Ready(value)) => Some(value.as_ref()),
+                _ => None,
+            }
+        } else {
+            history.active.as_ref()
+        };
+        current.filter(|c| c.info.id == id)
     }
 
     fn transcript_copy_button(
@@ -46,16 +95,7 @@ impl PianoRoll {
             .flex_shrink_0()
             .text_size(px(13.))
             .on_click(cx.listener(move |view, _, _, cx| {
-                let history = &view.agent.history;
-                let current = if preview {
-                    match &history.preview {
-                        Some(Preview::Ready(value)) => Some(value.as_ref()),
-                        _ => None,
-                    }
-                } else {
-                    history.active.as_ref()
-                };
-                let Some(current) = current.filter(|c| c.info.id == id) else {
+                let Some(current) = view.transcript_for_action(&id, preview) else {
                     return;
                 };
                 let language = ui_language();

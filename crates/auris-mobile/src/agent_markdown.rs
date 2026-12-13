@@ -87,7 +87,7 @@ fn parse(source: &str, copy_label: &str) -> Answer {
                 style.code = false;
                 let body = out.text[code_start..].trim_end_matches('\n').to_owned();
                 out.line();
-                if !body.is_empty() {
+                if !body.is_empty() && !copy_label.is_empty() {
                     let start = out.text.len();
                     out.push(
                         copy_label,
@@ -175,6 +175,11 @@ fn parse(source: &str, copy_label: &str) -> Answer {
     out
 }
 
+/// Match the visible answer without adding interactive controls to selected text.
+pub(crate) fn plain(source: &str) -> String {
+    parse(source, "").text
+}
+
 #[cfg(target_os = "android")]
 pub(crate) fn render(source: &str) -> crate::gpui::InteractiveText {
     use crate::gpui::InteractiveText;
@@ -222,6 +227,11 @@ mod tests {
 
     fn parse(source: &str) -> Answer {
         super::parse(source, "Copy code")
+    }
+
+    #[test]
+    fn selection_excludes_controls_but_keeps_code_and_literal_stars() {
+        assert_eq!(plain("**音**\n\n```txt\n**C**\n```\n次"), "音\n**C**\n次");
     }
 
     #[test]

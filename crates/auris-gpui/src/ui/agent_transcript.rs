@@ -143,10 +143,120 @@ pub(super) fn saved_markdown(
     )
 }
 
+/// Readable selection omits folded details and never takes the draft or queued turns.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn selection_text(
+    transcript: &auris_session::conversations::ConversationTranscript,
+    expanded: Option<u64>,
+    language: auris_i18n::Language,
+    answer: impl Fn(&str) -> String,
+) -> String {
+    let t = |key: Key| key.get(language);
+    markdown(transcript.messages.iter().map(|message| {
+        let open = expanded == Some(message.id);
+        match &message.content {
+            Content::User { text, attachments } => {
+                let mut out = format!("{}\n{text}", t(Key::AgentTranscriptYou));
+                for file in attachments {
+                    let path = file.to_string_lossy();
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                    out.push_str(&format!("\n{name}"));
+                }
+                out
+            }
+            Content::Assistant { text } => {
+                format!("{}\n{}", t(Key::AgentTranscriptAgent), answer(text))
+            }
+            Content::Reasoning { text } | Content::Context { text } => {
+                let label = if matches!(message.content, Content::Reasoning { .. }) {
+                    t(Key::AgentPhaseThinking)
+                } else {
+                    t(Key::AgentRestoredContext)
+                };
+                if open {
+                    format!("{label}\n{text}")
+                } else {
+                    label.into()
+                }
+            }
+            Content::Tool {
+                name,
+                args,
+                line,
+                detail,
+                ..
+            } => {
+                let mut out = format!("{}\n{name} · {line}", t(Key::AgentTranscriptTool));
+                if open {
+                    out.push_str(&format!("\n{args}\n{detail}"));
+                }
+                out
+            }
+            Content::Status { text } => text.clone(),
+            Content::Error { text } => format!("{}\n{text}", t(Key::AgentTranscriptError)),
+            content @ Content::Choices { .. } => {
+                let formatted = entry_text(content, language);
+                formatted
+                    .split_once('\n')
+                    .map_or(formatted.clone(), |(_, choices)| choices.to_owned())
+            }
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use auris_session::conversations::{ConversationMessage, ConversationTranscript};
+
+    #[test]
+    fn selection_keeps_literal_questions_and_omits_folded_tool_data() {
+        let row = |id, content| ConversationMessage {
+            id,
+            model: String::new(),
+            content,
+        };
+        let transcript = ConversationTranscript {
+            draft: "unsent".into(),
+            messages: vec![
+                row(
+                    1,
+                    Content::User {
+                        text: "**Q**".into(),
+                        attachments: vec!["private/test.wav".into()],
+                    },
+                ),
+                row(
+                    2,
+                    Content::Assistant {
+                        text: "**A**".into(),
+                    },
+                ),
+                row(
+                    3,
+                    Content::Tool {
+                        name: "inspect".into(),
+                        args: "args".into(),
+                        ok: true,
+                        line: "done".into(),
+                        detail: "secret".into(),
+                    },
+                ),
+            ],
+            ..Default::default()
+        };
+        let selection = |expanded| {
+            selection_text(&transcript, expanded, auris_i18n::Language::English, |s| {
+                s.replace("**", "")
+            })
+        };
+        let text = selection(None);
+        assert!(text.contains("**Q**\ntest.wav\n\nAgent\nA"));
+        for hidden in ["private", "unsent", "args", "secret"] {
+            assert!(!text.contains(hidden));
+        }
+        assert!(selection(Some(3)).ends_with("args\nsecret"));
+    }
 
     #[test]
     fn single_message_preserves_markdown_and_expands_folded_tool_results() {
