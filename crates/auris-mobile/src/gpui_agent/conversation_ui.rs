@@ -14,6 +14,46 @@ use super::attachments::file_name;
 use super::{Input, Operation, PianoRoll, Preview, Submission, button};
 
 impl PianoRoll {
+    pub(super) fn copy_conversation_button(
+        &self,
+        conversation: &auris_session::conversations::Conversation,
+        preview: bool,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if conversation.transcript.messages.is_empty() {
+            return None;
+        }
+        let id = conversation.info.id.clone();
+        Some(
+            button(
+                "agent-copy-conversation",
+                Key::AgentCopyConversation.get(ui_language()),
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let history = &view.agent.history;
+                let current = if preview {
+                    match &history.preview {
+                        Some(Preview::Ready(value)) => Some(value.as_ref()),
+                        _ => None,
+                    }
+                } else {
+                    history.active.as_ref()
+                };
+                let Some(current) = current.filter(|c| c.info.id == id) else {
+                    return;
+                };
+                let language = ui_language();
+                let text = super::agent_transcript::saved_markdown(&current.transcript, language);
+                view.agent.status = Some(match crate::gpui_android::copy_private_text(&text) {
+                    Ok(()) => Key::CopiedToClipboard.get(language).into(),
+                    Err(error) => error,
+                });
+                cx.notify();
+            })),
+        )
+    }
+
     pub(super) fn render_conversation_header(&self, cx: &Context<Self>) -> Div {
         let history = &self.agent.history;
         let previewing = history.preview.is_some();
@@ -317,6 +357,7 @@ impl PianoRoll {
             .min_h_0()
             .gap(px(6.))
             .child(conversation_title(&conversation.info))
+            .children(self.copy_conversation_button(conversation, true, cx))
             .children(conversation.transcript.messages.iter().map(|message| {
                 self.render_agent_message(message, &conversation.info.id, true, cx)
             }));

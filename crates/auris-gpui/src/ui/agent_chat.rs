@@ -844,18 +844,7 @@ fn drop_offers_attachment(paths: &[PathBuf]) -> bool {
         .any(|path| auris_agent::attachment_kind(path).is_some())
 }
 
-/// A tool cancellation is terminal without pretending the tool itself failed.
-fn tool_mark(ok: bool, line: &str) -> &'static str {
-    if line.is_empty() {
-        "…"
-    } else if line == "stopped" {
-        "■"
-    } else if ok {
-        "✓"
-    } else {
-        "✗"
-    }
-}
+use super::agent_transcript::{self, tool_mark};
 
 /// The whole conversation as Markdown, for pasting into a report or an issue.
 ///
@@ -863,89 +852,17 @@ fn tool_mark(ok: bool, line: &str) -> &'static str {
 /// arguments and results in full — because whoever pastes this is investigating, and the part
 /// left folded is the part that would have been asked for next.
 fn transcript_text(entries: &[ChatEntry], language: auris_i18n::Language) -> String {
-    entries
-        .iter()
-        .map(|entry| entry_text(entry, language))
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    agent_transcript::markdown(entries.iter().map(|entry| entry_text(entry, language)))
 }
 
-/// One entry of [`transcript_text`], headed by who or what said it.
 fn entry_text(entry: &ChatEntry, language: auris_i18n::Language) -> String {
-    let t = |key: Key| key.get(language);
-    let headed = |key: Key, body: &str| format!("**{}:**\n{body}", t(key));
-    match entry {
-        ChatEntry::You { text, attachments } => {
-            let mut out = headed(Key::AgentTranscriptYou, text);
-            if !attachments.is_empty() {
-                out.push_str(&format!("\n\n{}:", t(Key::AgentAttachedFiles)));
-                for path in attachments {
-                    out.push_str(&format!("\n- {}", path.display()));
-                }
-            }
-            out
-        }
-        ChatEntry::Agent(text) => headed(Key::AgentTranscriptAgent, text),
-        ChatEntry::Reasoning(text) => headed(Key::AgentReasoningLog, text),
-        ChatEntry::Status(text) => text.clone(),
-        ChatEntry::RestoredContext(detail) => headed(Key::AgentRestoredContext, detail),
-        ChatEntry::Tool {
-            name,
-            args,
-            ok,
-            line,
-            detail,
-            ..
-        } => {
-            let mut out = format!(
-                "**{}:** {} {name}  {line}",
-                t(Key::AgentTranscriptTool),
-                tool_mark(*ok, line)
-            );
-            for (key, body) in [
-                (Key::AgentToolArguments, args),
-                (Key::AgentToolResult, detail),
-            ] {
-                if !body.is_empty() {
-                    out.push_str(&format!("\n\n{}:\n{}", t(key), fenced(body)));
-                }
-            }
-            out
-        }
-        ChatEntry::Error(message) => format!(
-            "**{}:** {}",
-            t(Key::AgentTranscriptError),
-            crate::i18n::agent_error_text(message, language, false)
-        ),
-        ChatEntry::Note(key) => t(*key).to_string(),
-        ChatEntry::Choices { card, picked, .. } => {
-            let mut out = headed(Key::AgentTranscriptAgent, &card.question);
-            for (index, option) in card.options.iter().enumerate() {
-                let mark = if picked.contains(&index) {
-                    "[x]"
-                } else {
-                    "[ ]"
-                };
-                out.push_str(&format!("\n- {mark} {}", option.label));
-                if let Some(detail) = &option.detail {
-                    out.push_str(&format!(" — {detail}"));
-                }
-            }
-            out
-        }
-    }
-}
-
-/// `body` in a fenced code block whose fence no backtick run inside it can close.
-fn fenced(body: &str) -> String {
-    let mut longest = 0;
-    let mut run = 0;
-    for c in body.chars() {
-        run = if c == '`' { run + 1 } else { 0 };
-        longest = longest.max(run);
-    }
-    let fence = "`".repeat(longest.max(2) + 1);
-    format!("{fence}\n{}\n{fence}", body.trim_end_matches('\n'))
+    let content = match entry {
+        ChatEntry::Error(message) => auris_session::conversations::ConversationContent::Error {
+            text: crate::i18n::agent_error_text(message, language, false),
+        },
+        _ => entry.saved_content(language),
+    };
+    agent_transcript::entry_text(&content, language)
 }
 
 /// What the window should do after one event has been absorbed.

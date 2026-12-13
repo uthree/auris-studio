@@ -11,6 +11,7 @@ mod about;
 mod agent_approval;
 pub mod agent_chat;
 pub(crate) mod agent_components;
+mod agent_transcript;
 pub mod analyser;
 pub mod arrangement;
 mod arrangement_paint;

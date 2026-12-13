@@ -128,7 +128,7 @@ impl Conversations {
 }
 
 impl ChatEntry {
-    fn saved_content(&self, language: auris_i18n::Language) -> Content {
+    pub(super) fn saved_content(&self, language: auris_i18n::Language) -> Content {
         match self {
             Self::You { text, attachments } => Content::User {
                 text: text.clone(),

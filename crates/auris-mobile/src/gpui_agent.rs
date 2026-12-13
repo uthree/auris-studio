@@ -20,6 +20,8 @@ use crate::{
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
 mod agent_approval;
+#[path = "../../auris-gpui/src/ui/agent_transcript.rs"]
+mod agent_transcript;
 pub(crate) mod attachment_preview;
 mod attachments;
 pub(crate) use attachments::pick_reference;
@@ -1934,6 +1936,12 @@ impl PianoRoll {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
+                .children(
+                    history
+                        .active
+                        .as_ref()
+                        .and_then(|active| self.copy_conversation_button(active, false, cx)),
+                )
                 .children(history.active.iter().flat_map(|active| {
                     active.transcript.messages.iter().map(|message| {
                         self.render_agent_message(message, &active.info.id, false, cx)
