@@ -217,6 +217,7 @@ pub struct VoiceSetupWindow {
     tab: VoiceSetupTab,
     active: Field,
     voicevox: VoicevoxFields,
+    policy: crate::ui::voice_policy::Policy,
     catalog: Option<VoicevoxCatalog>,
     styles_selected: bool,
     advanced: bool,
@@ -273,6 +274,7 @@ impl VoiceSetupWindow {
                 ),
                 ..VoicevoxFields::default()
             },
+            policy: Default::default(),
             catalog: None,
             styles_selected: false,
             advanced: false,
@@ -502,6 +504,10 @@ impl VoiceSetupWindow {
             .when_some(self.catalog.as_ref(), |this, catalog| {
                 this.child(self.render_styles(&catalog.query, true, cx))
                     .child(self.render_styles(&catalog.decode, false, cx))
+                    .children(
+                        self.policy
+                            .render(self.voicevox.url.content().trim(), self.language),
+                    )
             })
             .child(disclosure(
                 "voicevox-advanced",
@@ -589,6 +595,38 @@ impl VoiceSetupWindow {
                         .min_h(Metrics::CONTROL_HEIGHT)
                         .py_1()
                     })),
+            )
+            .children(
+                styles
+                    .iter()
+                    .find(|style| Some(style.id) == selected)
+                    .map(|style| {
+                        let style = style.clone();
+                        let url = self.voicevox.url.content().trim().to_owned();
+                        button(
+                            if query {
+                                "query-policy"
+                            } else {
+                                "decode-policy"
+                            },
+                            self.t(Key::VoicePolicyOpen),
+                            ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                if this.voicevox.url.content().trim() == url {
+                                    crate::ui::voice_policy::Policy::request(
+                                        url.clone(),
+                                        style.clone(),
+                                        |v| Some(&mut v.policy),
+                                        this,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1308,6 +1346,7 @@ impl VoiceSetupWindow {
                     Ok(()) => messages::voicevox_engine_connected(self.language, &catalog.version),
                     Err(error) => error,
                 };
+                self.policy = Default::default();
                 self.catalog = Some(catalog);
             }
             Err(error) => {
@@ -1319,6 +1358,7 @@ impl VoiceSetupWindow {
     }
 
     fn select_style(&mut self, style: &VoicevoxStyle, query: bool) {
+        self.policy = Default::default();
         self.invalidate_request();
         self.styles_selected = true;
         if query {

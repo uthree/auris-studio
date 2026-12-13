@@ -273,6 +273,9 @@ mod timing;
 pub(crate) mod track_edits;
 #[path = "gpui_transport.rs"]
 mod transport;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/voice_policy.rs"]
+mod voice_policy;
 // The desktop probe uses the readout without opening Android text dialogs.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../auris-gpui/src/ui/transport_position.rs"]

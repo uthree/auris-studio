@@ -849,6 +849,88 @@ pub fn check_voicevox_connection(setup: &VoicevoxSetup) -> Result<String, VoiceS
     Ok(catalog.version)
 }
 
+fn engine_singers(agent: &ureq::Agent, root: &str) -> Result<Vec<EngineSinger>, VoiceSetupError> {
+    let singers_response = agent
+        .get(&format!("{root}/singers"))
+        .call()
+        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
+    let singers_bytes =
+        read_voicevox_response(singers_response, "/singers", MAX_SINGER_CATALOG_BYTES)?;
+    let singers: Vec<EngineSinger> = serde_json::from_slice(&singers_bytes)
+        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
+    Ok(singers)
+}
+
+impl VoicevoxStyle {
+    /// Fetch the named singer's policy from the selected Engine on a worker thread.
+    /// Recheck the style identity in case the Engine changed since the picker opened.
+    /// Request URL metadata to avoid downloading audio and portraits. Never follow those URLs.
+    pub fn fetch_policy(&self, url: &str) -> Result<String, VoiceSetupError> {
+        let root = url.trim().trim_end_matches('/');
+        validate_voicevox_url(root)?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .into();
+        let singers = engine_singers(&agent, root)?;
+        let mut matching = singers.iter().filter(|s| {
+            s.styles.iter().any(|style| {
+                style.id == self.id
+                    && matches!(
+                        style.kind.as_str(),
+                        "sing" | "singing_teacher" | "frame_decode"
+                    )
+            })
+        });
+        let unavailable = || {
+            VoiceSetupError::Connection(
+                "VOICEVOX singer identity is unavailable or has changed".into(),
+            )
+        };
+        let singer = matching.next().ok_or_else(unavailable)?;
+        if matching.next().is_some()
+            || singer.name != self.singer
+            || !singer.styles.iter().any(|s| {
+                s.id == self.id
+                    && s.name == self.name
+                    && matches!(s.kind.as_str(), "sing" | "singing_teacher" | "frame_decode")
+            })
+        {
+            return Err(unavailable());
+        }
+        let uuid = singer
+            .speaker_uuid
+            .as_deref()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .ok_or_else(unavailable)?;
+        let response = agent
+            .get(&format!(
+                "{root}/singer_info?speaker_uuid={uuid}&resource_format=url"
+            ))
+            .call()
+            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
+        let bytes = read_voicevox_response(response, "/singer_info", MAX_SINGER_CATALOG_BYTES)?;
+        #[derive(Deserialize)]
+        struct SingerInfo {
+            policy: String,
+        }
+        let info: SingerInfo = serde_json::from_slice(&bytes)
+            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
+        let text = info.policy.trim();
+        if text.is_empty() || text.len() > 256 * 1024 || text.contains('\0') {
+            return Err(VoiceSetupError::Connection(
+                "VOICEVOX singer policy is empty or invalid".into(),
+            ));
+        }
+        Ok(text.replace("\r\n", "\n"))
+    }
+}
+
 /// Fetches named singing styles without requiring a caller to know any Engine style IDs.
 ///
 /// This is a blocking HTTP operation; a graphical frontend must run it on a worker thread.
@@ -873,14 +955,7 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
         ));
     }
 
-    let singers_response = agent
-        .get(&format!("{root}/singers"))
-        .call()
-        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
-    let singers_bytes =
-        read_voicevox_response(singers_response, "/singers", MAX_SINGER_CATALOG_BYTES)?;
-    let singers: Vec<EngineSinger> = serde_json::from_slice(&singers_bytes)
-        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
+    let singers = engine_singers(&agent, root)?;
     let mut catalog = VoicevoxCatalog {
         version,
         query: Vec::new(),
@@ -925,6 +1000,8 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
 
 #[derive(Deserialize)]
 struct EngineSinger {
+    #[serde(default)]
+    speaker_uuid: Option<String>,
     name: String,
     styles: Vec<EngineStyle>,
 }
@@ -1274,6 +1351,49 @@ mod tests {
             catalog.speaker_choices(&collision)[0].name,
             "ずんだもん / あまあま (3001)"
         );
+    }
+
+    #[test]
+    fn singer_policy_uses_the_selected_style_and_rejects_changed_identity() {
+        let body = r#"[{"name":"Other","speaker_uuid":"wrong","styles":[{"name":"Normal","id":1,"type":"sing"}]},{"name":"Example","speaker_uuid":"abc-123","styles":[{"name":"Normal","id":2,"type":"frame_decode"}]}]"#;
+        let style = VoicevoxStyle {
+            id: 2,
+            singer: "Example".into(),
+            name: "Normal".into(),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (expected, response) in [
+                ("/singers", body),
+                (
+                    "/singer_info?speaker_uuid=abc-123&resource_format=url",
+                    r#"{"policy":"規約\r\nCredit Example","portrait":"https://example.invalid/image"}"#,
+                ),
+                ("/singers", body),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1),
+                    Some(expected)
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(style.fetch_policy(&url).unwrap(), "規約\nCredit Example");
+        let changed = VoicevoxStyle {
+            singer: "Stale".into(),
+            ..style
+        };
+        assert!(changed.fetch_policy(&url).is_err());
+        server.join().unwrap();
     }
 
     fn catalog_server(body: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
