@@ -315,12 +315,12 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("bar", 1.0),
                             ("tremolo", 0.3),
                             ("release", 0.8),
-                            ("level", -16.0),
+                            ("level", -18.0),
                         ],
                     ),
                     (
                         "Xylophone",
-                        &[("bar", 2.0), ("hardness", 0.7), ("level", -9.5)],
+                        &[("bar", 2.0), ("hardness", 0.7), ("level", -15.0)],
                     ),
                     (
                         "Glockenspiel",
@@ -350,7 +350,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.9),
                             ("decay", 0.8),
                             ("damping", 0.2),
-                            ("level", -8.0),
+                            ("level", -6.0),
                         ],
                     ),
                     (
@@ -359,7 +359,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.3),
                             ("decay", 0.35),
                             ("damping", 0.8),
-                            ("level", 1.0),
+                            ("level", 6.0),
                         ],
                     ),
                 ],
