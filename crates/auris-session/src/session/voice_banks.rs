@@ -214,6 +214,102 @@ fn offline_entry(path: &Path) -> bool {
     )
 }
 
+fn notice_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    let stem = name.split(['.', '-', '_', ' ']).next().unwrap_or_default();
+    matches!(
+        stem,
+        "license"
+            | "licence"
+            | "licenses"
+            | "licences"
+            | "readme"
+            | "terms"
+            | "copyright"
+            | "copying"
+            | "notice"
+            | "credits"
+            | "利用規約"
+            | "規約"
+            | "ライセンス"
+            | "使用規約"
+            | "クレジット"
+    )
+}
+
+fn notice_text(path: &Path, remaining: &mut usize) -> Option<String> {
+    use std::io::Read;
+    let limit = (*remaining).min(256 * 1024);
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(limit as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() > limit || text.trim().is_empty() || text.contains('\0') {
+        return None;
+    }
+    *remaining -= text.len();
+    Some(text.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
+pub(crate) fn notices<'a>(
+    project: &Path,
+    entries: impl Iterator<Item = &'a Path>,
+) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+    let mut result = std::collections::BTreeMap::new();
+    let mut remaining = 1024 * 1024;
+    let mut visited = HashSet::new();
+    let mut budget = 4096;
+    for entry in entries {
+        if !is_managed_entry(entry, project) {
+            continue;
+        }
+        let Some(root) = entry.parent() else {
+            continue;
+        };
+        if !visited.insert(root)
+            || root
+                .ancestors()
+                .take_while(|p| *p != project)
+                .any(|p| !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !redirected(&m)))
+        {
+            continue;
+        }
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let Ok(children) = fs::read_dir(folder) else {
+                continue;
+            };
+            for child in children.flatten() {
+                if budget == 0 || result.len() >= 64 {
+                    return result;
+                }
+                budget -= 1;
+                let path = child.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if redirected(&meta) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    folders.push(path);
+                } else if meta.is_file()
+                    && notice_name(&path)
+                    && let Ok(relative) = path.strip_prefix(project)
+                {
+                    result.insert(relative.to_path_buf(), notice_text(&path, &mut remaining));
+                }
+            }
+        }
+    }
+    result
+}
+
 fn copy_bank(from: &Path, to: &Path, cancelled: &AtomicBool) -> Result<bool, SessionError> {
     let mut folders = vec![(from.to_path_buf(), to.to_path_buf())];
     while let Some((source, destination)) = folders.pop() {

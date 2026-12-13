@@ -469,6 +469,19 @@ impl SaveJob {
             .collect()
     }
 
+    /// Read local license and attribution documents for the managed banks in this copy.
+    /// Run on a worker. Keys are project-relative paths; unreadable documents have no text.
+    /// This is a bounded preview, not an assessment of redistribution rights.
+    pub fn voice_bank_notices(&self) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+        let Some(folder) = self.workspace_from.as_deref() else {
+            return Default::default();
+        };
+        super::voice_banks::notices(
+            folder,
+            self.voice_banks.iter().map(|asset| asset.from.as_path()),
+        )
+    }
+
     /// Like [Self::write_copy], but keep managed offline voices as relative references.
     /// Rendered audio, connection files and the workspace still follow Save As rules.
     pub fn write_copy_without_voice_banks(
@@ -4006,6 +4019,10 @@ mod tests {
         std::fs::create_dir_all(source.join("dsvocoder")).unwrap();
         std::fs::write(source.join("dsconfig.yaml"), b"manifest").unwrap();
         std::fs::write(source.join("dsvocoder/vocoder.onnx.data"), b"weights").unwrap();
+        std::fs::write(source.join("LICENSE-ja.txt"), "\u{feff}規約\r\n第二行").unwrap();
+        std::fs::write(source.join("dsvocoder/README.md"), "Attribution").unwrap();
+        std::fs::write(source.join("NOTICE"), [0xff]).unwrap();
+        std::fs::write(source.join("COPYING"), vec![b'a'; 256 * 1024 + 1]).unwrap();
         let not_cancelled = AtomicBool::new(false);
         let bank =
             crate::stage_project_voice_bank(&source, first.parent().unwrap(), &not_cancelled)
@@ -4039,6 +4056,20 @@ mod tests {
                 ("Harmony".into(), "Example".into(), reference.clone()),
             ]
         );
+        let notices = job.voice_bank_notices();
+        assert_eq!(notices.len(), 4);
+        let root = reference.resolve(Some(Path::new(""))).unwrap();
+        let root = root.parent().unwrap();
+        assert_eq!(
+            notices[&root.join("LICENSE-ja.txt")].as_deref(),
+            Some("規約\n第二行")
+        );
+        assert_eq!(
+            notices[&root.join("dsvocoder/README.md")].as_deref(),
+            Some("Attribution")
+        );
+        assert_eq!(notices[&root.join("NOTICE")], None);
+        assert_eq!(notices[&root.join("COPYING")], None);
         let shared = job
             .write_copy_without_voice_banks(&not_cancelled)
             .unwrap()

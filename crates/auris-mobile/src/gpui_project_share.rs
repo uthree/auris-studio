@@ -15,6 +15,7 @@ pub(super) struct ArchiveReview {
     copy_dir: tempfile::TempDir,
     job: auris_session::SaveJob,
     confirming: bool,
+    notices: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
 }
 
 const ZIP: &str = "application/zip";
@@ -133,10 +134,27 @@ impl PianoRoll {
                 name,
                 copy_dir,
                 job,
+                notices: Default::default(),
                 confirming: false,
             };
             if !review.job.voice_bank_entries().is_empty() {
-                view.project_browser.archive = Some(review);
+                view.document_transfer = Some(Key::MobileZipReading.get(ui_language()));
+                cx.spawn(async move |view, cx| {
+                    let review = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut review = review;
+                            review.notices = review.job.voice_bank_notices();
+                            review
+                        })
+                        .await;
+                    let _ = view.update(cx, |v, cx| {
+                        v.document_transfer = None;
+                        v.project_browser.archive = Some(review);
+                        cx.notify();
+                    });
+                })
+                .detach();
                 return Ok(());
             }
             view.package_archive(review, false, cx)
@@ -169,6 +187,7 @@ impl PianoRoll {
             )
             .child(Key::MobileZipVoices.get(lang))
             .child(div().text_sm().child(Key::MobileZipVoiceHelp.get(lang)));
+        let mut seen = std::collections::HashSet::new();
         for (track, voice, path) in review.job.voice_bank_entries() {
             let entry = path.resolve(Some(Path::new(""))).unwrap_or_default();
             body = body.child(
@@ -178,6 +197,56 @@ impl PianoRoll {
                     .child(format!("{track} — {voice}"))
                     .child(div().child(entry.display().to_string())),
             );
+            let Some(root) = entry.parent() else {
+                continue;
+            };
+            if !seen.insert(root.to_owned()) {
+                continue;
+            }
+            let mut found = false;
+            for (index, (path, text)) in review.notices.iter().enumerate() {
+                let Ok(relative) = path.strip_prefix(root) else {
+                    continue;
+                };
+                found = true;
+                let label = relative.display().to_string();
+                if text.is_some() {
+                    let path = path.clone();
+                    body = body.child(
+                        button(("voice-license", index), label.clone())
+                            .h_auto()
+                            .min_h(px(44.))
+                            .block()
+                            .py_2()
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if let Some(Some(text)) = v
+                                    .project_browser
+                                    .archive
+                                    .as_ref()
+                                    .and_then(|review| review.notices.get(&path))
+                                {
+                                    v.show_voice_notice(label.clone(), text.clone(), cx);
+                                }
+                            })),
+                    );
+                } else {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .child(format!("{label} — {}", Key::MobileZipUnreadable.get(lang))),
+                    );
+                }
+            }
+            if !found {
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .child(Key::MobileZipMissing.get(lang)),
+                );
+            }
         }
         let confirmed = review.confirming;
         div().flex().flex_col().flex_1().min_h_0().child(

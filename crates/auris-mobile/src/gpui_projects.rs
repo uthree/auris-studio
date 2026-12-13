@@ -94,9 +94,19 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn show_voice_notice(&mut self, name: String, text: String, cx: &mut Context<Self>) {
+        self.project_browser.about = Some(About {
+            crash: None,
+            notices: Vec::new(),
+            error: None,
+            document: Some((name, text)),
+        });
+        cx.notify();
+    }
+
     pub(super) fn leave_about(&mut self, cx: &mut Context<Self>) {
         if let Some(about) = &mut self.project_browser.about
-            && about.document.take().is_none()
+            && (self.project_browser.archive.is_some() || about.document.take().is_none())
         {
             self.project_browser.about = None;
         }
