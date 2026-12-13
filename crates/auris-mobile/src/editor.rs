@@ -2732,8 +2732,25 @@ impl Editor {
         clip: ClipId,
         stack: Vec<auris_session::prelude::NoteTransform>,
     ) -> Result<()> {
-        self.session.set_clip_transforms(clip, stack)?;
+        // A touch drag previews locally and commits once on release.
+        self.session
+            .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
+        let result = self.session.set_clip_transforms(clip, stack);
+        self.session.end_transaction();
+        result?;
         Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn capture_groove(&mut self, target: ClipId, source: ClipId) -> Result<()> {
+        match self.session.capture_clip_groove(target, source) {
+            Err(auris_session::SessionError::EmptyGroove) => {
+                Err(auris_i18n::Key::PerformGrooveEmpty
+                    .get(crate::gpui_roll::ui_language())
+                    .into())
+            }
+            other => Ok(other?),
+        }
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]

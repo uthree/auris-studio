@@ -11,58 +11,12 @@ use crate::{
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Context, IntoElement, MouseButton, Pixels, Point, canvas, div, point,
-    prelude::*, px, size,
+    AnyElement, Bounds, Context, IntoElement, MouseButton, Pixels, Point, canvas, div, prelude::*,
+    px,
 };
 use std::{cell::Cell, rc::Rc};
 
-fn preset_key(preset: VolumeContourPreset) -> Key {
-    match preset {
-        VolumeContourPreset::Bowed => Key::VolumeContourBowed,
-        VolumeContourPreset::Swell => Key::VolumeContourSwell,
-        VolumeContourPreset::Crescendo => Key::VolumeContourCrescendo,
-        VolumeContourPreset::Decrescendo => Key::VolumeContourDecrescendo,
-        VolumeContourPreset::SoftAttack => Key::VolumeContourSoftAttack,
-        VolumeContourPreset::Flat => Key::VolumeContourFlat,
-    }
-}
-
-fn location(bounds: Bounds<Pixels>, p: CurvePoint) -> Point<Pixels> {
-    point(
-        bounds.left() + bounds.size.width * (p.at.raw() as f32 / VolumeContour::END.raw() as f32),
-        bounds.bottom() - bounds.size.height * p.value,
-    )
-}
-
-fn point_at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> CurvePoint {
-    let x = (f32::from(position.x - bounds.left()) / f32::from(bounds.size.width).max(1.0))
-        .clamp(0.0, 1.0);
-    let y = (f32::from(bounds.bottom() - position.y) / f32::from(bounds.size.height).max(1.0))
-        .clamp(0.0, 1.0);
-    CurvePoint {
-        at: Ticks((x * VolumeContour::END.raw() as f32).round() as i64),
-        value: y,
-    }
-}
-
-fn nearest(
-    points: &[CurvePoint],
-    bounds: Bounds<Pixels>,
-    position: Point<Pixels>,
-) -> Option<usize> {
-    points
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| {
-            let at = location(bounds, *p);
-            let distance =
-                f32::from(at.x - position.x).powi(2) + f32::from(at.y - position.y).powi(2);
-            (distance <= 64.0).then_some((i, distance))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
-}
-
+use super::contour_graph::{self, nearest, point_at, preset_key};
 impl AurisApp {
     pub(crate) fn volume_contour_rows(
         &self,
@@ -120,42 +74,18 @@ impl AurisApp {
                     move |area, _, _| recorded.set(Some(area)),
                     move |area, _, window, _| {
                         paint::clipped(window, area.dilate(px(4.0)), |window| {
-                            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                                paint::vline(
-                                    window,
-                                    area,
-                                    area.left() + area.size.width * fraction,
-                                    px(1.0),
-                                    theme.border,
-                                );
-                                paint::hline(
-                                    window,
-                                    area,
-                                    area.top() + area.size.height * fraction,
-                                    theme.border,
-                                );
-                            }
-                            let points: Vec<_> = contour
-                                .points()
-                                .iter()
-                                .map(|p| location(area, *p))
-                                .collect();
-                            paint::polyline(window, &points, px(2.0), theme.accent);
-                            for (i, at) in points.into_iter().enumerate() {
-                                paint::rounded_rect(
-                                    window,
-                                    Bounds::new(
-                                        at - point(px(3.0), px(3.0)),
-                                        size(px(6.0), px(6.0)),
-                                    ),
-                                    px(2.0),
-                                    if active == Some(i) {
-                                        theme.text
-                                    } else {
-                                        theme.accent
-                                    },
-                                );
-                            }
+                            contour_graph::paint(
+                                window,
+                                area,
+                                &contour,
+                                active,
+                                contour_graph::Colors {
+                                    grid: theme.border,
+                                    accent: theme.accent,
+                                    active: theme.text,
+                                },
+                                3.,
+                            );
                         });
                     },
                 )
@@ -180,7 +110,7 @@ impl AurisApp {
                                 .volume_contour
                                 .points()
                                 .to_vec();
-                        if let Some(index) = nearest(&points, bounds, event.position)
+                        if let Some(index) = nearest(&points, bounds, event.position, 8.)
                             .filter(|i| *i > 0 && *i + 1 < points.len())
                         {
                             points.remove(index);
@@ -229,7 +159,7 @@ impl AurisApp {
             .volume_contour
             .points()
             .to_vec();
-        if let Some(index) = nearest(&points, bounds, position) {
+        if let Some(index) = nearest(&points, bounds, position, 8.) {
             self.begin_drag(Drag::VolumeContourPoint {
                 clip,
                 index,
@@ -266,16 +196,7 @@ impl AurisApp {
         if index >= points.len() {
             return;
         }
-        let mut point = point_at(bounds, position);
-        point.at = if index == 0 || index + 1 == points.len() {
-            points[index].at
-        } else {
-            point.at.clamp(
-                points[index - 1].at + Ticks(1),
-                points[index + 1].at - Ticks(1),
-            )
-        };
-        points[index] = point;
+        contour_graph::move_point(&mut points, index, bounds, position);
         self.set_volume_contour(clip, VolumeContour::new(points));
     }
 }
@@ -284,7 +205,7 @@ impl AurisApp {
 mod tests {
     use super::*;
     use crate::harness::{choose, click, drag_to, paint, press, release, resize, right_press};
-    use gpui::{Modifiers, TestAppContext};
+    use gpui::{Modifiers, TestAppContext, point, size};
 
     #[gpui::test]
     fn presets_and_point_gestures_preserve_score_and_support_undo(cx: &mut TestAppContext) {

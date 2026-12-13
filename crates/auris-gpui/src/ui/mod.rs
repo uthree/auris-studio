@@ -30,6 +30,7 @@ mod colour_swatch;
 pub mod commands;
 pub(crate) mod comments;
 pub mod context_menu;
+mod contour_graph;
 mod convert;
 #[cfg(test)]
 mod design_language_tests;

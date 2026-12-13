@@ -1130,3 +1130,47 @@ pub(super) fn with_direction(
     settings.direction = direction;
     with_strum_settings(stack, settings)
 }
+
+pub(super) const GHOST_PATTERNS: [GhostPattern; 4] = [
+    GhostPattern::Sixteenths,
+    GhostPattern::Offbeats,
+    GhostPattern::Pickup,
+    GhostPattern::Repeating,
+];
+
+pub(super) fn ghost_pattern_key(pattern: GhostPattern) -> Key {
+    match pattern {
+        GhostPattern::Sixteenths => Key::PerformGhostSixteenths,
+        GhostPattern::Offbeats => Key::PerformGhostOffbeats,
+        GhostPattern::Pickup => Key::PerformGhostPickup,
+        GhostPattern::Repeating => Key::PerformGhostRepeating,
+    }
+}
+
+pub(super) fn ghost_pitches(clip: Option<&MidiClip>) -> std::collections::BTreeSet<u8> {
+    clip.into_iter()
+        .flat_map(|clip| clip.notes.iter().map(|note| note.pitch))
+        .collect()
+}
+
+pub(super) fn groove_reference(stack: &[NoteTransform]) -> Option<&str> {
+    stack.iter().find_map(|stage| match stage {
+        NoteTransform::Groove { template, .. } => Some(template.name.as_str()),
+        _ => None,
+    })
+}
+
+pub(super) fn groove_sources(
+    project: &Project,
+    target: ClipId,
+) -> impl Iterator<Item = (ClipId, String)> + '_ {
+    project.tracks.iter().flat_map(move |track| {
+        track
+            .kind
+            .note_clips()
+            .into_iter()
+            .flatten()
+            .filter(move |source| source.id != target)
+            .map(move |source| (source.id, format!("{} / {}", track.name, source.name)))
+    })
+}

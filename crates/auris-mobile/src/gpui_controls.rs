@@ -44,6 +44,10 @@ pub(super) enum Panel {
     SoundFonts,
     Parameters,
     Performance,
+    VolumeContour,
+    GrooveSource,
+    GhostTarget,
+    GhostPattern,
     PerformancePresets,
     #[cfg(target_os = "android")]
     SavePerformance,
@@ -98,6 +102,10 @@ impl Panel {
             Self::SavePerformance => auris_i18n::Key::PerformPresetSave.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::DeletePerformance => auris_i18n::Key::PerformPresetDelete.get(ui_language()),
+            Self::VolumeContour => auris_i18n::Key::VolumeContourPreset.get(ui_language()),
+            Self::GrooveSource => auris_i18n::Key::PerformGrooveReference.get(ui_language()),
+            Self::GhostTarget => auris_i18n::Key::PerformGhostTarget.get(ui_language()),
+            Self::GhostPattern => auris_i18n::Key::PerformGhostPattern.get(ui_language()),
             Self::Performance => auris_i18n::Key::PerformHeading.get(ui_language()),
             Self::PerformancePresets => auris_i18n::Key::PerformPresetMenu.get(ui_language()),
             Self::Parameters => auris_i18n::Key::MobileParameters.get(ui_language()),
@@ -319,6 +327,7 @@ impl PianoRoll {
             self.layer_drag = None;
             self.parameter_preview = None;
             self.performance_preview = None;
+            self.contour_edit = None;
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
@@ -588,6 +597,14 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::SavePerformance | Panel::DeletePerformance => {
                 content.child(manage_performance(editor, self.panel, cx))
+            }
+            Panel::VolumeContour => content.child(super::volume_curve::panel(
+                editor,
+                self.contour_edit.as_ref(),
+                cx,
+            )),
+            Panel::GrooveSource | Panel::GhostTarget | Panel::GhostPattern => {
+                content.child(super::performance::choices(editor, self.panel, cx))
             }
             Panel::Performance => content.child(super::performance::panel(
                 editor,

@@ -84,10 +84,7 @@ impl AurisApp {
             )
             .into_any_element(),
         );
-        let reference = stack.iter().find_map(|stage| match stage {
-            NoteTransform::Groove { template, .. } => Some(template.name.clone()),
-            _ => None,
-        });
+        let reference = super::performance_dials::groove_reference(stack).map(str::to_owned);
         rows.push(
             self.picker_row(
                 "perform-groove-reference",
@@ -97,18 +94,16 @@ impl AurisApp {
                     .unwrap_or_else(|| self.t(Key::PerformGrooveChoose).to_string()),
                 Self::opens_menu(cx, move |this, at| {
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformGrooveReference));
-                    for track in &this.session.project().tracks {
-                        if let Some(clips) = track.kind.note_clips() {
-                            for source in clips.iter().filter(|source| source.id != clip) {
-                                menu = menu.item(
-                                    format!("{} / {}", track.name, source.name),
-                                    MenuCommand::CaptureGroove {
-                                        target: clip,
-                                        source: source.id,
-                                    },
-                                );
-                            }
-                        }
+                    for (source, label) in
+                        super::performance_dials::groove_sources(this.session.project(), clip)
+                    {
+                        menu = menu.item(
+                            label,
+                            MenuCommand::CaptureGroove {
+                                target: clip,
+                                source,
+                            },
+                        );
                     }
                     menu
                 }),

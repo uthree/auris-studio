@@ -168,12 +168,7 @@ impl AurisApp {
                     let settings =
                         ghost_settings(this.session.clip_transforms(clip).unwrap_or(&[]), clip.0);
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformGhostPattern));
-                    for pattern in [
-                        GhostPattern::Sixteenths,
-                        GhostPattern::Offbeats,
-                        GhostPattern::Pickup,
-                        GhostPattern::Repeating,
-                    ] {
+                    for pattern in GHOST_PATTERNS {
                         menu = menu.toggle(
                             this.t(ghost_pattern_key(pattern)),
                             MenuCommand::SetGhostSettings {
@@ -213,13 +208,7 @@ impl AurisApp {
                         },
                         settings.target_pitch.is_none(),
                     );
-                    let pitches: std::collections::BTreeSet<_> = this
-                        .session
-                        .midi_clip(clip)
-                        .into_iter()
-                        .flat_map(|c| c.notes.iter().map(|n| n.pitch))
-                        .collect();
-                    for pitch in pitches {
+                    for pitch in ghost_pitches(this.session.midi_clip(clip)) {
                         menu = menu.toggle(
                             format!("MIDI {pitch}"),
                             MenuCommand::SetGhostSettings {
@@ -447,15 +436,6 @@ impl AurisApp {
         };
         let next = with_direction(stack, direction);
         let _ = self.session.set_clip_transforms(clip, next);
-    }
-}
-
-fn ghost_pattern_key(pattern: GhostPattern) -> Key {
-    match pattern {
-        GhostPattern::Sixteenths => Key::PerformGhostSixteenths,
-        GhostPattern::Offbeats => Key::PerformGhostOffbeats,
-        GhostPattern::Pickup => Key::PerformGhostPickup,
-        GhostPattern::Repeating => Key::PerformGhostRepeating,
     }
 }
 

@@ -29,6 +29,97 @@ impl Preview {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Choice {
+    Capture(ClipId),
+    Pattern(GhostPattern),
+    Target(Option<u8>),
+    ToggleRests,
+}
+
+impl Choice {
+    fn apply(self, editor: &mut Editor, clip: ClipId) -> crate::editor::Result<()> {
+        let stack = editor.session().clip_transforms(clip)?;
+        let mut settings = ghost_settings(stack, clip.0);
+        match self {
+            Self::Capture(source) => return editor.capture_groove(clip, source),
+            Self::Pattern(pattern) => settings.pattern = pattern,
+            Self::Target(pitch) => settings.target_pitch = pitch,
+            Self::ToggleRests => settings.preserve_rests = !settings.preserve_rests,
+        }
+        editor.update_performance(clip, with_ghost_settings(stack, settings))
+    }
+}
+
+pub(super) fn choices(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) -> Div {
+    let lang = ui_language();
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            button("performance-back", Panel::Performance.label())
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Performance, cx))),
+        )
+        .child(panel.label());
+    let Some(clip) = editor.roll_clip() else {
+        return rows.child(Key::MobileSelectClip.get(lang));
+    };
+    let session = editor.session();
+    let settings = ghost_settings(session.clip_transforms(clip).unwrap_or_default(), clip.0);
+    let option = |index: usize, label: String, active: bool, choice: Choice| {
+        button(("performance-option", index), label)
+            .flex_shrink_0()
+            .when(active, |row| row.bg(crate::gpui::rgb(0x246662)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.edit(|editor| choice.apply(editor, clip), cx);
+                if view.message.is_none() {
+                    view.show_panel(Panel::Performance, cx);
+                }
+            }))
+    };
+    match panel {
+        Panel::GrooveSource => {
+            let mut sources = groove_sources(session.project(), clip).peekable();
+            if sources.peek().is_none() {
+                return rows.child(Key::PerformGrooveNoSource.get(lang));
+            }
+            for (index, (id, label)) in sources.enumerate() {
+                rows = rows.child(option(index, label, false, Choice::Capture(id)));
+            }
+        }
+        Panel::GhostPattern => {
+            for (index, pattern) in GHOST_PATTERNS.into_iter().enumerate() {
+                rows = rows.child(option(
+                    index,
+                    ghost_pattern_key(pattern).get(lang).into(),
+                    settings.pattern == pattern,
+                    Choice::Pattern(pattern),
+                ));
+            }
+        }
+        Panel::GhostTarget => {
+            rows = rows.child(option(
+                0,
+                Key::PerformGhostChord.get(lang).into(),
+                settings.target_pitch.is_none(),
+                Choice::Target(None),
+            ));
+            for pitch in ghost_pitches(session.midi_clip(clip)) {
+                rows = rows.child(option(
+                    usize::from(pitch) + 1,
+                    format!("MIDI {pitch}"),
+                    settings.target_pitch == Some(pitch),
+                    Choice::Target(Some(pitch)),
+                ));
+            }
+        }
+        _ => unreachable!(),
+    }
+    rows
+}
+
 pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<PianoRoll>) -> Div {
     let lang = ui_language();
     let mut rows = div().flex().flex_col().gap_2().child(
@@ -83,12 +174,21 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
         .chain(details)
         .chain(PITCH_DIALS.map(Pitch))
     {
+        if dial == GrooveTiming {
+            let reference =
+                groove_reference(stack).unwrap_or_else(|| Key::PerformGrooveChoose.get(lang));
+            rows = rows.child(
+                button(
+                    "perform-groove-reference",
+                    format!("{} · {reference}", Panel::GrooveSource.label()),
+                )
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::GrooveSource, cx))),
+            );
+        }
         if !offers_dial(family, stack, dial)
             || (matches!(dial, Pitch(_)) && (editor.is_drum() || editor.is_singer()))
-            || (matches!(dial, GrooveTiming | GrooveVelocity)
-                && !stack
-                    .iter()
-                    .any(|s| matches!(s, NoteTransform::Groove { .. })))
+            || (matches!(dial, GrooveTiming | GrooveVelocity) && groove_reference(stack).is_none())
         {
             continue;
         }
@@ -181,6 +281,63 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
                 cx.notify();
             },
         ));
+        if dial == Pitch(PitchDial::VolumeSwell) {
+            let name = pitch_settings(stack)
+                .volume_contour
+                .preset()
+                .map(super::contour_graph::preset_key)
+                .unwrap_or(Key::VolumeContourCustom);
+            rows = rows.child(
+                button(
+                    "volume-contour-preset",
+                    format!("{} · {}", Panel::VolumeContour.label(), name.get(lang)),
+                )
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::VolumeContour, cx))),
+            );
+        }
+        if dial == GhostVariation {
+            let ghost = ghost_settings(stack, clip.0);
+            let target = ghost.target_pitch.map_or_else(
+                || Key::PerformGhostChord.get(lang).to_owned(),
+                |pitch| format!("MIDI {pitch}"),
+            );
+            rows = rows
+                .child(
+                    button(
+                        "perform-ghost-pattern",
+                        format!(
+                            "{} · {}",
+                            Panel::GhostPattern.label(),
+                            ghost_pattern_key(ghost.pattern).get(lang)
+                        ),
+                    )
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::GhostPattern, cx)),
+                    ),
+                )
+                .child(
+                    button(
+                        "perform-ghost-target",
+                        format!("{} · {target}", Panel::GhostTarget.label()),
+                    )
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::GhostTarget, cx)),
+                    ),
+                )
+                .child(
+                    button("perform-ghost-rests", Key::PerformGhostRests.get(lang))
+                        .flex_shrink_0()
+                        .when(ghost.preserve_rests, |row| {
+                            row.bg(crate::gpui::rgb(0x246662))
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| Choice::ToggleRests.apply(editor, clip), cx)
+                        })),
+                );
+        }
         if dial == Stroke {
             let direction = stroke_direction(stack);
             rows = rows.child(
@@ -252,6 +409,78 @@ pub(super) fn panel(editor: &Editor, preview: Option<Preview>, cx: &Context<Pian
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capturing_again_preserves_strength_and_never_copies_source_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let source = editor.roll_clip().unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(1, 67).unwrap();
+        let target = editor.roll_clip().unwrap();
+        let original = editor.session().midi_clip(target).unwrap().notes.clone();
+        let options = groove_sources(editor.project(), target)
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        assert!(options.contains(&source) && !options.contains(&target));
+        Choice::Capture(source).apply(&mut editor, target).unwrap();
+        let snapshot = editor.session().clip_transforms(target).unwrap().to_vec();
+        assert!(groove_reference(&snapshot).is_some());
+        let next = adjusted_stack(
+            &snapshot,
+            PerformDial::GrooveTiming,
+            0.37,
+            target,
+            PresetFamily::Keys,
+        );
+        editor.update_performance(target, next).unwrap();
+        Choice::Capture(source).apply(&mut editor, target).unwrap();
+        let held = editor.session().clip_transforms(target).unwrap();
+        assert!((dial_fraction(held, PerformDial::GrooveTiming) - 0.37).abs() < 0.001);
+        assert_eq!(editor.session().midi_clip(target).unwrap().notes, original);
+    }
+
+    #[test]
+    fn ghost_choices_keep_the_take_and_undo_one_at_a_time() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        editor.toggle(0, 42).unwrap();
+        editor.toggle(2, 42).unwrap();
+        editor.toggle(1, 36).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        assert_eq!(
+            ghost_pitches(editor.session().midi_clip(clip))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [36, 42]
+        );
+        let before = editor.project().clone();
+        let read = |editor: &Editor| {
+            ghost_settings(editor.session().clip_transforms(clip).unwrap(), clip.0)
+        };
+        Choice::Pattern(GhostPattern::Pickup)
+            .apply(&mut editor, clip)
+            .unwrap();
+        let pattern = read(&editor);
+        assert_eq!(pattern.pattern, GhostPattern::Pickup);
+        Choice::Target(Some(42)).apply(&mut editor, clip).unwrap();
+        let target = read(&editor);
+        assert_eq!(target.target_pitch, Some(42));
+        Choice::ToggleRests.apply(&mut editor, clip).unwrap();
+        assert_ne!(read(&editor).preserve_rests, target.preserve_rests);
+        assert_eq!(read(&editor).seed, pattern.seed);
+        editor.undo();
+        assert_eq!(read(&editor), target);
+        editor.undo();
+        assert_eq!(read(&editor), pattern);
+        editor.undo();
+        assert_eq!(editor.project(), &before);
+    }
 
     #[test]
     fn touch_performance_keeps_the_score_until_freeze_and_undo_restores_each_step() {
