@@ -1569,20 +1569,10 @@ impl AurisApp {
         };
         let rows = self.drum_rows();
         let origins = self.selected_note_origins(clip);
-        self.session.begin_transaction(Edit::TransposeNotes);
-        for origin @ (_, _, pitch) in origins {
-            let Some(row) = rows.iter().position(|row| row.pitch == pitch) else {
-                continue;
-            };
-            let target = (row as i32 + offset).clamp(0, rows.len() as i32 - 1) as usize;
-            let _ = self.session.move_notes(
-                clip,
-                &[origin],
-                Ticks::ZERO,
-                i32::from(rows[target].pitch) - i32::from(pitch),
-            );
-        }
-        self.session.end_transaction();
+        let pitches: Vec<_> = rows.iter().map(|row| row.pitch).collect();
+        let _ = self
+            .session
+            .move_drum_notes_by_row(clip, &origins, &pitches, offset);
     }
 
     /// Selects the drawn hit markers, including non-contiguous MIDI addresses in adjacent rows.

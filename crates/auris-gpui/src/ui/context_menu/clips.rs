@@ -16,23 +16,11 @@ use crate::ui::audio_clip_ui::{AudioClipOptions, FADE_SHAPES};
 use crate::ui::prompt::{Prompt, PromptTarget};
 
 use super::{ContextMenu, MenuCommand};
+use crate::ui::roll_note::{DYNAMICS, pitch_commands};
 
 fn prompt_number(value: impl std::fmt::Display) -> String {
     value.to_string()
 }
-
-/// The dynamic markings the note menu offers, and the MIDI velocity each one means.
-///
-/// The usual mapping — six steps of about 20, centred so mf is a little above the middle. Not
-/// translated: pp and ff are the notation, and a Japanese score prints them the same way.
-const DYNAMICS: [(&str, u8); 6] = [
-    ("pp", 24),
-    ("p", 48),
-    ("mp", 64),
-    ("mf", 80),
-    ("f", 100),
-    ("ff", 120),
-];
 
 /// Whether a clip running from `start` to `end` can be cut at `playhead`.
 ///
@@ -490,33 +478,10 @@ impl AurisApp {
             MenuCommand::DeleteNotes,
         )
         .separator()
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuOctaveUp),
-            MenuCommand::TransposeNotes(12),
-        )
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuOctaveDown),
-            MenuCommand::TransposeNotes(-12),
-        )
-        .item_if(
+        .items_if(
             has_selection,
-            self.t(if drumming {
-                Key::MenuDrumVoiceUp
-            } else {
-                Key::MenuSemitoneUp
-            }),
-            MenuCommand::TransposeNotes(1),
-        )
-        .item_if(
-            has_selection,
-            self.t(if drumming {
-                Key::MenuDrumVoiceDown
-            } else {
-                Key::MenuSemitoneDown
-            }),
-            MenuCommand::TransposeNotes(-1),
+            pitch_commands(drumming)
+                .map(|(key, shift)| (self.t(key), MenuCommand::TransposeNotes(shift))),
         )
         .separator()
         // The three quantise passes, spelt out rather than hidden behind one row that moves

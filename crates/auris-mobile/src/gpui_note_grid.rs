@@ -18,7 +18,7 @@ use auris_session::{
 };
 
 use crate::{
-    editor::{BarEdit, Editor, ROLL_OCTAVES, RollEdit, RollNote, roll_translation},
+    editor::{BarEdit, Editor, NoteCommand, ROLL_OCTAVES, RollEdit, RollNote, roll_translation},
     gpui::{
         Bounds, Context, Corners, Div, Edges, Hsla, Pixels, Point, Task, Window, canvas, div, fill,
         point, prelude::*, px, relative, rgb, size,
@@ -54,6 +54,7 @@ enum RollMenu {
     Ornaments,
     Grid,
     Quantize,
+    Adjust,
     Edit,
 }
 
@@ -1181,7 +1182,9 @@ impl PianoRoll {
             .flex_none()
             .gap(px(4.))
             .child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
-            .child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
+            .when(self.grid.menu != Some(RollMenu::Edit), |tools| {
+                tools.child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
+            })
             .children((self.grid.menu == Some(RollMenu::Edit)).then(|| {
                 self.roll_edit_menu(
                     *bars.start() + visible_bar as u32,
@@ -1478,8 +1481,41 @@ impl PianoRoll {
                         cx,
                     )
                 }),
+            Some(RollMenu::Adjust) => {
+                (!selected.is_empty()).then(|| {
+                    let drums = self.editor.as_ref().is_ok_and(Editor::is_drum);
+                    let action = |label: &'static str, command: NoteCommand| {
+                        let notes = selected.clone();
+                        button(label, label).px(px(7.)).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                view.run_note_command(&notes, command, cx);
+                            },
+                        ))
+                    };
+                    let row = || div().flex().flex_wrap().items_center().gap(px(5.));
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(row().children(super::roll_note::pitch_commands(drums).map(
+                            |(key, step)| action(key.get(ui_language()), NoteCommand::Pitch(step)),
+                        )))
+                        .child(
+                            row()
+                                .child(action("←", NoteCommand::Nudge(Ticks::ZERO - cell)))
+                                .child(grid_label)
+                                .child(action("→", NoteCommand::Nudge(cell)))
+                                .children(super::roll_note::DYNAMICS.map(|(name, value)| {
+                                    action(name, NoteCommand::Dynamics(value))
+                                })),
+                        )
+                })
+            }
             Some(RollMenu::Edit) | None => None,
         };
+        if self.grid.menu == Some(RollMenu::Adjust) {
+            return children.unwrap_or_else(div);
+        }
         div()
             .flex()
             .flex_col()
@@ -1598,6 +1634,49 @@ impl PianoRoll {
             .children(children)
     }
 
+    fn run_note_command(
+        &mut self,
+        selected: &[RollNote],
+        command: NoteCommand,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(|editor| editor.command_roll_notes(selected, command), cx);
+        if self.message.is_some() {
+            return;
+        }
+        if matches!(command, NoteCommand::Cut) {
+            self.grid.forget_notes();
+            return;
+        }
+        self.grid.selected = selected.to_vec();
+        self.refresh_selected_notes();
+        let (Ok(editor), Some(first)) = (&self.editor, self.grid.selected.first()) else {
+            return;
+        };
+        if matches!(command, NoteCommand::Pitch(_)) {
+            if editor.is_drum() {
+                self.lane_page = editor
+                    .octave_rows(self.grid.octave)
+                    .iter()
+                    .position(|row| row.pitch == first.pitch)
+                    .map(|index| (editor.track(), index / 12));
+            } else {
+                self.grid.octave = (first.pitch / 12) as i8 - 1;
+            }
+        } else if matches!(command, NoteCommand::Nudge(_))
+            && let Some(bars) = editor.roll_bars()
+        {
+            let bar = editor
+                .signatures()
+                .bar_of(editor.clip_start() + first.start)
+                .clamp(*bars.start(), *bars.end());
+            if self.grid.bar != (bar - bars.start()) as usize {
+                self.grid.bar = (bar - bars.start()) as usize;
+                self.grid.timeline = None;
+            }
+        }
+    }
+
     fn roll_edit_menu(
         &self,
         bar: u32,
@@ -1607,6 +1686,16 @@ impl PianoRoll {
     ) -> Div {
         let can_copy = !selected.is_empty();
         let can_paste_notes = matches!(clipboard, Clipboard::Notes(notes) if !notes.is_empty());
+        let cut = {
+            let selected = selected.clone();
+            button("cut-notes", Key::MenuCut.get(ui_language()))
+                .when(!can_copy, |b| b.opacity(0.45))
+                .when(can_copy, |b| {
+                    b.on_click(cx.listener(move |view, _, _, cx| {
+                        view.run_note_command(&selected, NoteCommand::Cut, cx);
+                    }))
+                })
+        };
         let copy = {
             let selected = selected.clone();
             button("copy-notes", Key::MenuCopy.get(ui_language()))
@@ -1718,7 +1807,35 @@ impl PianoRoll {
             .gap(px(4.))
             .child(
                 row()
-                    .child(Key::GroupNotes.get(ui_language()))
+                    .child(
+                        button(
+                            "select-all-notes",
+                            Key::MenuSelectAllNotes.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Ok(editor) = &view.editor {
+                                view.grid.forget_notes();
+                                view.grid.drum_tool = None;
+                                view.grid.run_tool = None;
+                                view.grid.selected = editor.roll_notes().collect();
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
+                            "adjust-notes",
+                            format!("{}…", Key::GroupNotes.get(ui_language())),
+                        )
+                        .when(!can_copy, |b| b.opacity(0.45))
+                        .when(can_copy, |b| {
+                            b.on_click(cx.listener(|view, _, _, cx| {
+                                view.grid.menu = Some(RollMenu::Adjust);
+                                cx.notify();
+                            }))
+                        }),
+                    )
+                    .child(cut)
                     .child(copy)
                     .child(paste)
                     .child(duplicate),
@@ -1811,6 +1928,10 @@ impl PianoRoll {
                     },
                     cx,
                 );
+                if view.grid.menu == Some(RollMenu::Adjust) {
+                    view.grid.forget_notes();
+                    view.grid.menu = Some(RollMenu::Edit);
+                }
             }),
         );
         let redo = button("roll-redo", auris_i18n::Key::CmdRedo.get(ui_language())).on_click(
@@ -1822,8 +1943,41 @@ impl PianoRoll {
                     },
                     cx,
                 );
+                if view.grid.menu == Some(RollMenu::Adjust) {
+                    view.grid.forget_notes();
+                    view.grid.menu = Some(RollMenu::Edit);
+                }
             }),
         );
+        // Replace navigation while editing so twelve key labels still fit on phones.
+        if matches!(self.grid.menu, Some(RollMenu::Edit | RollMenu::Adjust)) {
+            return div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    button("finish-note-edit", Key::Close.get(ui_language())).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.grid.menu = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .when(self.grid.menu == Some(RollMenu::Adjust), |row| {
+                    row.child(
+                        button("back-to-edit", Key::GroupEdit.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.grid.menu = Some(RollMenu::Edit);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                })
+                .child(undo)
+                .child(redo)
+                .child(format!("{} · {}", position, selected.len()));
+        }
         #[cfg(target_os = "android")]
         let lyric = super::singer::lyric_button(self.editor.as_ref().ok(), &selected, cx);
         #[cfg(not(target_os = "android"))]

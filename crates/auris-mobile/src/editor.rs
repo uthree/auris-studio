@@ -131,6 +131,15 @@ pub(super) enum RollEdit {
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 #[derive(Clone, Copy)]
+pub(super) enum NoteCommand {
+    Cut,
+    Pitch(i32),
+    Nudge(Ticks),
+    Dynamics(u8),
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
 pub(super) enum BarEdit {
     Copy,
     Paste,
@@ -737,6 +746,39 @@ impl Editor {
         let clip = self.roll_selection_clip(notes)?;
         let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
         self.session.copy_notes(clip, &indices);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn command_roll_notes(
+        &mut self,
+        notes: &[RollNote],
+        command: NoteCommand,
+    ) -> Result<()> {
+        let clip = self.roll_selection_clip(notes)?;
+        let indices = || notes.iter().map(|note| note.index).collect::<Vec<_>>();
+        let origins = || {
+            notes
+                .iter()
+                .map(|n| (n.index, n.start, n.pitch))
+                .collect::<Vec<_>>()
+        };
+        match command {
+            NoteCommand::Cut => {
+                self.session.cut_notes(clip, &indices())?;
+            }
+            NoteCommand::Pitch(shift) if self.is_drum() => {
+                let pitches: Vec<_> = self.drum_rows().iter().map(|row| row.pitch).collect();
+                self.session
+                    .move_drum_notes_by_row(clip, &origins(), &pitches, -shift)?;
+            }
+            NoteCommand::Pitch(shift) => self.session.transpose_notes(clip, &indices(), shift)?,
+            NoteCommand::Nudge(delta) => self.session.move_notes(clip, &origins(), delta, 0)?,
+            NoteCommand::Dynamics(midi) => {
+                self.session
+                    .set_note_velocity(clip, &indices(), f32::from(midi) / 127.0)?
+            }
+        }
         Ok(())
     }
 
@@ -3549,6 +3591,81 @@ mod tests {
         editor.save().unwrap();
         let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert!(reopened.notes().eq([(0, 0), (1, 127)]));
+    }
+
+    #[test]
+    fn selected_note_commands_preserve_intervals_clipboard_and_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let cell = Ticks(160);
+        for pitch in [116, 124, 60] {
+            editor.toggle_roll_note(cell, cell, pitch).unwrap();
+        }
+        let selected = |editor: &Editor| {
+            editor
+                .roll_notes()
+                .filter(|n| n.pitch > 100)
+                .collect::<Vec<_>>()
+        };
+        let before = selected(&editor);
+        editor
+            .command_roll_notes(&before, NoteCommand::Pitch(12))
+            .unwrap();
+        let shifted = selected(&editor);
+        assert_eq!(
+            shifted.iter().map(|n| n.pitch).collect::<Vec<_>>(),
+            [119, 127]
+        );
+        assert!(
+            editor
+                .command_roll_notes(&before, NoteCommand::Cut)
+                .is_err()
+        );
+        editor
+            .command_roll_notes(&shifted, NoteCommand::Nudge(cell))
+            .unwrap();
+        assert!(selected(&editor).iter().all(|n| n.start == cell * 2));
+        editor
+            .command_roll_notes(&selected(&editor), NoteCommand::Dynamics(24))
+            .unwrap();
+        let soft = selected(&editor);
+        assert!(
+            soft.iter()
+                .all(|n| (n.velocity - 24.0 / 127.0).abs() < 1e-6)
+        );
+        editor.command_roll_notes(&soft, NoteCommand::Cut).unwrap();
+        assert_eq!(
+            editor.roll_notes().map(|n| n.pitch).collect::<Vec<_>>(),
+            [60]
+        );
+        editor.undo();
+        assert_eq!(selected(&editor), soft);
+        let pasted = editor.paste_roll_notes(cell * 4).unwrap();
+        assert_eq!(pasted.len(), 2);
+        assert!(pasted.iter().all(|n| n.start == cell * 4));
+    }
+
+    #[test]
+    fn selected_drum_hits_move_by_lane_as_one_undo_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let rows = editor.drum_rows();
+        for (index, row) in rows.iter().take(3).enumerate() {
+            editor
+                .toggle_roll_note(Ticks(240 * index as i64), Ticks(120), row.pitch)
+                .unwrap();
+        }
+        let notes = editor.roll_notes().collect::<Vec<_>>();
+        editor
+            .command_roll_notes(&notes, NoteCommand::Pitch(1))
+            .unwrap();
+        assert_eq!(
+            editor.roll_notes().map(|n| n.pitch).collect::<Vec<_>>(),
+            [rows[0].pitch, rows[0].pitch, rows[1].pitch]
+        );
+        editor.undo();
+        assert_eq!(editor.roll_notes().collect::<Vec<_>>(), notes);
     }
 
     #[test]

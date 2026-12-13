@@ -5,6 +5,47 @@
 use crate::gpui;
 use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
 
+use auris_i18n::Key;
+
+/// The dynamic markings the note menu offers, and the MIDI velocity each one means.
+///
+/// The usual mapping — six steps of about 20, centred so mf is a little above the middle. Not
+/// translated: pp and ff are the notation, and a Japanese score prints them the same way.
+pub(super) const DYNAMICS: [(&str, u8); 6] = [
+    ("pp", 24),
+    ("p", 48),
+    ("mp", 64),
+    ("mf", 80),
+    ("f", 100),
+    ("ff", 120),
+];
+
+/// The note menu shifts melody pitches or walks the visible drum lanes.
+pub(super) fn pitch_commands(drums: bool) -> impl Iterator<Item = (Key, i32)> {
+    [
+        (!drums).then_some((Key::MenuOctaveUp, 12)),
+        (!drums).then_some((Key::MenuOctaveDown, -12)),
+        Some((
+            if drums {
+                Key::MenuDrumVoiceUp
+            } else {
+                Key::MenuSemitoneUp
+            },
+            1,
+        )),
+        Some((
+            if drums {
+                Key::MenuDrumVoiceDown
+            } else {
+                Key::MenuSemitoneDown
+            },
+            -1,
+        )),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// Default attack strength when auditioning a key or a piano-roll note.
 pub(crate) const AUDITION_VELOCITY: f32 = 0.8;
 
