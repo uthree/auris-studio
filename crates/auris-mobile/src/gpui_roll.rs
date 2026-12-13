@@ -210,6 +210,8 @@ pub(crate) mod part_recipe;
 mod picker_label;
 #[path = "gpui_pointer_input.rs"]
 pub(crate) mod pointer_input;
+#[path = "../../auris-gpui/src/ui/preference_form.rs"]
+mod preference_form;
 #[cfg(target_os = "android")]
 #[path = "gpui_recording.rs"]
 mod recording;

@@ -87,6 +87,8 @@ pub(super) struct State {
     expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
     show_memory: bool,
+    correction: Option<Correction>,
+    updating_preferences: bool,
     confirm_forget: bool,
     menu: Option<String>,
     deleting: Option<String>,
@@ -98,6 +100,30 @@ pub(super) struct State {
     captured: Option<Audition>,
     listening: Option<u64>,
     preparing: Option<(u64, Task<()>)>,
+}
+
+#[derive(Clone)]
+struct Correction {
+    target: Target,
+    text: String,
+}
+
+#[derive(Clone)]
+enum Target {
+    Digest(String),
+    Choice(auris_session::workshop::Selection, usize),
+}
+
+impl Correction {
+    fn save(self) -> Result<auris_session::workshop::Preferences, String> {
+        use auris_session::workshop;
+        match self.target {
+            Target::Digest(original) => workshop::revise_preference_digest(&original, &self.text),
+            Target::Choice(original, chosen) => {
+                workshop::revise_preference(&original, Some((self.text, chosen)))
+            }
+        }
+    }
 }
 
 impl State {
@@ -135,7 +161,8 @@ impl State {
             .err();
     }
     fn pending(&self) -> bool {
-        self.references.picking.is_some()
+        self.updating_preferences
+            || self.references.picking.is_some()
             || self.references.copying.is_some()
             || self.saving
             || self.opening.is_some()
@@ -574,11 +601,138 @@ impl PianoRoll {
         self.close_agent_file_preview();
         self.workshop.references = Default::default();
         self.workshop.opening = None;
+        self.workshop.correction = None;
         self.workshop.show_memory = false;
         self.workshop.confirm_forget = false;
         self.workshop.open = false;
         // Keep draining snapshots while a composition runs behind another panel.
     }
+    fn save_correction(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.workshop;
+        if state.pending() {
+            return;
+        }
+        let Some(edit) = state.correction.clone() else {
+            return;
+        };
+        if let Target::Choice(original, chosen) = &edit.target
+            && !super::preference_form::valid_choice(original, &edit.text, *chosen)
+        {
+            state.error = Some(t(Key::PreferenceInvalid).into());
+            cx.notify();
+            return;
+        }
+        state.updating_preferences = true;
+        state.error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { edit.save() })
+                .await;
+            let _ = view.update(cx, |v, cx| {
+                let state = &mut v.workshop;
+                state.updating_preferences = false;
+                match result {
+                    Ok(_) => {
+                        state.correction = None;
+                        state.send(Ok(Command::ReloadPreferences));
+                    }
+                    Err(err) => state.error = Some(err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn correction_form(&self, edit: &Correction, cx: &Context<Self>) -> Div {
+        let busy = self.workshop.updating_preferences;
+        let (field, save) = match edit.target {
+            Target::Digest(_) => (Key::PreferenceDigestEdit, Key::PreferenceDigestSave),
+            Target::Choice(..) => (Key::PreferenceRequest, Key::PreferenceSave),
+        };
+        let mut form = div()
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .flex_shrink_0()
+            .text_sm();
+        if matches!(edit.target, Target::Digest(_)) {
+            form = form.child(t(Key::PreferenceDigestEditHelp));
+        }
+        form = form
+            .child(
+                button("edit-preference-text", t(field))
+                    .min_h(px(44.))
+                    .when(!busy, |b| {
+                        b.on_click(cx.listener(move |v, _, _, cx| {
+                            let Some(edit) = &v.workshop.correction else {
+                                return;
+                            };
+                            let text = edit.text.clone();
+                            v.request_text_with_mode(
+                                t(field),
+                                &text,
+                                true,
+                                |v, text, cx| {
+                                    if let Some(edit) = &mut v.workshop.correction {
+                                        edit.text = text.into();
+                                        cx.notify();
+                                    }
+                                },
+                                cx,
+                            );
+                        }))
+                    }),
+            )
+            .child(div().child(edit.text.clone()));
+        if let Target::Choice(original, chosen) = &edit.target {
+            form = form.child(t(Key::PreferenceChosen));
+            for (i, title, description) in super::preference_form::alternatives(original) {
+                form = form.child(
+                    button(
+                        ("preference-alternative", i),
+                        format!("{title} — {description}"),
+                    )
+                    .h_auto()
+                    .min_h(px(44.))
+                    .block()
+                    .py_2()
+                    .when(i == *chosen, |b| b.bg(rgb(0x23645f)))
+                    .when(!busy, |b| {
+                        b.on_click(cx.listener(move |v, _, _, cx| {
+                            if let Some(Correction {
+                                target: Target::Choice(_, current),
+                                ..
+                            }) = &mut v.workshop.correction
+                            {
+                                *current = i;
+                                cx.notify();
+                            }
+                        }))
+                    }),
+                );
+            }
+        }
+        if busy {
+            return form.child(t(Key::PreferenceSaving));
+        }
+        form.child(super::preference_form::actions(
+            px(6.),
+            button("cancel-correction", t(Key::Cancel))
+                .min_h(px(44.))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.workshop.correction = None;
+                    v.workshop.error = None;
+                    cx.notify();
+                })),
+            button("save-correction", t(save))
+                .min_h(px(44.))
+                .on_click(cx.listener(|v, _, _, cx| v.save_correction(cx))),
+        ))
+    }
+
     pub(super) fn render_workshop(&self, cx: &Context<Self>) -> Div {
         let state = &self.workshop;
         let row = || div().flex().flex_wrap().gap(px(6.)).flex_shrink_0();
@@ -649,6 +803,18 @@ impl PianoRoll {
         }
         if let Some(error) = &s.error {
             header = header.child(div().w_full().child(error.clone()));
+        }
+        if let Some(edit) = &state.correction {
+            return frame.child(header).child(
+                div()
+                    .id("preference-editor")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.correction_form(edit, cx)),
+            );
         }
         let doc = &s.document;
         let pending = state.pending();
@@ -867,7 +1033,24 @@ impl PianoRoll {
                     div()
                         .text_sm()
                         .child(t(Key::PreferenceDigest))
-                        .child(div().child(digest))
+                        .child(div().child(digest.clone()))
+                        .when(s.preferences.digest_edited, |d| {
+                            d.child(div().child(t(Key::PreferenceDigestEdited)))
+                        })
+                        .when(idle, |d| {
+                            d.child(
+                                button("edit-digest", t(Key::PreferenceDigestEdit))
+                                    .min_h(px(44.))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.workshop.confirm_forget = false;
+                                        v.workshop.correction = Some(Correction {
+                                            target: Target::Digest(digest.clone()),
+                                            text: digest.clone(),
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                 },
                 |index, title, selection| {
                     let conversation = selection.conversation.clone();
@@ -880,7 +1063,23 @@ impl PianoRoll {
                         .child(title)
                         .child(selection.context.clone())
                         .when(idle, |d| {
+                            let original = selection.clone();
                             d.child(
+                                button(("edit-choice", index), t(Key::PreferenceEdit))
+                                    .min_h(px(44.))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.workshop.confirm_forget = false;
+                                        v.workshop.correction = Some(Correction {
+                                            target: Target::Choice(
+                                                original.clone(),
+                                                original.chosen,
+                                            ),
+                                            text: original.context.clone(),
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 button(("forget-choice", index), t(Key::WorkshopForgetChoice))
                                     .min_h(px(44.))
                                     .on_click(cx.listener(move |v, _, _, cx| {
