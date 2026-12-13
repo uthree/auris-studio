@@ -13,6 +13,43 @@ use auris_i18n::{Key, Language};
 use auris_session::prelude::TimeSignature;
 use gpui::px;
 
+/// Grid divisions offered in the transport bar, as a fraction of a quarter note.
+///
+/// The command palette offers the same seven, so that typing `1/16` reaches the grid the button
+/// cycles to. One list, or the two would drift.
+pub(crate) const GRID_CHOICES: [(&str, i64); 7] = [
+    ("1/1", TICKS_PER_QUARTER * 4),
+    ("1/2", TICKS_PER_QUARTER * 2),
+    ("1/4", TICKS_PER_QUARTER),
+    ("1/8", TICKS_PER_QUARTER / 2),
+    ("1/16", TICKS_PER_QUARTER / 4),
+    ("1/32", TICKS_PER_QUARTER / 8),
+    // Off. A tick is the finest position the document can hold, so snapping to one is not
+    // snapping — and `Key::GridFree` has labelled this state since the button was written, for
+    // a value the cycle could never reach.
+    (GRID_OFF_LABEL, 1),
+];
+
+/// The non-numeric choice takes its label from the current language.
+pub(super) const GRID_OFF_LABEL: &str = "";
+
+pub(super) fn next_grid(current: i64) -> i64 {
+    let index = GRID_CHOICES
+        .iter()
+        .position(|(_, ticks)| *ticks == current)
+        .unwrap_or(2);
+    GRID_CHOICES[(index + 1) % GRID_CHOICES.len()].1
+}
+
+pub(super) fn grid_label_for(current: i64, free: &'static str) -> &'static str {
+    GRID_CHOICES
+        .iter()
+        .find(|(_, ticks)| *ticks == current)
+        .map(|(label, _)| *label)
+        .filter(|label| *label != GRID_OFF_LABEL)
+        .unwrap_or(free)
+}
+
 const WHOLE_TICKS: i64 = 4 * TICKS_PER_QUARTER;
 
 pub(super) const NOTE_GRIDS: [(PianoRollGrid, &str, Ticks); 14] = [

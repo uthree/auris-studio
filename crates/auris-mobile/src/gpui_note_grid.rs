@@ -1257,9 +1257,10 @@ impl PianoRoll {
             .flex_col()
             .flex_none()
             .gap(px(4.))
-            .when(self.grid.menu != Some(RollMenu::Grid), |tools| {
-                tools.child(self.roll_actions(visible_bar, &bars, selected.clone(), cx))
-            })
+            .when(
+                !matches!(self.grid.menu, Some(RollMenu::Grid | RollMenu::Quantize)),
+                |tools| tools.child(self.roll_actions(visible_bar, &bars, selected.clone(), cx)),
+            )
             .when(self.grid.menu != Some(RollMenu::Edit), |tools| {
                 tools.child(self.roll_tools(page_controls, grid_label, cell, selected.clone(), cx))
             })
@@ -1483,6 +1484,18 @@ impl PianoRoll {
             )
     }
 
+    fn quantize_selection(&mut self, notes: &[RollNote], mode: Quantize, cx: &mut Context<Self>) {
+        let Ok(editor) = &mut self.editor else { return };
+        self.grid.menu = None;
+        self.message = Some(match editor.quantize_roll_notes(notes, mode) {
+            Ok(0) => Key::AlreadyOnTheGrid.get(ui_language()).into(),
+            Ok(count) => auris_i18n::messages::notes_quantised(ui_language(), count).into(),
+            Err(error) => error.to_string().into(),
+        });
+        self.refresh_selected_notes();
+        cx.notify();
+    }
+
     fn roll_tools(
         &self,
         page_controls: Option<Div>,
@@ -1567,40 +1580,56 @@ impl PianoRoll {
                         ),
                 )
             }
-            Some(RollMenu::Quantize) => Some(
-                div().flex().flex_wrap().gap(px(6.)).children(
-                    [
-                        (
-                            auris_i18n::Key::MobileStarts.get(ui_language()),
-                            Quantize::Starts,
-                        ),
-                        (
-                            auris_i18n::Key::MobileLengths.get(ui_language()),
-                            Quantize::Lengths,
-                        ),
-                        (
-                            auris_i18n::Key::MobileBoth.get(ui_language()),
-                            Quantize::Both,
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(label, mode)| {
-                        button(label, label)
-                            .when(selected.is_empty(), |view| view.opacity(0.45))
-                            .when(!selected.is_empty(), |view| {
-                                let selection = selected.clone();
-                                view.on_click(cx.listener(move |view, _, _, cx| {
-                                    view.grid.menu = None;
+            Some(RollMenu::Quantize) => self.editor.as_ref().ok().map(|editor| {
+                let grid = editor.project().grid;
+                let row = || div().flex().flex_wrap().items_center().gap(px(5.));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(row().child(Key::Grid.get(ui_language())).children(
+                        super::roll_grid::GRID_CHOICES.map(|(label, raw)| {
+                            let label = if label == super::roll_grid::GRID_OFF_LABEL {
+                                Key::GridFree.get(ui_language())
+                            } else {
+                                label
+                            };
+                            button(label, label)
+                                .px(px(7.))
+                                .when(grid == Ticks(raw), |b| b.bg(rgb(0x26635f)))
+                                .on_click(cx.listener(move |view, _, _, cx| {
                                     view.edit(
-                                        |editor| editor.quantize_roll_notes(&selection, cell, mode),
+                                        |editor| {
+                                            editor.set_project_grid(Ticks(raw));
+                                            Ok(())
+                                        },
                                         cx,
                                     );
-                                    view.refresh_selected_notes();
                                 }))
-                            })
-                    }),
-                ),
-            ),
+                        }),
+                    ))
+                    .child(
+                        row()
+                            .children(super::roll_note::quantize_commands(editor.is_drum()).map(
+                                |(key, mode)| {
+                                    let label = key.get(ui_language());
+                                    let selection = selected.clone();
+                                    button(label, label)
+                                        .px(px(7.))
+                                        .when(selection.is_empty(), |b| b.opacity(0.45))
+                                        .when(!selection.is_empty(), |b| {
+                                            b.on_click(cx.listener(move |view, _, _, cx| {
+                                                view.quantize_selection(&selection, mode, cx);
+                                            }))
+                                        })
+                                },
+                            ))
+                            .child(
+                                button("close-quantize", Key::Close.get(ui_language()))
+                                    .on_click(toggle(RollMenu::Quantize)),
+                            ),
+                    )
+            }),
             Some(RollMenu::Ornaments) => (self.editor.as_ref().is_ok_and(Editor::is_singer)
                 && selected.len() == 1)
                 .then(|| {
@@ -1643,7 +1672,10 @@ impl PianoRoll {
             }
             Some(RollMenu::Edit) | None => None,
         };
-        if matches!(self.grid.menu, Some(RollMenu::Adjust | RollMenu::Grid)) {
+        if matches!(
+            self.grid.menu,
+            Some(RollMenu::Adjust | RollMenu::Grid | RollMenu::Quantize)
+        ) {
             return children.unwrap_or_else(div);
         }
         div()
@@ -1754,11 +1786,7 @@ impl PianoRoll {
                     .child(
                         button("quantize", Key::CmdQuantize.get(ui_language()))
                             .px(px(9.))
-                            .when(selected.is_empty(), |view| view.opacity(0.45))
-                            .when(
-                                !selected.is_empty() || self.grid.menu == Some(RollMenu::Quantize),
-                                |view| view.on_click(toggle(RollMenu::Quantize)),
-                            ),
+                            .on_click(toggle(RollMenu::Quantize)),
                     ),
             )
             .children(children)

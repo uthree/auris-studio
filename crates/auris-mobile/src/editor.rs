@@ -673,24 +673,32 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_project_grid(&mut self, division: Ticks) {
+        self.session.set_grid(division);
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn quantize_roll_notes(
         &mut self,
         notes: &[RollNote],
-        grid: Ticks,
         mode: Quantize,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let clip = self.roll_selection_clip(notes)?;
         let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
+        // Match the desktop command even when Smart follows the current zoom.
+        let grid = self.session.project().grid;
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::QuantizeNotes);
         match self.session.quantize_notes(clip, &indices, grid, mode) {
-            Ok(_) => self.finish_timeline_edit(follow),
+            Ok(count) => {
+                self.finish_timeline_edit(follow);
+                Ok(count)
+            }
             Err(error) => {
                 self.session.revert_transaction();
-                return Err(error.into());
+                Err(error.into())
             }
         }
-        Ok(())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -3730,23 +3738,44 @@ mod tests {
     }
 
     #[test]
-    fn quantizing_the_roll_uses_the_chosen_division_as_one_edit() {
+    fn quantizing_the_roll_uses_the_project_grid_as_one_edit() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         let straight = Ticks(TICKS_PER_QUARTER / 4);
         let triplet = Ticks(TICKS_PER_QUARTER / 3);
+        let offset = BAR + Ticks(70);
+        editor
+            .add_clip(editor.track(), offset, offset + BAR)
+            .unwrap();
         editor.toggle_roll_note(straight, straight, 60).unwrap();
         let original = editor.roll_notes().next().unwrap();
-        editor
-            .quantize_roll_notes(&[original], triplet, Quantize::Both)
-            .unwrap();
+        editor.set_project_grid(triplet);
+        assert_eq!(
+            editor
+                .quantize_roll_notes(&[original], Quantize::Both)
+                .unwrap(),
+            1
+        );
         let aligned = editor.roll_notes().next().unwrap();
         assert_eq!((aligned.start, aligned.length), (triplet, triplet));
-        editor
-            .quantize_roll_notes(&[aligned], triplet, Quantize::Both)
-            .unwrap();
+        assert_eq!(editor.clip_start(), offset);
+        assert_eq!(
+            editor
+                .quantize_roll_notes(&[aligned], Quantize::Both)
+                .unwrap(),
+            0
+        );
+        assert!(
+            editor
+                .quantize_roll_notes(&[original], Quantize::Both)
+                .is_err()
+        );
         editor.undo();
         assert_eq!(editor.roll_notes().next(), Some(original));
+        assert_eq!(editor.session.project().grid, triplet);
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.session.project().grid, triplet);
     }
 
     #[test]

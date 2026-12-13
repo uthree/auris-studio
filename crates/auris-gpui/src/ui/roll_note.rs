@@ -6,6 +6,18 @@ use crate::gpui;
 use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
 
 use auris_i18n::Key;
+use auris_session::prelude::Quantize;
+
+/// Drum hits have a position but no editable duration.
+pub(super) fn quantize_commands(drums: bool) -> impl Iterator<Item = (Key, Quantize)> {
+    [
+        (Key::MenuQuantizeStarts, Quantize::Starts),
+        (Key::MenuQuantizeLengths, Quantize::Lengths),
+        (Key::MenuQuantizeBoth, Quantize::Both),
+    ]
+    .into_iter()
+    .take(if drums { 1 } else { 3 })
+}
 
 /// The dynamic markings the note menu offers, and the MIDI velocity each one means.
 ///

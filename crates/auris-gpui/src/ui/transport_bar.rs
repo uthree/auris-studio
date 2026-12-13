@@ -22,22 +22,10 @@ use crate::ui::prompt::{Prompt, PromptTarget};
 use crate::ui::recording_ui::{input_label, monitoring_summary, recording_summary};
 use crate::ui::widgets::{ButtonStyle, MeterReading, button, channel_meter, icon_button, readout};
 
-/// Grid divisions offered in the transport bar, as a fraction of a quarter note.
-///
-/// The command palette offers the same seven, so that typing `1/16` reaches the grid the button
-/// cycles to. One list, or the two would drift.
-pub(crate) const GRID_CHOICES: [(&str, i64); 7] = [
-    ("1/1", TICKS_PER_QUARTER * 4),
-    ("1/2", TICKS_PER_QUARTER * 2),
-    ("1/4", TICKS_PER_QUARTER),
-    ("1/8", TICKS_PER_QUARTER / 2),
-    ("1/16", TICKS_PER_QUARTER / 4),
-    ("1/32", TICKS_PER_QUARTER / 8),
-    // Off. A tick is the finest position the document can hold, so snapping to one is not
-    // snapping — and `Key::GridFree` has labelled this state since the button was written, for
-    // a value the cycle could never reach.
-    (GRID_OFF_LABEL, 1),
-];
+pub(crate) use super::roll_grid::GRID_CHOICES;
+#[cfg(test)]
+use super::roll_grid::GRID_OFF_LABEL;
+use super::roll_grid::{grid_label_for, next_grid};
 
 /// The narrowest window whose title bar holds the transport as well.
 ///
@@ -82,9 +70,6 @@ pub(crate) fn transport_height(width: Pixels, layout: TopBarLayout) -> Pixels {
         Metrics::TRANSPORT_HEIGHT
     }
 }
-
-/// Marks the entry whose label is translated rather than notation. See [`AurisApp::grid_label`].
-const GRID_OFF_LABEL: &str = "";
 
 /// The dropout high-water mark to retain when monitor membership changes.
 fn monitor_gap_baseline(status: Option<&MonitorStatus>) -> u64 {
@@ -1250,14 +1235,6 @@ impl AurisApp {
     }
 }
 
-fn next_grid(current: i64) -> i64 {
-    let index = GRID_CHOICES
-        .iter()
-        .position(|(_, ticks)| *ticks == current)
-        .unwrap_or(2);
-    GRID_CHOICES[(index + 1) % GRID_CHOICES.len()].1
-}
-
 fn accumulated_scroll_steps(remainder: &mut f32, notches: f32) -> i64 {
     *remainder += notches;
     let steps = remainder.trunc() as i64;
@@ -1272,15 +1249,6 @@ impl AurisApp {
     pub(crate) fn grid_label(&self) -> &'static str {
         grid_label_for(self.project().grid.raw(), self.t(Key::GridFree))
     }
-}
-
-fn grid_label_for(current: i64, free: &'static str) -> &'static str {
-    GRID_CHOICES
-        .iter()
-        .find(|(_, ticks)| *ticks == current)
-        .map(|(label, _)| *label)
-        .filter(|label| *label != GRID_OFF_LABEL)
-        .unwrap_or(free)
 }
 
 #[cfg(test)]

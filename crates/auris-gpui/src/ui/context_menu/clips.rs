@@ -16,7 +16,7 @@ use crate::ui::audio_clip_ui::{AudioClipOptions, FADE_SHAPES};
 use crate::ui::prompt::{Prompt, PromptTarget};
 
 use super::{ContextMenu, MenuCommand};
-use crate::ui::roll_note::{DYNAMICS, pitch_commands};
+use crate::ui::roll_note::{DYNAMICS, pitch_commands, quantize_commands};
 
 fn prompt_number(value: impl std::fmt::Display) -> String {
     value.to_string()
@@ -484,23 +484,10 @@ impl AurisApp {
                 .map(|(key, shift)| (self.t(key), MenuCommand::TransposeNotes(shift))),
         )
         .separator()
-        // The three quantise passes, spelt out rather than hidden behind one row that moves
-        // whichever number the last person chose. They snap to the editing grid, which is on
-        // screen above the notes being snapped.
-        .item_if(
+        .items_if(
             has_selection,
-            self.t(Key::MenuQuantizeStarts),
-            MenuCommand::QuantizeNotes(Quantize::Starts),
-        )
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuQuantizeLengths),
-            MenuCommand::QuantizeNotes(Quantize::Lengths),
-        )
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuQuantizeBoth),
-            MenuCommand::QuantizeNotes(Quantize::Both),
+            quantize_commands(drumming)
+                .map(|(key, mode)| (self.t(key), MenuCommand::QuantizeNotes(mode))),
         )
         .separator()
         // Dynamics rather than a number, because that is what a musician means by "softer".

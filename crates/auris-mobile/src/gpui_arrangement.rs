@@ -1,4 +1,6 @@
+use super::roll_grid::{grid_label_for, next_grid};
 use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use std::rc::Rc;
 
 use auris_session::prelude::{ClipId, SignatureMap, Ticks, TrackId, loop_passes};
@@ -146,20 +148,14 @@ impl AudioHandle {
 }
 
 impl AudioDrag {
-    fn target(
-        self,
-        range: Range,
-        area: Bounds<Pixels>,
-        x: Pixels,
-        signatures: &SignatureMap,
-    ) -> Ticks {
+    fn target(self, range: Range, area: Bounds<Pixels>, x: Pixels) -> Ticks {
         if (x - self.pointer_start).abs() < px(3.) {
             return self.handle.at();
         }
         let delta = range.tick(area, x) - range.tick(area, self.pointer_start);
         let at = (self.handle.at() + delta).max_zero();
         match self.handle {
-            AudioHandle::TrimStart(_) | AudioHandle::TrimEnd(_) => snap_beat(at, signatures),
+            AudioHandle::TrimStart(_) | AudioHandle::TrimEnd(_) => at.snap_nearest(range.grid),
             AudioHandle::FadeIn(_) | AudioHandle::FadeOut(_) => at,
         }
     }
@@ -227,17 +223,11 @@ impl ClipDraft {
         (start, end)
     }
 
-    fn move_edge(
-        &mut self,
-        range: Range,
-        area: Bounds<Pixels>,
-        x: Pixels,
-        signatures: &SignatureMap,
-    ) {
+    fn move_edge(&mut self, range: Range, area: Bounds<Pixels>, x: Pixels) {
         self.edge = if (x - self.at).abs() < px(3.) {
             self.anchor
         } else {
-            range.snapped_tick(area, x, signatures)
+            range.snapped_tick(area, x)
         };
     }
 }
@@ -246,6 +236,7 @@ impl ClipDraft {
 pub(super) struct Range {
     start: Ticks,
     end: Ticks,
+    grid: Ticks,
 }
 
 impl Range {
@@ -262,41 +253,21 @@ impl Range {
         self.start + Ticks((at * (self.end - self.start).raw() as f32).round() as i64)
     }
 
-    fn beat(self, area: Bounds<Pixels>, x: Pixels, signatures: &SignatureMap) -> Ticks {
-        let tick = self.tick(area, x).min(self.end - Ticks(1));
-        beat_floor(tick, signatures)
+    fn snapped_tick(self, area: Bounds<Pixels>, x: Pixels) -> Ticks {
+        self.tick(area, x).snap_nearest(self.grid)
     }
 
-    fn snapped_tick(self, area: Bounds<Pixels>, x: Pixels, signatures: &SignatureMap) -> Ticks {
-        snap_beat(self.tick(area, x), signatures)
-    }
-
-    fn drag_target(
-        self,
-        area: Bounds<Pixels>,
-        drag: ClipDrag,
-        x: Pixels,
-        signatures: &SignatureMap,
-    ) -> Ticks {
-        let delta = self.tick(area, x) - self.tick(area, drag.at);
-        if drag.start + delta <= Ticks::ZERO {
-            return Ticks::ZERO;
+    fn drag_target(self, area: Bounds<Pixels>, drag: ClipDrag, x: Pixels) -> Ticks {
+        // A tap only selects. A drag aligns the grabbed clip's start as on desktop.
+        if (x - drag.at).abs() < px(3.) {
+            return drag.start;
         }
-        let origin = beat_floor(drag.start, signatures);
-        let offset = drag.start - origin;
-        let target = snap_beat((origin + delta).max_zero(), signatures) + offset;
-        target.min(self.end.max(drag.start))
+        let delta = self.tick(area, x) - self.tick(area, drag.at);
+        (drag.start + delta)
+            .snap_nearest(self.grid)
+            .max_zero()
+            .min(self.end.max(drag.start))
     }
-}
-
-fn beat_floor(tick: Ticks, signatures: &SignatureMap) -> Ticks {
-    let start = signatures.bar_floor(tick);
-    start + (tick - start).snap_floor(signatures.signature_at(start).ticks_per_beat())
-}
-
-fn snap_beat(tick: Ticks, signatures: &SignatureMap) -> Ticks {
-    let start = signatures.bar_floor(tick);
-    start + (tick - start).snap_nearest(signatures.signature_at(start).ticks_per_beat())
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +321,7 @@ impl PianoRoll {
             PAGE_BARS
         };
         let range = Range {
+            grid: editor.project().grid.max(Ticks(1)),
             start: signatures.bar_start(first),
             end: signatures.bar_start(first.saturating_add(count)),
         };
@@ -408,6 +380,26 @@ impl PianoRoll {
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.arrangement.overview = !view.arrangement.overview;
                     cx.notify();
+                })),
+            )
+            .child(
+                button(
+                    "project-grid",
+                    format!(
+                        "{} {}",
+                        Key::Grid.get(ui_language()),
+                        grid_label_for(range.grid.raw(), Key::GridFree.get(ui_language()))
+                    ),
+                )
+                .px(px(7.))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(
+                        |editor| {
+                            editor.set_project_grid(Ticks(next_grid(range.grid.raw())));
+                            Ok(())
+                        },
+                        cx,
+                    );
                 })),
             )
             .child(history_controls(cx))
@@ -720,7 +712,7 @@ impl PianoRoll {
                         range.start,
                         range.end - range.start,
                         None,
-                        |at| snap_beat(at.max_zero(), &lane_signatures),
+                        |at| at.max_zero().snap_nearest(range.grid),
                         cx,
                     );
                 } else if !matches!(phase, Pointer::Move) {
@@ -755,12 +747,12 @@ impl PianoRoll {
                 match phase {
                     Pointer::Start => {}
                     Pointer::Move => {
-                        drag.target = drag.target(range, area, position.x, &lane_signatures);
+                        drag.target = drag.target(range, area, position.x);
                         view.arrangement.audio_drag = Some(drag);
                     }
                     Pointer::End => {
                         view.arrangement.audio_drag = None;
-                        let target = drag.target(range, area, position.x, &lane_signatures);
+                        let target = drag.target(range, area, position.x);
                         if target != drag.handle.at() {
                             view.edit(
                                 |editor| editor.edit_audio_clip(drag.id, drag.handle.edit(target)),
@@ -853,7 +845,7 @@ impl PianoRoll {
                         }
                         view.edit(|editor| editor.select_clip(id), cx);
                     } else if state.draw_mode && editor.accepts_notes(track) {
-                        let anchor = range.beat(area, position.x, &lane_signatures);
+                        let anchor = range.snapped_tick(area, position.x);
                         state.draft = Some(ClipDraft {
                             track,
                             anchor,
@@ -864,9 +856,9 @@ impl PianoRoll {
                 }
                 Pointer::Move => {
                     if let Some(draft) = &mut state.draft {
-                        draft.move_edge(range, area, position.x, &lane_signatures);
+                        draft.move_edge(range, area, position.x);
                     } else if let Some(drag) = &mut state.clip_drag {
-                        drag.target = range.drag_target(area, *drag, position.x, &lane_signatures);
+                        drag.target = range.drag_target(area, *drag, position.x);
                         if let (Some(track), Ok(editor)) = (track, &view.editor)
                             && editor.clip_fits_track(drag.id, track)
                         {
@@ -878,7 +870,7 @@ impl PianoRoll {
                 }
                 Pointer::End => {
                     if let Some(mut draft) = state.draft.take() {
-                        draft.move_edge(range, area, position.x, &lane_signatures);
+                        draft.move_edge(range, area, position.x);
                         let (start, end) = draft.span(&lane_signatures);
                         view.edit(|editor| editor.add_clip(draft.track, start, end), cx);
                         if view.message.is_none() {
@@ -886,7 +878,7 @@ impl PianoRoll {
                             view.grid.bar = 0;
                         }
                     } else if let (Some(drag), Some(track)) = (state.clip_drag.take(), track) {
-                        let target = range.drag_target(area, drag, position.x, &lane_signatures);
+                        let target = range.drag_target(area, drag, position.x);
                         view.edit(
                             |editor| editor.move_clip(drag.id, drag.start, track, target),
                             cx,
@@ -1482,6 +1474,17 @@ pub(super) fn paint_timeline(
         tint.a = alpha;
         region_tint(window, area, range.x(area, start), range.x(area, end), tint);
     }
+    // Skip dense subdivisions before iterating, especially in free mode and overview.
+    if range.grid > Ticks(1) && range.x(area, range.start + range.grid) - area.origin.x >= px(4.) {
+        let mut at = range.start.snap_floor(range.grid);
+        while at < range.end {
+            if at >= range.start {
+                let x = range.x(area, at);
+                region_tint(window, area, x, x + px(1.), rgb(0x354052).into());
+            }
+            at += range.grid;
+        }
+    }
     for &(_, tick) in lines {
         let x = range.x(area, tick);
         region_tint(window, area, x, x + px(1.), rgb(0x566278).into());
@@ -1501,5 +1504,52 @@ fn paint_punch(
             ..rgb(RECORD_COLOR).into()
         };
         region_tint(window, area, range.x(area, start), range.x(area, end), tint);
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    #[test]
+    fn project_grid_aligns_clip_starts_and_trims_but_not_taps_or_fades() {
+        let range = Range {
+            start: Ticks(960),
+            end: Ticks(1920),
+            grid: Ticks(120),
+        };
+        let area = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(960.), px(80.)),
+        };
+        let drag = ClipDrag {
+            id: ClipId(1),
+            source: TrackId(1),
+            destination: TrackId(1),
+            start: Ticks(1010),
+            at: px(100.),
+            target: Ticks(1010),
+        };
+        assert_eq!(range.drag_target(area, drag, px(102.)), Ticks(1010));
+        assert_eq!(range.drag_target(area, drag, px(210.)), Ticks(1080));
+        assert_eq!(range.snapped_tick(area, px(160.)), Ticks(1080));
+        let free = Range {
+            grid: Ticks(1),
+            ..range
+        };
+        assert_eq!(free.drag_target(area, drag, px(210.)), Ticks(1120));
+        let trim = AudioDrag {
+            id: drag.id,
+            track: drag.source,
+            handle: AudioHandle::TrimStart(drag.start),
+            pointer_start: drag.at,
+            target: drag.start,
+        };
+        assert_eq!(trim.target(range, area, px(210.)), Ticks(1080));
+        let fade = AudioDrag {
+            handle: AudioHandle::FadeIn(drag.start),
+            ..trim
+        };
+        assert_eq!(fade.target(range, area, px(210.)), Ticks(1120));
     }
 }
