@@ -32,6 +32,10 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.edit_recipe" if replaces && edit["replace_hand_edits"] == true => {
             Some(Key::AgentApprovalHandEdits)
         }
+        "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
+        "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
+        "edit_project.inspect_instrument" => Some(Key::AgentApprovalReadPatch),
+        "edit_project.set_instrument" => Some(Key::AgentApprovalInstrumentChange),
         "cli_command" => Some(Key::AgentApprovalRunCommand),
         "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
         "cli_file_read" => Some(Key::AgentApprovalReadOutside),
@@ -75,6 +79,28 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inspection_cards_identify_the_requested_data() {
+        for (command, key) in [
+            (json!({"action":"inspect"}), Key::AgentApprovalReadProject),
+            (
+                json!({"action":"read_notes","clips":[{"clip":4}]}),
+                Key::AgentApprovalReadNotes,
+            ),
+            (
+                json!({"action":"inspect_instrument","track":2}),
+                Key::AgentApprovalReadPatch,
+            ),
+            (
+                json!({"action":"set_instrument","track":2,"sound_id":"auris.synth.sfx"}),
+                Key::AgentApprovalInstrumentChange,
+            ),
+        ] {
+            let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            assert_eq!(approval_summary(&op, &command), Some(key));
+        }
+    }
 
     #[test]
     fn recipe_override_calls_out_hand_edits_on_both_platforms() {

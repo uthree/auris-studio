@@ -6,7 +6,7 @@ use auris_i18n::Key;
 use auris_session::{
     AgentPreferences, SfxDesign,
     conversations::ConversationContent,
-    live_agent::{Command, note_editing::NoteEdit},
+    live_agent::{Command, TrackKind, note_editing::NoteEdit},
     prelude::{TrackId, midi_name},
 };
 use serde_json::{Value, json};
@@ -263,13 +263,10 @@ impl Approval {
             Command::IgnoreLint { id, scope, reason } => {
                 ("ignoring a problem", format!("{scope:?} · {id} · {reason}"))
             }
-            Command::Inspect { .. } => (
-                "project inspection",
-                "Read the sketch structure and clip IDs.".into(),
-            ),
+            Command::Inspect { .. } => ("project inspection", String::new()),
             Command::ReadNotes { clips } => (
                 "reading notes",
-                format!("Read notes from {} clip(s).", clips.len()),
+                auris_i18n::messages::clip_count(ui_language(), clips.len()),
             ),
             Command::SuggestIssueReport { .. } => ("offering an issue draft", String::new()),
             Command::OfferChoices { .. } => ("showing choices", String::new()),
@@ -277,8 +274,15 @@ impl Approval {
             Command::AddTrack { name, kind } => (
                 "adding a track",
                 format!(
-                    "Add an empty {} track named “{name}”.",
-                    json!(kind).as_str()?
+                    "+ {} · “{name}”",
+                    match kind {
+                        TrackKind::Instrument => Key::TrackKindInstrument,
+                        TrackKind::Drum => Key::TrackKindDrum,
+                        TrackKind::Singer => Key::TrackKindSinger,
+                        TrackKind::Audio => Key::TrackKindAudio,
+                        TrackKind::Bus => Key::TrackKindBus,
+                    }
+                    .get(ui_language())
                 ),
             ),
             Command::RemoveTrack { track } => {
@@ -298,15 +302,17 @@ impl Approval {
                     track_name(*track)
                 );
                 if layers > 0 {
-                    summary.push_str(&format!(
-                        "\n{layers} linked layer(s) will keep their notes independently."
+                    summary.push('\n');
+                    summary.push_str(&auris_i18n::messages::agent_detached_layers(
+                        ui_language(),
+                        layers,
                     ));
                 }
                 ("removing a track", summary)
             }
             Command::RenameTrack { track, name } => (
                 "renaming a track",
-                format!("Rename {} to “{name}”.", track_name(*track)),
+                format!("{} → “{name}”", track_name(*track)),
             ),
             Command::SetInstrument { track, instrument } => {
                 let instrument = editor
@@ -316,11 +322,7 @@ impl Approval {
                     .find(|descriptor| descriptor.id.as_ref() == instrument)?;
                 (
                     "changing an instrument",
-                    format!(
-                        "Set {} to {}. This replaces its patch and instrument automation.",
-                        track_name(*track),
-                        instrument.name
-                    ),
+                    format!("{} → {}", track_name(*track), instrument.name),
                 )
             }
             Command::AddClip {
@@ -340,10 +342,9 @@ impl Approval {
                     ),
                 )
             }
-            Command::InspectInstrument { track, .. } => (
-                "reading instrument parameters",
-                format!("Read the current patch on {}.", track_name(*track)),
-            ),
+            Command::InspectInstrument { track, .. } => {
+                ("reading instrument parameters", track_name(*track))
+            }
             Command::SuggestHarmony { request } => (
                 "suggesting chords",
                 format!(
@@ -2188,13 +2189,15 @@ impl PianoRoll {
                     &approval.command,
                     |key| key.get(ui_language()),
                 ))
-                .child(
-                    div()
-                        .id(("approval-description", approval.id as usize))
-                        .max_h(px(120.))
-                        .overflow_y_scroll()
-                        .child(approval.summary.clone()),
-                )
+                .when(!approval.summary.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .id(("approval-description", approval.id as usize))
+                            .max_h(px(120.))
+                            .overflow_y_scroll()
+                            .child(approval.summary.clone()),
+                    )
+                })
                 .child(
                     div()
                         .flex()
