@@ -1,3 +1,9 @@
+use super::ui_language;
+use auris_i18n::{Key, audio};
+fn t(key: Key) -> &'static str {
+    key.get(ui_language())
+}
+
 use std::{collections::BTreeMap, rc::Rc};
 
 use auris_session::prelude::{
@@ -153,7 +159,7 @@ impl AutomationPlot {
                     "automation-lane-parameter",
                     target.track().map_or(0, |id| id.0),
                 ),
-                self.parameter.name.to_string(),
+                audio::parameter(&self.parameter.name, ui_language()).to_owned(),
             )
             .h_full()
             .w_full()
@@ -169,6 +175,23 @@ impl AutomationPlot {
 }
 
 impl AutomationEditor {
+    pub(super) fn offer(
+        &self,
+        target: ParamTarget,
+        written: bool,
+    ) -> super::param_widget::AutomationOffer {
+        super::param_widget::automation_offer(target, &self.opened, written)
+    }
+
+    pub(super) fn hide_lane(&mut self, track: TrackId) {
+        self.opened.remove(&track);
+        if self.focus.and_then(|target| target.track()) == Some(track) {
+            self.focus = self.opened.values().next().copied();
+            self.selected = None;
+        }
+        self.cancel_drag();
+    }
+
     pub(super) fn opened_target(&self, track: TrackId) -> Option<ParamTarget> {
         self.opened.get(&track).copied()
     }
@@ -208,7 +231,7 @@ impl AutomationEditor {
 impl PianoRoll {
     pub(super) fn show_automation_choices(&mut self, track: TrackId, cx: &mut Context<Self>) {
         let Ok(editor) = &mut self.editor else { return };
-        self.arrangement.automation.choices = editor.automation_choices(track);
+        self.arrangement.automation.choices = editor.automation_choices(track, ui_language());
         #[cfg(target_os = "android")]
         self.arrangement
             .automation
@@ -231,9 +254,11 @@ impl PianoRoll {
         track: TrackId,
         cx: &Context<Self>,
     ) -> crate::gpui::Stateful<Div> {
-        button("automation-targets", "Automation").on_click(cx.listener(move |view, _, _, cx| {
-            view.show_automation_choices(track, cx);
-        }))
+        button("automation-targets", t(Key::HistoryAutomation)).on_click(cx.listener(
+            move |view, _, _, cx| {
+                view.show_automation_choices(track, cx);
+            },
+        ))
     }
 
     pub(super) fn render_automation_choices(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -246,19 +271,26 @@ impl PianoRoll {
             .flex_col()
             .gap(px(6.))
             .child(
-                button("automation-back", "Arrangement").on_click(
+                button("automation-back", t(Key::MenuArrangement)).on_click(
                     cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
                 ),
             )
-            .child("Automation")
+            .child(t(Key::HistoryAutomation))
             .children(self.arrangement.automation.choices.iter().enumerate().map(
                 |(index, (target, label))| {
                     let target = *target;
-                    button(("automation-target", index), label.clone()).on_click(cx.listener(
-                        move |view, _, _, cx| {
+                    button(("automation-target", index), label.clone())
+                        .flex_shrink_0()
+                        .when(
+                            target
+                                .track()
+                                .and_then(|track| self.arrangement.automation.opened_target(track))
+                                == Some(target),
+                            |b| b.bg(rgb(0x26635f)),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             view.show_automation_lane(target, cx);
-                        },
-                    ))
+                        }))
                 },
             ))
     }
@@ -277,8 +309,8 @@ impl PianoRoll {
             lane.is_some_and(|lane| lane.points().iter().any(|point| point.tick == *tick))
         });
         let curve = lane.map(|lane| match lane.curve {
-            AutomationCurve::Linear => ("Linear", AutomationCurve::Hold),
-            AutomationCurve::Hold => ("Hold", AutomationCurve::Linear),
+            AutomationCurve::Linear => (t(Key::MenuCurveLine), AutomationCurve::Hold),
+            AutomationCurve::Hold => (t(Key::MenuCurveStep), AutomationCurve::Linear),
         });
         Some(
             div()
@@ -288,11 +320,15 @@ impl PianoRoll {
                 .child(
                     button(
                         "automation-time-snap",
-                        if automation.free_time {
-                            "Snap Off"
-                        } else {
-                            "Snap On"
-                        },
+                        format!(
+                            "{} {}",
+                            t(Key::SnapShort),
+                            t(if automation.free_time {
+                                Key::ValueOff
+                            } else {
+                                Key::ValueOn
+                            })
+                        ),
                     )
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.arrangement.automation.free_time =
@@ -308,7 +344,7 @@ impl PianoRoll {
                     ))
                 }))
                 .children(selected.map(|tick| {
-                    button("automation-delete-point", "Delete Point").on_click(cx.listener(
+                    button("automation-delete-point", t(Key::MenuDelete)).on_click(cx.listener(
                         move |view, _, _, cx| {
                             view.arrangement.automation.selected = None;
                             view.edit(|editor| editor.remove_automation_point(target, tick), cx);
@@ -316,20 +352,18 @@ impl PianoRoll {
                     ))
                 }))
                 .children(lane.map(|_| {
-                    button("automation-clear-lane", "Clear Automation").on_click(cx.listener(
-                        move |view, _, _, cx| {
+                    button("automation-clear-lane", t(Key::MenuClearAutomation)).on_click(
+                        cx.listener(move |view, _, _, cx| {
                             view.arrangement.automation.selected = None;
                             view.edit(|editor| editor.clear_automation(target), cx);
-                        },
-                    ))
+                        }),
+                    )
                 }))
                 .child(
-                    button("automation-hide-lane", "Hide Lane").on_click(cx.listener(
+                    button("automation-hide-lane", t(Key::ToolbarHide)).on_click(cx.listener(
                         move |view, _, _, cx| {
                             let automation = &mut view.arrangement.automation;
-                            automation.opened.remove(&track);
-                            automation.focus = automation.opened.values().next().copied();
-                            automation.selected = None;
+                            automation.hide_lane(track);
                             cx.notify();
                         },
                     )),

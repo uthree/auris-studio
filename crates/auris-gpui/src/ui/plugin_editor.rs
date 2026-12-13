@@ -162,26 +162,7 @@ pub fn value_after_drag(descriptor: &ParamDescriptor, start_value: f32, delta_pi
     descriptor.denormalize(dragged(descriptor.normalize(start_value), delta_pixels))
 }
 
-/// A number typed into a parameter's own prompt.
-///
-/// Tolerant of the unit being typed after it, because the readout the prompt was opened from
-/// shows one: somebody correcting `-6.0 dB` to `-3.0 dB` types the whole thing, and refusing it
-/// would be refusing the text the application itself had just displayed. A leading `+` is taken
-/// too — it is how a gain that has gone up is written everywhere else in this interface.
-///
-/// `None` for anything that is not a number at all, which the caller reports rather than
-/// silently rounding to zero.
-pub fn parse_param_value(text: &str) -> Option<f32> {
-    let text = text.trim();
-    // Everything up to the first character that could not be part of a number. That stops at the
-    // space in `440 Hz` and at the `H` in `440Hz`, and keeps the `e` of `1e3` out of trouble by
-    // not being clever about it: an exponent is not something anybody types into a fader.
-    let number: String = text
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
-        .collect();
-    number.parse::<f32>().ok().filter(|value| value.is_finite())
-}
+pub use super::param_widget::parse_param_value;
 
 /// A compact heading for a plugin in the inspector, with a bypass button.
 #[allow(clippy::too_many_arguments)]

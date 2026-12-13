@@ -133,21 +133,7 @@ impl AurisApp {
     /// Numbers and units are the same in every language, so those go straight to the core
     /// formatter; the words — a switch position, a named waveform — do not.
     pub(crate) fn format_param(&self, descriptor: &ParamDescriptor, value: f32) -> String {
-        match descriptor.unit {
-            ParamUnit::Toggle => {
-                let key = if value >= 0.5 {
-                    Key::ValueOn
-                } else {
-                    Key::ValueOff
-                };
-                self.t(key).to_string()
-            }
-            ParamUnit::Choice => descriptor
-                .choice_label(value)
-                .map(|label| audio::choice(label, self.language).to_string())
-                .unwrap_or_else(|| descriptor.format(value)),
-            _ => descriptor.format(value),
-        }
+        crate::ui::param_widget::format_param(descriptor, value, self.language)
     }
 }
 

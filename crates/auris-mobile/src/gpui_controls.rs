@@ -14,7 +14,9 @@ use crate::{
 use super::{
     PianoRoll, button,
     mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
-    param_widget::{ParamControl, SliderLook, control_for, slider_face, slider_fill_for},
+    param_widget::{
+        self, ParamAction, ParamControl, SliderLook, control_for, slider_face, slider_fill_for,
+    },
     picker_label::bounded_picker_label,
     pointer_input::{Pointer, pointer_input},
     sfx_designer_ui::{SFX_ID, designer_row},
@@ -807,11 +809,31 @@ pub(super) fn parameter_row(
         .filter(|(active, _)| *active == target)
         .map_or(stored, |(_, value)| value);
     let label = auris_i18n::audio::parameter(&descriptor.name, ui_language()).to_owned();
-    let readout = descriptor.format(value);
+    let readout = param_widget::format_param(&descriptor, value, ui_language());
     let row = div().flex().flex_col().gap(px(4.)).flex_shrink_0();
     if descriptor.read_only {
         return row.child(label).child(readout);
     }
+    let menu_descriptor = descriptor.clone();
+    let label = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(div().flex_1().min_w_0().child(label))
+        .child(
+            button(("param-actions", param.index()), "⋯").on_click(cx.listener(
+                move |view, _, window, cx| {
+                    view.open_parameter_choice(
+                        target,
+                        menu_descriptor.clone(),
+                        stored,
+                        true,
+                        window,
+                        cx,
+                    );
+                },
+            )),
+        );
     match control_for(&descriptor) {
         ParamControl::Toggle => {
             let next = descriptor.next_discrete_value(value);
@@ -862,7 +884,14 @@ pub(super) fn parameter_row(
                     .flex_none(),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_parameter_choice(target, descriptor.clone(), value, window, cx);
+                    view.open_parameter_choice(
+                        target,
+                        descriptor.clone(),
+                        value,
+                        false,
+                        window,
+                        cx,
+                    );
                 })),
         ),
         _ => row
@@ -874,6 +903,7 @@ pub(super) fn parameter_row(
 const PARAMETER_CHOICE_HEIGHT: crate::gpui::Pixels = px(38.);
 
 pub(super) struct ParameterChoice {
+    actions: Option<f32>,
     target: ParamTarget,
     descriptor: ParamDescriptor,
     selected: Option<usize>,
@@ -888,6 +918,7 @@ impl PianoRoll {
         target: ParamTarget,
         descriptor: ParamDescriptor,
         value: f32,
+        actions: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -900,6 +931,7 @@ impl PianoRoll {
         let focus = cx.focus_handle();
         focus_choice(window, Some(&focus), cx);
         self.parameter_choice = Some(ParameterChoice {
+            actions: actions.then_some(value),
             target,
             descriptor,
             selected,
@@ -916,6 +948,105 @@ impl PianoRoll {
         };
         focus_choice(window, choice.previous_focus.as_ref(), cx);
         cx.notify();
+    }
+
+    fn parameter_actions(&self, choice: &ParameterChoice, value: f32, cx: &Context<Self>) -> Div {
+        let target = choice.target;
+        let descriptor = &choice.descriptor;
+        let mut rows = div()
+            .id("parameter-actions")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(5.));
+        let Ok(editor) = &self.editor else {
+            return div();
+        };
+        let session = editor.session();
+        let offer = self
+            .arrangement
+            .automation
+            .offer(target, session.is_automated(target));
+        let curve = session.automation().lane(target).map(|lane| lane.curve);
+        for (index, (action, key, checked)) in
+            param_widget::parameter_actions(offer, curve).enumerate()
+        {
+            // Automation owns the value until the lane is cleared.
+            let writable =
+                !offer.written || !matches!(action, ParamAction::Set | ParamAction::Reset);
+            let label = key.get(ui_language());
+            let enabled = writable && (cfg!(target_os = "android") || action != ParamAction::Set);
+            let descriptor = descriptor.clone();
+            rows = rows.child(
+                button(("parameter-action", index), label)
+                    .flex_shrink_0()
+                    .when(checked == Some(true), |b| b.bg(rgb(0x26635f)))
+                    .when(!enabled, |b| b.opacity(0.45))
+                    .when(enabled, |b| {
+                        b.on_click(cx.listener(move |view, _, window, cx| {
+                            view.close_parameter_choice(window, cx);
+                            match action {
+                                ParamAction::Set => {
+                                    #[cfg(target_os = "android")]
+                                    {
+                                        let lang = ui_language();
+                                        let title = format!(
+                                            "{} ({} – {})",
+                                            auris_i18n::audio::parameter(&descriptor.name, lang),
+                                            param_widget::format_param(
+                                                &descriptor,
+                                                descriptor.min,
+                                                lang
+                                            ),
+                                            param_widget::format_param(
+                                                &descriptor,
+                                                descriptor.max,
+                                                lang
+                                            )
+                                        );
+                                        view.request_editor_text(
+                                            &title,
+                                            &value.to_string(),
+                                            move |editor, text| {
+                                                let value = param_widget::parse_param_value(text)
+                                                    .ok_or_else(|| {
+                                                    messages::not_a_number(lang, text)
+                                                })?;
+                                                editor.set_parameter(target, value)
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                }
+                                ParamAction::Reset => view.edit(
+                                    |editor| editor.set_parameter(target, descriptor.default),
+                                    cx,
+                                ),
+                                ParamAction::Lane(track) if offer.showing => {
+                                    view.arrangement.automation.hide_lane(track);
+                                    cx.notify();
+                                }
+                                ParamAction::Lane(_) => view.show_automation_lane(target, cx),
+                                ParamAction::Curve(shape) => view.edit(
+                                    |editor| editor.change_automation_curve(target, shape),
+                                    cx,
+                                ),
+                                ParamAction::Clear => {
+                                    view.edit(|editor| editor.clear_automation(target), cx)
+                                }
+                            }
+                        }))
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .gap(px(6.))
+            .child(param_widget::format_param(descriptor, value, ui_language()))
+            .child(rows)
     }
 
     pub(super) fn render_parameter_choice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -1010,7 +1141,10 @@ impl PianoRoll {
                         })),
                     ),
             )
-            .child(list);
+            .child(match choice.actions {
+                Some(value) => self.parameter_actions(choice, value, cx).into_any_element(),
+                None => list.into_any_element(),
+            });
         Some(
             div()
                 .id("param-choice-menu")

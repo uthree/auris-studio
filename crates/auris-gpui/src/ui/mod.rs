@@ -69,7 +69,7 @@ mod music_analysis_ui;
 pub(crate) mod note_snap;
 pub mod paint;
 pub mod palette;
-mod param_widget;
+pub(crate) mod param_widget;
 pub mod part;
 mod part_recipe;
 pub mod performance;

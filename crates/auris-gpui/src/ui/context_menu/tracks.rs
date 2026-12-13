@@ -362,57 +362,35 @@ impl AurisApp {
             &self.automation_lanes,
             self.session.is_automated(target),
         );
-        let menu = ContextMenu::new(anchor, title)
-            .item(
-                self.t(Key::MenuSetValue),
-                MenuCommand::SetParamValue(target),
-            )
-            .item(self.t(Key::MenuResetValue), MenuCommand::ResetParam(target));
-        // Nothing at all for a master parameter rather than a disabled row: a row that can never
-        // become usable teaches nothing by being there, and the master strip's controls would
-        // carry two of them.
-        let menu = match offer.lane {
-            None => menu,
-            Some(track) => menu.separator().toggle(
-                self.t(Key::MenuAutomate),
-                MenuCommand::ShowAutomation(track, target),
-                offer.showing,
-            ),
-        };
-        // The shape belongs to the lane, so it is only asked about once there is one. A parameter
-        // with no points has nothing to get between.
-        let menu = match self
+        use crate::ui::param_widget::{ParamAction, parameter_actions};
+        let curve = self
             .session
             .automation()
             .lane(target)
-            .map(|lane| lane.curve)
-        {
-            None => menu,
-            Some(shape) => menu
-                .separator()
-                .toggle(
-                    self.t(Key::MenuCurveLine),
-                    MenuCommand::SetAutomationCurve {
-                        target,
-                        curve: AutomationCurve::Linear,
-                    },
-                    shape == AutomationCurve::Linear,
-                )
-                .toggle(
-                    self.t(Key::MenuCurveStep),
-                    MenuCommand::SetAutomationCurve {
-                        target,
-                        curve: AutomationCurve::Hold,
-                    },
-                    shape == AutomationCurve::Hold,
-                )
-                .separator(),
-        };
-        menu.item_if(
-            offer.written,
-            self.t(Key::MenuClearAutomation),
-            MenuCommand::ClearAutomation(target),
-        )
+            .map(|lane| lane.curve);
+        let mut menu = ContextMenu::new(anchor, title);
+        for (action, key, checked) in parameter_actions(offer, curve) {
+            let command = match action {
+                ParamAction::Set => MenuCommand::SetParamValue(target),
+                ParamAction::Reset => MenuCommand::ResetParam(target),
+                ParamAction::Lane(track) => MenuCommand::ShowAutomation(track, target),
+                ParamAction::Curve(curve) => MenuCommand::SetAutomationCurve { target, curve },
+                ParamAction::Clear => MenuCommand::ClearAutomation(target),
+            };
+            if matches!(
+                action,
+                ParamAction::Lane(_)
+                    | ParamAction::Curve(AutomationCurve::Linear)
+                    | ParamAction::Clear
+            ) {
+                menu = menu.separator();
+            }
+            menu = match checked {
+                Some(on) => menu.toggle(self.t(key), command, on),
+                None => menu.item(self.t(key), command),
+            };
+        }
+        menu
     }
 
     /// The named positions of a discrete parameter, aimed at one plugin's copy of it.

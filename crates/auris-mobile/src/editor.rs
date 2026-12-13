@@ -2020,7 +2020,11 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn automation_choices(&mut self, track: TrackId) -> Vec<(ParamTarget, String)> {
+    pub(super) fn automation_choices(
+        &mut self,
+        track: TrackId,
+        language: auris_i18n::Language,
+    ) -> Vec<(ParamTarget, String)> {
         let Some(strip) = self.strip(Some(track)) else {
             return Vec::new();
         };
@@ -2033,7 +2037,10 @@ impl Editor {
             .into_iter()
             .filter_map(|target| {
                 let descriptor = Session::mixer_descriptor(target)?;
-                Some((target, descriptor.name.to_string()))
+                Some((
+                    target,
+                    auris_i18n::audio::parameter(&descriptor.name, language).to_owned(),
+                ))
             })
             .collect();
         let instrument = self.session.instrument_descriptors(track);
@@ -2043,7 +2050,11 @@ impl Editor {
                     track,
                     param: param.id,
                 },
-                format!("Instrument · {}", param.name),
+                format!(
+                    "{} · {}",
+                    auris_i18n::Key::Instrument.get(language),
+                    auris_i18n::audio::parameter(&param.name, language)
+                ),
             )
         }));
         for (slot, name) in inserts {
@@ -2055,7 +2066,11 @@ impl Editor {
                         slot,
                         param: param.id,
                     },
-                    format!("{name} · {}", param.name),
+                    format!(
+                        "{} · {}",
+                        auris_i18n::audio::plugin_name(&name, language),
+                        auris_i18n::audio::parameter(&param.name, language)
+                    ),
                 )
             }));
         }
