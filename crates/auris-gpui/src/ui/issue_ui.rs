@@ -10,6 +10,13 @@ pub(super) fn ready(draft: &Draft) -> bool {
     !draft.title.trim().is_empty() && !draft.description.trim().is_empty()
 }
 
+/// Consume consent once and reject even a single change since preview.
+pub(super) fn approved_body(draft: &Draft, confirmation: &mut Option<String>) -> Option<String> {
+    confirmation
+        .take()
+        .filter(|body| ready(draft) && *body == draft.markdown())
+}
+
 pub(super) fn crash_excerpt(text: &str, private_paths: &[String]) -> String {
     redact(&bounded(text, 60_000), private_paths)
 }
@@ -92,6 +99,21 @@ pub(super) fn load_context(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_ai_consent_is_single_use_and_bound_to_the_exact_draft() {
+        let mut draft = super::Draft::new("Bug".into(), "Steps".into(), "Android".into());
+        let mut confirmation = Some(draft.markdown());
+        draft.approve_context(super::ContextKind::UsageLogs, "log".into());
+        assert!(super::approved_body(&draft, &mut confirmation).is_none());
+        assert!(confirmation.is_none());
+        confirmation = Some(draft.markdown());
+        assert_eq!(
+            super::approved_body(&draft, &mut confirmation),
+            Some(draft.markdown())
+        );
+        assert!(super::approved_body(&draft, &mut confirmation).is_none());
+    }
+
     #[test]
     fn issue_logs_limit_and_redact_recent_entries() {
         let _guard = crate::logbook::exclusive_book();

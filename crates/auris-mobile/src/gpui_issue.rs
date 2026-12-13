@@ -16,6 +16,8 @@ pub(super) struct Report {
     reviewing: Option<ContextKind>,
     paths: Vec<String>,
     pending: Option<std::sync::Arc<()>>,
+    confirmation: Option<String>,
+    diagnosis: Option<auris_agent::issue_diagnosis::DiagnosisJob>,
     preview: Option<String>,
     status: Option<String>,
 }
@@ -107,6 +109,8 @@ impl PianoRoll {
             reviewing: self.reviewing_crash.then_some(CRASH),
             paths,
             pending: None,
+            confirmation: None,
+            diagnosis: None,
             preview: None,
             status: None,
         });
@@ -115,7 +119,9 @@ impl PianoRoll {
     pub(super) fn leave_issue(&mut self, cx: &mut Context<Self>) {
         if let Some(report) = &mut self.issue {
             report.status = None;
-            if report.preview.take().is_none() {
+            if report.diagnosis.take().is_some() {
+                report.status = Some(Key::IssueAiStopped.get(ui_language()).into());
+            } else if report.confirmation.take().is_none() && report.preview.take().is_none() {
                 if report.reviewing.take().is_some() {
                     report.pending = None;
                 } else {
@@ -125,6 +131,61 @@ impl PianoRoll {
         }
         cx.notify();
     }
+    fn send_issue(&mut self, cx: &mut Context<Self>) {
+        let Some(report) = &mut self.issue else {
+            return;
+        };
+        let Some(body) = issue_ui::approved_body(&report.draft, &mut report.confirmation) else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        match self.agent.start_issue_diagnosis(body) {
+            Ok(job) => report.diagnosis = Some(job),
+            Err(error) => {
+                report.status = Some(auris_session::issue_report::redact(&error, &report.paths));
+                return;
+            }
+        }
+        let identity = report.identity.clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let pending = view.update(cx, |view, cx| {
+                    let Some(report) = &mut view.issue else {
+                        return false;
+                    };
+                    if !std::sync::Arc::ptr_eq(&identity, &report.identity) {
+                        return false;
+                    }
+                    let Some(job) = &report.diagnosis else {
+                        return false;
+                    };
+                    let Some(result) = job.poll() else {
+                        return true;
+                    };
+                    report.diagnosis = None;
+                    match result {
+                        Ok(text) => report.draft.set_analysis(&text),
+                        Err(error) => {
+                            report.status =
+                                Some(auris_session::issue_report::redact(&error, &report.paths))
+                        }
+                    }
+                    report.preview = Some(report.draft.markdown());
+                    cx.notify();
+                    false
+                });
+                if !matches!(pending, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn review_issue_context(&mut self, kind: ContextKind, cx: &mut Context<Self>) {
         let Some(report) = &mut self.issue else {
             return;
@@ -199,6 +260,9 @@ impl PianoRoll {
                 {
                     return;
                 }
+                report.draft.clear_analysis();
+                report.confirmation = None;
+                report.diagnosis = None;
                 report.preview = None;
                 report.status = None;
                 match key {
@@ -240,10 +304,12 @@ fn lines(text: &str) -> Div {
 }
 
 impl Report {
-    pub(super) fn render(&self, cx: &Context<PianoRoll>) -> Div {
+    pub(super) fn render(&self, available: bool, cx: &Context<PianoRoll>) -> Div {
         let t = |key: Key| key.get(ui_language());
         let preview = self.preview.is_some();
-        let id = if preview {
+        let id = if self.confirmation.is_some() {
+            "issue-confirm"
+        } else if preview {
             "issue-markdown"
         } else if self.reviewing.is_some() {
             "issue-context"
@@ -261,7 +327,9 @@ impl Report {
         let mut actions = div().flex().flex_wrap().gap(px(8.)).child(
             button(
                 "issue-back",
-                t(if preview || self.reviewing.is_some() {
+                t(if self.diagnosis.is_some() || self.confirmation.is_some() {
+                    Key::Cancel
+                } else if preview || self.reviewing.is_some() {
                     Key::WorkshopBack
                 } else {
                     Key::Close
@@ -269,7 +337,23 @@ impl Report {
             )
             .on_click(cx.listener(|v, _, _, cx| v.leave_issue(cx))),
         );
-        if let Some(markdown) = &self.preview {
+        if let Some(markdown) = &self.confirmation {
+            body = body
+                .child(lines(t(Key::IssueAiConsent)))
+                .child(lines(markdown))
+                .child(
+                    button("issue-ai-send", t(Key::IssueAiSend))
+                        .block()
+                        .w_full()
+                        .py_2()
+                        .h_auto()
+                        .min_h(px(44.))
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|v, _, _, cx| v.send_issue(cx))),
+                );
+        } else if self.diagnosis.is_some() {
+            body = body.child(lines(t(Key::IssueAiWorking)));
+        } else if let Some(markdown) = &self.preview {
             body = body
                 .child(lines(issue_ui::handoff_help(ui_language())))
                 .child(lines(markdown));
@@ -357,6 +441,7 @@ impl Report {
                                 if let Some(report) = &mut v.issue
                                     && let Some(proposal) = report.proposal.take()
                                 {
+                                    report.draft.clear_analysis();
                                     issue_ui::fields(
                                         &mut report.draft,
                                         &proposal.title,
@@ -421,7 +506,46 @@ impl Report {
                         Key::IssueExcluded
                     })));
             }
+            if self.draft.has_analysis() {
+                body = body.child(
+                    button("issue-remove-ai", t(Key::IssueAiRemove))
+                        .block()
+                        .w_full()
+                        .py_2()
+                        .h_auto()
+                        .min_h(px(44.))
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(report) = &mut v.issue {
+                                report.draft.clear_analysis();
+                                report.status = None;
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            if !available {
+                body = body.child(lines(t(Key::IssueAiUnavailable)));
+            }
             if issue_ui::ready(&self.draft) {
+                if available {
+                    body = body.child(
+                        button("issue-investigate", t(Key::IssueInvestigate))
+                            .block()
+                            .w_full()
+                            .py_2()
+                            .h_auto()
+                            .min_h(px(44.))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(report) = &mut v.issue {
+                                    report.status = None;
+                                    report.confirmation = Some(report.draft.markdown());
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
                 actions = actions.child(button("issue-preview", t(Key::IssuePreview)).on_click(
                     cx.listener(|v, _, _, cx| {
                         if let Some(report) = &mut v.issue {

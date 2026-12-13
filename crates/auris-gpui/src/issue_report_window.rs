@@ -387,13 +387,10 @@ impl IssueReportWindow {
     }
 
     fn start_diagnosis(&mut self, cx: &mut Context<Self>) {
-        let Some(body) = self.ai_confirmation.take() else {
+        self.sync_draft();
+        let Some(body) = issue_ui::approved_body(&self.draft, &mut self.ai_confirmation) else {
             return;
         };
-        self.sync_draft();
-        if body != self.draft.markdown() {
-            return;
-        }
         match auris_agent::issue_diagnosis::DiagnosisJob::start(
             self.prefs.clone(),
             body,

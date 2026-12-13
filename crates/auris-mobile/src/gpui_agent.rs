@@ -1131,6 +1131,21 @@ impl AgentPanel {
         }
     }
 
+    pub(super) fn start_issue_diagnosis(
+        &self,
+        body: String,
+    ) -> Result<auris_agent::issue_diagnosis::DiagnosisJob, String> {
+        use auris_agent::issue_diagnosis::DiagnosisJob;
+        let prefs = self.workshop_preferences()?;
+        let language = ui_language().code();
+        match self.settings.provider {
+            Provider::Ollama => DiagnosisJob::start(prefs, body, language),
+            Provider::Relay => {
+                DiagnosisJob::start_relay(prefs, self.settings.credential()?, body, language)
+            }
+        }
+    }
+
     pub(super) fn start_timbre_naming(
         &self,
         clusters: &[auris_session::TimbreCluster],

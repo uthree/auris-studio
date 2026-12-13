@@ -677,7 +677,7 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if let Some(report) = &self.issue {
-            return panel.child(report.render(cx));
+            return panel.child(report.render(self.agent.workshop_preferences().is_ok(), cx));
         }
         #[cfg(target_os = "android")]
         if let Some(report) = &self.crash {
