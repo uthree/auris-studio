@@ -49,6 +49,7 @@ pub(super) fn copy_project_conversations(
 const TOOLS: &[&str] = &[
     "inspect_project",
     "lint_project",
+    "modulation_spectrum",
     "apply_lint_fixes",
     "ignore_lint",
     "read_notes",
@@ -130,6 +131,35 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::ModulationSpectrum {
+                section,
+                instance,
+                each_section,
+                start_bar,
+                bars,
+                track,
+                bands,
+            } => {
+                let language = ui_language();
+                let mut parts = vec![
+                    Key::VisualizerSpectrum.get(language).to_owned(),
+                    track.map_or_else(|| Key::ProblemsMix.get(language).to_owned(), track_name),
+                ];
+                if let Some(name) = section {
+                    parts.push(instance.map_or_else(|| name.clone(), |n| format!("{name} #{n}")));
+                }
+                if *each_section {
+                    parts.push(Key::HistorySections.get(language).to_owned());
+                }
+                if let (Some(first), Some(count)) = (start_bar, bars) {
+                    parts.push(bar_range(*first, *count));
+                }
+                parts.push(match bands {
+                    auris_session::modulation::Bands::Octave => "1 oct".into(),
+                    auris_session::modulation::Bands::ThirdOctave => "1/3 oct".into(),
+                });
+                ("measuring rhythmic modulation", parts.join(" · "))
+            }
             Command::LintProject {
                 audio,
                 start_bar,
@@ -707,12 +737,8 @@ impl Approval {
 }
 
 fn bar_range(first: u32, bars: u32) -> String {
-    if bars == 1 {
-        format!("bar {first}")
-    } else {
-        let last = first.saturating_add(bars.saturating_sub(1));
-        format!("bars {first}–{last}")
-    }
+    let last = first.saturating_add(bars.saturating_sub(1));
+    crate::gpui_roll::history_ui::bars(auris_session::diff::Bars { first, last }, ui_language())
 }
 
 fn approval_value(value: &str) -> String {
@@ -1224,7 +1250,7 @@ impl AgentPanel {
                     "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
                     "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
                     "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
-                    "Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
+                    "Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
                 ..self.preferences()

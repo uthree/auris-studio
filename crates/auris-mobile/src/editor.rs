@@ -2307,6 +2307,7 @@ impl Editor {
             command,
             auris_session::live_agent::Command::LintProject { audio: true, .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
+                | auris_session::live_agent::Command::ModulationSpectrum { .. }
         ) {
             return Err("Unsupported Android worker operation".into());
         }
@@ -2321,13 +2322,24 @@ impl Editor {
         lock: Option<&auris_session::phase::Lock>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<String, String> {
+        let measurement = matches!(
+            &result,
+            auris_session::live_agent::AgentResult::Modulation(_)
+        );
+        if let auris_session::live_agent::AgentResult::Modulation(report) = &result
+            && report.revision != self.session.revision()
+        {
+            return Err("The project changed during modulation analysis. Measure it again.".into());
+        }
         let auris_session::live_agent::AgentStep::Done(reply) = self
             .session
             .continue_agent_job_locked(result, lock, cancel)?
         else {
             return Err("Unexpected additional worker stage".into());
         };
-        self.problems = None;
+        if !measurement {
+            self.problems = None;
+        }
         Ok(reply)
     }
 
@@ -4419,6 +4431,52 @@ mod tests {
         );
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn agent_measures_track_modulation_without_edits_and_honours_cancellation() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let track = editor.track().0;
+        let before = editor.session.project().clone();
+        let revision = editor.session.revision();
+        let command = |start| {
+            serde_json::from_value::<auris_session::live_agent::Command>(json!({
+            "action":"modulation_spectrum", "track":track, "start_bar":start, "bars":1, "bands":"octave"
+        })).unwrap()
+        };
+        assert!(!command(1).is_mutating());
+        assert!(command(1).needs_worker());
+        assert!(editor.begin_agent_job(command(0)).is_err());
+        let cancelled = editor.begin_agent_job(command(1)).unwrap();
+        assert!(cancelled.run(&AtomicBool::new(true)).is_err());
+        let flag = AtomicBool::new(false);
+        let result = editor
+            .begin_agent_job(command(1))
+            .unwrap()
+            .run(&flag)
+            .unwrap();
+        let reply = editor.finish_agent_job(result, None, &flag).unwrap();
+        let report: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(report["track"], track);
+        assert_eq!(report["regions"].as_array().unwrap().len(), 1);
+        let region = &report["regions"][0];
+        assert_eq!(region["start_bar"], 1);
+        assert_eq!(region["silent"], false);
+        assert_eq!(region["bands"].as_array().unwrap().len(), 10);
+        assert_eq!(editor.session.project(), &before);
+        assert_eq!(editor.session.revision(), revision);
+
+        let pending = editor.begin_agent_job(command(1)).unwrap();
+        editor.toggle(1, 64).unwrap();
+        let edited = editor.session.project().clone();
+        let stale = pending.run(&flag).unwrap();
+        let error = editor.finish_agent_job(stale, None, &flag).unwrap_err();
+        assert!(error.contains("project changed"));
+        assert_eq!(editor.session.project(), &edited);
     }
 
     #[test]

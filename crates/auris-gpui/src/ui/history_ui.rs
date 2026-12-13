@@ -444,7 +444,7 @@ fn summary_line(summary: &Summary, language: Language) -> Option<String> {
 }
 
 /// `bars 5–8`, or `bar 5`.
-fn bars(bars: Bars, language: Language) -> String {
+pub(crate) fn bars(bars: Bars, language: Language) -> String {
     if bars.first == bars.last {
         Key::HistoryBar
             .get(language)
