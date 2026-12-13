@@ -466,10 +466,12 @@ impl PianoRoll {
             ..
         } = &message.content
             && name == "edit_project"
-            && args.contains("modulation_spectrum")
-            && serde_json::from_str::<serde_json::Value>(args)
-                .is_ok_and(|v| v["action"] == "modulation_spectrum")
+            && (args.contains("modulation_spectrum") || args.contains("inspect_audio"))
+            && let Ok(command) = serde_json::from_str::<serde_json::Value>(args)
+            && let Some(action @ ("inspect_audio" | "modulation_spectrum")) =
+                command["action"].as_str()
         {
+            let inspection = action == "inspect_audio";
             let id = message.id;
             let conversation = conversation.to_owned();
             return div()
@@ -490,7 +492,12 @@ impl PianoRoll {
                 .child(
                     button(
                         ("agent-spectrum", id as usize),
-                        Key::ToolbarSpectrum.get(ui_language()),
+                        if inspection {
+                            Key::VisualizerSpectrogram
+                        } else {
+                            Key::ToolbarSpectrum
+                        }
+                        .get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         let Some(ConversationContent::Tool { detail, .. }) = view
@@ -500,7 +507,12 @@ impl PianoRoll {
                         else {
                             return;
                         };
-                        view.open_agent_file_preview(Source::Spectrum(detail.clone()), cx);
+                        let source = if inspection {
+                            Source::Inspection(detail.clone())
+                        } else {
+                            Source::Spectrum(detail.clone())
+                        };
+                        view.open_agent_file_preview(source, cx);
                     })),
                 );
         }

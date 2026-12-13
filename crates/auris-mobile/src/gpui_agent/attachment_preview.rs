@@ -32,6 +32,7 @@ use super::{
 
 pub(super) enum Source {
     Spectrum(String),
+    Inspection(String),
     Draft(StagedAttachment),
     Workshop {
         store: auris_session::workshop::Store,
@@ -48,6 +49,7 @@ impl Source {
     fn title(&self) -> String {
         match self {
             Self::Spectrum(_) => Key::VisualizerSpectrum.get(ui_language()).to_owned(),
+            Self::Inspection(_) => Key::VisualizerSpectrogram.get(ui_language()).to_owned(),
             Self::Draft(file) => file_name(&file.path),
             Self::Workshop { path, .. } | Self::Archive { path, .. } => file_name(path),
         }
@@ -55,10 +57,16 @@ impl Source {
 
     fn load(self, rate: f64) -> Result<Content, String> {
         let path = match &self {
-            Self::Spectrum(detail) => {
+            Self::Spectrum(detail) | Self::Inspection(detail) => {
                 let failed = || Key::SpectrogramFailed.get(ui_language()).to_owned();
-                let report = serde_json::from_str(detail).map_err(|_| failed())?;
-                let picture = auris_toolbox::modulation::picture(&report).map_err(|_| failed())?;
+                let picture = if matches!(self, Self::Inspection(_)) {
+                    let report = serde_json::from_str(detail).map_err(|_| failed())?;
+                    auris_toolbox::audio_inspection::picture(&report)
+                } else {
+                    let report = serde_json::from_str(detail).map_err(|_| failed())?;
+                    auris_toolbox::modulation::picture(&report)
+                }
+                .map_err(|_| failed())?;
                 // RenderImage reads BGRA bytes, as in decode_preview_picture.
                 let pixels =
                     image::RgbaImage::from_fn(picture.width(), picture.height(), |x, y| {

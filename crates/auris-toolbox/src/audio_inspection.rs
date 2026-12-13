@@ -81,6 +81,28 @@ fn hz_ticks(frequencies: &[f64]) -> Vec<(f64, String)> {
 
 /// Paint one bounded picture with a mel panel above a MIDI score panel, both with labelled axes.
 pub fn present(report: &Inspection) -> Result<Presentation, String> {
+    let (pixels, text) = render(report)?;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            pixels.as_raw(),
+            WIDTH,
+            HEIGHT,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Presentation {
+        text,
+        png: base64::engine::general_purpose::STANDARD.encode(png),
+    })
+}
+
+/// Rebuild the agent's mel and score image for a stored conversation without PNG encoding.
+pub fn picture(report: &Inspection) -> Result<RgbImage, String> {
+    render(report).map(|(pixels, _)| pixels)
+}
+
+fn render(report: &Inspection) -> Result<(RgbImage, String), String> {
     let bands = report.frequencies.len();
     if report.columns == 0
         || report.columns > 512
@@ -237,15 +259,6 @@ pub fn present(report: &Inspection) -> Result<Presentation, String> {
         "bar",
         crate::axes::INK,
     );
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut png)
-        .write_image(
-            pixels.as_raw(),
-            WIDTH,
-            HEIGHT,
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| e.to_string())?;
     let mut text = format!(
         "Rendered audio inspection, document revision {}.\n{}\nImage: {WIDTH}x{HEIGHT}. Both panels span x={LEFT}..{plot_right}; x is elapsed seconds 0..{seconds:.3}, linear in time. The numbers under the roll are bar numbers at bar starts ({bars}); every bar line has a tick and a faint vertical line in the roll. Left margin labels: frequency in Hz beside the mel panel (k = kHz, labels {hz}), note names beside the roll (C4 = MIDI 60, labels {names}); each label sits on its row. Top panel y={TOP}..{mel_bottom}: mel power over mel_hz_range, high frequencies at top, low at bottom; colour ramp {ramp}, where 0 is -90 dB and 1.0 is 0 dB (pale yellow), fixed reference with no per-image normalization. Bottom panel y={ROLL_TOP}..{roll_bottom}: authored piano roll, MIDI {high} at top, {low} at bottom, {px:.1} px per semitone; a grey line runs along the bottom of each C, so the row just above it is that C. Notes outside the roll's pitches are left out of the picture (notes_outside_piano_roll). Track colour cycles by numeric ID modulo 6: blue, orange, green, purple, yellow, cyan.\nMel centre frequencies (low to high, Hz): {:?}.\nThis is measured audio plus a score image, not listening. Do not infer pleasing music, exact instruments, clipping, or masking from the picture alone. Use measurements for level claims; the score is before performance transforms. Harmony is stored project metadata, not detected from the audio. Bar-start harmony samples can omit mid-bar changes.",
         report.revision,
@@ -274,10 +287,7 @@ pub fn present(report: &Inspection) -> Result<Presentation, String> {
         "\nFirst {} authored notes (full score count is in measurements): {score}",
         report.notes.len().min(64)
     ));
-    Ok(Presentation {
-        text,
-        png: base64::engine::general_purpose::STANDARD.encode(png),
-    })
+    Ok((pixels, text))
 }
 
 /// The labels of `ticks`, top to bottom, for the caption.
@@ -319,6 +329,7 @@ mod tests {
             .decode(&presentation.png)
             .unwrap();
         let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(picture(&report).unwrap(), image);
         assert_eq!(image.dimensions(), (WIDTH, HEIGHT));
         assert_eq!(image.get_pixel(LEFT, TOP), &crate::palette::heat(0.0));
         assert_eq!(image.get_pixel(LEFT + 511, TOP), &crate::palette::heat(1.0));

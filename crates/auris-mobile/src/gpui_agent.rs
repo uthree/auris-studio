@@ -12,7 +12,7 @@ use auris_session::{
 use serde_json::{Value, json};
 
 use crate::{
-    editor::Editor,
+    editor::{Editor, agent_analysis},
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
     gpui_roll::{PianoRoll, button, sfx_designer_ui::category_label},
     gpui_text_input::{request_secret, request_text},
@@ -50,6 +50,7 @@ const TOOLS: &[&str] = &[
     "inspect_project",
     "lint_project",
     "modulation_spectrum",
+    "inspect_audio",
     "apply_lint_fixes",
     "ignore_lint",
     "read_notes",
@@ -131,6 +132,27 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::InspectAudio {
+                section,
+                instance,
+                start_bar,
+                bars,
+                track,
+                ..
+            } => {
+                let language = ui_language();
+                let mut parts = vec![
+                    Key::VisualizerSpectrogram.get(language).to_owned(),
+                    track.map_or_else(|| Key::ProblemsMix.get(language).to_owned(), track_name),
+                ];
+                if let Some(name) = section {
+                    parts.push(format!("{name} #{}", instance.unwrap_or(1)));
+                }
+                if let (Some(first), Some(count)) = (start_bar, bars) {
+                    parts.push(bar_range(*first, *count));
+                }
+                ("inspecting rendered audio", parts.join(" · "))
+            }
             Command::ModulationSpectrum {
                 section,
                 instance,
@@ -801,7 +823,7 @@ struct PendingAgentJob {
     lock: Option<auris_session::phase::Lock>,
     command: Value,
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    receiver: mpsc::Receiver<Result<auris_session::live_agent::AgentResult, String>>,
+    receiver: mpsc::Receiver<Result<agent_analysis::Output, String>>,
 }
 
 impl Drop for PendingAgentJob {
@@ -1250,7 +1272,7 @@ impl AgentPanel {
                     "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
                     "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
                     "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
-                    "Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
+                    "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
                     "The host asks for approval for each project operation. Reply in the user's language.",
                 ).into(),
                 ..self.preferences()
@@ -1300,7 +1322,10 @@ impl AgentPanel {
                         format!(
                             "{} · {}",
                             Key::AgentDenyOnce.get(ui_language()),
-                            if approval.operation.name == "edit_project.modulation_spectrum" {
+                            if approval.operation.name == "edit_project.inspect_audio" {
+                                Key::VisualizerSpectrogram.get(ui_language())
+                            } else if approval.operation.name == "edit_project.modulation_spectrum"
+                            {
                                 Key::VisualizerSpectrum.get(ui_language())
                             } else {
                                 approval
@@ -1391,7 +1416,7 @@ impl AgentPanel {
         args: Value,
         lock: Option<auris_session::phase::Lock>,
     ) -> Result<(), String> {
-        let job = editor.begin_agent_job(command)?;
+        let job = agent_analysis::Job::begin(editor, command)?;
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = flag.clone();
         let (sender, receiver) = mpsc::channel();
@@ -1467,7 +1492,7 @@ impl AgentPanel {
                         let command: Result<Command, _> = serde_json::from_value(command);
                         let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
                         match (command, lock) {
-                            (Ok(command),Ok(lock)) if command.needs_worker()=>{
+                            (Ok(command),Ok(lock)) if command.needs_worker() || matches!(&command, Command::InspectAudio { .. }) =>{
                                 match self.start_agent_job(editor,command,event["command"].clone(),lock){
                                     Ok(())=>return Ok(()),
                                     Err(error)=>Err(error),
@@ -1634,16 +1659,33 @@ impl AgentPanel {
         }
         if let Some(job) = self.job.take() {
             let result = match job.receiver.try_recv() {
-                Ok(result) => result.and_then(|report| {
-                    editor.finish_agent_job(report, job.lock.as_ref(), &job.flag)
-                }),
+                Ok(result) => {
+                    result.and_then(|report| report.finish(editor, job.lock.as_ref(), &job.flag))
+                }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.job = Some(job);
                     return;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => Err("Agent operation interrupted".into()),
             };
-            if let Err(error) = self.reply_tool(&job.command, result) {
+            let sent = match result {
+                Ok(agent_analysis::Reply::Inspection(report)) => {
+                    self.history.push(
+                        ConversationContent::Tool {
+                            name: "edit_project".into(),
+                            args: job.command.to_string(),
+                            ok: true,
+                            line: Key::VisualizerSpectrogram.get(ui_language()).into(),
+                            detail: report.to_string(),
+                        },
+                        self.settings.profile().model.clone(),
+                    );
+                    self.send(json!({"event":"edit_result","ok":true,"inspection":report}))
+                }
+                Ok(agent_analysis::Reply::Text(text)) => self.reply_tool(&job.command, Ok(text)),
+                Err(error) => self.reply_tool(&job.command, Err(error)),
+            };
+            if let Err(error) = sent {
                 self.fail_turn(editor, error);
                 return;
             }
@@ -2120,7 +2162,9 @@ impl PianoRoll {
         frame
             // Keep the decision and Stop buttons above the system gesture area.
             // Connection settings cannot be changed during an active request.
-            .when(!awaiting, |frame| frame.child(setup))
+            .when(!awaiting && !self.agent_preview_open(), |frame| {
+                frame.child(setup)
+            })
             .children((!profile.server.is_empty()).then(|| {
                 div()
                     .min_w_0()
@@ -2130,7 +2174,9 @@ impl PianoRoll {
             }))
             .child(transcript)
             .children(approval)
-            .children(self.render_agent_file_preview(cx))
+            .when(!awaiting, |frame| {
+                frame.children(self.render_agent_file_preview(cx))
+            })
             .children(self.agent.status.clone())
             .when(!awaiting, |frame| {
                 frame

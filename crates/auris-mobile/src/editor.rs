@@ -24,6 +24,10 @@ use auris_session::prelude::{ClipPreset, ClipRecipe, Project};
 #[path = "audio_check.rs"]
 mod audio_check;
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "agent_analysis.rs"]
+pub(super) mod agent_analysis;
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
