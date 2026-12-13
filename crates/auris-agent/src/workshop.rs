@@ -3039,6 +3039,7 @@ const PHASE_SCORE_TOOLS: &[&str] = &[
     "set_singer_voice",
     "sing",
     "inspect_singer",
+    "source_material",
 ];
 
 /// Additional tools offered only during the Arrangement phase.

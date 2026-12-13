@@ -246,6 +246,7 @@ enum Work {
         job: Box<crate::lint::AudioLintJob>,
         request: super::lint::LintRequest,
     },
+    CachedLint(Box<crate::lint::AudioLintResult>, super::lint::LintRequest),
     Verify {
         path: PathBuf,
         target_lufs: Option<f32>,
@@ -383,7 +384,7 @@ fn local_path(value: &str) -> Result<PathBuf, String> {
 
 /// What a file that failed on loudness is told to do. A model that verifies after the last edit
 /// otherwise reads the failure as something to report rather than to fix.
-const LOUDNESS_FIX: &str = "The file is not delivered yet: call normalize_mix (without target_lufs, it aims at the style's level), render to the same path again and verify again. Changing the faders this way keeps every note and sound. The style's level is that of the whole mix: for a stem, an excerpt or a reference file, name target_lufs instead.";
+const LOUDNESS_FIX: &str = "The file is not delivered yet: call normalize_mix (without target_lufs, it aims at the style's level), render to the same path again and verify again. Normalization keeps every note, sound and automation lane. The style's level is that of the whole mix: for a stem, an excerpt or a reference file, name target_lufs instead.";
 
 /// What a stem or an excerpt is told in place of a loudness verdict.
 const PARTIAL_NOTE: &str = "This file is a stem, a range of bars or an analysis signal rendered in this session, so the style's loudness, which is the whole mix's, was not asked of it. Name target_lufs to hold it to a level.";
@@ -433,6 +434,7 @@ impl FileJob {
         };
         check()?;
         let outcome = match self.work {
+            Work::CachedLint(result, request) => Outcome::Linted(result, request),
             Work::Lint { job, request } => Outcome::Linted(
                 Box::new(job.run(cancelled).map_err(|e| e.to_string())?),
                 request,
@@ -999,10 +1001,19 @@ impl Session {
                 bars,
                 offset,
                 limit,
-            } => Work::Lint {
-                request: super::lint::LintRequest::new(start_bar, bars, offset, limit)?,
-                job: Box::new(self.audio_lint_job()),
-            },
+            } => {
+                let request = super::lint::LintRequest::new(start_bar, bars, offset, limit)?;
+                // Filters and paging apply to the findings, not to the audio pass.
+                match &self.lint_audio {
+                    Some(result) if result.revision == self.revision() => {
+                        Work::CachedLint(Box::new(result.clone()), request)
+                    }
+                    _ => Work::Lint {
+                        request,
+                        job: Box::new(self.audio_lint_job()),
+                    },
+                }
+            }
             _ => {
                 return Err(
                     "Expected render, preview, export_midi, export_timeline or verify_render"
@@ -1226,6 +1237,33 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_lint_pages_reuse_only_the_current_revision() {
+        let mut live = fixture();
+        let request = |offset| Command::LintProject {
+            audio: true,
+            start_bar: None,
+            bars: None,
+            offset,
+            limit: 1,
+        };
+        let cancel = AtomicBool::new(false);
+        let result = live
+            .begin_agent_file_job(request(0))
+            .unwrap()
+            .run(&cancel)
+            .unwrap();
+        live.continue_agent_file_job(result, &cancel).unwrap();
+        let page = live.begin_agent_file_job(request(1)).unwrap();
+        assert!(matches!(page.work, Work::CachedLint(..)));
+        let track = live.project().tracks[0].id;
+        live.set_param(crate::ParamTarget::TrackGain(track), -9.0);
+        assert!(matches!(
+            live.begin_agent_file_job(request(0)).unwrap().work,
+            Work::Lint { .. }
+        ));
+    }
 
     #[test]
     fn a_file_without_a_named_target_is_held_to_its_styles_range() {

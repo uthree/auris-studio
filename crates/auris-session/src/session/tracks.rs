@@ -445,6 +445,15 @@ impl Session {
         id: TrackId,
         instrument_id: &str,
     ) -> Result<(), SessionError> {
+        self.set_track_instrument_choice(id, instrument_id, None)
+    }
+
+    pub(super) fn set_track_instrument_choice(
+        &mut self,
+        id: TrackId,
+        instrument_id: &str,
+        choice: Option<PluginState>,
+    ) -> Result<(), SessionError> {
         if self.registry.descriptor(instrument_id).map(|d| d.kind) != Some(PluginKind::Instrument) {
             return Err(SessionError::UnknownPlugin(instrument_id.to_string()));
         }
@@ -473,12 +482,11 @@ impl Session {
             track
                 .kind
                 .as_instrument()
-                .is_some_and(|inner| inner.instrument_id == instrument_id)
+                .is_some_and(|inner| inner.instrument_id == instrument_id && choice.is_none())
         }) {
             return Ok(());
         }
         self.record(Edit::ChangeInstrument);
-        let mut swapped = false;
         let drum = self
             .project
             .track(id)
@@ -488,7 +496,6 @@ impl Session {
             .track_mut(id)
             .and_then(|track| track.kind.as_instrument_mut())
         {
-            swapped = inner.instrument_id != instrument_id;
             inner.instrument_id = instrument_id.to_string();
             // The drum sampler's pads are the track's lanes, so they come with it: a kit's Kick
             // and Snare rows are where its files go next.
@@ -496,7 +503,7 @@ impl Session {
                 .filter(|_| drum && instrument_id == auris_sampler::DRUM_SAMPLER_ID);
             // The saved values belong to the old plugin; applying them to a different one would
             // write another plugin's numbers into unrelated controls.
-            inner.instrument_state = PluginState::empty();
+            inner.instrument_state = choice.unwrap_or_default();
             if let Some(lanes) = lanes {
                 lanes.store(&mut inner.instrument_state);
             }
@@ -512,11 +519,8 @@ impl Session {
             // alive for, of a plugin that file does not contain and never will.
             inner.file = None;
         }
-        if swapped {
-            // And so do the curves that were writing those values every block, for the same
-            // reason. After the `record`, so that undo brings the lanes back with the plugin.
-            self.project.remove_instrument_automation(id);
-        }
+        // A named patch also replaces the previous patch's parameter automation.
+        self.project.remove_instrument_automation(id);
         if self
             .project
             .track(id)

@@ -21,6 +21,7 @@ rust-version.workspace = true
 [dependencies]
 auris-core.workspace = true
 jpreprocess = "0.15"
+jpreprocess-core = "0.15"
 serde.workspace = true
 thiserror.workspace = true
 

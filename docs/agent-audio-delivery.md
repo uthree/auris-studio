@@ -6,7 +6,14 @@ The saved-project MCP tools and the live rig agent use the same session command 
 whole-mix normalization. A sound search result identifies a sound, but its fader value does
 not predict the sound's output level. After `set_instrument` or `setup_tracks`, measure the
 mix again before adjusting or exporting it.
-`setup_tracks` echoes the requested sound IDs so the agent can verify its choices.
+Choose the named instrument within each physical family, such as Physical Whistles /
+Concert Flute. Search, audition and track setup use the same patch. `setup_tracks`
+echoes the requested sound IDs so the agent can verify its choices.
+
+Audio lint measures the complete mix at the project sample rate, including the release
+tail. The summary reports the rate, sample peak, true peak and integrated loudness.
+Track diagnostics use 24 kHz. The agent can page through the same revision without
+rendering again. Verify the delivered file separately after any export processing.
 
 ## Set a measurable goal
 
@@ -16,9 +23,11 @@ not defaults for every song. Use `analyze` to measure the current saved project.
 rig path, `inspect_audio` measures a short excerpt; `normalize_mix` measures the entire
 arrangement. Every live backend can export that unsaved snapshot.
 
-`normalize_mix` applies one shared offset to source faders, preserving their differences,
-and measures the full mix that results. It does not change the master fader or authored notes. A
-source gain automation lane must be cleared before using it. True-peak and fader limits may
+`normalize_mix` moves source faders together. If a source fader is automated, it
+instead adjusts a dedicated Gain & Pan insert before the final master limiter, or at
+the end of the chain without one. Repeated calls reuse this insert while it stays
+active in that position and free of automation. The master fader, notes and automation
+lanes stay intact. True-peak and gain limits may
 prevent the requested LUFS; the tool reports the measured result rather than claiming the
 target was met.
 

@@ -235,6 +235,10 @@ pub struct Project {
     pub tracks: Vec<Track>,
     /// Master bus strip.
     pub master: MixerStrip,
+    /// Utility gain owned by mix normalization. Older readers play the ordinary insert
+    /// unchanged. Only the identity needed to reuse it on the next edit is optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization_slot: Option<EffectSlotId>,
     /// Mixer graph node positions and camera, restored independently of the audio graph.
     #[serde(default)]
     pub mixer_graph_view: MixerGraphView,
@@ -405,6 +409,7 @@ impl Project {
             automation: crate::automation::Automation::new(),
             tracks: Vec::new(),
             master: MixerStrip::default(),
+            normalization_slot: None,
             mixer_graph_view: MixerGraphView::default(),
             audio_sources: BTreeMap::new(),
             soundfonts: BTreeMap::new(),

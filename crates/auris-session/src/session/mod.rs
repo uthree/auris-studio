@@ -525,6 +525,7 @@ pub struct Session {
     /// an expensive question thirty times a second would otherwise have no cheap way to know the
     /// old answer still stands. Monotonic within a session, meaningless across two.
     revision: u64,
+    pub(crate) settled_mix: Option<crate::live_agent::SettledMix>,
     /// The last audio lint an agent asked for, kept so its fixes can be applied by id while
     /// the revision it measured is still the document's.
     pub(crate) lint_audio: Option<crate::lint::AudioLintResult>,
@@ -690,6 +691,7 @@ pub struct Session {
     /// Earlier saved versions of this song the agent may restore clips from; see
     /// [`source_material`].
     sources: Vec<source_material::SourceProject>,
+    pinned_score: Option<source_material::SourceProject>,
     /// Files an agent's render wrote in this session that are not the whole mix: stems, a range
     /// of bars, an analysis signal. A style's loudness is the level of the finished song, so
     /// `verify_render` does not hold one of these to it.
@@ -882,6 +884,7 @@ impl Session {
             audition: None,
             transaction: None,
             revision: 0,
+            settled_mix: None,
             lint_audio: None,
             guide_tracks: Default::default(),
             execution_trace: Default::default(),
@@ -946,6 +949,7 @@ impl Session {
             japanese: None,
             shipped_dictionary: options.shipped_dictionary,
             sources: Vec::new(),
+            pinned_score: None,
             partial_renders: std::collections::HashSet::new(),
             voices: HashMap::new(),
             voice_load_generations: HashMap::new(),

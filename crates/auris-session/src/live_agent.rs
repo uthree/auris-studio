@@ -99,6 +99,21 @@ fn clip_pickup(
     Ok(pickup)
 }
 
+/// Last verified stopping point for repeated agent calls on the same document.
+pub(crate) struct SettledMix {
+    revision: u64,
+    target: f32,
+    ceiling: f32,
+    lufs: f32,
+    peak: f32,
+}
+
+impl SettledMix {
+    fn matches(&self, revision: u64, target: f32, ceiling: f32) -> bool {
+        self.revision == revision && self.target == target && self.ceiling == ceiling
+    }
+}
+
 /// What `normalize_mix` adds to its answer when the target it was given is one the song's
 /// style does not hold: `verify_render` and the linter judge the mix by the style's range, so a
 /// mix normalized to a level outside it reaches the level asked for and still fails.
@@ -162,6 +177,27 @@ pub struct LiveDrumAssignment {
     pub note: u8,
 }
 
+// Both workshop composers supplied a role-to-key map when setting up a noise
+// drum. Keep the list as the canonical wire format and validate both through
+// the same atomic setup command.
+fn drum_assignments_input<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<LiveDrumAssignment>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        List(Vec<LiveDrumAssignment>),
+        ByRole(std::collections::BTreeMap<String, u8>),
+    }
+    match <Input as serde::Deserialize>::deserialize(deserializer)? {
+        Input::List(items) => Ok(items),
+        Input::ByRole(map) => Ok(map
+            .into_iter()
+            .map(|(role, note)| LiveDrumAssignment { role, note })
+            .collect()),
+    }
+}
+
 /// One track created by [`Command::SetupTracks`].
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -174,9 +210,9 @@ pub struct LiveSetupTrack {
     /// Optional exact sound_id from search_instruments (instrument or drum tracks only).
     #[serde(default)]
     pub sound_id: Option<String>,
-    /// Optional drum-role assignments (drum tracks only).
-    #[serde(default)]
-    #[schemars(length(max = 12))]
+    /// Drum tracks only. Supply a list of role and note pairs, e.g. [{"role":"kick","note":36}].
+    #[serde(default, deserialize_with = "drum_assignments_input")]
+    #[schemars(with = "Vec<LiveDrumAssignment>", length(max = 12))]
     pub drum_assignments: Vec<LiveDrumAssignment>,
     /// Optional initial empty MIDI clips on this track (instrument, drum or singer tracks only).
     #[serde(default)]
@@ -331,7 +367,7 @@ pub enum Command {
     },
     /// List or restore material from earlier versions of this song, supplied by the host (a workshop edit that names earlier candidates as sources). list shows each source's note clips with in_current and matches_current; restore copies the named clips' notes, lyrics and phonemes exactly into the current score as one Undo edit, keeping each clip's position and length. Clip IDs carry over between versions, so a clip restores into the same ID unless into names another. Use this instead of rewriting remembered notes; re-sing restored singer clips.
     SourceMaterial {
-        /// List, or restore named clips from one source.
+        /// List, pin the current score before a trial, or restore named clips from one source.
         operation: crate::session::source_material::Operation,
     },
     /// Measure a melody section by section (register, range, leaps, chorus lift, intro/outro bars, line form, entries, syncopation, cadence and development warnings). Set score=true to also include score lint, lyric_rhythm, lyric_accent and ready_to_sing in one call.
@@ -350,7 +386,7 @@ pub enum Command {
         #[serde(default)]
         accents: Vec<crate::session::lyric_accent::AccentOverride>,
     },
-    /// Draw a singer track's lines on their beat grid, one token per slot with the moras each note sings, so the rhythm can be read rather than heard, and measure how the Japanese lyric sits in time, section by section: moras per second, the shortest mora, which lines end on a held mora, ん or diphthong い held at least twice as long as the mora before it inside a line (a note: songs do it, if less often than with other moras), moras too short to keep their vowel in synthesis (a warning), and rests of a sixteenth or more inside one word, such as マフ・ラー (a note once, a warning from two in a section; needs the Japanese dictionary). Spots list clip and note for edit_notes. Read it after the lyrics are written onto the melody. It measures timing only, never the accent: read lyric_accent as well, and read both again after editing the lead's notes, since a mora moved to another note is sung at that note's pitch. Changes nothing.
+    /// Draw a singer track's lines on their beat grid, one token per slot with the moras each note sings, so the rhythm can be read rather than heard, and measure how the Japanese lyric sits in time, section by section: moras per second, the shortest mora, which lines end on a held mora, ん or diphthong い held at least twice as long as the mora before it inside a line (a note: songs do it, if less often than with other moras), moras too short to keep their vowel in synthesis (a warning), and rests of a sixteenth or more inside one word, such as マフ・ラー (a note once, a warning from two in a section; needs the Japanese dictionary). Spots list clip and note for edit_notes. Read it after the lyrics are written onto the melody. With the dictionary, notes also suggest checking sustained particles, upward leaps on final particles and unbroken runs across spoken phrases. Treat these as optional. For pitch accent read lyric_accent as well, and read both again after editing the lead's notes, since a mora moved to another note is sung at that note's pitch. Changes nothing.
     LyricRhythm {
         /// The singer track whose sung lyrics to draw and measure.
         track: u64,
@@ -438,7 +474,7 @@ pub enum Command {
     Automation {
         /// Exact parameter address.
         target: automation::ControlTarget,
-        /// Paged read, atomic set or clear.
+        /// Paged read, atomic set, local gain_ride for track_gain, or clear.
         operation: automation::Operation,
         /// Required for writes; copied from the latest read.
         expected_revision: Option<String>,
@@ -823,7 +859,7 @@ pub enum Command {
         #[schemars(range(min = 100.0, max = 20_000.0))]
         high_hz: Option<f64>,
     },
-    /// Measure per-track balance, 6-band spectral profile, stereo width/panning and vocal/foreground masking in one read-only call. Renders the mix and active tracks (at 24 kHz, up to 30 seconds) through their inserts, faders, pans and bus sends, reporting warnings first: 1–4 kHz presence masking against the foreground, buried/detached foreground, 2–5 kHz upper-mid harshness, 150–400 Hz low-mid buildup, centered backing crowding, mono collapse and flat chorus-vs-verse dynamics. Omit section and start_bar/bars to automatically analyze a chorus (or main section) and compare against a verse. Measurement, not listening; changes nothing.
+    /// Measure per-track balance, 6-band spectral profile, stereo width/panning and vocal/foreground masking in one read-only call. Renders the mix and active tracks (at 24 kHz, up to 30 seconds) through their inserts, faders, pans and bus sends, reporting warnings first: 1–4 kHz presence masking against the foreground, buried/detached foreground, 2–5 kHz upper-mid harshness, 150–400 Hz low-mid buildup, centered backing crowding, mono collapse and flat chorus-vs-verse dynamics. Omit section and start_bar/bars to automatically analyze the first chorus or drop against a verse, falling back to the first non-frame section. Measurement, not listening; changes nothing.
     MixBalance {
         /// Primary section label as inspect_project lists it (e.g. サビ or Chorus); omit for auto-selection.
         section: Option<String>,
@@ -947,7 +983,7 @@ pub enum Command {
         instrument: String,
     },
 
-    /// Measure the whole mix, move every source fader by the same amount toward target_lufs under a true-peak ceiling, and measure again. Finish every song with this after the last sound, note or fader change. Keeps relative balance and master gain; refuses automated source gain. When the master chain ends in auris.fx.limiter (new projects have one), its ceiling is set to ceiling_db and peaks may be pushed up to 6 dB into it; without one the loudest moment alone limits the result, which leaves drum-heavy mixes several dB short. The measured result may fall short at fader or peak limits. Persistence follows the host.
+    /// Measure the whole mix, apply a common gain toward target_lufs under a true-peak ceiling, and measure again. Finish every song with this after the last sound, note or fader change. Keeps relative balance and the master fader. With source gain automation, uses a dedicated master gain insert before the final limiter and preserves all lanes. When the master chain ends in auris.fx.limiter (new projects have one), its ceiling is set to ceiling_db and peaks may be pushed up to 6 dB into it; without one the loudest moment alone limits the result, which leaves drum-heavy mixes several dB short. The measured result may fall short at fader or peak limits. Persistence follows the host.
     NormalizeMix {
         /// Desired integrated loudness, -60 to -6 LUFS; defaults to the middle of the range the song's style asks for (a loop -17, dance -10), or -14, the streaming level, when the style names none.
         #[schemars(range(min = -60, max = -6))]
@@ -1972,6 +2008,15 @@ impl Session {
                 let off_style = off_style_target(target_lufs, style.loudness).unwrap_or_default();
                 let target_lufs = target_lufs.unwrap_or_else(|| style.loudness_target());
                 let ceiling_db = ceiling_db.unwrap_or(crate::session::NEW_DOCUMENT_CEILING_DB);
+                if let Some(last) = self.settled_mix.as_ref()
+                    && last.matches(self.revision(), target_lufs, ceiling_db)
+                {
+                    return Ok(format!(
+                        "Unchanged mix. Reusing measured {:.1} LUFS, {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP. No further gain pass needed. Check the balance before any more edits.{off_style}",
+                        last.lufs, last.peak, target_lufs, ceiling_db
+                    ));
+                }
+                self.settled_mix = None;
                 let report = self.normalize_mix(target_lufs, ceiling_db).map_err(error)?;
                 let reached = report.after.lufs.unwrap_or(f32::NEG_INFINITY);
                 let stage = match (report.limited, target_lufs - reached > 1.0) {
@@ -1981,17 +2026,33 @@ impl Session {
                     }
                     (false, false) => "",
                 };
-                let guidance = if (reached - target_lufs).abs() <= 0.8
+                let within = (reached - target_lufs).abs() <= 0.8;
+                let stalled = report.offset_db.abs() < 0.05 && target_lufs - reached > 0.8;
+                if (within || stalled)
                     && report.after.true_peak_db <= ceiling_db + 0.1
+                    && reached.is_finite()
                 {
+                    self.settled_mix = Some(SettledMix {
+                        revision: self.revision(),
+                        target: target_lufs,
+                        ceiling: ceiling_db,
+                        lufs: reached,
+                        peak: report.after.true_peak_db,
+                    });
+                }
+                let guidance = if within && self.settled_mix.is_some() {
                     " Within target tolerance; do not call normalize_mix again unless you change sounds or faders."
-                } else if report.offset_db.abs() < 0.05 && target_lufs - reached > 0.8 {
+                } else if stalled {
                     " Ceiling-limited (0 dB headroom left); calling normalize_mix again will move 0 dB — tame loud track peaks or adjust the limiter first."
                 } else {
                     ""
                 };
+                let control = report.trim_slot.map_or_else(
+                    || "source faders".to_owned(),
+                    |slot| format!("master normalization gain (slot {})", slot.0),
+                );
                 Ok(format!(
-                    "Moved source faders {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{guidance}{off_style} Inspect_audio again before judging the sound.",
+                    "Moved {control} {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{guidance}{off_style} Inspect_audio again before judging the sound.",
                     report.offset_db,
                     report.before.lufs.unwrap_or(f32::NEG_INFINITY),
                     reached,
@@ -2673,6 +2734,42 @@ mod tests {
         };
         assert!(normalize(&mut session, Some(-20.0)).contains("outside this style"));
         assert!(!normalize(&mut session, None).contains("outside this style"));
+    }
+
+    #[test]
+    fn unchanged_agent_mix_reuses_a_verified_result_only_for_the_same_request() {
+        let mut session = session();
+        let track = session.add_default_instrument_track("Keys").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        session
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER * 2))
+            .unwrap();
+        let command = || Command::NormalizeMix {
+            target_lufs: Some(-23.0),
+            ceiling_db: Some(-1.0),
+        };
+        session.agent_command(command()).unwrap();
+        let last = session.settled_mix.as_ref().unwrap();
+        assert!(!last.matches(session.revision(), -14.0, -1.0));
+        assert!(!last.matches(session.revision(), -23.0, -2.0));
+        let revision = session.revision();
+        assert!(
+            session
+                .agent_command(command())
+                .unwrap()
+                .contains("Reusing measured")
+        );
+        assert_eq!(session.revision(), revision);
+        session.add_singer_track("Extra");
+        assert!(
+            !session
+                .settled_mix
+                .as_ref()
+                .unwrap()
+                .matches(session.revision(), -23.0, -1.0)
+        );
     }
 
     #[test]
@@ -3571,6 +3668,40 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(session.path(), Some(path.as_path()));
         assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn setup_tracks_accepts_drum_roles_by_name_without_losing_batch_validation() {
+        let setup = |assignments: serde_json::Value| {
+            serde_json::from_value::<Command>(serde_json::json!({
+                "action":"setup_tracks", "tracks":[
+                    {"kind":"instrument", "name":"Lead"},
+                    {"kind":"drum", "name":"Noise", "drum_assignments":assignments}
+                ]
+            }))
+            .unwrap()
+        };
+        let mut session = session();
+        let before = session.project().tracks.len();
+        for bad in [
+            serde_json::json!({"kick":36,"snare":128}),
+            serde_json::json!({"kick":36,"typo":60}),
+        ] {
+            assert!(session.agent_command(setup(bad)).is_err());
+            assert_eq!(session.project().tracks.len(), before);
+        }
+        for assignments in [
+            serde_json::json!({"kick":36,"snare":60,"closed_hat":96}),
+            serde_json::json!([{"role":"kick","note":36},{"role":"snare","note":60},{"role":"closed_hat","note":96}]),
+        ] {
+            session.agent_command(setup(assignments)).unwrap();
+            let id = session.project().tracks.last().unwrap().id;
+            let map = session.drum_assignments(id).unwrap();
+            use auris_core::project::DrumRole;
+            assert_eq!(map.voices[&DrumRole::Kick], 36);
+            assert_eq!(map.voices[&DrumRole::Snare], 60);
+            assert_eq!(map.voices[&DrumRole::ClosedHat], 96);
+        }
     }
 
     #[test]

@@ -40,6 +40,13 @@ pub enum PatchOrigin {
 pub enum TimbreSource {
     /// A built-in instrument at its default patch.
     Builtin(String),
+    /// A physical instrument with a non-default instrument selector.
+    BuiltinChoice {
+        /// The registered family.
+        id: String,
+        /// Index into the family's instrument selector.
+        choice: u8,
+    },
     /// A loaded SoundFont preset.
     Font(PresetRef),
     /// A CLAP instrument, at its default state or with one advertised preset.
@@ -69,6 +76,23 @@ pub enum TimbreSource {
     },
 }
 
+/// Used both for the reference sound and for the patch stored in the project.
+pub(super) fn choice_state(id: &str, choice: u8) -> Result<PluginState, SessionError> {
+    let model = auris_synth::Model::from_id(id);
+    let selector = model
+        .and_then(auris_synth::Model::instrument_selector)
+        .filter(|param| (choice as usize) < param.choices.len())
+        .ok_or_else(|| SessionError::UnknownPlugin(format!("{id} choice {choice}")))?;
+    let mut state = PluginState::empty();
+    state
+        .params
+        .insert(selector.key.into_owned(), f32::from(choice));
+    if model == Some(auris_synth::Model::Violin) && choice != 0 {
+        state.params.insert("players".into(), 1.0);
+    }
+    Ok(state)
+}
+
 impl TimbreSound {
     /// A built-in instrument at its default patch.
     pub fn builtin(name: impl Into<String>, instrument_id: impl Into<String>) -> Self {
@@ -89,7 +113,7 @@ impl TimbreSound {
     /// The instrument identifier a track playing this sound would hold.
     pub fn instrument_id(&self) -> String {
         match &self.source {
-            TimbreSource::Builtin(id) => id.clone(),
+            TimbreSource::Builtin(id) | TimbreSource::BuiltinChoice { id, .. } => id.clone(),
             TimbreSource::Font(_) => auris_sampler::SAMPLER_ID.into(),
             TimbreSource::Clap { id, .. } => format!("{}{id}", auris_clap::ID_PREFIX),
             TimbreSource::Vst3 { id, .. } => format!("{}{id}", auris_vst3::ID_PREFIX),
@@ -109,7 +133,9 @@ impl TimbreSound {
     /// plugin worker process rather than in this one.
     pub fn plays_in_worker(&self) -> bool {
         match &self.source {
-            TimbreSource::Builtin(_) | TimbreSource::Font(_) => false,
+            TimbreSource::Builtin(_)
+            | TimbreSource::BuiltinChoice { .. }
+            | TimbreSource::Font(_) => false,
             TimbreSource::Clap { .. } | TimbreSource::Vst3 { .. } => true,
             TimbreSource::Patch { sound, .. } => {
                 !super::sound_search::native::patch_is_builtin(sound)
@@ -308,6 +334,7 @@ impl Session {
     pub fn library_sound_key(&self, sound: &TimbreSound) -> Option<String> {
         match &sound.source {
             TimbreSource::Builtin(id) => Some(format!("instrument:{id}")),
+            TimbreSource::BuiltinChoice { id, choice } => Some(format!("instrument:{id}:{choice}")),
             TimbreSource::Font(preset) => self.library_font_key(*preset),
             TimbreSource::Clap { file, id, preset } => serde_json::to_string(&(
                 "clap",
@@ -406,6 +433,9 @@ impl Session {
             TimbreSource::Clap { .. } | TimbreSource::Vst3 { .. } | TimbreSource::Patch { .. } => {
                 self.adopt_library_source(track, &sound.name, &sound.source)
                     .map_err(failure)
+            }
+            TimbreSource::BuiltinChoice { id, choice } => {
+                self.set_track_instrument_choice(track, id, Some(choice_state(id, *choice)?))
             }
             TimbreSource::Builtin(instrument_id) => {
                 self.set_track_instrument(track, instrument_id)?;

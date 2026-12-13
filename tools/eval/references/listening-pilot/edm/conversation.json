@@ -1,0 +1,24 @@
+{
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "direction": {
+            "instructions": "Original 16-bar electro house instrumental at 128 BPM. A neon night race. Verse 4 bars, build 4 bars, chorus/drop 8 bars, clean ending. A catchy synth hook and driving dance groove. Use usage cue for a video, exact duration, no extra intro/outro. Built-in sounds only.",
+            "title": "edm",
+            "description": "Neon night race"
+          },
+          "id": 1,
+          "ready": false
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "user": true,
+      "text": "Original 16-bar electro house instrumental at 128 BPM. A neon night race. Verse 4 bars, build 4 bars, chorus/drop 8 bars, clean ending. A catchy synth hook and driving dance groove. Use usage cue for a video, exact duration, no extra intro/outro. Built-in sounds only."
+    }
+  ]
+}

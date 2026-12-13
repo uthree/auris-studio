@@ -569,6 +569,18 @@ fn armed(
             "checkpoints" => Some(
                 "Save, list, restore, audition or remove named song checkpoints. Fetch tool_help for each checkpoints operation's arguments.",
             ),
+            "source_material" => Some(
+                "List, pin the current score before a trial, or restore named clips from an earlier version. Fetch tool_help for each source_material operation's arguments.",
+            ),
+            "edit_comments" => Some(
+                "Pin, retype, move or remove comments on tracks, clips or mixer nodes. Fetch tool_help for each edit_comments operation's arguments.",
+            ),
+            "history" => Some(
+                "Read, undo, redo or switch session history branches. Fetch tool_help for each history operation's arguments.",
+            ),
+            "execution_trace" => Some(
+                "Start, read or stop bounded execution trace collection. Fetch tool_help for each execution_trace operation's arguments.",
+            ),
             toolbox::script_tools::NAME => Some(toolbox::script_tools::DESCRIPTION),
             _ => None,
         };
@@ -2797,6 +2809,10 @@ mod tests {
                     ][..],
                 ),
                 "checkpoints" => Some(&["list", "create", "restore", "compare"][..]),
+                "source_material" => Some(&["list", "pin", "restore"][..]),
+                "edit_comments" => Some(&["add", "edit", "remove"][..]),
+                "history" => Some(&["read", "undo", "redo", "branch"][..]),
+                "execution_trace" => Some(&["start", "read", "stop"][..]),
                 toolbox::script_tools::NAME => Some(&["list", "inspect", "register", "run"][..]),
                 _ => None,
             };

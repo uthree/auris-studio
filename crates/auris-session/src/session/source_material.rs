@@ -44,6 +44,12 @@ pub struct RestoreClip {
 pub enum Operation {
     /// Each source's note clips, with whether the current score has each and matches it.
     List,
+    /// Keep one temporary copy of the current score for a listening comparison.
+    /// Replaces the previous pin. It does not save a file or change the document.
+    Pin {
+        /// Revision from read_notes or inspect_project before trying the alternative.
+        expected_revision: String,
+    },
     /// Copy the named clips' notes — pitch, timing, velocity, lyrics and phonemes — from a
     /// source into the current score as one Undo edit.
     Restore {
@@ -78,6 +84,11 @@ impl Session {
             )));
         }
         let project = auris_io::load_project(path)?;
+        if self.pinned_score.as_ref().is_some_and(|pin| pin.id == id) {
+            return Err(SessionError::InvalidNotes(
+                "Source ID used by pinned score".into(),
+            ));
+        }
         self.sources.retain(|source| source.id != id);
         self.sources.push(SourceProject {
             id,
@@ -91,6 +102,27 @@ impl Session {
     pub fn agent_source_material(&mut self, operation: Operation) -> Result<String, String> {
         match operation {
             Operation::List => Ok(self.source_listing().to_string()),
+            Operation::Pin { expected_revision } => {
+                if self.agent_document_revision()? != expected_revision {
+                    return Err("Document changed; read the score again before pinning".into());
+                }
+                let id = (0..=MAX_SOURCES as u64 + 1)
+                    .find(|id| {
+                        !self
+                            .sources
+                            .iter()
+                            .chain(&self.pinned_score)
+                            .any(|s| s.id == *id)
+                    })
+                    .expect("one more ID than sources");
+                self.pinned_score = Some(SourceProject {
+                    id,
+                    title: "Pinned comparison score".into(),
+                    project: self.project().clone(),
+                });
+                Ok(json!({"source":id, "revision":expected_revision,
+                    "note":"Use restore with this source and the latest revision to recover the original notes, then re-sing. Pinning again replaces this copy."}).to_string())
+            }
             Operation::Restore {
                 source,
                 clips,
@@ -104,6 +136,7 @@ impl Session {
         let sources: Vec<Value> = self
             .sources
             .iter()
+            .chain(&self.pinned_score)
             .map(|source| {
                 let mut clips = Vec::new();
                 let mut more = false;
@@ -131,7 +164,7 @@ impl Session {
             .collect();
         json!({
             "sources": sources,
-            "note": if self.sources.is_empty() {
+            "note": if self.sources.is_empty() && self.pinned_score.is_none() {
                 "No earlier versions were supplied for this session."
             } else {
                 "Restore copies notes exactly; clip position and length stay as they are now. Re-sing restored singer clips."
@@ -154,6 +187,7 @@ impl Session {
         let from = self
             .sources
             .iter()
+            .chain(&self.pinned_score)
             .find(|candidate| candidate.id == source)
             .ok_or_else(|| {
                 format!("No source {source}; source_material list names the supplied versions")
@@ -208,6 +242,42 @@ impl Session {
 mod tests {
     use crate::prelude::*;
     use crate::{Session, SessionOptions};
+
+    #[test]
+    fn pinned_singer_notes_survive_an_edit_but_not_a_new_song() {
+        use super::Operation;
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead");
+        let clip = session
+            .add_midi_clip(track, "Hook", Ticks::ZERO, Ticks::QUARTER)
+            .unwrap();
+        session
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+            .unwrap();
+        let expected_revision = session.agent_document_revision().unwrap();
+        let pin = Operation::Pin { expected_revision };
+        let result = session.agent_source_material(pin.clone()).unwrap();
+        let source = serde_json::from_str::<serde_json::Value>(&result).unwrap()["source"]
+            .as_u64()
+            .unwrap();
+        session
+            .replace_notes_batch(vec![(clip, vec![Note::new(64, Ticks::ZERO, Ticks(180))])])
+            .unwrap();
+        assert!(session.agent_source_material(pin).is_err());
+        session
+            .agent_source_material(Operation::Restore {
+                source,
+                clips: vec![super::RestoreClip {
+                    clip: clip.0,
+                    into: None,
+                }],
+                expected_revision: session.agent_document_revision().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(session.midi_clip(clip).unwrap().notes[0].pitch, 60);
+        session.new_project();
+        assert!(session.pinned_score.is_none());
+    }
 
     #[test]
     fn a_restored_clip_takes_the_source_notes_exactly_and_undoes_in_one_step() {

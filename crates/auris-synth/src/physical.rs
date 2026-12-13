@@ -360,6 +360,13 @@ impl Model {
         }
     }
 
+    /// The control that selects a distinct instrument within this family, if any.
+    pub fn instrument_selector(self) -> Option<ParamDescriptor> {
+        self.descriptors().into_iter().find(|param| {
+            matches!(param.key.as_ref(), "instrument" | "bar" | "bell") && !param.choices.is_empty()
+        })
+    }
+
     fn descriptors(self) -> Vec<ParamDescriptor> {
         match self {
             Self::Piano | Self::HammeredDulcimer => struck::descriptors(self),
