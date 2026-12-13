@@ -32,6 +32,44 @@ pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> 
     })
 }
 
+/// Dispatch only a tapped Markdown action. Android owns URL confirmation and clipboard feedback.
+pub(crate) fn markdown_action(value: &str, open: bool) {
+    use ::jni::objects::JValue;
+    use auris_i18n::Key;
+    let language = crate::gpui_roll::ui_language();
+    let label = if open {
+        Key::AgentOpenLink
+    } else {
+        Key::CopiedToClipboard
+    };
+    let result = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let text = env.new_string(value).map_err(|e| e.to_string())?;
+        let title = env
+            .new_string(label.get(language))
+            .map_err(|e| e.to_string())?;
+        let failure = env
+            .new_string(Key::AgentActionFailed.get(language))
+            .map_err(|e| e.to_string())?;
+        env.call_method(
+            &activity,
+            jni_str!("markdownAction"),
+            jni_sig!("(Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V"),
+            &[
+                JValue::Object(&text),
+                JValue::Bool(open.into()),
+                JValue::Object(&title),
+                JValue::Object(&failure),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+    if result.is_err() {
+        log::warn!("Android Markdown action unavailable");
+    }
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
     static HOOK: std::sync::Once = std::sync::Once::new();

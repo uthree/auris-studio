@@ -108,7 +108,32 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
-    public boolean openIssuePage(String destination) {
+    public void markdownAction(String value, boolean open, String label, String failure) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!open) {
+                boolean copied = copyPrivateText(value);
+                if (!copied || android.os.Build.VERSION.SDK_INT < 33) {
+                    android.widget.Toast.makeText(this, copied ? label : failure,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+            Uri uri = Uri.parse(value);
+            if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                    || uri.getHost() == null || uri.getUserInfo() != null) return;
+            new AlertDialog.Builder(this).setTitle(label).setMessage(value)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(label, (dialog, which) -> {
+                        if (!openWebPage(value)) {
+                            android.widget.Toast.makeText(this, failure,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    }).show();
+        });
+    }
+
+    public boolean openWebPage(String destination) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(destination)));
             return true;

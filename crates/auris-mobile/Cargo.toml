@@ -49,6 +49,7 @@ tempfile.workspace = true
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
+url.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 auris-session.workspace = true
 serde_json.workspace = true

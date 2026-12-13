@@ -34,7 +34,7 @@ fn copy(markdown: &str, open_github: bool) -> Result<bool, String> {
             .map_err(|e| e.to_string())?;
         env.call_method(
             &activity,
-            jni_str!("openIssuePage"),
+            jni_str!("openWebPage"),
             jni_sig!("(Ljava/lang/String;)Z"),
             &[JValue::Object(&destination)],
         )

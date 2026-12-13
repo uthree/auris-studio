@@ -14,10 +14,26 @@ struct Style {
     link: bool,
 }
 
+#[derive(Debug, PartialEq)]
+enum Action {
+    Copy(String),
+    Open(String),
+}
+
+fn web_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.into())
+}
+
 #[derive(Default)]
 struct Answer {
     text: String,
     runs: Vec<(Range<usize>, Style)>,
+    actions: Vec<(Range<usize>, Action)>,
 }
 
 impl Answer {
@@ -36,7 +52,8 @@ impl Answer {
     }
 }
 
-fn parse(source: &str) -> Answer {
+fn parse(source: &str, copy_label: &str) -> Answer {
+    let mut code_start = 0;
     let mut out = Answer::default();
     let mut style = Style::default();
     let mut lists = Vec::new();
@@ -63,11 +80,27 @@ fn parse(source: &str) -> Answer {
             }
             Event::Start(Tag::CodeBlock(_)) => {
                 out.line();
+                code_start = out.text.len();
                 style.code = true;
             }
             Event::End(TagEnd::CodeBlock) => {
                 style.code = false;
+                let body = out.text[code_start..].trim_end_matches('\n').to_owned();
                 out.line();
+                if !body.is_empty() {
+                    let start = out.text.len();
+                    out.push(
+                        copy_label,
+                        Style {
+                            link: true,
+                            bold: 1,
+                            ..Style::default()
+                        },
+                    );
+                    out.actions
+                        .push((start..out.text.len(), Action::Copy(body)));
+                    out.line();
+                }
             }
             Event::Start(Tag::List(start)) => lists.push(start),
             Event::End(TagEnd::List(_)) => {
@@ -89,18 +122,24 @@ fn parse(source: &str) -> Answer {
                 out.line();
                 out.text.push_str("│ ");
             }
-            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+            Event::Start(Tag::Link { dest_url, .. }) => {
                 style.link = true;
-                links.push((out.text.len(), dest_url));
+                links.push((out.text.len(), dest_url, true));
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                links.push((out.text.len(), dest_url, false));
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
-                if let Some((start, url)) = links.pop()
-                    && !url.is_empty()
-                    && &out.text[start..] != url.as_ref()
-                {
-                    out.push(&format!(" ({url})"), style);
+                if let Some((start, url, is_link)) = links.pop() {
+                    if !url.is_empty() && &out.text[start..] != url.as_ref() {
+                        out.push(&format!(" ({url})"), style);
+                    }
+                    if is_link && let Some(destination) = web_url(&url) {
+                        out.actions
+                            .push((start..out.text.len(), Action::Open(destination)));
+                    }
                 }
-                style.link = !links.is_empty();
+                style.link = links.iter().any(|(_, _, is_link)| *is_link);
             }
             Event::Start(Tag::TableCell) if !out.text.is_empty() && !out.text.ends_with('\n') => {
                 out.text.push_str("  │  ")
@@ -137,12 +176,19 @@ fn parse(source: &str) -> Answer {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn render(source: &str) -> crate::gpui::StyledText {
+pub(crate) fn render(source: &str) -> crate::gpui::InteractiveText {
+    use crate::gpui::InteractiveText;
+    use auris_i18n::Key;
+    let language = crate::gpui_roll::ui_language();
     use crate::gpui::{
         FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, StyledText, px, rgb,
     };
-    let Answer { text, runs } = parse(source);
-    StyledText::new(text).with_highlights(runs.into_iter().map(|(range, s)| {
+    let Answer {
+        text,
+        runs,
+        actions,
+    } = parse(source, Key::AgentCopyCode.get(language));
+    let styled = StyledText::new(text).with_highlights(runs.into_iter().map(|(range, s)| {
         (
             range,
             HighlightStyle {
@@ -157,12 +203,47 @@ pub(crate) fn render(source: &str) -> crate::gpui::StyledText {
                 ..Default::default()
             },
         )
-    }))
+    }));
+    let (ranges, actions): (Vec<_>, Vec<_>) = actions.into_iter().unzip();
+    InteractiveText::new("markdown-body", styled).on_click(ranges, move |index, _, _| {
+        let Some(action) = actions.get(index) else {
+            return;
+        };
+        match action {
+            Action::Copy(code) => crate::gpui_android::markdown_action(code, false),
+            Action::Open(destination) => crate::gpui_android::markdown_action(destination, true),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(source: &str) -> Answer {
+        super::parse(source, "Copy code")
+    }
+
+    #[test]
+    fn only_explicit_web_links_trigger_navigation() {
+        let answer = parse(
+            "[曲](https://example.org/a) ![image](https://example.org/img) [local](file:///a) [bad](javascript:alert) [user](https://name@example.org/)",
+        );
+        assert_eq!(answer.actions.len(), 1);
+        let (range, action) = &answer.actions[0];
+        assert_eq!(&answer.text[range.clone()], "曲 (https://example.org/a)");
+        assert_eq!(action, &Action::Open("https://example.org/a".into()));
+    }
+
+    #[test]
+    fn code_actions_copy_only_their_own_block() {
+        let answer = parse("前文\n\n```rs\n  let a = 1;\n```\n\n`inline`\n\n~~~\n日本語");
+        assert_eq!(answer.actions.len(), 2);
+        for ((range, action), body) in answer.actions.iter().zip(["  let a = 1;", "日本語"]) {
+            assert_eq!(&answer.text[range.clone()], "Copy code");
+            assert_eq!(action, &Action::Copy(body.into()));
+        }
+    }
 
     #[test]
     fn japanese_nested_runs_are_disjoint_and_use_byte_offsets() {
@@ -196,8 +277,13 @@ mod tests {
         let answer = parse("3. [Chord](https://example.org)\n4. 次\n\n```txt\n**raw**");
         assert_eq!(
             answer.text,
-            "3. Chord (https://example.org)\n4. 次\n**raw**"
+            "3. Chord (https://example.org)\n4. 次\n**raw**\nCopy code"
         );
-        assert!(answer.runs.last().unwrap().1.code);
+        assert!(
+            answer
+                .runs
+                .iter()
+                .any(|(r, s)| s.code && &answer.text[r.clone()] == "**raw**")
+        );
     }
 }
