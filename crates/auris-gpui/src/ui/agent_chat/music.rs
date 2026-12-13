@@ -31,7 +31,10 @@ impl AurisApp {
             return;
         }
         for path in paths {
-            if auris_agent::attachment_kind(path).is_none() {
+            if auris_agent::attachment_kind(path).is_none()
+                // The workshop also takes another song, to draw bars of for a medley or mashup.
+                && !auris_agent::workshop::is_project_file(path)
+            {
                 self.music_references_mut().attachment_error = Some(
                     self.t(Key::AgentAttachmentUnsupported)
                         .replace("{name}", &path.to_string_lossy()),

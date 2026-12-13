@@ -1,8 +1,8 @@
 //! Conversational song director and bounded, independently cancellable composers.
 
 use auris_session::workshop::{
-    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, Message, Preferences, Round, Selection,
-    Store,
+    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, InputProject, Message, Preferences, Round,
+    Selection, Store,
 };
 use auris_session::{AgentPreferences, Session, SessionOptions, Settings, SongCandidate, SongIdea};
 use serde_json::json;
@@ -320,6 +320,32 @@ pub fn handoff(
     Ok((store, conversation.info.id))
 }
 
+/// The most projects one conversation may have attached over its whole life.
+pub const MAX_CONVERSATION_INPUTS: usize = 12;
+
+/// Whether an attached file is an Auris project, to be kept as an input of a medley or mashup.
+pub fn is_project_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("auris"))
+}
+
+/// What the director reads, in the conversation, about a project attached to a message.
+fn input_reference(input: &InputProject) -> auris_session::workshop::Reference {
+    let missing = match input.missing.is_empty() {
+        true => String::new(),
+        false => format!(" Missing assets: {}.", input.missing.join(", ")),
+    };
+    auris_session::workshop::Reference {
+        path: input.origin.clone(),
+        text: format!(
+            "Input project {} \"{}\": another Auris song attached for a medley or mashup. Name it by this ID in inputs.{missing} Outline: {}",
+            input.id, input.title, input.outline
+        ),
+        snapshot: None,
+    }
+}
+
 /// Decode explicitly attached symbolic references once, on the background owner.
 fn capture_references(
     paths: &[PathBuf],
@@ -360,7 +386,18 @@ fn capture_references(
 }
 
 fn composition_assignment(candidate: &Candidate, document: &Document) -> String {
+    let inputs: Vec<_> = document
+        .inputs
+        .iter()
+        .filter(|input| candidate.direction.inputs.contains(&input.id))
+        .map(|input| {
+            json!({"source": input.id, "title": input.title,
+                "outline": serde_json::from_str::<serde_json::Value>(&input.outline).unwrap_or_default(),
+                "missing_assets": input.missing})
+        })
+        .collect();
     json!({"assignment":candidate.direction.instructions,
+        "input_projects":(!inputs.is_empty()).then_some(inputs),
         "conversation_summary":conversation_summary(document),
         "conversation":document.model_messages(),
         "user_feedback":feedback_context(document)})
@@ -635,6 +672,27 @@ impl Drop for Owner {
 }
 
 impl Owner {
+    /// This conversation's own copies of the projects attached to the message being sent,
+    /// numbered after its last id. Run here, on the owner's thread, because each is a whole
+    /// project opened and saved again.
+    fn capture_inputs(&self, paths: &[PathBuf]) -> Result<Vec<InputProject>, String> {
+        let held = self.snapshot.document.inputs.len();
+        if held + paths.len() > MAX_CONVERSATION_INPUTS {
+            return Err(format!(
+                "A conversation holds at most {MAX_CONVERSATION_INPUTS} attached projects"
+            ));
+        }
+        let message = self.snapshot.document.messages.len();
+        paths
+            .iter()
+            .zip(self.snapshot.document.next_id + 1..)
+            .map(|(path, id)| {
+                self.store
+                    .capture_input(id, message, path, candidate_options(&self.settings))
+            })
+            .collect()
+    }
+
     fn new(store: Store, settings: Settings, events: mpsc::Sender<Snapshot>) -> Self {
         let (job_sender, job_receiver) = mpsc::channel();
         let mut error = None;
@@ -891,6 +949,8 @@ impl Owner {
                                     usable_sources(&direction.sources, self.planned_parent, |id| {
                                         self.snapshot.candidates.contains_key(&id)
                                     });
+                                direction.inputs =
+                                    usable_inputs(&direction.inputs, &self.snapshot.document);
                                 self.snapshot.document.next_id += 1;
                                 candidates.push(Candidate {
                                     id: self.snapshot.document.next_id,
@@ -1232,6 +1292,18 @@ impl Owner {
                 self.snapshot.document.draft = text.clone();
                 self.snapshot.document.draft_attachments = attachments.clone();
                 self.prefs = *prefs;
+                // Another Auris project is not a reference to read but a song to take bars
+                // of: the conversation keeps its own copy and the composers place from it.
+                let (projects, attachments): (Vec<_>, Vec<_>) = attachments
+                    .into_iter()
+                    .partition(|path| is_project_file(path));
+                let inputs = match self.capture_inputs(&projects) {
+                    Ok(inputs) => inputs,
+                    Err(error) => {
+                        self.snapshot.error = Some(error);
+                        return;
+                    }
+                };
                 let attachments = match crate::validate_attachments(&self.prefs, &attachments)
                     .and_then(|()| self.store.capture_attachments(&attachments))
                 {
@@ -1241,13 +1313,16 @@ impl Owner {
                         return;
                     }
                 };
-                let references = match capture_references(&attachments) {
+                let mut references = match capture_references(&attachments) {
                     Ok(references) => references,
                     Err(error) => {
                         self.snapshot.error = Some(error);
                         return;
                     }
                 };
+                references.extend(inputs.iter().map(input_reference));
+                self.snapshot.document.next_id += inputs.len() as u64;
+                self.snapshot.document.inputs.extend(inputs);
                 self.selection_followup = false;
                 self.planned_parent = self
                     .snapshot
@@ -1283,6 +1358,7 @@ impl Owner {
                 let prompt = json!({"conversation_summary": conversation_summary(&self.snapshot.document),
                     "conversation": self.snapshot.document.model_messages(), "selected": selected, "selected_score":self.planned_parent.and_then(|id| self.snapshot.candidates.get(&id)).map(|c| c.workshop_outline()),
                     "candidate_history": candidate_history,
+                    "input_projects": input_projects(&self.snapshot.document),
                     "preference_evidence": self.snapshot.preferences.context(), "installed_voices": voices}).to_string();
                 let references = self
                     .snapshot
@@ -1905,6 +1981,33 @@ fn usable_sources(requested: &[u64], parent: Option<u64>, saved: impl Fn(u64) ->
     sources
 }
 
+/// The input projects a direction may place bars of: ones this conversation holds, each once, at
+/// most [`auris_session::source_material::MAX_INPUTS`]. As with sources, a guessed ID is dropped
+/// rather than failing the assignment.
+fn usable_inputs(requested: &[u64], document: &Document) -> Vec<u64> {
+    let mut inputs = Vec::new();
+    for &id in requested {
+        if document.inputs.iter().any(|input| input.id == id) && !inputs.contains(&id) {
+            inputs.push(id);
+        }
+    }
+    inputs.truncate(auris_session::source_material::MAX_INPUTS);
+    inputs
+}
+
+/// The input projects the director may name, without their outlines: those travel in the
+/// conversation, on the message each was attached to.
+fn input_projects(document: &Document) -> Vec<serde_json::Value> {
+    document
+        .inputs
+        .iter()
+        .map(|input| {
+            json!({"id": input.id, "title": input.title, "attached_with_message": input.message,
+                "missing_assets": input.missing})
+        })
+        .collect()
+}
+
 fn candidate_options(settings: &Settings) -> SessionOptions {
     let installed = !cfg!(test);
     let mut options = SessionOptions::headless()
@@ -2238,13 +2341,18 @@ fn compose_guided(
     }
     session.begin_agent_request(&candidate.direction.instructions);
     let _ = sender.send(JobEvent::Progress(candidate.id, "planning".into()));
-    let has_sources = !candidate.direction.sources.is_empty();
+    let has_inputs = !candidate.direction.inputs.is_empty();
+    let has_sources = !candidate.direction.sources.is_empty() || has_inputs;
     let base_assignment = json!({"assignment":candidate.direction.instructions,
     "budget":budget_brief(prefs.tool_call_limit()),
     "status":"The user watches this candidate's card and sees only your report_status lines while you work. Always batch report_status in the same tool turn alongside your actual editing calls (never spend a turn calling report_status alone), with one short line in the assignment's language naming the concrete musical work.",
-    "sources":has_sources.then(|| json!({
+    "sources":(!candidate.direction.sources.is_empty()).then(|| json!({
         "candidates":candidate.direction.sources,
         "instruction":"These earlier versions are loaded read-only. To bring material back, call source_material list, then restore the named clips exactly; never rewrite remembered notes. Re-sing restored singer clips."
+    })),
+    "input_projects":has_inputs.then(|| json!({
+        "sources":candidate.direction.inputs,
+        "instruction":auris_toolbox::workshop::INPUT_PROJECTS,
     })),
     "recovery":candidate.error.as_ref().map(|error| json!({
         "last_error":error,
@@ -2261,6 +2369,20 @@ fn compose_guided(
             .add_source_project(source, &format!("candidate {source}"), &path)
             .map_err(|e| {
                 AttemptError::permanent(format!("Source candidate {source} could not be read: {e}"))
+            })?;
+    }
+    // Songs the user attached, in the conversation's own copies beside the candidates.
+    for &input in &candidate.direction.inputs {
+        let path = folder
+            .parent()
+            .unwrap_or(&folder)
+            .join("inputs")
+            .join(input.to_string())
+            .join(auris_session::workshop::INPUT_DOCUMENT);
+        session
+            .add_input_project(input, &format!("input project {input}"), &path)
+            .map_err(|e| {
+                AttemptError::permanent(format!("Input project {input} could not be read: {e}"))
             })?;
     }
     let mut log = composer_log::Log::open(&folder);
@@ -4508,6 +4630,99 @@ mod tests {
     }
 
     #[test]
+    fn inputs_keep_attached_projects_once() {
+        let mut document = Document::default();
+        for id in [4, 7] {
+            document.inputs.push(InputProject {
+                id,
+                ..Default::default()
+            });
+        }
+        assert_eq!(usable_inputs(&[7, 9, 4, 7], &document), [7, 4]);
+        assert!(is_project_file(std::path::Path::new("songs/Old.AURIS")));
+        assert!(!is_project_file(std::path::Path::new("songs/old.mid")));
+    }
+
+    #[test]
+    fn an_attached_project_becomes_an_input_the_director_and_composer_see() {
+        use auris_session::prelude::{Note, Ticks};
+        let dir = tempfile::tempdir().unwrap();
+        let mut song = Session::new(SessionOptions::headless()).unwrap();
+        let track = song.add_singer_track("Voice");
+        let clip = song
+            .add_midi_clip(track, "Hook", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        song.add_note(clip, Note::new(67, Ticks::ZERO, Ticks(960)))
+            .unwrap();
+        let saved = song.save_as(&dir.path().join("Old Song.auris")).unwrap();
+        let answer = json!({"role":"assistant","content":"{\"reply\":\"A medley it is\",\"directions\":[]}"}).to_string();
+        let (url, seen) =
+            crate::tests::mock_server(vec![crate::tests::completion(&answer, "stop")]);
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let (events, _) = mpsc::channel();
+        let store = Store::new(dir.path().join("library"));
+        let mut owner = Owner::new(store.clone(), Settings::default(), events);
+        owner.command(Command::Send(
+            "Make a medley of this".into(),
+            Box::new(prefs),
+            vec![saved.document.clone()],
+        ));
+        assert_eq!(owner.snapshot.error, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(result) = owner.planner.as_mut().unwrap().poll_text() {
+                result.unwrap();
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let document = &owner.snapshot.document;
+        assert_eq!(document.inputs.len(), 1);
+        let input = &document.inputs[0];
+        assert_eq!(input.title, "Old Song");
+        assert_eq!(document.next_id, input.id);
+        assert!(
+            store
+                .input_path(input.id)
+                .join(auris_session::workshop::INPUT_DOCUMENT)
+                .is_file()
+        );
+        // The message keeps no copy of the project as an attachment: it is an input.
+        assert!(document.messages[0].attachments.is_empty());
+        assert!(document.messages[0].references[0].text.contains("Voice"));
+        let requests = seen.lock().unwrap();
+        assert!(requests[0].contains("input_projects"), "{}", requests[0]);
+        assert!(requests[0].contains("Old Song"));
+        drop(requests);
+        let mut candidate = assignment();
+        candidate.direction.inputs = vec![input.id];
+        let brief = composition_assignment(&candidate, document);
+        assert!(brief.contains("\"input_projects\""), "{brief}");
+        assert!(brief.contains("Voice"), "{brief}");
+        // A composer's session holds the conversation's copy, read-only, to place bars from.
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        session
+            .add_input_project(
+                input.id,
+                "input",
+                &store
+                    .input_path(input.id)
+                    .join(auris_session::workshop::INPUT_DOCUMENT),
+            )
+            .unwrap();
+        let listed = session
+            .agent_source_material(auris_session::source_material::Operation::List)
+            .unwrap();
+        assert!(listed.contains("input_project"), "{listed}");
+    }
+
+    #[test]
     fn a_composer_restores_from_a_named_source_candidate() {
         let root = tempfile::tempdir().unwrap();
         let mut earlier = Session::new(SessionOptions::headless()).unwrap();
@@ -4560,6 +4775,7 @@ mod tests {
                 instructions: "Create a short chiptune instrumental".into(),
                 protected_tracks: vec![],
                 sources: vec![],
+                inputs: Vec::new(),
             },
         }
     }

@@ -667,6 +667,11 @@ fn core_error_text(error: &CoreError, language: Language) -> String {
             ),
             format!("プロジェクトのサンプルレート{rate} Hzは、対応範囲（{min}〜{max} Hz）の外です"),
         ),
+        // The detail names tracks and bars in the agent's own words; only agents place excerpts.
+        CoreError::InvalidExcerpt(detail) => (
+            detail.clone(),
+            format!("別の曲の小節を配置できません: {detail}"),
+        ),
     };
     translated(language, english, japanese)
 }

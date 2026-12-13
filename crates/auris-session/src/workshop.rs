@@ -56,6 +56,33 @@ pub struct Direction {
     /// composer may restore exactly; for example the version a user asks to go back to.
     #[serde(default)]
     pub sources: Vec<u64>,
+    /// Input projects of this conversation — other songs the user attached — whose bars the
+    /// composer may place into the score, for a medley or a mashup. See [`InputProject`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<u64>,
+}
+
+/// Another song the user attached for a medley or a mashup, as the conversation holds it.
+///
+/// The conversation keeps its own copy, saved when the message was sent, the way it keeps every
+/// other attachment: what the composers place is the song the user pointed at then, not whatever
+/// the file has become since. Its id comes from [`Document::next_id`], so it never collides with
+/// a candidate's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputProject {
+    /// Stable local ID, shared with candidates' numbering.
+    pub id: u64,
+    /// The song's name, for the user and the director.
+    pub title: String,
+    /// The file the user attached, for display only.
+    pub origin: PathBuf,
+    /// Index of the message it was attached to.
+    pub message: usize,
+    /// Its outline — sections, tempo, key, chords, lyrics and tracks — as the director reads it.
+    pub outline: String,
+    /// Assets the copy could not find, by name; their parts may arrive silent or be left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 /// Persisted candidate identity; IDs also name private artifact directories.
@@ -219,6 +246,9 @@ pub struct Document {
     pub digest: String,
     /// How many leading messages [`Document::digest`] replaces in model context.
     pub digested: usize,
+    /// Other songs attached to this conversation for medleys and mashups, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<InputProject>,
 }
 
 /// When a conversation's model-facing tail is summarized, and how much of it stays verbatim.
@@ -548,6 +578,9 @@ struct Activity {
     /// Seconds since the Unix epoch.
     at: u64,
 }
+
+/// Project file within an input project's folder, [`Store::input_path`].
+pub const INPUT_DOCUMENT: &str = "song/song.auris";
 
 /// Project file within a workshop candidate's folder that recovery resumes.
 pub const CHECKPOINT_DOCUMENT: &str = "checkpoint/checkpoint.auris";
@@ -894,6 +927,57 @@ impl Store {
         }
         Ok(())
     }
+    /// Folder holding input project `id`'s copy; the document inside is [`INPUT_DOCUMENT`].
+    pub fn input_path(&self, id: u64) -> PathBuf {
+        self.root.join("inputs").join(id.to_string())
+    }
+
+    /// Saves this conversation's own copy of an attached project as input `id`, and outlines it.
+    ///
+    /// The project is opened in a session built from `options` and saved into the conversation
+    /// with Save As, so its recordings come along and its SoundFonts stay on the shelf, exactly
+    /// as any project's do. A missing asset does not refuse the attachment; it is named in the
+    /// result, as opening the project names it.
+    pub fn capture_input(
+        &self,
+        id: u64,
+        message: usize,
+        origin: &Path,
+        options: crate::SessionOptions,
+    ) -> Result<InputProject, String> {
+        let mut session = crate::Session::new(options).map_err(|e| e.to_string())?;
+        let missing = session
+            .open(origin)
+            .map_err(|e| format!("{}: {e}", origin.display()))?;
+        let folder = self.input_path(id);
+        if folder.exists() {
+            std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
+        }
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let report = session
+            .save_as(&folder.join("song.auris"))
+            .map_err(|e| format!("{}: {e}", origin.display()))?;
+        let mut missing: Vec<String> = missing.iter().map(|asset| asset.file_name()).collect();
+        missing.extend(report.uncollected.iter().map(|path| {
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        }));
+        let title = origin
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| session.project().name.clone());
+        Ok(InputProject {
+            id,
+            title,
+            origin: origin.to_path_buf(),
+            message,
+            outline: crate::source_material::outline(session.project()).to_string(),
+            missing,
+        })
+    }
+
     /// Preserve explicitly attached files before passing them to the director.
     pub fn capture_attachments(&self, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         crate::conversation_attachments::capture(&self.root, paths)
@@ -1141,6 +1225,7 @@ mod tests {
                         instructions: "Compose".into(),
                         protected_tracks: Vec::new(),
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                     ready,
                     error: None,
@@ -1469,6 +1554,7 @@ mod tests {
                 instructions: "Private production instructions".into(),
                 protected_tracks: vec![],
                 sources: vec![],
+                inputs: Vec::new(),
             }],
             chosen: 0,
         }

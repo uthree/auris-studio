@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::Session;
 use crate::error::SessionError;
 
+mod fit;
 mod outline;
 mod placement;
 pub use outline::outline;
@@ -119,6 +120,31 @@ pub enum Operation {
         keep: Vec<Keep>,
         /// Revision from the latest read_notes or inspect_project.
         expected_revision: String,
+    },
+    /// Measure how bars of a source would sit over other bars, bar against bar, before a
+    /// mashup: the transposition by key, the three transpositions whose written chords agree
+    /// best, per-bar chords, and the tempo and meter of both. Reads written chords only.
+    Fit {
+        /// Source ID of the part laid over, from list.
+        source: u64,
+        /// Its section, as outline names it.
+        section: Option<String>,
+        /// Which occurrence of section, from 1.
+        instance: Option<usize>,
+        /// Its first bar, 1-based, when no section is named.
+        start_bar: Option<u32>,
+        /// How many bars from start_bar.
+        bars: Option<u32>,
+        /// Source ID of the part underneath; omitted measures against the current score.
+        under: Option<u64>,
+        /// The underneath section.
+        under_section: Option<String>,
+        /// Which occurrence of under_section, from 1.
+        under_instance: Option<usize>,
+        /// The underneath first bar, 1-based, when no under_section is named.
+        under_start_bar: Option<u32>,
+        /// How many underneath bars from under_start_bar.
+        under_bars: Option<u32>,
     },
 }
 
@@ -230,6 +256,46 @@ impl Session {
                 Ok(value.to_string())
             }
             Operation::Place { .. } => self.place_from_source(operation),
+            Operation::Fit {
+                source,
+                section,
+                instance,
+                start_bar,
+                bars,
+                under,
+                under_section,
+                under_instance,
+                under_start_bar,
+                under_bars,
+            } => {
+                let over = &self.source(source)?.project;
+                let (from, to) =
+                    placement::source_range(over, section.as_deref(), instance, start_bar, bars)?;
+                let under_project = match under {
+                    Some(id) => &self.source(id)?.project,
+                    None => self.project(),
+                };
+                let (under_from, under_to) = placement::source_range(
+                    under_project,
+                    under_section.as_deref(),
+                    under_instance,
+                    under_start_bar,
+                    under_bars,
+                )?;
+                Ok(fit::fit(
+                    &fit::Stretch {
+                        project: over,
+                        from,
+                        to,
+                    },
+                    &fit::Stretch {
+                        project: under_project,
+                        from: under_from,
+                        to: under_to,
+                    },
+                )
+                .to_string())
+            }
         }
     }
 

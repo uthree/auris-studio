@@ -2172,6 +2172,7 @@ WorkshopThreadUnavailable = "会話を更新できませんでした。制作画
 WorkshopRateStars = "星{{value}}つで評価"
 WorkshopWriteImpressions = "感想を書く…"
 WorkshopEditImpressions = "感想を編集…"
+WorkshopInputProject = "素材にする曲: {{title}}"
 WorkshopFeedbackTitle = "{{label}}「{{song}}」の感想"
 WorkshopFeedbackRating = "評価"
 WorkshopFeedbackComment = "感想（任意）"
