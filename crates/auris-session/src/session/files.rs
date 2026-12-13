@@ -217,15 +217,15 @@ pub struct SaveJob {
     collect_assets: bool,
     audio: Vec<(SourceId, Option<PathBuf>)>,
     fonts: Vec<(SoundFontId, Option<PathBuf>)>,
-    voices: Vec<VoiceConnectionCopy>,
-    voice_banks: Vec<(TrackId, PathBuf)>,
+    voices: Vec<VoiceAssetCopy>,
+    voice_banks: Vec<VoiceAssetCopy>,
     /// The folder the document lived in, whose workspace Save As carries to the new one.
     workspace_from: Option<PathBuf>,
     /// Who the version this save keeps is credited to.
     pub(super) author: crate::versions::Author,
 }
 
-struct VoiceConnectionCopy {
+struct VoiceAssetCopy {
     track: TrackId,
     from: PathBuf,
     stored: AssetPath,
@@ -456,6 +456,38 @@ impl MidiExportJob {
 }
 
 impl SaveJob {
+    /// Track, voice and relative entry for each managed bank this snapshot would copy.
+    /// Multiple tracks may share one bank. External libraries are never collected here.
+    pub fn voice_bank_entries(&self) -> Vec<(String, String, AssetPath)> {
+        self.voice_banks
+            .iter()
+            .filter_map(|asset| {
+                let track = self.project.track(asset.track)?;
+                let voice = track.kind.as_singer()?.voice.as_ref()?;
+                Some((track.name.clone(), voice.name.clone(), asset.stored.clone()))
+            })
+            .collect()
+    }
+
+    /// Like [Self::write_copy], but keep managed offline voices as relative references.
+    /// Rendered audio, connection files and the workspace still follow Save As rules.
+    pub fn write_copy_without_voice_banks(
+        mut self,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<SaveReport>, SessionError> {
+        for asset in self.voice_banks.drain(..) {
+            if let Some(voice) = self
+                .project
+                .track_mut(asset.track)
+                .and_then(|track| track.kind.as_singer_mut())
+                .and_then(|singer| singer.voice.as_mut())
+            {
+                voice.path = asset.stored;
+            }
+        }
+        self.write_copy(cancelled)
+    }
+
     /// Writes a new project folder for sharing without changing the source session's path.
     ///
     /// Use a Save As job aimed at a fresh destination. Audio and project-owned SoundFonts are
@@ -593,7 +625,7 @@ impl SaveJob {
                     }
                 }
             }
-            for VoiceConnectionCopy {
+            for VoiceAssetCopy {
                 track,
                 from,
                 stored,
@@ -642,7 +674,7 @@ impl SaveJob {
                 }
             }
             let mut copied_banks = HashMap::new();
-            for (track, from) in self.voice_banks {
+            for VoiceAssetCopy { track, from, .. } in self.voice_banks {
                 let path = match copied_banks.entry(from) {
                     std::collections::hash_map::Entry::Occupied(copied) => copied.into_mut(),
                     std::collections::hash_map::Entry::Vacant(candidate) => {
@@ -1314,7 +1346,7 @@ impl Session {
             if auris_singer::BackendKind::from_path(&original)
                 == Some(auris_singer::BackendKind::Voicevox)
             {
-                voices.push(VoiceConnectionCopy {
+                voices.push(VoiceAssetCopy {
                     track: track.id,
                     from: original.clone(),
                     stored: voice.path.clone(),
@@ -1322,7 +1354,11 @@ impl Session {
             } else if same_folder {
                 continue;
             } else if original_folder.is_some_and(|folder| is_managed_entry(&original, folder)) {
-                voice_banks.push((track.id, original.clone()));
+                voice_banks.push(VoiceAssetCopy {
+                    track: track.id,
+                    from: original.clone(),
+                    stored: voice.path.clone(),
+                });
             }
             // Resolve against the old folder before moving. This also leaves a useful
             // reference behind when copying a connection fails.
@@ -3995,6 +4031,29 @@ mod tests {
         }
         assert_eq!(live.project_voice_banks()[0].1, entry);
         live.save_in_place().unwrap();
+        let job = live.begin_save_as(&scratch.join("Share.auris")).unwrap();
+        assert_eq!(
+            job.voice_bank_entries(),
+            vec![
+                ("Lead".into(), "Example".into(), reference.clone()),
+                ("Harmony".into(), "Example".into(), reference.clone()),
+            ]
+        );
+        let shared = job
+            .write_copy_without_voice_banks(&not_cancelled)
+            .unwrap()
+            .unwrap();
+        assert!(shared.uncollected.is_empty());
+        assert!(!shared.document.parent().unwrap().join("Voices").exists());
+        let mut recipient = session();
+        recipient.open(&shared.document).unwrap();
+        for track in &recipient.project.tracks {
+            let voice = recipient.singer_voice(track.id).unwrap().unwrap();
+            assert_eq!(voice.path, reference);
+            assert_eq!(voice.name, "Example");
+            assert_eq!(voice.speaker.as_deref(), Some("Singer"));
+        }
+        assert_eq!(live.project_voice_banks()[0].1, entry);
         let copied = live
             .begin_save_as(&scratch.join("Second.auris"))
             .unwrap()

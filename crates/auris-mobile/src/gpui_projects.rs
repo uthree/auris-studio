@@ -22,6 +22,7 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     selected: Option<String>,
     confirm_delete: bool,
+    pub(super) archive: Option<super::project_share::ArchiveReview>,
     pub(super) about: Option<About>,
 }
 
@@ -199,6 +200,9 @@ impl PianoRoll {
     pub(super) fn render_projects(&self, cx: &Context<Self>) -> Div {
         if let Some(about) = &self.project_browser.about {
             return self.render_about(about, cx);
+        }
+        if let Some(review) = &self.project_browser.archive {
+            return self.archive_review(review, cx);
         }
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();

@@ -5,7 +5,17 @@ use crate::{
     projects::archive_project_folder,
 };
 
-use super::{PianoRoll, media::picked_file};
+use super::{PianoRoll, button, media::picked_file, ui_language};
+use crate::gpui::{Div, div, prelude::*, px};
+use auris_i18n::Key;
+
+pub(super) struct ArchiveReview {
+    share: bool,
+    name: String,
+    copy_dir: tempfile::TempDir,
+    job: auris_session::SaveJob,
+    confirming: bool,
+}
 
 const ZIP: &str = "application/zip";
 
@@ -118,23 +128,125 @@ impl PianoRoll {
             let name = export_name(editor.document(), "auris.zip");
             let copy_dir = tempfile::tempdir()?;
             let job = editor.prepare_project_copy(copy_dir.path())?;
-            view.start_file_export(
-                name,
-                ZIP,
+            let review = ArchiveReview {
                 share,
-                move |output| {
-                    let _copy_dir = copy_dir;
-                    let saved = job
-                        .write_copy(&AtomicBool::new(false))
-                        .map_err(|error| error.to_string())?
-                        .ok_or("Project export was cancelled")?;
-                    let folder = saved.document.parent().ok_or("The project has no folder")?;
-                    gpui_file_exchange::pack(folder, output)?;
-                    Ok(saved.uncollected.len())
-                },
-                cx,
-            )
+                name,
+                copy_dir,
+                job,
+                confirming: false,
+            };
+            if !review.job.voice_bank_entries().is_empty() {
+                view.project_browser.archive = Some(review);
+                return Ok(());
+            }
+            view.package_archive(review, false, cx)
         });
+    }
+
+    pub(super) fn archive_review(&self, review: &ArchiveReview, cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let action = |id: &'static str, key: Key| {
+            button(id, key.get(lang))
+                .h_auto()
+                .block()
+                .min_h(px(44.))
+                .py_2()
+                .flex_shrink_0()
+        };
+        let mut body = div()
+            .id("zip-review")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(8.))
+            .child(
+                action("cancel-zip", Key::Cancel).on_click(cx.listener(|v, _, _, cx| {
+                    v.project_browser.archive = None;
+                    cx.notify();
+                })),
+            )
+            .child(Key::MobileZipVoices.get(lang))
+            .child(div().text_sm().child(Key::MobileZipVoiceHelp.get(lang)));
+        for (track, voice, path) in review.job.voice_bank_entries() {
+            let entry = path.resolve(Some(Path::new(""))).unwrap_or_default();
+            body = body.child(
+                div()
+                    .flex_shrink_0()
+                    .text_sm()
+                    .child(format!("{track} — {voice}"))
+                    .child(div().child(entry.display().to_string())),
+            );
+        }
+        let confirmed = review.confirming;
+        div().flex().flex_col().flex_1().min_h_0().child(
+            body.child(
+                action("zip-references", Key::MobileZipReferences)
+                    .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
+            )
+            .child(
+                action(
+                    "zip-include",
+                    if review.confirming {
+                        Key::MobileZipInclude
+                    } else {
+                        Key::MobileZipReview
+                    },
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(review) = &mut v.project_browser.archive {
+                        if confirmed && review.confirming {
+                            v.finish_archive_review(true, cx);
+                        } else {
+                            review.confirming = true;
+                            cx.notify();
+                        }
+                    }
+                })),
+            ),
+        )
+    }
+
+    fn finish_archive_review(&mut self, include: bool, cx: &mut Context<Self>) {
+        if let Some(review) = self.project_browser.archive.take() {
+            self.report_project_operation(cx, |v, cx| v.package_archive(review, include, cx));
+        }
+    }
+
+    fn package_archive(
+        &mut self,
+        review: ArchiveReview,
+        include: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let ArchiveReview {
+            share,
+            name,
+            copy_dir,
+            job,
+            ..
+        } = review;
+        self.start_file_export(
+            name,
+            ZIP,
+            share,
+            move |output| {
+                let _copy_dir = copy_dir;
+                let cancelled = AtomicBool::new(false);
+                let saved = if include {
+                    job.write_copy(&cancelled)
+                } else {
+                    job.write_copy_without_voice_banks(&cancelled)
+                }
+                .map_err(|error| error.to_string())?
+                .ok_or("Project export was cancelled")?;
+                let folder = saved.document.parent().ok_or("The project has no folder")?;
+                gpui_file_exchange::pack(folder, output)?;
+                Ok(saved.uncollected.len())
+            },
+            cx,
+        )
     }
 
     pub(super) fn start_file_export(
