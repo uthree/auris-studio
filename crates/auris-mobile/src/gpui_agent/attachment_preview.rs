@@ -165,8 +165,8 @@ fn midi_roll(notes: Arc<[RollNote]>) -> impl IntoElement {
         )
 }
 
-fn audio_slider(
-    id: &'static str,
+pub(crate) fn audio_slider(
+    id: impl Into<crate::gpui::ElementId>,
     fraction: f32,
     label: String,
     cx: &Context<PianoRoll>,

@@ -20,7 +20,7 @@ use crate::{
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
 mod agent_approval;
-mod attachment_preview;
+pub(crate) mod attachment_preview;
 mod attachments;
 pub(crate) use attachments::pick_reference;
 mod connection;

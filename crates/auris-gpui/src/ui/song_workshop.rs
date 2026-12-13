@@ -1919,22 +1919,19 @@ impl AurisApp {
                 .color(TextColor::Faint),
             );
         }
-        if candidate.recoveries > 0 {
+        let (count, exhausted) = super::workshop_ui::recovery_summary(
+            candidate,
+            running,
+            self.t(Key::WorkshopRecoveryCount),
+        );
+        if let Some(count) = count {
             card = card.child(
-                Label::new(format!(
-                    "{} {}/{}",
-                    self.t(Key::WorkshopRecoveryCount),
-                    candidate.recoveries,
-                    auris_agent::workshop::AUTO_RECOVERY_LIMIT
-                ))
-                .size(TextSize::Small)
-                .color(TextColor::Faint),
+                Label::new(count)
+                    .size(TextSize::Small)
+                    .color(TextColor::Faint),
             );
         }
-        if !running
-            && !candidate.ready
-            && candidate.recoveries >= auris_agent::workshop::AUTO_RECOVERY_LIMIT
-        {
+        if exhausted {
             card = card.child(
                 Label::new(self.t(Key::WorkshopRecoveryLimit))
                     .size(TextSize::Small)

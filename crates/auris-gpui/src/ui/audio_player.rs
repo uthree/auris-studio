@@ -2,104 +2,12 @@
 
 use super::widgets::{ButtonState, ButtonStyle, button_with_content};
 use crate::app::AurisApp;
-use auris_session::OutputPreviewStatus;
 use gpui::{AnyElement, Context, IntoElement, SharedString, canvas, div, prelude::*, relative};
 
-pub(crate) struct PlayerState {
-    status: Option<OutputPreviewStatus>,
-    position: f64,
-    volume: f32,
-    muted: bool,
-}
-
-impl Default for PlayerState {
-    fn default() -> Self {
-        Self {
-            status: None,
-            position: 0.0,
-            volume: 1.0,
-            muted: false,
-        }
-    }
-}
-
-impl Drop for PlayerState {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-impl PlayerState {
-    pub(crate) fn reset_audio(&mut self) {
-        self.stop();
-        self.position = 0.0;
-    }
-
-    pub(crate) fn stop(&mut self) {
-        self.position = self.position();
-        if let Some(status) = self.status.take() {
-            status.stop();
-        }
-    }
-
-    pub(crate) fn start(&mut self, status: OutputPreviewStatus) {
-        self.stop();
-        self.status = Some(status);
-    }
-
-    pub(crate) fn options(&self, duration: f64) -> auris_session::OutputPreviewOptions {
-        let position = self.position();
-        auris_session::OutputPreviewOptions {
-            position_seconds: if position >= duration { 0.0 } else { position },
-            volume: if self.muted { 0.0 } else { self.volume },
-            loop_start_seconds: None,
-        }
-    }
-
-    pub(crate) fn toggle_pause(&self) -> bool {
-        if let Some(status) = &self.status
-            && status.is_active()
-            && status.position_seconds() < status.duration_seconds()
-        {
-            status.set_paused(status.is_playing());
-            true
-        } else {
-            false
-        }
-    }
-
-    fn position(&self) -> f64 {
-        self.status
-            .as_ref()
-            .map_or(self.position, OutputPreviewStatus::position_seconds)
-    }
-
-    /// Whether the current audition reports active playback.
-    pub(super) fn playing(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(OutputPreviewStatus::is_playing)
-    }
-
-    fn seek(&mut self, seconds: f64) {
-        self.position = seconds;
-        if let Some(status) = &self.status {
-            status.seek_seconds(seconds);
-        }
-    }
-
-    fn set_volume(&mut self, volume: f32) {
-        self.volume = volume;
-        self.muted = false;
-        self.apply_volume();
-    }
-
-    fn apply_volume(&self) {
-        if let Some(status) = &self.status {
-            status.set_volume(if self.muted { 0.0 } else { self.volume });
-        }
-    }
-}
+#[path = "preview_player.rs"]
+mod preview_player;
+pub(crate) use preview_player::PlayerState;
+use preview_player::time_label;
 
 #[derive(Clone, Copy)]
 pub(crate) enum PlayerTarget {
@@ -108,11 +16,6 @@ pub(crate) enum PlayerTarget {
     InlineAttachment(usize),
     /// A recording a tool answered with: the conversation row's view key, and the clip.
     ToolAudio(usize, usize),
-}
-
-fn time_label(seconds: f64) -> String {
-    let seconds = seconds.max(0.0).floor() as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 fn note_rect(
@@ -232,23 +135,9 @@ impl AurisApp {
             _ => None,
         };
         // Draft auditions can update while the captured buffer keeps playing.
-        let duration = timeline.as_ref().map_or_else(
-            || {
-                player
-                    .status
-                    .as_ref()
-                    .filter(|s| s.is_active())
-                    .map_or(duration, OutputPreviewStatus::duration_seconds)
-            },
-            |t| t.duration_seconds,
-        );
-        let position = player.position().min(duration);
-        let fraction = if duration > 0.0 {
-            (position / duration) as f32
-        } else {
-            0.0
-        };
-        let muted = player.muted || player.volume == 0.0;
+        let display = player.display(duration, timeline.as_ref().map(|t| t.duration_seconds));
+        let duration = display.duration;
+        let position = display.position;
         let native_id = match target {
             PlayerTarget::Workshop(_)
             | PlayerTarget::Attachment
@@ -257,13 +146,13 @@ impl AurisApp {
         };
         let mut native_player = atelier::AudioPlayer::new(
             SharedString::from(native_id),
-            fraction,
-            time_label(position),
-            time_label(duration),
+            display.fraction(),
+            display.elapsed,
+            display.total,
         )
         .playing(playing)
-        .volume(player.volume)
-        .muted(muted)
+        .volume(display.volume)
+        .muted(display.muted)
         .loading(loading)
         .disabled(!enabled);
         if duration > 0.0 {
@@ -301,8 +190,7 @@ impl AurisApp {
             }))
             .on_mute(cx.listener(move |this, _, _, cx| {
                 if let Some(player) = this.player_mut(target) {
-                    player.muted = !player.muted;
-                    player.apply_volume();
+                    player.toggle_mute();
                 }
                 cx.notify();
             }));

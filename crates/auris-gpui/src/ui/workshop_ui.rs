@@ -346,6 +346,20 @@ pub(super) fn thread_title(thread: &ThreadInfo, fallback: &str) -> String {
     }
 }
 
+/// An earlier failure is not a terminal warning while another attempt is running.
+pub(super) fn recovery_summary(
+    candidate: &Candidate,
+    running: bool,
+    caption: &str,
+) -> (Option<String>, bool) {
+    let limit = auris_agent::workshop::AUTO_RECOVERY_LIMIT;
+    let used = candidate.recoveries;
+    (
+        (used > 0).then(|| format!("{caption} {used}/{limit}")),
+        !running && !candidate.ready && used >= limit,
+    )
+}
+
 pub(super) fn stage_key(stage: &str) -> Key {
     match stage {
         "harmony" => Key::WorkshopHarmonyProgress,

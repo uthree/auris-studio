@@ -155,6 +155,9 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 mod history_ui;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/preview_player.rs"]
+mod preview_player;
 #[path = "gpui_problems.rs"]
 mod problems;
 #[path = "../../auris-gpui/src/ui/problems_ui.rs"]

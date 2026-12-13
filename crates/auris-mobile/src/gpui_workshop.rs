@@ -1,4 +1,5 @@
 //! Touch layout for the desktop Workshop worker.
+use super::preview_player::PlayerState;
 use super::workshop_ui::{CandidateField, CandidateProject, candidate_header};
 use super::workshop_ui::{attachment_label, attachment_row};
 use super::{
@@ -9,6 +10,7 @@ use super::{
     },
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
+use crate::gpui_agent::attachment_preview::audio_slider;
 use crate::gpui_roll::ui_language;
 use auris_agent::workshop::{Command, Snapshot, Workshop};
 use auris_i18n::Key;
@@ -63,8 +65,9 @@ pub(super) struct State {
     snapshot: Option<Snapshot>,
     watcher: Option<Task<()>>,
     error: Option<String>,
-    listening: Option<auris_session::OutputPreviewStatus>,
-    preparing: Option<Task<()>>,
+    players: std::collections::BTreeMap<u64, PlayerState>,
+    listening: Option<u64>,
+    preparing: Option<(u64, Task<()>)>,
 }
 
 impl State {
@@ -121,15 +124,25 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
                         .update(cx, |view, cx| {
                             view.poll_workshop_picker(cx);
                             let state = &mut view.workshop;
-                            if state
-                                .listening
-                                .as_ref()
-                                .is_some_and(|status| !status.is_playing())
+                            if let Some(id) = state.listening
+                                && let Some(player) = state.players.get_mut(&id)
                             {
-                                state.listening = None;
-                                cx.notify();
+                                if !player.active() {
+                                    player.reset_audio();
+                                    state.listening = None;
+                                    cx.notify();
+                                } else if player.playing() && state.open {
+                                    cx.notify();
+                                }
                             }
                             if let Some(snapshot) = state.worker.as_ref().and_then(Workshop::poll) {
+                                if state.snapshot.as_ref().is_some_and(|previous| {
+                                    previous.document.thread_id != snapshot.document.thread_id
+                                }) {
+                                    state.preparing = None;
+                                    state.listening = None;
+                                    state.players.clear();
+                                }
                                 state.snapshot = Some(snapshot);
                                 if state.open {
                                     cx.notify();
@@ -159,12 +172,167 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
 impl PianoRoll {
     fn stop_workshop_audio(&mut self) {
         self.workshop.preparing = None;
-        if self.workshop.listening.take().is_some()
-            && let Ok(editor) = &mut self.editor
+        if let Some(id) = self.workshop.listening.take()
+            && let Some(player) = self.workshop.players.get_mut(&id)
         {
-            editor.mixer_session().stop_output_preview();
+            player.reset_audio();
         }
     }
+
+    fn toggle_workshop_audio(
+        &mut self,
+        id: u64,
+        audio: Arc<auris_session::prelude::AudioBuffer>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .workshop
+            .players
+            .get(&id)
+            .is_some_and(PlayerState::toggle_pause)
+        {
+            cx.notify();
+            return;
+        }
+        if self.workshop.preparing.is_some() {
+            return;
+        }
+        if let Some(previous) = self.workshop.listening.take()
+            && let Some(player) = self.workshop.players.get_mut(&previous)
+        {
+            player.stop();
+        }
+        self.close_agent_file_preview();
+        let Ok(editor) = &self.editor else { return };
+        let rate = editor.session().sample_rate();
+        let duration = audio.duration_seconds();
+        self.workshop.error = None;
+        let task = cx.spawn(async move |view, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move {
+                    auris_session::prepare_output_preview(&audio, rate).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = view.update(cx, |v, cx| {
+                let Some((_, job)) = v.workshop.preparing.take() else {
+                    return;
+                };
+                job.detach();
+                if let Ok(editor) = &mut v.editor {
+                    let player = v.workshop.players.entry(id).or_default();
+                    match prepared.and_then(|buffer| {
+                        editor
+                            .audition_reference(buffer, player.options(duration))
+                            .map_err(|e| e.to_string())
+                    }) {
+                        Ok(status) => {
+                            player.start(status);
+                            v.workshop.listening = Some(id);
+                        }
+                        Err(e) => v.workshop.error = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.workshop.preparing = Some((id, task));
+        cx.notify();
+    }
+
+    fn workshop_player(
+        &self,
+        id: u64,
+        audio: Arc<auris_session::prelude::AudioBuffer>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let empty = PlayerState::default();
+        let player = self.workshop.players.get(&id).unwrap_or(&empty);
+        let display = player.display(audio.duration_seconds(), None);
+        let duration = display.duration;
+        let key = if self
+            .workshop
+            .preparing
+            .as_ref()
+            .is_some_and(|(target, _)| *target == id)
+        {
+            Key::AttachmentPreviewLoading
+        } else if player.playing() {
+            Key::PreviewPause
+        } else {
+            Key::PreviewPlay
+        };
+        let mute = if display.muted {
+            Key::PreviewUnmute
+        } else {
+            Key::PreviewMute
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button(("workshop-play", id as usize), t(key))
+                            .block()
+                            .flex_1()
+                            .min_w_0()
+                            .h_auto()
+                            .min_h(px(44.))
+                            .text_sm()
+                            .py_2()
+                            .when(self.workshop.preparing.is_some(), |b| b.opacity(0.55))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.toggle_workshop_audio(id, audio.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        button(("workshop-mute", id as usize), t(mute))
+                            .block()
+                            .flex_1()
+                            .min_w_0()
+                            .h_auto()
+                            .min_h(px(44.))
+                            .text_sm()
+                            .py_2()
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.workshop.players.entry(id).or_default().toggle_mute();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(audio_slider(
+                ("workshop-seek", id as usize),
+                display.fraction(),
+                format!(
+                    "{} · {} / {}",
+                    t(Key::PreviewSeek),
+                    display.elapsed,
+                    display.total
+                ),
+                cx,
+                move |v, fraction| {
+                    v.workshop
+                        .players
+                        .entry(id)
+                        .or_default()
+                        .seek(f64::from(fraction) * duration)
+                },
+            ))
+            .child(audio_slider(
+                ("workshop-volume", id as usize),
+                display.volume,
+                format!("{} · {:.0}%", t(Key::PreviewVolume), 100. * display.volume),
+                cx,
+                move |v, volume| v.workshop.players.entry(id).or_default().set_volume(volume),
+            ))
+    }
+
     fn request_model(&mut self, result: Result<Command, String>) {
         if self.workshop.transfer.is_some() || self.workshop.pending() {
             return;
@@ -755,6 +923,38 @@ impl PianoRoll {
                     );
                 }
             }
+            let (count, exhausted) = super::workshop_ui::recovery_summary(
+                candidate,
+                running,
+                t(Key::WorkshopRecoveryCount),
+            );
+            if let Some(count) = count {
+                card = card.child(div().text_sm().text_color(rgb(0xb7c7dd)).child(count));
+            }
+            if exhausted {
+                card = card.child(div().text_sm().child(t(Key::WorkshopRecoveryLimit)));
+            }
+            if let Some(audio) = s
+                .candidates
+                .get(&id)
+                .map(|c| c.audio.clone())
+                .or_else(|| s.previews.get(&id).map(|p| p.audio.clone()))
+            {
+                card = card.child(self.workshop_player(id, audio, cx));
+            }
+            if let Some(song) = s.candidates.get(&id) {
+                let lyrics = song.lyrics();
+                if !lyrics.is_empty() {
+                    card = card
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xb7c7dd))
+                                .child(t(Key::WorkshopCandidateLyrics)),
+                        )
+                        .child(lyrics);
+                }
+            }
             if candidate.ready && !running {
                 let feedback = candidate.feedback.as_ref();
                 let thread = doc.thread_id.clone();
@@ -861,52 +1061,6 @@ impl PianoRoll {
                                 v.agent.workshop_preferences()
                             };
                             v.request_model(prefs.map(|p| action.command(p)));
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            if let Some(audio) = s
-                .candidates
-                .get(&id)
-                .map(|c| c.audio.clone())
-                .or_else(|| s.previews.get(&id).map(|p| p.audio.clone()))
-            {
-                buttons = buttons.child(
-                    button(("workshop-play", id as usize), t(Key::HistoryListen)).on_click(
-                        cx.listener(move |v, _, _, cx| {
-                            v.stop_workshop_audio();
-                            v.close_agent_file_preview();
-                            let Ok(editor) = &v.editor else { return };
-                            let rate = editor.session().sample_rate();
-                            let audio = audio.clone();
-                            v.workshop.error = None;
-                            // Closing the panel or switching threads cancels delivery of a late conversion.
-                            v.workshop.preparing = Some(cx.spawn(async move |view, cx| {
-                                let prepared = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        auris_session::prepare_output_preview(&audio, rate)
-                                            .map_err(|e| e.to_string())
-                                    })
-                                    .await;
-                                let _ = view.update(cx, |v, cx| {
-                                    if let Some(job) = v.workshop.preparing.take() {
-                                        job.detach();
-                                    }
-                                    if let Ok(editor) = &mut v.editor {
-                                        match prepared.and_then(|buffer| {
-                                            editor
-                                                .audition_reference(buffer, Default::default())
-                                                .map_err(|e| e.to_string())
-                                        }) {
-                                            Ok(status) => v.workshop.listening = Some(status),
-                                            Err(e) => v.workshop.error = Some(e),
-                                        }
-                                    }
-                                    cx.notify();
-                                });
-                            }));
                             cx.notify();
                         }),
                     ),
