@@ -2708,6 +2708,30 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn keep_performance(
+        &mut self,
+        clip: ClipId,
+        name: &str,
+        family: auris_session::prelude::PresetFamily,
+    ) -> Result<()> {
+        self.session
+            .keep_clip_performance(clip, name, family, "", false)?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn forget_performance(&mut self, name: &str) -> Result<()> {
+        self.session.forget_performance_preset(name)?;
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn apply_preset(&mut self, clip: ClipId, name: &str) -> Result<()> {
+        self.session.apply_performance_preset(clip, name)?;
+        Ok(())
+    }
+
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn session(&self) -> &Session {
         &self.session
@@ -5271,6 +5295,55 @@ mod tests {
         assert_eq!(editor.session.project(), &before);
         editor.redo();
         assert_eq!(editor.session.project(), &routed);
+    }
+
+    #[test]
+    fn agent_performance_presets_preserve_notes_undo_and_use_the_private_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("performance-presets.json");
+        let options = || SessionOptions::headless().with_performance_presets(&file);
+        let mut editor = Editor::open(temp.path(), options()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.clip().unwrap().id;
+        let before = editor.session.project().clone();
+        let run = |editor: &mut Editor, operation: serde_json::Value| {
+            let command = serde_json::from_value(
+                serde_json::json!({"action":"performance_presets","operation":operation}),
+            )
+            .unwrap();
+            editor.agent_command(command, None).unwrap()
+        };
+        editor.begin_agent_request("Apply and keep the piano preset");
+        let list = run(
+            &mut editor,
+            serde_json::json!({"kind":"list","clip":clip.0}),
+        );
+        assert!(list.contains("piano_ballad"));
+        run(
+            &mut editor,
+            serde_json::json!({"kind":"apply","clip":clip.0,"preset":"piano_ballad"}),
+        );
+        assert!(!editor.session.clip_transforms(clip).unwrap().is_empty());
+        assert_eq!(
+            editor.clip().unwrap().notes,
+            before.midi_clip(clip).unwrap().1.notes
+        );
+        run(
+            &mut editor,
+            serde_json::json!({"kind":"save","clip":clip.0,"family":"keys","name":"Soft keys"}),
+        );
+        editor.end_agent_request();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        drop(editor);
+        let mut reopened = Editor::open(temp.path(), options()).unwrap();
+        assert!(reopened.session.performance_preset("Soft keys").is_some());
+        run(
+            &mut reopened,
+            serde_json::json!({"kind":"delete","name":"Soft keys"}),
+        );
+        assert!(reopened.session.performance_preset("Soft keys").is_none());
     }
 
     #[test]

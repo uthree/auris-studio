@@ -187,8 +187,9 @@ fn android_main(app: android_activity::AndroidApp) {
             std::fs::create_dir_all(&cache)?;
             // The session's temporary workspace must live in the app sandbox.
             let _ = tempfile::env::override_temp_dir(&cache.canonicalize()?);
-            let mut options =
-                SessionOptions::headless().with_soundfont_library(root.join("soundfonts.json"));
+            let mut options = SessionOptions::headless()
+                .with_soundfont_library(root.join("soundfonts.json"))
+                .with_performance_presets(root.join("performance-presets.json"));
             let assets = app.asset_manager();
             let dictionary = root
                 .join(auris_session::library::DICTIONARY_FOLDER)

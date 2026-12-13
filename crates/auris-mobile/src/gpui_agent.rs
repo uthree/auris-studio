@@ -71,6 +71,7 @@ const TOOLS: &[&str] = &[
     "set_instrument_params",
     "inspect_performance",
     "set_performance",
+    "performance_presets",
     "set_loop",
     "mixer_graph",
     "automation",
@@ -464,6 +465,76 @@ impl Approval {
                     ));
                 }
                 ("changing instrument controls", summary)
+            }
+            Command::PerformancePresets { operation } => {
+                use auris_session::live_agent::performance::presets::PresetOperation;
+                let lang = ui_language();
+                let target = |clip: u64, voice: &Option<String>| {
+                    let mut scope = format!("{} #{clip}", Key::InspectorClip.get(lang));
+                    if let Some(voice) = voice {
+                        scope.push_str(&format!(" · {voice}"));
+                    }
+                    scope
+                };
+                let title = Key::PerformPresetMenu.get(lang);
+                match operation {
+                    PresetOperation::List { name, family, clip } => {
+                        let mut text = title.to_owned();
+                        if let Some(id) = clip {
+                            text.push_str(&format!(" · {}", target(*id, &None)));
+                        }
+                        if let Some(family) = family {
+                            text.push_str(&format!(
+                                " · {}",
+                                crate::gpui_roll::preset_picker::family_key(*family).get(lang)
+                            ));
+                        }
+                        if let Some(name) = name {
+                            text.push_str(&format!(" · {name}"));
+                        }
+                        ("listing performance presets", text)
+                    }
+                    PresetOperation::Apply {
+                        clip,
+                        preset,
+                        drum_voice,
+                    } => {
+                        let listed = editor.session().performance_preset(preset)?;
+                        (
+                            "applying a performance preset",
+                            format!(
+                                "{title} · {} → {}",
+                                crate::gpui_roll::preset_picker::label(&listed, lang),
+                                target(*clip, drum_voice)
+                            ),
+                        )
+                    }
+                    PresetOperation::Save {
+                        name,
+                        family,
+                        clip,
+                        drum_voice,
+                        replace,
+                        ..
+                    } => {
+                        let action = if *replace { Key::Replace } else { Key::CmdSave };
+                        let source = clip
+                            .map(|id| target(id, drum_voice))
+                            .unwrap_or_else(|| Key::PerformHeading.get(lang).to_string());
+                        (
+                            "saving a performance preset",
+                            format!(
+                                "{title} · {} · {} · {source} → “{name}”",
+                                action.get(lang),
+                                crate::gpui_roll::preset_picker::family_key(*family).get(lang)
+                            ),
+                        )
+                    }
+                    PresetOperation::Delete { name } => (
+                        "deleting a performance preset",
+                        format!("{title} · {} · “{name}”", Key::MenuDelete.get(lang)),
+                    ),
+                }
             }
             Command::InspectPerformance { clip, drum_voice } => (
                 "reading performance settings",
@@ -1298,6 +1369,7 @@ impl AgentPanel {
                     "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
                     "Use existing tracks if the user asks to change their sound. ",
                     "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
+                    "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
                     "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",

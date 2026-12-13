@@ -212,6 +212,8 @@ mod picker_label;
 pub(crate) mod pointer_input;
 #[path = "../../auris-gpui/src/ui/preference_form.rs"]
 mod preference_form;
+#[path = "../../auris-gpui/src/ui/preset_picker.rs"]
+pub(super) mod preset_picker;
 #[cfg(target_os = "android")]
 #[path = "gpui_recording.rs"]
 mod recording;

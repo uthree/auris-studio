@@ -43,6 +43,11 @@ pub(super) enum Panel {
     TimbreMap,
     SoundFonts,
     Parameters,
+    PerformancePresets,
+    #[cfg(target_os = "android")]
+    SavePerformance,
+    #[cfg(target_os = "android")]
+    DeletePerformance,
     Mixer,
     #[cfg(target_os = "android")]
     SignalFlow,
@@ -88,6 +93,11 @@ impl Panel {
             #[cfg(target_os = "android")]
             Self::TimbreMap => auris_i18n::Key::TimbreMap.get(ui_language()),
             Self::SoundFonts => "SoundFonts",
+            #[cfg(target_os = "android")]
+            Self::SavePerformance => auris_i18n::Key::PerformPresetSave.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::DeletePerformance => auris_i18n::Key::PerformPresetDelete.get(ui_language()),
+            Self::PerformancePresets => auris_i18n::Key::PerformPresetMenu.get(ui_language()),
             Self::Parameters => auris_i18n::Key::MobileParameters.get(ui_language()),
             Self::Mixer => auris_i18n::Key::Mixer.get(ui_language()),
             #[cfg(target_os = "android")]
@@ -111,6 +121,156 @@ impl Panel {
             Self::Analysis => auris_i18n::Key::GroupAnalysis.get(ui_language()),
         }
     }
+}
+
+#[cfg(target_os = "android")]
+fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) -> Div {
+    use auris_i18n::Key;
+    use auris_session::prelude::PresetFamily;
+    let lang = ui_language();
+    let mut menu = div().flex().flex_col().gap_2().child(
+        button("manage-presets-back", Panel::PerformancePresets.label())
+            .flex_shrink_0()
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::PerformancePresets, cx))),
+    );
+    if panel == Panel::DeletePerformance {
+        menu = menu.child(Key::PerformPresetDeleteMenu.get(lang));
+        for (index, item) in editor
+            .session()
+            .performance_presets()
+            .into_iter()
+            .filter(|p| !p.builtin)
+            .enumerate()
+        {
+            let name = item.preset.name;
+            menu = menu.child(
+                button(
+                    ("forget-performance", index),
+                    format!("{} · {name}", Key::MenuDelete.get(lang)),
+                )
+                .flex_shrink_0()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.forget_performance(&name), cx);
+                    if view.message.is_none() {
+                        view.show_panel(Panel::PerformancePresets, cx);
+                    }
+                })),
+            );
+        }
+        return menu;
+    }
+    let Some(clip) = editor.roll_clip() else {
+        return menu;
+    };
+    menu = menu.child(Key::PerformPresetSaveFamily.get(lang));
+    for (index, family) in PresetFamily::ALL.into_iter().enumerate() {
+        menu = menu.child(
+            button(
+                ("keep-performance", index),
+                super::preset_picker::family_key(family).get(lang),
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let Ok(editor) = &view.editor else { return };
+                let document = editor.document().to_owned();
+                let revision = editor.session().revision();
+                view.request_text(
+                    Key::PerformPresetName.get(lang),
+                    "",
+                    move |view, name, cx| {
+                        let Ok(editor) = &view.editor else { return };
+                        if view.panel != Panel::SavePerformance
+                            || editor.document() != document
+                            || editor.roll_clip() != Some(clip)
+                            || editor.session().revision() != revision
+                        {
+                            return;
+                        }
+                        view.edit(|editor| editor.keep_performance(clip, name, family), cx);
+                        if view.message.is_none() {
+                            view.show_panel(Panel::PerformancePresets, cx);
+                        }
+                    },
+                    cx,
+                );
+            })),
+        );
+    }
+    menu
+}
+
+fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
+    use super::preset_picker::{family_key, label, matching};
+    use auris_session::{performance_presets::family_hint, prelude::PresetFamily};
+    let mut menu = div().flex().flex_col().gap_2().child(
+        button("presets-back", Panel::Parameters.label())
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Parameters, cx))),
+    );
+    let Some(clip) = editor.roll_clip() else {
+        return menu;
+    };
+    let session = editor.session();
+    let Some((track, midi)) = session.project().midi_clip(clip) else {
+        return menu;
+    };
+    let suggested = session
+        .project()
+        .track(track)
+        .map_or(PresetFamily::Other, family_hint);
+    let current = matching(session, clip, &midi.transforms);
+    let presets = session.performance_presets();
+    #[cfg(target_os = "android")]
+    {
+        if !midi.transforms.is_empty() {
+            menu = menu.child(
+                button("save-performance", Panel::SavePerformance.label())
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::SavePerformance, cx)),
+                    ),
+            );
+        }
+        if presets.iter().any(|item| !item.builtin) {
+            menu = menu.child(
+                button("delete-performance", Panel::DeletePerformance.label())
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::DeletePerformance, cx)),
+                    ),
+            );
+        }
+    }
+    let mut families = PresetFamily::ALL;
+    families.sort_by_key(|family| *family != suggested);
+    for family in families {
+        let mut rows = presets
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.preset.family == family)
+            .peekable();
+        if rows.peek().is_none() {
+            continue;
+        }
+        menu = menu.child(family_key(family).get(ui_language()));
+        for (index, item) in rows {
+            let name = item.preset.name.clone();
+            let active = current
+                .as_ref()
+                .is_some_and(|held| held.preset.name == name);
+            menu = menu.child(
+                button(("performance-preset", index), label(item, ui_language()))
+                    .flex_shrink_0()
+                    .when(active, |row| row.bg(rgb(0x246662)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(|editor| editor.apply_preset(clip, &name), cx);
+                        if view.message.is_none() {
+                            view.show_panel(Panel::Parameters, cx);
+                        }
+                    })),
+            );
+        }
+    }
+    menu
 }
 
 impl PianoRoll {
@@ -416,7 +576,36 @@ impl PianoRoll {
             }
             #[cfg(not(target_os = "android"))]
             Panel::SoundFonts => self.soundfonts.controls(content, editor, cx),
+            #[cfg(target_os = "android")]
+            Panel::SavePerformance | Panel::DeletePerformance => {
+                content.child(manage_performance(editor, self.panel, cx))
+            }
+            Panel::PerformancePresets => content.child(performance_presets(editor, cx)),
             Panel::Parameters => {
+                let content =
+                    content.children(editor.roll_clip().map(|clip| {
+                        use auris_i18n::Key;
+                        let session = editor.session();
+                        let stack = session.clip_transforms(clip).unwrap_or_default();
+                        let label = super::preset_picker::matching(session, clip, stack)
+                            .map(|listed| super::preset_picker::label(&listed, ui_language()))
+                            .unwrap_or_else(|| {
+                                if stack.is_empty() {
+                                    Key::PerformPresetNone
+                                } else {
+                                    Key::PerformPresetCustom
+                                }
+                                .get(ui_language())
+                                .to_owned()
+                            });
+                        button(
+                            "perform-preset",
+                            format!("{} · {label}", Key::PerformPresetMenu.get(ui_language())),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.show_panel(Panel::PerformancePresets, cx)
+                        }))
+                    }));
                 let track = editor.track();
                 let content = if editor.current_instrument() == Some(SFX_ID) {
                     content
