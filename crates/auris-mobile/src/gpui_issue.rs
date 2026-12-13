@@ -23,24 +23,12 @@ pub(super) struct Report {
 }
 
 fn copy(markdown: &str, open_github: bool) -> Result<bool, String> {
+    crate::gpui_android::copy_private_text(markdown)?;
+    if !open_github {
+        return Ok(true);
+    }
     mobile_jni::with_env(|env| {
         let activity = mobile_jni::activity(env)?;
-        let text = env.new_string(markdown).map_err(|e| e.to_string())?;
-        let copied = env
-            .call_method(
-                &activity,
-                jni_str!("copyIssueDraft"),
-                jni_sig!("(Ljava/lang/String;)Z"),
-                &[JValue::Object(&text)],
-            )
-            .and_then(|v| v.z())
-            .map_err(|e| e.to_string())?;
-        if !copied {
-            return Err("Could not copy the draft".into());
-        }
-        if !open_github {
-            return Ok(true);
-        }
         let destination = env
             .new_string(issue_ui::NEW_ISSUE)
             .map_err(|e| e.to_string())?;

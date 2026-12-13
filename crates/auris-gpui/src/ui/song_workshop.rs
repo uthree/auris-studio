@@ -1716,31 +1716,47 @@ impl AurisApp {
                     .into_any_element(),
             },
         );
-        let description = div()
-            .flex()
-            .items_start()
-            .gap(spacing.xs)
-            .group("workshop-copy")
-            .text_size(theme.atelier.typography.size_sm)
-            .text_color(theme.text_muted)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(agent_components::selectable_text(
-                        gpui::SharedString::from(format!("song-concept-{id}")),
-                        candidate.direction.description.clone(),
-                        window,
-                        cx,
-                    )),
-            )
-            .child(self.workshop_copy_button(
-                ("song-copy-concept", index),
-                Key::WorkshopCopyConcept,
-                candidate.direction.description.clone(),
-                window,
-                cx,
-            ));
+        use super::workshop_ui::{CandidateField, candidate_header};
+        let header = candidate_header(
+            snapshot,
+            candidate,
+            badges,
+            spacing.xs,
+            theme.text_muted,
+            |field, row| {
+                let (copy_id, key, text) = field.content(candidate);
+                let (row, selector) = match field {
+                    CandidateField::Title => (
+                        row.text_size(theme.atelier.typography.size_lg)
+                            .font_weight(theme.atelier.typography.heading_weight),
+                        "song-title",
+                    ),
+                    CandidateField::Concept => (
+                        row.text_size(theme.atelier.typography.size_sm)
+                            .text_color(theme.text_muted),
+                        "song-concept",
+                    ),
+                };
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(agent_components::selectable_text(
+                            gpui::SharedString::from(format!("{selector}-{id}")),
+                            text.to_owned(),
+                            window,
+                            cx,
+                        )),
+                )
+                .child(self.workshop_copy_button(
+                    (copy_id, index),
+                    key,
+                    text.to_owned(),
+                    window,
+                    cx,
+                ))
+            },
+        );
         let mut card = div()
             .id(("song-candidate", index))
             .debug_selector(move || format!("song-candidate-{index}"))
@@ -1765,44 +1781,7 @@ impl AurisApp {
                     colors.border
                 })
             })
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(spacing.xs)
-                    .group("workshop-copy")
-                    .text_size(theme.atelier.typography.size_lg)
-                    .font_weight(theme.atelier.typography.heading_weight)
-                    // The name the user and the director both call this song by, such as 1B.
-                    .when_some(snapshot.document.candidate_label(id), |row, label| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.text_muted)
-                                .child(label),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(agent_components::selectable_text(
-                                gpui::SharedString::from(format!("song-title-{id}")),
-                                candidate.direction.title.clone(),
-                                window,
-                                cx,
-                            )),
-                    )
-                    .child(self.workshop_copy_button(
-                        ("song-copy-title", index),
-                        Key::WorkshopCopyTitle,
-                        candidate.direction.title.clone(),
-                        window,
-                        cx,
-                    )),
-            )
-            .child(badges)
-            .child(description);
+            .children(header);
         if let Some(stage) = snapshot.progress.get(&id) {
             let stage_label = self.t(super::workshop_ui::stage_key(stage));
             // The composer's own words when it has said what it is doing.

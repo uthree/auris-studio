@@ -10,6 +10,28 @@ use gpui_mobile::{
 
 use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
+/// Keep user-authored text out of Android clipboard preview overlays.
+pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> {
+    use ::jni::objects::JValue;
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let text = env.new_string(value).map_err(|e| e.to_string())?;
+        let copied = env
+            .call_method(
+                &activity,
+                jni_str!("copyPrivateText"),
+                jni_sig!("(Ljava/lang/String;)Z"),
+                &[JValue::Object(&text)],
+            )
+            .and_then(|v| v.z())
+            .map_err(|e| e.to_string())?;
+        if !copied {
+            return Err("Could not copy text to the clipboard".into());
+        }
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
     static HOOK: std::sync::Once = std::sync::Once::new();

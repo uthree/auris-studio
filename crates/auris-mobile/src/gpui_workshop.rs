@@ -1,5 +1,5 @@
 //! Touch layout for the desktop Workshop worker.
-use super::workshop_ui::CandidateProject;
+use super::workshop_ui::{CandidateField, CandidateProject, candidate_header};
 use super::workshop_ui::{attachment_label, attachment_row};
 use super::{
     PianoRoll, button,
@@ -54,6 +54,7 @@ pub(super) struct State {
     saved: Option<String>,
     saving: bool,
     opening: Option<Task<()>>,
+    copied: Option<(String, u64, CandidateField, Task<()>)>,
     expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
     menu: Option<String>,
@@ -609,15 +610,9 @@ impl PianoRoll {
                 .gap(px(5.))
                 .flex_shrink_0()
                 .p(px(7.))
-                .bg(rgb(0x29354a))
-                .child(format!(
-                    "{} · {}",
-                    doc.candidate_label(id).unwrap_or_default(),
-                    candidate.direction.title
-                ))
-                .child(candidate.direction.description.clone());
+                .bg(rgb(0x29354a));
             let draft = !s.candidates.contains_key(&id) && s.previews.contains_key(&id);
-            card = card.child(candidate_badges(s, candidate, draft, px(5.), |badge| {
+            let badges = candidate_badges(s, candidate, draft, px(5.), |badge| {
                 let accent = matches!(badge, CandidateBadge::Selected | CandidateBadge::Generating);
                 let label = match badge {
                     CandidateBadge::Selected => t(Key::WorkshopSelected).into(),
@@ -646,7 +641,67 @@ impl PianoRoll {
                     .py(px(3.))
                     .bg(rgb(if accent { 0x26635f } else { 0x354760 }))
                     .child(label)
-            }));
+            });
+            card = card.children(candidate_header(
+                s,
+                candidate,
+                badges,
+                px(5.),
+                rgb(0xb7c7dd).into(),
+                |field, row| {
+                    let (copy_id, key, text) = field.content(candidate);
+                    let thread = doc.thread_id.clone();
+                    let copied = state
+                        .copied
+                        .as_ref()
+                        .is_some_and(|(source, song, part, _)| {
+                            source == &thread && *song == id && *part == field
+                        });
+                    let value = text.to_owned();
+                    let content = div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(field == CandidateField::Concept, |d| {
+                            d.text_sm().text_color(rgb(0xb7c7dd))
+                        })
+                        .child(value.clone());
+                    row.flex_shrink_0().child(content).child(
+                        button(
+                            (copy_id, id as usize),
+                            t(if copied { Key::CopiedToClipboard } else { key }),
+                        )
+                        .block()
+                        .text_sm()
+                        .min_h(px(44.))
+                        .h_auto()
+                        .py_2()
+                        .w(px(112.))
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            match crate::gpui_android::copy_private_text(&value) {
+                                Ok(()) => {
+                                    let timer = cx.spawn(async move |view, cx| {
+                                        cx.background_executor()
+                                            .timer(Duration::from_millis(1600))
+                                            .await;
+                                        let _ = view.update(cx, |view, cx| {
+                                            if let Some((_, _, _, task)) =
+                                                view.workshop.copied.take()
+                                            {
+                                                task.detach();
+                                            }
+                                            cx.notify();
+                                        });
+                                    });
+                                    view.workshop.copied = Some((thread.clone(), id, field, timer));
+                                }
+                                Err(error) => view.workshop.error = Some(error),
+                            }
+                            cx.notify();
+                        })),
+                    )
+                },
+            ));
             let running = s.progress.contains_key(&id);
             if let Some(stage) = s.progress.get(&id) {
                 card = card.child(

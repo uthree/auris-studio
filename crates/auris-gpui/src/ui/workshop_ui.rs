@@ -106,6 +106,52 @@ pub(super) fn attachment_row(reference: impl IntoElement, remove: impl IntoEleme
         .child(remove)
 }
 
+/// The title and concept are copied separately, without the candidate address or badges.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CandidateField {
+    Title,
+    Concept,
+}
+
+impl CandidateField {
+    pub(super) fn content(self, candidate: &Candidate) -> (&'static str, Key, &str) {
+        match self {
+            Self::Title => (
+                "song-copy-title",
+                Key::WorkshopCopyTitle,
+                &candidate.direction.title,
+            ),
+            Self::Concept => (
+                "song-copy-concept",
+                Key::WorkshopCopyConcept,
+                &candidate.direction.description,
+            ),
+        }
+    }
+}
+
+/// Keep the director's address beside the title, with live badges before the concept.
+/// Desktop supplies selectable text and hover controls, touch supplies visible actions.
+pub(super) fn candidate_header(
+    snapshot: &Snapshot,
+    candidate: &Candidate,
+    badges: Div,
+    gap: gpui::Pixels,
+    muted: gpui::Hsla,
+    mut render: impl FnMut(CandidateField, Div) -> Div,
+) -> [Div; 3] {
+    let row = || div().flex().items_start().gap(gap).group("workshop-copy");
+    let title = row().when_some(
+        snapshot.document.candidate_label(candidate.id),
+        |row, label| row.child(div().flex_shrink_0().text_color(muted).child(label)),
+    );
+    [
+        render(CandidateField::Title, title),
+        badges,
+        render(CandidateField::Concept, row()),
+    ]
+}
+
 /// A duration as a clock reads it: `4:05`, or `1:02:05` past the hour.
 fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;

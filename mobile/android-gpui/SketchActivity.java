@@ -117,7 +117,7 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
-    public boolean copyIssueDraft(String text) {
+    public boolean copyPrivateText(String text) {
         try {
             ClipData data = ClipData.newPlainText("Auris Studio", text);
             android.os.PersistableBundle extras = new android.os.PersistableBundle();
