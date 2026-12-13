@@ -474,7 +474,7 @@ pub enum Command {
     Automation {
         /// Exact parameter address.
         target: automation::ControlTarget,
-        /// Paged read, atomic set or clear.
+        /// Paged read, atomic set, local gain_ride for track_gain, or clear.
         operation: automation::Operation,
         /// Required for writes; copied from the latest read.
         expected_revision: Option<String>,

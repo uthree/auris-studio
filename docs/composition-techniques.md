@@ -534,6 +534,30 @@ arrangement do all the work. To make a section recede without an obvious drop in
 automate a low-pass or a send instead of the fader, taking care not to remove the melody's
 upper partials or the voice's consonants.
 
+### A word disappears in the band
+
+Compare the same pickup and first word with the lead alone and in the full band.
+If the solo is already unclear, check the sung take and syllable timing. If the
+band hides a clear consonant, isolate the competing attack. Check the time just
+before the written note too. A cymbal, a guitar chord and a doubled voice can
+start together without all three needing to move.
+
+For a short dip, read the competing track's `track_gain` automation. Use
+`gain_ride` with the returned revision. The four absolute ticks mark the
+start of the ramp, arrival at the offset, start of the release and return to
+the original level. For example, at 160 BPM and 960 ticks per quarter, a
+trial around tick 76800 could use:
+
+```json
+{"kind":"gain_ride","start_tick":76440,"full_tick":76640,"release_tick":76944,"end_tick":77280,"offset_db":-3}
+```
+
+The offset follows the existing linear slope. A hold curve or a point strictly
+inside that span prevents the edit. Keep the baseline lane for comparison.
+Listen for the word and the impact of the downbeat together. A dip that
+just softens the drums misses the point. Try spacing the competing attack
+in arrangement if the level change fails. Only keep an audible improvement.
+
 ### normalize_mix last
 
 Run `normalize_mix` after the last balance change, then measure the whole song with

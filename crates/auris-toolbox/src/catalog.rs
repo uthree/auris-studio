@@ -399,6 +399,7 @@ pub mod tool_help {
             ]),
             "automation" => serde_json::json!([
                 {"project":project,"target":{"kind":"track_gain","track":1},"operation":{"kind":"read"}},
+                {"project":project,"target":{"kind":"track_gain","track":1},"expected_revision":"copy-from-automation-read","operation":{"kind":"gain_ride","start_tick":76440,"full_tick":76640,"release_tick":76944,"end_tick":77280,"offset_db":-3}},
                 {"project":project,"target":{"kind":"track_gain","track":1},"expected_revision":"copy-from-automation-read","operation":{"kind":"set","points":[{"at_tick":0,"value":-12}],"replace":false,"curve":"linear"}}
             ]),
             "history" => serde_json::json!([
