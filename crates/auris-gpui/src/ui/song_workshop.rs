@@ -725,12 +725,9 @@ impl AurisApp {
             return;
         }
         // Keep any feedback already drafted, and let the user refine the request before sending.
-        if !s.brief.content().contains(&request) {
-            let prefix = if s.brief.content().is_empty() {
-                request
-            } else {
-                format!("{request}\n\n")
-            };
+        if let Some(prefix) =
+            super::workshop_ui::more_candidates_prefix(s.brief.content(), &request)
+        {
             s.brief.replace(0..0, &prefix);
         }
         s.active_field = Some(0);
@@ -2046,45 +2043,40 @@ impl AurisApp {
                     })),
             ),
         );
-        if !snapshot.preferences.digest.is_empty() {
-            list = list.child(
+        list = list.child(super::workshop_ui::memory_list(
+            &snapshot.preferences,
+            spacing.xs,
+            |digest| {
                 ListItem::new(
                     "song-memory-digest",
                     self.t(Key::PreferenceDigest).to_owned(),
                 )
                 .icon(IconName::Music)
-                .description(snapshot.preferences.digest.clone()),
-            );
-        }
-        for (index, selection) in snapshot.preferences.selections.iter().enumerate() {
-            let Some(chosen) = selection.alternatives.get(selection.chosen) else {
-                continue;
-            };
-            let conversation = selection.conversation.clone();
-            let candidate = selection.candidate;
-            list = list.child(
-                ListItem::new(
-                    ("song-memory-item", index),
-                    format!("{} — {}", chosen.title, chosen.description),
-                )
-                .icon(IconName::Music)
-                .description(selection.context.clone())
-                .trailing(
-                    Button::new(
-                        ("song-forget-choice", index),
-                        self.t(Key::WorkshopForgetChoice),
+                .description(digest)
+            },
+            |index, title, selection| {
+                let conversation = selection.conversation.clone();
+                let candidate = selection.candidate;
+
+                ListItem::new(("song-memory-item", index), title)
+                    .icon(IconName::Music)
+                    .description(selection.context.clone())
+                    .trailing(
+                        Button::new(
+                            ("song-forget-choice", index),
+                            self.t(Key::WorkshopForgetChoice),
+                        )
+                        .ghost()
+                        .size(atelier::ControlSize::Small)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = &this.song_workshop {
+                                s.send(Command::ForgetChoice(conversation.clone(), candidate));
+                            }
+                            cx.notify();
+                        })),
                     )
-                    .ghost()
-                    .size(atelier::ControlSize::Small)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = &this.song_workshop {
-                            s.send(Command::ForgetChoice(conversation.clone(), candidate));
-                        }
-                        cx.notify();
-                    })),
-                ),
-            );
-        }
+            },
+        ));
         list.into_any_element()
     }
 }

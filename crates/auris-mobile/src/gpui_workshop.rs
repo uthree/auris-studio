@@ -86,6 +86,8 @@ pub(super) struct State {
     copied: Option<(String, u64, CandidateField, Task<()>)>,
     expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
+    show_memory: bool,
+    confirm_forget: bool,
     menu: Option<String>,
     deleting: Option<String>,
     worker: Option<Workshop>,
@@ -572,6 +574,8 @@ impl PianoRoll {
         self.close_agent_file_preview();
         self.workshop.references = Default::default();
         self.workshop.opening = None;
+        self.workshop.show_memory = false;
+        self.workshop.confirm_forget = false;
         self.workshop.open = false;
         // Keep draining snapshots while a composition runs behind another panel.
     }
@@ -731,8 +735,168 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(7.))
-            .children(self.workshop_files(doc, pending || s.planning || !s.progress.is_empty(), cx))
-            .child(t(Key::WorkshopThreads));
+            .children(self.workshop_files(
+                doc,
+                pending || s.planning || !s.progress.is_empty(),
+                cx,
+            ));
+        let idle = !pending && !s.planning && s.progress.is_empty();
+        if idle && !doc.rounds.is_empty() {
+            let thread = doc.thread_id.clone();
+            body = body.child(
+                button("workshop-more", t(Key::WorkshopMoreCandidates))
+                    .h_auto()
+                    .block()
+                    .min_h(px(44.))
+                    .py_2()
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let state = &mut v.workshop;
+                        let Some(snapshot) = &state.snapshot else {
+                            return;
+                        };
+                        let doc = &snapshot.document;
+                        if state.pending()
+                            || snapshot.planning
+                            || !snapshot.progress.is_empty()
+                            || doc.thread_id != thread
+                        {
+                            return;
+                        }
+                        let mut draft = doc.draft.clone();
+                        if let Some(prefix) = super::workshop_ui::more_candidates_prefix(
+                            &draft,
+                            t(Key::WorkshopMoreCandidatesRequest),
+                        ) {
+                            draft.insert_str(0, &prefix);
+                        }
+                        let thread = thread.clone();
+                        v.request_text_with_mode(
+                            t(Key::WorkshopMoreCandidates),
+                            &draft,
+                            true,
+                            move |v, text, cx| {
+                                let state = &mut v.workshop;
+                                let Some(snapshot) = &state.snapshot else {
+                                    return;
+                                };
+                                if !state.open
+                                    || state.pending()
+                                    || snapshot.document.thread_id != thread
+                                    || snapshot.planning
+                                    || !snapshot.progress.is_empty()
+                                {
+                                    return;
+                                }
+                                let files = snapshot.document.draft_attachments.clone();
+                                state.send(Ok(Command::ThreadDraft(thread, text.into(), files)));
+                                cx.notify();
+                            },
+                            cx,
+                        );
+                    })),
+            );
+        }
+        if !doc.draft.is_empty() {
+            body = body.child(div().text_sm().flex_shrink_0().child(doc.draft.clone()));
+        }
+        body = body.child(
+            button("workshop-history", t(Key::WorkshopMemoryView))
+                .min_h(px(44.))
+                .flex_shrink_0()
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.workshop.show_memory ^= true;
+                    v.workshop.confirm_forget = false;
+                    cx.notify();
+                })),
+        );
+        if state.show_memory {
+            let enabled = s.preferences.enabled;
+            let toggle = button(
+                "workshop-memory",
+                format!(
+                    "{} {}",
+                    if enabled { "[x]" } else { "[ ]" },
+                    t(Key::WorkshopMemory)
+                ),
+            )
+            .min_h(px(44.))
+            .flex_shrink_0();
+            body = body.child(toggle.when(idle, |b| {
+                b.on_click(cx.listener(move |v, _, _, cx| {
+                    v.workshop.send(Ok(Command::Memory(!enabled)));
+                    cx.notify();
+                }))
+            }));
+            // The archived choices can outlive an emptied digest.
+            if idle {
+                let confirming = state.confirm_forget;
+                body = body.child(
+                    row()
+                        .when(confirming, |r| {
+                            r.child(
+                                button("cancel-forget", t(Key::Cancel))
+                                    .min_h(px(44.))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.workshop.confirm_forget = false;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            button("clear-memory", t(Key::WorkshopForget))
+                                .min_h(px(44.))
+                                .when(confirming, |b| b.bg(rgb(0x913939)))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if confirming
+                                        && v.workshop.confirm_forget
+                                        && !v.workshop.pending()
+                                    {
+                                        v.workshop.send(Ok(Command::Forget));
+                                    }
+                                    v.workshop.confirm_forget = !confirming;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            body = body.child(super::workshop_ui::memory_list(
+                &s.preferences,
+                px(7.),
+                |digest| {
+                    div()
+                        .text_sm()
+                        .child(t(Key::PreferenceDigest))
+                        .child(div().child(digest))
+                },
+                |index, title, selection| {
+                    let conversation = selection.conversation.clone();
+                    let candidate = selection.candidate;
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .child(title)
+                        .child(selection.context.clone())
+                        .when(idle, |d| {
+                            d.child(
+                                button(("forget-choice", index), t(Key::WorkshopForgetChoice))
+                                    .min_h(px(44.))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.workshop.confirm_forget = false;
+                                        v.workshop.send(Ok(Command::ForgetChoice(
+                                            conversation.clone(),
+                                            candidate,
+                                        )));
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                },
+            ));
+        }
+        body = body.child(t(Key::WorkshopThreads));
         if s.threads.iter().any(|thread| thread.archived) {
             body = body.child(
                 row().child(

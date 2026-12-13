@@ -16,6 +16,38 @@ use std::{
     sync::Arc,
 };
 
+pub(super) fn more_candidates_prefix(draft: &str, request: &str) -> Option<String> {
+    if draft.contains(request) {
+        None
+    } else if draft.is_empty() {
+        Some(request.to_owned())
+    } else {
+        Some(format!("{request}\n\n"))
+    }
+}
+
+pub(super) fn memory_list<D: IntoElement, I: IntoElement>(
+    preferences: &auris_session::workshop::Preferences,
+    gap: gpui::Pixels,
+    digest: impl FnOnce(String) -> D,
+    mut item: impl FnMut(usize, String, &auris_session::workshop::Selection) -> I,
+) -> Div {
+    let mut list = div().flex().flex_col().gap(gap).flex_shrink_0();
+    if !preferences.digest.is_empty() {
+        list = list.child(digest(preferences.digest.clone()));
+    }
+    for (index, selection) in preferences.selections.iter().enumerate() {
+        if let Some(chosen) = selection.alternatives.get(selection.chosen) {
+            list = list.child(item(
+                index,
+                format!("{} — {}", chosen.title, chosen.description),
+                selection,
+            ));
+        }
+    }
+    list
+}
+
 #[derive(Clone)]
 pub(super) enum CandidateProject {
     Finished(Arc<SongCandidate>),
