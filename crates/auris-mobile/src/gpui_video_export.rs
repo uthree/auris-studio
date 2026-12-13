@@ -185,7 +185,13 @@ impl PianoRoll {
                 move |destination| {
                     worker
                         .render(|progress| job.render_android(destination, progress))
-                        .map(|_| 0)
+                        .map(|summary| {
+                            super::project_share::FileReport::Media(
+                                super::export_report::ExportReport::Video {
+                                    seconds: summary.seconds,
+                                },
+                            )
+                        })
                 },
                 cx,
             )?;

@@ -47,6 +47,7 @@ MobileZipVoiceHelp = "参照だけを残すと、以下のモデルフォルダ�
 MobileZipReferences = "モデルは参照のみ"
 MobileZipInclude = "規約を確認してモデルを含める"
 MobileZipReview = "モデルの共有条件を確認"
+MobileZipIncomplete = "ZIP に含められなかったプロジェクトファイルが {{count}} 件あります"
 MobileExportZip = "ZIPを書出"
 MobileShareProject = "プロジェクトを共有"
 MobileNoProjects = "プロジェクトはありません"

@@ -432,6 +432,14 @@ public final class SketchActivity extends NativeActivity {
                     Files.copy(file, output);
                 }
                 name = file.getFileName().toString();
+                try {
+                    String actual = documentName(uri);
+                    if (actual != null && !actual.trim().isEmpty()) {
+                        name = actual;
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // The write succeeded even if the provider denies metadata reads.
+                }
             } else {
                 name = copyDocumentImport(uri, request);
             }

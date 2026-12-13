@@ -43,6 +43,7 @@ pub mod drums;
 pub mod envelope;
 mod envelope_ui;
 pub mod event_list;
+mod export_report;
 pub(crate) mod expression;
 pub(crate) mod glissando;
 mod graph_paint;

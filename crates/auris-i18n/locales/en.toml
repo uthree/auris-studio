@@ -47,6 +47,7 @@ MobileZipVoiceHelp = "Keep references to omit these model folders. Saved takes a
 MobileZipReferences = "Keep references only"
 MobileZipInclude = "I checked the terms. Include models"
 MobileZipReview = "Review model sharing terms"
+MobileZipIncomplete = "{{count}} project file(s) could not be included in the ZIP"
 MobileExportZip = "Export ZIP"
 MobileShareProject = "Share Project"
 MobileNoProjects = "No projects"

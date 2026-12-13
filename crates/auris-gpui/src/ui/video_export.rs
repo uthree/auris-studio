@@ -366,11 +366,10 @@ impl AurisApp {
                 let language = this.language();
                 let message = match rendered {
                     Ok(summary) => {
-                        let text = messages::exported_video(
-                            language,
-                            path.display().to_string(),
-                            Seconds(summary.seconds).format_clock(),
-                        );
+                        let text = super::export_report::ExportReport::Video {
+                            seconds: summary.seconds,
+                        }
+                        .saved(language, &path.display().to_string());
                         this.set_status(text.clone());
                         Ok(text)
                     }

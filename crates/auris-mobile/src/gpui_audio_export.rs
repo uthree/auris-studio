@@ -181,13 +181,21 @@ impl PianoRoll {
                             job.render_delivery(
                                 output, &settings, &options, &shaping, intro_loop, progress,
                             )
-                            .map(|_| ())
+                            .map(|file| {
+                                super::export_report::ExportReport::Audio {
+                                    seconds: file.seconds,
+                                    peak_db: file.shaping.peak_db,
+                                }
+                            })
                         } else {
                             job.render_to_audio(output, &settings, &options, progress)
-                                .map(|_| ())
+                                .map(|summary| super::export_report::ExportReport::Audio {
+                                    seconds: summary.seconds,
+                                    peak_db: summary.peak_db,
+                                })
                         }
                     })
-                    .map(|()| 0)
+                    .map(super::project_share::FileReport::Media)
             },
             cx,
         )?;
@@ -225,7 +233,7 @@ impl PianoRoll {
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
                 let render_folder = folder.clone();
-                executor
+                let count = executor
                     .spawn(async move {
                         worker.render(|progress| {
                             if sections {
@@ -236,7 +244,7 @@ impl PianoRoll {
                                     &shaping,
                                     progress,
                                 )
-                                .map(|_| ())
+                                .map(|files| files.len())
                             } else {
                                 job.render_audio_stems(
                                     &render_folder,
@@ -244,14 +252,14 @@ impl PianoRoll {
                                     &options,
                                     progress,
                                 )
-                                .map(|_| ())
+                                .map(|files| files.len())
                             }
                         })
                     })
                     .await?;
                 let reply = gpui_project_picker::export_audio_folder(&folder)?;
                 let saved = gpui_project_picker::picked_folder(&executor, reply).await?;
-                Ok(saved.then(|| written.get(ui_language()).to_owned()))
+                Ok(saved.then(|| format!("{} · {count}", written.get(ui_language()))))
             }
             .await;
             let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));

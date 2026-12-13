@@ -46,7 +46,7 @@ impl ExportProgress {
             if error.is_cancellation() {
                 Key::ExportCancelled.get(ui_language()).to_owned()
             } else {
-                error.to_string()
+                super::session_error::error_text(&error, ui_language())
             }
         })
     }

@@ -299,7 +299,7 @@ impl PianoRoll {
         self.export_progress = None;
         self.message = match status {
             Ok(notice) => notice.map(Into::into),
-            Err(error) => Some(error.to_string().into()),
+            Err(error) => Some(super::failure_text(error.as_ref()).into()),
         };
         cx.notify();
     }

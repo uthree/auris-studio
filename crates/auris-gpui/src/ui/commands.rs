@@ -4193,12 +4193,8 @@ impl AurisApp {
                 let language = this.language();
                 let message = match rendered {
                     Ok((seconds, peak_db)) => {
-                        let text = messages::exported(
-                            language,
-                            path.display().to_string(),
-                            Seconds(seconds).format_clock(),
-                            peak_db,
-                        );
+                        let text = super::export_report::ExportReport::Audio { seconds, peak_db }
+                            .saved(language, &path.display().to_string());
                         this.set_status(text.clone());
                         Ok(text)
                     }

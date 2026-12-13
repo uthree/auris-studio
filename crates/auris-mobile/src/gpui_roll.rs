@@ -199,6 +199,8 @@ mod layer;
 pub(crate) use layer::shape_summary;
 #[path = "../../auris-gpui/src/ui/contour_graph.rs"]
 mod contour_graph;
+#[path = "../../auris-gpui/src/ui/export_report.rs"]
+mod export_report;
 #[path = "../../auris-gpui/src/ui/layer_shape_ui.rs"]
 pub(crate) mod layer_shape_ui;
 #[cfg(target_os = "android")]

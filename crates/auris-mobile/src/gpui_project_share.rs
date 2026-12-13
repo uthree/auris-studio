@@ -18,6 +18,26 @@ pub(super) struct ArchiveReview {
     notices: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
 }
 
+pub(super) enum FileReport {
+    Archive(usize),
+    Media(super::export_report::ExportReport),
+}
+
+impl FileReport {
+    fn notice(self, name: &str, saved: bool) -> Option<String> {
+        match self {
+            Self::Archive(count) if count > 0 => Some(
+                Key::MobileZipIncomplete
+                    .get(ui_language())
+                    .replace("{count}", &count.to_string()),
+            ),
+            Self::Archive(_) if saved => Some(auris_i18n::messages::saved(ui_language(), name)),
+            Self::Media(report) if saved => Some(report.saved(ui_language(), name)),
+            _ => None,
+        }
+    }
+}
+
 const ZIP: &str = "application/zip";
 
 enum OpenProject {
@@ -312,7 +332,7 @@ impl PianoRoll {
                 .ok_or("Project export was cancelled")?;
                 let folder = saved.document.parent().ok_or("The project has no folder")?;
                 gpui_file_exchange::pack(folder, output)?;
-                Ok(saved.uncollected.len())
+                Ok(FileReport::Archive(saved.uncollected.len()))
             },
             cx,
         )
@@ -323,7 +343,7 @@ impl PianoRoll {
         name: String,
         mime_type: &'static str,
         share: bool,
-        write: impl FnOnce(&Path) -> std::result::Result<usize, String> + Send + 'static,
+        write: impl FnOnce(&Path) -> std::result::Result<FileReport, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let staging = if share {
@@ -333,31 +353,24 @@ impl PianoRoll {
         };
         let destination = staging.path().join(&name);
         self.document_transfer = Some(match mime_type {
-            ZIP => "Packaging project…",
-            "video/mp4" => "Exporting video…",
-            _ => "Rendering audio…",
+            ZIP => Key::MobileExportZip.get(ui_language()),
+            "video/mp4" => Key::VideoExportTitle.get(ui_language()),
+            _ => Key::CmdExportWav.get(ui_language()),
         });
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
                 let output = destination.clone();
-                let missing = executor.spawn(async move { write(&output) }).await?;
-                let warning = (missing > 0)
-                    .then(|| format!("{missing} project assets could not be included"));
+                let report = executor.spawn(async move { write(&output) }).await?;
                 if share {
                     gpui_file_exchange::share(&destination, mime_type)?;
                     // The receiver can read the URI after the chooser, or after this app backgrounds.
                     let _ = staging.keep();
-                    Ok(warning)
+                    Ok(report.notice(&name, false))
                 } else {
                     let reply = gpui_document_picker::export_file(&destination, &name, mime_type)?;
                     let saved = picked_file(&executor, reply).await?;
-                    let success = match mime_type {
-                        ZIP => "Project archive exported",
-                        "video/mp4" => "Video exported",
-                        _ => "Audio exported",
-                    };
-                    Ok(saved.map(|_| warning.unwrap_or_else(|| success.into())))
+                    Ok(saved.and_then(|label| report.notice(&label.to_string_lossy(), true)))
                 }
             }
             .await;

@@ -64,7 +64,17 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishDocumentPick<
             } else if name.is_empty() {
                 Ok(None)
             } else if pick.exporting {
-                Ok(Some(location))
+                // Export callers only display this label. Never use it to open the destination.
+                Ok(Some(
+                    if basename
+                        && !name.contains(['/', '\\'])
+                        && !name.chars().any(char::is_control)
+                    {
+                        PathBuf::from(name)
+                    } else {
+                        location.file_name().map(PathBuf::from).unwrap_or_default()
+                    },
+                ))
             } else if basename && !name.contains(['/', '\\']) {
                 Ok(Some(location.join(name)))
             } else {
