@@ -91,7 +91,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("legato", 1.0),
                             ("vibrato", 0.4),
                             ("bow_pressure", 0.45),
-                            ("level", -12.5),
+                            ("level", -14.4),
                         ],
                     ),
                     (
@@ -103,7 +103,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("vibrato", 0.4),
                             ("bow_pressure", 0.45),
                             ("release", 0.3),
-                            ("level", -14.5),
+                            ("level", -15.8),
                         ],
                     ),
                     (
@@ -116,16 +116,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("bow_pressure", 0.5),
                             ("bow_response", 0.06),
                             ("release", 0.35),
-                            ("level", -14.1),
+                            ("level", -17.3),
                         ],
                     ),
                     (
                         "Pizzicato strings",
-                        &[("technique", 1.0), ("players", 4.0), ("level", -2.0)],
+                        &[("technique", 1.0), ("players", 4.0), ("level", -6.0)],
                     ),
                     (
                         "Tremolo strings",
-                        &[("technique", 2.0), ("players", 4.0), ("level", -9.5)],
+                        &[("technique", 2.0), ("players", 4.0), ("level", -8.0)],
                     ),
                     (
                         "Sul ponticello",
@@ -252,7 +252,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.3),
                             ("position", 0.25),
                             ("decay", 7.0),
-                            ("level", -10.8),
+                            ("level", -16.8),
                         ],
                     ),
                     // The hand over the last fret, the bone of the thumb, fresh strings and
