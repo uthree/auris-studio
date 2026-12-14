@@ -410,6 +410,66 @@ impl PianoRoll {
         )
     }
 
+    pub(super) fn export_singer_frames(
+        &mut self,
+        track: auris_session::prelude::TrackId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.document_transfer.is_some() {
+            return Ok(());
+        }
+        let lang = ui_language();
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| Key::ErrorNoSingerTrack.get(lang))?;
+        let title = &editor
+            .project()
+            .track(track)
+            .ok_or(Key::ErrorNoSingerTrack.get(lang))?
+            .name;
+        let name = crate::projects::singer_frames_name(title);
+        // Keep the track title out of the staging path. Only Android receives the suggestion.
+        let staging = tempfile::tempdir()?;
+        let job = editor
+            .session()
+            .begin_singer_frames_export(track, &staging.path().join("singer.frames.json"))?;
+        self.document_transfer = Some(Key::DialogExportFrames.get(lang));
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let completed: Result<Option<String>> = async {
+                let Some(result) = executor
+                    .spawn(async move { job.run(&AtomicBool::new(false)) })
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                let published = view
+                    .update(cx, |v, _| {
+                        v.editor
+                            .as_ref()
+                            .ok()?
+                            .session()
+                            .continue_singer_frames_export(result)
+                    })
+                    .map_err(|err| err.to_string())?;
+                let Some(published) = published else {
+                    return Ok(Some(Key::BackgroundCommandChanged.get(lang).to_owned()));
+                };
+                let (path, count) = published?;
+                let reply = gpui_document_picker::export_file(&path, &name, "application/json")?;
+                Ok(picked_file(&executor, reply).await?.map(|label| {
+                    auris_i18n::messages::frames_exported(lang, &label.to_string_lossy(), count)
+                }))
+            }
+            .await;
+            drop(staging);
+            let _ = view.update(cx, |v, cx| v.finish_media_transfer(completed, cx));
+        })
+        .detach();
+        Ok(())
+    }
+
     pub(super) fn start_file_export(
         &mut self,
         name: String,

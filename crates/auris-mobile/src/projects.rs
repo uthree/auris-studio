@@ -533,6 +533,27 @@ pub(super) fn archive_project_folder(root: &Path) -> Result<PathBuf> {
     })
 }
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+pub(super) fn singer_frames_name(title: &str) -> String {
+    let name: String = title
+        .trim()
+        .chars()
+        .take(56)
+        .map(|ch| {
+            if ch.is_control() || r#"<>:"/\|?*"#.contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let stem = name.trim_matches(['.', ' ']);
+    format!(
+        "{}.frames.json",
+        if stem.is_empty() { "Singer" } else { stem }
+    )
+}
+
 /// Keep names usable on the desktop as well as on the Android filesystem.
 fn project_name(name: &str) -> Result<&str> {
     let name = name.trim();
@@ -1045,6 +1066,13 @@ mod tests {
         editor.undo();
         assert_eq!(editor.track_rows().len(), 1);
         assert_eq!(editor.loop_region(), old_cycle);
+    }
+
+    #[test]
+    fn frame_export_suggestions_keep_unicode_and_fit_a_single_filename() {
+        assert_eq!(super::singer_frames_name(" 歌 / A "), "歌 _ A.frames.json");
+        assert_eq!(super::singer_frames_name(".."), "Singer.frames.json");
+        assert!(super::singer_frames_name(&"🎼".repeat(200)).len() < 256);
     }
 
     #[test]

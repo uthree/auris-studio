@@ -142,9 +142,17 @@ impl SingerPanel {
             button("singer-voice", voice_label)
                 .on_click(cx.listener(|view, _, _, cx| view.show_singer_voices(cx))),
         );
+        let frames = button("export-singer-frames", Key::CmdExportSingerFrames.get(lang))
+            .h_auto()
+            .min_h(px(44.))
+            .py_2()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.report_project_operation(cx, |v, cx| v.export_singer_frames(track, cx));
+            }));
         let Some(info) = info else {
             return content
                 .child(Key::SingerNoVoice.get(ui_language()))
+                .child(frames)
                 .children(self.voice_buttons(track, cx));
         };
 
@@ -227,6 +235,7 @@ impl SingerPanel {
                     },
                 )),
             )
+            .child(frames)
     }
 
     fn voice_buttons(&self, track: TrackId, cx: &Context<PianoRoll>) -> Option<Div> {
