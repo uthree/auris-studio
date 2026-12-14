@@ -9,7 +9,7 @@
 //! For every model it holds one note, then a handful, then as many as the model has voices,
 //! renders ten seconds in host-sized blocks and prints how long that took as a share of the
 //! ten seconds: the part of one core the instrument would use live. `--quality` picks the
-//! live quality (0 draft, 1 standard, 2 high), `--rate` the sample rate and `--block` the
+//! quality (0 draft, 1 standard, 2 high), `--rate` the sample rate and `--block` the
 //! host's block size. `--model` keeps to one instrument, named by the last part of its plugin
 //! id, and any `key=value` sets that parameter on every instrument that has it.
 //!

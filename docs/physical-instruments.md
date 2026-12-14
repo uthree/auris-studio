@@ -39,7 +39,7 @@ that wave sample by sample.
 | Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
 | Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
 
-Every model also has **Level**, **Stereo Width**, **Live Quality** and **Render Quality**.
+Every model also has **Level**, **Stereo Width** and **Quality**.
 
 Some of what these do is worth knowing before you hear it.
 
@@ -347,10 +347,10 @@ while the string it left rings out; on the whistles and brass that is more than 
 the reeds more than a twelfth. Portamento has no such limit: with CC65 on, a slur slides however
 far it is asked to.
 
-**Live Quality** is what plays as you work and **Render Quality** what an export, a freeze or
-a bounce uses. Draft keeps about a third of the partials and runs the bowed and blown
-instruments at the project's sample rate; Standard and High run them at twice that. Render
-defaults to High and live to Standard.
+**Quality** holds for playback and for an export, a freeze or a bounce alike, so what plays as
+you work is what is written. Draft keeps about a third of the partials and runs the bowed and
+blown instruments at the project's sample rate; Standard and High run them at twice that. It
+defaults to Standard.
 
 Rendering is the same whatever block size the audio device asks for, and the same every time.
 The piano holds thirty-two notes at once and the others twelve to twenty-four; past that the
