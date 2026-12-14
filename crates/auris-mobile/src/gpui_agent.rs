@@ -3610,6 +3610,30 @@ impl PianoRoll {
                             }),
                         ),
                     )
+                    .when(
+                        self.agent.can_compose()
+                            && self.agent.can_attach_music()
+                            && self
+                                .editor
+                                .as_ref()
+                                .is_ok_and(|editor| editor.agent_clip().is_some()),
+                        |row| {
+                            row.child(
+                                button(
+                                    "agent-attach-midi-clip",
+                                    Key::AgentMidiClip.get(ui_language()),
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        if let Err(error) = view.attach_agent_clip() {
+                                            view.agent.status = Some(error);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        },
+                    )
                     .children(attach_files())
                     .children(attach_selection())
             })

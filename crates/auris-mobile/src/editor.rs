@@ -608,6 +608,26 @@ impl Editor {
             .or_else(|| clips.iter().min_by_key(|clip| (clip.start, clip.id.0)))
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn agent_clip(&self) -> Option<&MidiClip> {
+        self.clip().filter(|clip| !clip.notes.is_empty())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn save_agent_clip(
+        &self,
+        directory: &std::path::Path,
+    ) -> std::result::Result<std::path::PathBuf, String> {
+        let clip = self.agent_clip().ok_or("Select a non-empty MIDI clip")?;
+        let project = self.session.project();
+        auris_session::midi_reference::MidiReference::from_clip(
+            clip,
+            project.tempo_map.clone(),
+            project.signatures.clone(),
+        )?
+        .save_snapshot(directory)
+    }
+
     pub(super) fn is_drum(&self) -> bool {
         self.session
             .project()
@@ -4212,6 +4232,23 @@ mod tests {
         assert_eq!(editor.notes().count(), 0);
         editor.select_clip(drawn).unwrap();
         assert!(editor.notes().eq([(4, 60)]));
+    }
+
+    #[test]
+    fn agent_clip_snapshot_keeps_the_selected_take_and_song_position() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert!(editor.agent_clip().is_none());
+        editor.toggle(0, 60).unwrap();
+        editor.add_clip(editor.track(), BAR, BAR + BAR).unwrap();
+        assert!(editor.agent_clip().is_none());
+        editor.toggle(0, 67).unwrap();
+        let path = editor.save_agent_clip(temp.path()).unwrap();
+        editor.toggle(0, 67).unwrap();
+        let score = auris_session::midi_reference::MidiReference::read(&path).unwrap();
+        assert_eq!(score.source_origin_ticks, BAR.0);
+        assert_eq!(score.tracks[0].notes.len(), 1);
+        assert_eq!(score.tracks[0].notes[0].pitch, 67);
     }
 
     #[test]

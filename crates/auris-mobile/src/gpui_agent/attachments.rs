@@ -178,6 +178,22 @@ impl AgentPanel {
 }
 
 impl PianoRoll {
+    pub(super) fn attach_agent_clip(&mut self) -> Result<(), String> {
+        if !self.agent.can_compose() || !self.agent.can_attach_music() {
+            return Err(Key::AgentMusicUnavailable.get(ui_language()).into());
+        }
+        let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);
+        let path = self
+            .editor
+            .as_ref()
+            .map_err(|_| "Open a project first".to_owned())?
+            .save_agent_clip(directory.path())?;
+        self.agent.add_music_attachment(StagedAttachment {
+            path,
+            _directory: directory,
+        })
+    }
+
     pub(crate) fn attach_agent_music_reference(
         &mut self,
         value: &serde_json::Value,
