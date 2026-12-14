@@ -211,18 +211,20 @@ impl VoicevoxCatalog {
 
     /// Checks a configured pair against the Engine that supplied this catalogue.
     pub fn validate_styles(&self, setup: &VoicevoxSetup) -> Result<(), VoiceSetupError> {
-        if !self
-            .query
-            .iter()
-            .any(|style| style.id == setup.query_style_id)
-            || !self
-                .decode
-                .iter()
-                .any(|style| style.id == setup.decode_style_id)
+        self.validate_style_ids(setup.query_style_id, setup.decode_style_id)
+    }
+
+    pub(crate) fn validate_style_ids(
+        &self,
+        query_style_id: u32,
+        decode_style_id: u32,
+    ) -> Result<(), VoiceSetupError> {
+        if !self.query.iter().any(|style| style.id == query_style_id)
+            || !self.decode.iter().any(|style| style.id == decode_style_id)
         {
             return Err(VoiceSetupError::Connection(format!(
                 "VOICEVOX styles were not found (query {}, decode {})",
-                setup.query_style_id, setup.decode_style_id
+                query_style_id, decode_style_id
             )));
         }
         Ok(())

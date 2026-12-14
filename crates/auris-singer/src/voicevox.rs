@@ -1198,6 +1198,11 @@ impl SingingBackend for VoicevoxBackend {
         &self.path
     }
 
+    fn voicevox_style_ids(&self, speaker: u32) -> Option<(u32, u32)> {
+        let style = self.config.styles.get(speaker as usize)?;
+        Some((style.query_style_id, style.decode_style_id))
+    }
+
     fn uses_voicevox_core(&self) -> bool {
         crate::is_voicevox_core(&self.config.url)
     }

@@ -153,6 +153,10 @@ pub trait SingingBackend: Send {
     fn automatic_access_safe(&self) -> bool {
         true
     }
+    /// Saved VOICEVOX query and decoder IDs for this speaker, if applicable.
+    fn voicevox_style_ids(&self, _speaker: u32) -> Option<(u32, u32)> {
+        None
+    }
     /// Whether this voice uses the in-process Android CORE model library.
     fn uses_voicevox_core(&self) -> bool {
         false
@@ -349,6 +353,11 @@ impl VoiceModel {
     /// VOICEVOX Engine. The cache must still ask this before an automatic render reuses it.
     pub fn automatic_access_safe(&self) -> bool {
         self.backend.automatic_access_safe()
+    }
+
+    /// Return the query and decoder IDs from the loaded connection without opening it again.
+    pub fn voicevox_style_ids(&self, speaker: u32) -> Option<(u32, u32)> {
+        self.backend.voicevox_style_ids(speaker)
     }
 
     /// Whether this connection needs the app's local CORE model installation.

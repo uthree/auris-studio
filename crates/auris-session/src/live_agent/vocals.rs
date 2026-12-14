@@ -199,14 +199,25 @@ impl VocalJob {
                     })?
                     .ok_or("Vocal operation cancelled")?;
                 #[cfg(target_os = "android")]
-                if voice
-                    .model()
-                    .lock()
-                    .map_err(|_| "Singer worker stopped unexpectedly")?
-                    .uses_voicevox_core()
-                    && !auris_singer::voicevox_core_installed()
                 {
-                    return Err(MISSING_CORE.into());
+                    let model = voice.model();
+                    let model = model
+                        .lock()
+                        .map_err(|_| "Singer worker stopped unexpectedly")?;
+                    if model.uses_voicevox_core() {
+                        if !auris_singer::voicevox_core_installed() {
+                            return Err(MISSING_CORE.into());
+                        }
+                        let id = voice
+                            .speaker_id(speaker.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let (query, decode) =
+                            model.voicevox_style_ids(id).ok_or("Unknown CORE speaker")?;
+                        drop(model);
+                        check()?;
+                        let catalog=crate::fetch_voicevox_catalog("voicevox://local").map_err(|_|"Cannot read installed CORE voices. Check the imported model folder.")?;
+                        catalog.validate_style_ids(query,decode).map_err(|_|format!("Installed CORE models do not offer this singing pair (query {query}, decode {decode}). Refresh the voice in Sound or import the matching models."))?;
+                    }
                 }
                 check()?;
                 Outcome::Loaded {
@@ -305,7 +316,12 @@ impl Session {
                         .begin_singer_voice_load_for_automatic_access(track)
                         .map_err(|e| e.to_string())?,
                     track,
-                    speaker: None,
+                    speaker: self
+                        .project()
+                        .track(track)
+                        .and_then(|t| t.kind.as_singer())
+                        .and_then(|s| s.voice.as_ref())
+                        .and_then(|v| v.speaker.clone()),
                     select: false,
                     seed,
                 }

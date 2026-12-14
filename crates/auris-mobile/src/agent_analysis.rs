@@ -416,6 +416,58 @@ mod tests {
             .unwrap()["voices"][0]
                 .clone()
         };
+        // A replacement VVM can drop one role while other speakers still work.
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (name, q, d) in [
+            ("Old melody", 999991, decode.id),
+            ("Old decoder", query.id, 999992),
+        ] {
+            manifest["styles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":name,"query_style_id":q,"decode_style_id":d}));
+        }
+        fs::write(&path, manifest.to_string()).unwrap();
+        let before = editor.session.project().clone();
+        for name in ["Old melody", "Old decoder"] {
+            let command = Command::SetSingerVoice {
+                track,
+                voice: path.display().to_string(),
+                speaker: Some(name.into()),
+            };
+            let job = Job::begin_with_shelf(&mut editor, command, Some(&shelf)).unwrap();
+            let problem = job
+                .run(&active)
+                .err()
+                .expect("missing style must block selection");
+            assert!(problem.contains("singing pair"), "{problem}");
+            assert_eq!(editor.session.project(), &before);
+        }
+        // Simulate a project that already references a style missing from the current VVM.
+        editor
+            .session
+            .set_singer_voice(TrackId(track), Some(&path))
+            .unwrap();
+        editor
+            .session
+            .set_singer_speaker(TrackId(track), Some("Old decoder"))
+            .unwrap();
+        let stale = editor.session.project().clone();
+        let job = Job::begin_with_shelf(
+            &mut editor,
+            Command::Sing {
+                track,
+                seed: Some(17),
+            },
+            Some(&shelf),
+        )
+        .unwrap();
+        let problem = job
+            .run(&active)
+            .err()
+            .expect("missing saved style must block singing");
+        assert!(problem.contains("decode 999992"), "{problem}");
+        assert_eq!(editor.session.project(), &stale);
         let voice = list(&mut editor);
         assert_eq!(voice["runtime"], "voicevox_core");
         assert_eq!(voice["automatic_access"], true);
