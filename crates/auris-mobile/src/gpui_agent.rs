@@ -5,13 +5,22 @@ use auris_toolbox::phase_commands::PhaseCommand;
 #[path = "../../auris-gpui/src/ui/phase_menu.rs"]
 mod phase_menu;
 
-fn command_menu() -> impl Iterator<Item = (&'static str, bool, Key)> {
-    phase_menu::catalogue().chain(phase_menu::SLASH_COMMANDS.iter().copied())
+use phase_menu::Scope;
+
+fn command_menu(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)> {
+    phase_menu::catalogue()
+        .filter(move |_| matches!(scope, Scope::Agent))
+        .chain(
+            phase_menu::SLASH_COMMANDS
+                .iter()
+                .copied()
+                .filter(move |(name, _, _)| scope.supports(name)),
+        )
 }
 
-fn composer_commands(relay: bool) -> String {
+fn composer_commands(relay: bool, scope: Scope) -> String {
     let lang = ui_language();
-    let entries = command_menu().flat_map(|entry| {
+    let entries = command_menu(scope).flat_map(|entry| {
         let name = entry.0;
         std::iter::once(phase_menu::completion(entry)).chain(
             phase_menu::arguments(name, "")
@@ -1148,16 +1157,10 @@ impl AgentPanel {
                 }
                 "/effort" if arg.is_empty() => {}
                 "/effort" => {
-                    let choices =
-                        reasoning_options::effort_choices(settings.provider == Provider::Relay);
-                    let Some(effort) = auris_session::ReasoningEffort::named(arg)
-                        .filter(|value| choices.contains(value))
-                    else {
+                    if let Err(error) = self.change_effort(arg) {
                         self.choosing_effort = true;
-                        return Err(Key::AgentSlashEffort.get(ui_language()).into());
-                    };
-                    settings.profile_mut().effort = effort;
-                    self.save_connection(settings)?;
+                        return Err(error);
+                    }
                 }
                 "/allow" | "/deny" | "/default" => {
                     let allow = (name != "/default").then_some(name == "/allow");
@@ -1170,12 +1173,7 @@ impl AgentPanel {
                     self.history.request(Operation::Compact)?;
                     self.queue_paused = true;
                 }
-                "/model" => {
-                    let mut picker = model_picker::Picker::default();
-                    picker.search(arg);
-                    picker.fetch(self);
-                    self.models = Some(picker);
-                }
+                "/model" => self.search_models(arg),
                 _ => return Err(Key::AgentSlashUnknown.get(ui_language()).into()),
             }
         }
@@ -1262,7 +1260,7 @@ impl AgentPanel {
                     Key::WorkshopMessage.get(ui_language()),
                     self.composer_text(),
                     self.send_label(),
-                    &composer_commands(self.settings.provider == Provider::Relay),
+                    &composer_commands(self.settings.provider == Provider::Relay, Scope::Agent),
                 )?;
                 self.input = Some((input, receiver));
                 self.status = None;
@@ -1458,6 +1456,82 @@ impl AgentPanel {
             .ok_or("Workshop storage unavailable")?;
         Ok(auris_session::workshop::Store::new(root.to_owned()))
     }
+    pub(crate) fn workshop_commands(&self) -> String {
+        composer_commands(self.settings.provider == Provider::Relay, Scope::Workshop)
+    }
+
+    pub(crate) fn workshop_control(&mut self, text: &str) -> Result<Option<String>, String> {
+        let (name, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let arg = arg.trim();
+        if !Scope::Workshop.supports(name) {
+            let key = if phase_menu::SLASH_COMMANDS
+                .iter()
+                .any(|(key, _, _)| *key == name)
+            {
+                Key::AgentSlashWorkshopOnlyPanel
+            } else {
+                Key::AgentSlashUnknown
+            };
+            return Err(key.get(ui_language()).into());
+        }
+        if name == "/help" {
+            return Ok(Some(
+                phase_menu::commands(Scope::Workshop)
+                    .map(|(name, _, description)| {
+                        format!("{name} — {}", description.get(ui_language()))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ));
+        }
+        if !self.can_switch_conversation() {
+            return Err(Key::AgentSlashBusy.get(ui_language()).into());
+        }
+        if name == "/model" {
+            self.search_models(arg);
+        } else {
+            self.change_effort(arg)?;
+            return Ok(Some(self.workshop_profile_label()));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn workshop_models_open(&self) -> bool {
+        self.models.is_some()
+    }
+
+    pub(crate) fn close_workshop_models(&mut self) {
+        self.models = None;
+    }
+
+    pub(crate) fn workshop_profile_label(&self) -> String {
+        let profile = self.settings.profile();
+        format!(
+            "{} · {} · {}",
+            profile.model,
+            Key::AgentEffort.get(ui_language()),
+            reasoning_options::effort_key(profile.effort).get(ui_language())
+        )
+    }
+
+    fn search_models(&mut self, query: &str) {
+        self.status = None;
+        let mut picker = model_picker::Picker::default();
+        picker.search(query);
+        picker.fetch(self);
+        self.models = Some(picker);
+    }
+
+    fn change_effort(&mut self, arg: &str) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        let choices = reasoning_options::effort_choices(settings.provider == Provider::Relay);
+        let effort = auris_session::ReasoningEffort::named(arg)
+            .filter(|value| choices.contains(value))
+            .ok_or_else(|| Key::AgentSlashEffort.get(ui_language()).to_owned())?;
+        settings.profile_mut().effort = effort;
+        self.save_connection(settings)
+    }
+
     pub(super) fn workshop_preferences(&self) -> Result<AgentPreferences, String> {
         self.settings.check_ready()?;
         Ok(self.preferences())
@@ -2487,7 +2561,7 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn watch_agent_if_needed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn watch_agent_if_needed(&mut self, cx: &mut Context<Self>) {
         if self.agent_poll.is_none() {
             self.agent_poll = Some(self.watch_agent(cx));
         }
@@ -2546,6 +2620,16 @@ impl PianoRoll {
         })
     }
 
+    pub(crate) fn workshop_model_picker(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<crate::gpui::AnyElement> {
+        self.agent
+            .models
+            .as_ref()
+            .map(|picker| self.model_picker(picker, cx).into_any_element())
+    }
+
     pub(super) fn render_agent(
         &self,
         queue_height: crate::gpui::Pixels,
@@ -2590,7 +2674,7 @@ impl PianoRoll {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .children(command_menu().map(|(name, _, description)| {
+                        .children(command_menu(Scope::Agent).map(|(name, _, description)| {
                             div()
                                 .py_2()
                                 .child(format!("{name} — {}", description.get(ui_language())))
@@ -3508,51 +3592,60 @@ impl PianoRoll {
             .when(
                 self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
                 |frame| {
-                    let text = self.agent.composer_text();
-                    frame.child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap(px(6.))
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id("agent-inline-message")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h(px(58.))
-                                    .max_h(px(104.))
-                                    .overflow_y_scroll()
-                                    .rounded(px(14.))
-                                    .p(px(10.))
-                                    .bg(rgb(0x252e40))
-                                    .text_color(rgb(if text.is_empty() {
-                                        0xa8b5c9
-                                    } else {
-                                        0xe0e8f5
-                                    }))
-                                    .child(if text.is_empty() {
-                                        Key::WorkshopMessage.get(ui_language()).to_owned()
-                                    } else {
-                                        text.to_owned()
-                                    })
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.agent_input(Input::Prompt, cx)
-                                    })),
-                            )
-                            .child(
-                                button("agent-send", self.agent.send_label())
-                                    .min_h(px(44.))
-                                    .rounded_full()
-                                    .bg(rgb(0x26635f))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.agent.status = view.agent.submit_composer().err();
-                                        view.watch_agent_if_needed(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                    frame.child(inline_composer(
+                        self.agent.composer_text(),
+                        self.agent.send_label(),
+                        cx,
+                        |view, cx| view.agent_input(Input::Prompt, cx),
+                        |view, cx| {
+                            view.agent.status = view.agent.submit_composer().err();
+                            view.watch_agent_if_needed(cx);
+                            cx.notify();
+                        },
+                    ))
                 },
             )
     }
+}
+
+pub(crate) fn inline_composer(
+    text: &str,
+    action: &'static str,
+    cx: &Context<PianoRoll>,
+    focus: fn(&mut PianoRoll, &mut Context<PianoRoll>),
+    send: fn(&mut PianoRoll, &mut Context<PianoRoll>),
+) -> crate::gpui::Div {
+    div()
+        .flex()
+        .items_end()
+        .gap(px(6.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .id("agent-inline-message")
+                .flex_1()
+                .min_w_0()
+                .min_h(px(58.))
+                .max_h(px(104.))
+                .overflow_y_scroll()
+                .rounded(px(14.))
+                .p(px(10.))
+                .bg(rgb(0x252e40))
+                .text_color(rgb(if text.is_empty() { 0xa8b5c9 } else { 0xe0e8f5 }))
+                .child(if text.is_empty() {
+                    Key::WorkshopMessage.get(ui_language()).to_owned()
+                } else {
+                    text.to_owned()
+                })
+                .on_click(cx.listener(move |view, _, _, cx| focus(view, cx))),
+        )
+        .child(
+            button("agent-send", action)
+                .min_h(px(44.))
+                .rounded_full()
+                .bg(rgb(0x26635f))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    send(view, cx);
+                })),
+        )
 }

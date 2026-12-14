@@ -5,19 +5,7 @@ use auris_agent::PhaseCommand;
 use auris_i18n::{Key, Language};
 use gpui::{AnyElement, IntoElement, MouseButton, MouseDownEvent, div, prelude::*};
 
-/// The conversation whose local commands are being offered.
-#[derive(Clone, Copy)]
-pub(crate) enum Scope {
-    Agent,
-    Workshop,
-}
-
-impl Scope {
-    fn supports(self, command: &str) -> bool {
-        matches!(self, Self::Agent) || matches!(command, "/model" | "/effort" | "/help")
-    }
-}
-
+pub(crate) use phase_menu::Scope;
 #[path = "phase_menu.rs"]
 mod phase_menu;
 pub(crate) use phase_menu::SlashMatch;
@@ -182,16 +170,7 @@ pub(crate) fn help(scope: Scope, language: Language) -> String {
         .join("\n")
 }
 
-/// Every command a scope offers: the local controls, then the composition commands, which go
-/// to the model as an assignment and so exist only where a model is driven from this panel.
-fn catalogue(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)> {
-    let phases = phase_menu::catalogue().filter(move |_| matches!(scope, Scope::Agent));
-    SLASH_COMMANDS
-        .iter()
-        .copied()
-        .filter(move |(name, _, _)| scope.supports(name))
-        .chain(phases)
-}
+use phase_menu::commands as catalogue;
 
 #[path = "control_words.rs"]
 pub(crate) mod control_words;

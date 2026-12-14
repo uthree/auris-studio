@@ -101,6 +101,7 @@ impl Command {
     pub fn via_relay(self, credential: Option<String>) -> Result<Self, String> {
         let prefs = match &self {
             Self::Send(_, prefs, _)
+            | Self::AnswerChoice(_, _, _, prefs)
             | Self::SendTo(_, _, prefs, _)
             | Self::Select(_, prefs, _)
             | Self::Recover(_, prefs)
@@ -140,6 +141,8 @@ pub enum Command {
     /// [`Command::Send`] aimed at an exact conversation, which need not be the open one: a
     /// message queued in a conversation the user has left goes out once that one is idle.
     SendTo(String, String, Box<AgentPreferences>, Vec<PathBuf>),
+    /// Answer the latest director question without consuming the typed draft or its files.
+    AnswerChoice(String, usize, Vec<usize>, Box<AgentPreferences>),
     /// Choose an exact completed candidate without closing the conversation.
     Select(u64, Box<AgentPreferences>, String),
     /// Retry only this candidate in a new artifact directory.
@@ -1174,7 +1177,24 @@ impl Owner {
                 return;
             }
         }
+        let answering = matches!(command, Command::AnswerChoice(..));
         let command = match command {
+            Command::AnswerChoice(thread, index, picked, prefs) => {
+                let doc = &self.snapshot.document;
+                if thread != doc.thread_id || index.checked_add(1) != Some(doc.messages.len()) {
+                    return;
+                }
+                let message = &doc.messages[index];
+                let Some(answer) = message
+                    .choices
+                    .as_ref()
+                    .filter(|_| !message.user)
+                    .and_then(|card| card.answer(&picked))
+                else {
+                    return;
+                };
+                Command::Send(answer, prefs, Vec::new())
+            }
             Command::SendTo(_, text, prefs, attachments) => Command::Send(text, prefs, attachments),
             command => command,
         };
@@ -1252,8 +1272,10 @@ impl Owner {
                     self.snapshot.error = Some("Enter 1..16000 characters".into());
                     return;
                 }
-                self.snapshot.document.draft = text.clone();
-                self.snapshot.document.draft_attachments = attachments.clone();
+                if !answering {
+                    self.snapshot.document.draft = text.clone();
+                    self.snapshot.document.draft_attachments = attachments.clone();
+                }
                 self.route = route;
                 self.prefs = *prefs;
                 let attachments = match crate::validate_attachments(&self.prefs, &attachments)
@@ -1286,8 +1308,10 @@ impl Owner {
                         return;
                     }
                 }
-                self.snapshot.document.draft.clear();
-                self.snapshot.document.draft_attachments.clear();
+                if !answering {
+                    self.snapshot.document.draft.clear();
+                    self.snapshot.document.draft_attachments.clear();
+                }
                 self.snapshot.document.messages.push(Message {
                     choices: None,
                     user: true,
@@ -3670,6 +3694,51 @@ mod tests {
             prompt["selected_score"]["tracks"][0]["name"],
             "Original drums"
         );
+    }
+
+    #[test]
+    fn workshop_choice_preserves_the_draft_and_ignores_stale_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _) = mpsc::channel();
+        let mut owner = Owner::new(Store::new(dir.path().into()), Settings::default(), events);
+        let doc = &mut owner.snapshot.document;
+        let thread = doc.thread_id.clone();
+        doc.draft = "Keep this".into();
+        let path = dir.path().join("unsent.txt");
+        doc.draft_attachments = vec![path.clone()];
+        doc.messages.push(Message {
+            user: false,
+            text: "Tempo".into(),
+            references: vec![],
+            attachments: vec![],
+            choices: Some(
+                serde_json::from_value(
+                    json!({"question":"Tempo?", "options":[{"label":"Slow"},{"label":"Fast"}]}),
+                )
+                .unwrap(),
+            ),
+        });
+        for (thread, index, picks) in [
+            ("other".to_owned(), 0, vec![1]),
+            (thread.clone(), 1, vec![1]),
+            (thread.clone(), 0, vec![8]),
+        ] {
+            owner.command(Command::AnswerChoice(thread, index, picks, Box::default()));
+        }
+        assert_eq!(owner.snapshot.document.messages.len(), 1);
+        owner.command(Command::AnswerChoice(
+            thread.clone(),
+            0,
+            vec![1],
+            Box::default(),
+        ));
+        owner.command(Command::AnswerChoice(thread, 0, vec![0], Box::default()));
+        let doc = &owner.snapshot.document;
+        assert_eq!(doc.messages.len(), 2);
+        assert_eq!(doc.messages[1].text, "Fast");
+        assert!(doc.messages[1].attachments.is_empty());
+        assert_eq!(doc.draft, "Keep this");
+        assert_eq!(doc.draft_attachments, vec![path]);
     }
 
     #[test]

@@ -102,3 +102,27 @@ pub(crate) fn arguments(command: &str, argument: &str) -> Vec<SlashMatch> {
         })
         .collect()
 }
+
+/// The conversation whose local commands are being offered.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    Agent,
+    Workshop,
+}
+
+impl Scope {
+    pub(crate) fn supports(self, command: &str) -> bool {
+        matches!(self, Self::Agent) || matches!(command, "/model" | "/effort" | "/help")
+    }
+}
+
+/// Every command a scope offers: the local controls, then the composition commands, which go
+/// to the model as an assignment and so exist only where a model is driven from this panel.
+pub(crate) fn commands(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)> {
+    let phases = catalogue().filter(move |_| matches!(scope, Scope::Agent));
+    SLASH_COMMANDS
+        .iter()
+        .copied()
+        .filter(move |(name, _, _)| scope.supports(name))
+        .chain(phases)
+}

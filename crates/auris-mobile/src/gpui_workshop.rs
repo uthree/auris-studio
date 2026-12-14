@@ -89,6 +89,10 @@ pub(super) struct State {
     show_memory: bool,
     correction: Option<Correction>,
     pub(super) show_connection: bool,
+    choosing_model: bool,
+    choice_picks: Option<(String, usize, Vec<usize>)>,
+    composer: Option<(String, mpsc::Receiver<Option<String>>)>,
+    help: Option<String>,
     updating_preferences: bool,
     confirm_forget: bool,
     menu: Option<String>,
@@ -162,7 +166,8 @@ impl State {
             .err();
     }
     fn pending(&self) -> bool {
-        self.updating_preferences
+        self.composer.is_some()
+            || self.updating_preferences
             || self.references.picking.is_some()
             || self.references.copying.is_some()
             || self.saving
@@ -206,6 +211,7 @@ impl PianoRoll {
                     if view
                         .update(cx, |view, cx| {
                             view.poll_workshop_picker(cx);
+                            view.poll_workshop_composer(cx);
                             let state = &mut view.workshop;
                             if let Some(id) = state.listening
                                 && let Some(player) = state.players.get_mut(&id)
@@ -223,6 +229,7 @@ impl PianoRoll {
                                 if state.snapshot.as_ref().is_some_and(|previous| {
                                     previous.document.thread_id != snapshot.document.thread_id
                                 }) {
+                                    state.help = None;
                                     state.preparing = None;
                                     state.listening = None;
                                     state.captured = None;
@@ -532,7 +539,8 @@ impl PianoRoll {
             }
         };
         let prefs = match &command {
-            Command::SendTo(_, _, p, _)
+            Command::AnswerChoice(_, _, _, p)
+            | Command::SendTo(_, _, p, _)
             | Command::Select(_, p, _)
             | Command::Recover(_, p)
             | Command::Retry(_, p) => p,
@@ -608,7 +616,10 @@ impl PianoRoll {
     }
 
     pub(super) fn back_from_workshop(&mut self) {
-        if self.workshop.show_connection {
+        if self.workshop.choosing_model {
+            self.agent.close_workshop_models();
+            self.workshop.choosing_model = false;
+        } else if self.workshop.show_connection {
             self.workshop.show_connection = false;
         } else {
             self.close_workshop();
@@ -618,6 +629,12 @@ impl PianoRoll {
     pub(super) fn close_workshop(&mut self) {
         self.resolve_transfer(false);
         self.stop_workshop_audio();
+        if self.workshop.choosing_model {
+            self.agent.close_workshop_models();
+        }
+        self.workshop.composer = None;
+        self.workshop.choosing_model = false;
+        self.workshop.help = None;
         self.workshop.menu = None;
         self.workshop.deleting = None;
         self.close_agent_file_preview();
@@ -776,6 +793,11 @@ impl PianoRoll {
             )
             .child(t(Key::WorkshopTitle));
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
+        if state.choosing_model
+            && let Some(picker) = self.workshop_model_picker(cx)
+        {
+            return frame.child(header).child(picker);
+        }
         if state.show_connection {
             return frame
                 .child(header)
@@ -881,47 +903,6 @@ impl PianoRoll {
                         cx.notify();
                     }),
                 ));
-                let thread = doc.thread_id.clone();
-                header = header.child(button("workshop-send", t(Key::WorkshopSend)).on_click(
-                    cx.listener(move |v, _, _, cx| {
-                        let thread = thread.clone();
-                        if let Err(err) = v.workshop_submission(&thread) {
-                            v.workshop.error = Some(err);
-                            cx.notify();
-                            return;
-                        }
-                        let draft = v
-                            .workshop
-                            .snapshot
-                            .as_ref()
-                            .map(|s| s.document.draft.clone())
-                            .unwrap_or_default();
-                        v.request_text_with_mode(
-                            t(Key::WorkshopSend),
-                            &draft,
-                            true,
-                            move |v, text, cx| {
-                                if !v.workshop.open
-                                    || text.trim().is_empty()
-                                    || v.workshop.pending()
-                                    || v.workshop
-                                        .snapshot
-                                        .as_ref()
-                                        .is_none_or(|s| s.document.thread_id != thread)
-                                {
-                                    return;
-                                }
-                                let command =
-                                    v.workshop_submission(&thread).map(|(prefs, files)| {
-                                        Command::SendTo(thread, text.into(), Box::new(prefs), files)
-                                    });
-                                v.request_model(command);
-                                cx.notify();
-                            },
-                            cx,
-                        );
-                    }),
-                ));
             }
         }
         if state.listening.is_some() || state.preparing.is_some() {
@@ -1003,8 +984,8 @@ impl PianoRoll {
                     })),
             );
         }
-        if !doc.draft.is_empty() {
-            body = body.child(div().text_sm().flex_shrink_0().child(doc.draft.clone()));
+        if let Some(help) = &state.help {
+            body = body.child(div().flex_shrink_0().child(help.clone()));
         }
         body = body.child(
             button("workshop-history", t(Key::WorkshopMemoryView))
@@ -1330,6 +1311,35 @@ impl PianoRoll {
                         message.text.clone(),
                     )),
             );
+            if !message.user
+                && let Some(card) = &message.choices
+            {
+                let thread = doc.thread_id.clone();
+                let open = index + 1 == doc.messages.len();
+                let picked = if open {
+                    state
+                        .choice_picks
+                        .as_ref()
+                        .filter(|(id, at, _)| *id == thread && *at == index)
+                        .map(|(_, _, picks)| picks.clone())
+                        .unwrap_or_default()
+                } else {
+                    doc.messages
+                        .get(index + 1)
+                        .filter(|reply| reply.user)
+                        .map(|reply| card.picked_by(&reply.text))
+                        .unwrap_or_default()
+                };
+                body = body.child(self.choice_rows(
+                    format!("song-choices-{index}"),
+                    card,
+                    &picked,
+                    open,
+                    open && idle,
+                    cx,
+                    move |view, option, cx| view.workshop_choice(&thread, index, option, cx),
+                ));
+            }
             for (slot, file) in message.attachments.iter().enumerate() {
                 let thread = doc.thread_id.clone();
                 let file = file.clone();
@@ -1780,6 +1790,25 @@ impl PianoRoll {
         frame
             .child(header)
             .child(body)
+            .when(idle || state.composer.is_some(), |frame| {
+                frame.child(crate::gpui_agent::inline_composer(
+                    &doc.draft,
+                    t(Key::WorkshopSend),
+                    cx,
+                    Self::focus_workshop_composer,
+                    |view, cx| {
+                        let Some(snapshot) = &view.workshop.snapshot else {
+                            return;
+                        };
+                        let text = snapshot.document.draft.clone();
+                        if text.trim().is_empty() {
+                            view.focus_workshop_composer(cx);
+                        } else {
+                            view.submit_workshop_text(text, cx);
+                        }
+                    },
+                ))
+            })
             .children(self.render_agent_file_preview(cx))
     }
 }
@@ -1970,6 +1999,155 @@ impl PianoRoll {
                 state.send(Ok(Command::ThreadDraft(thread, doc.draft.clone(), paths)));
             });
         }));
+    }
+
+    fn workshop_choice(
+        &mut self,
+        thread: &str,
+        index: usize,
+        option: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.workshop;
+        let Some(s) = &state.snapshot else { return };
+        if !state.open
+            || state.pending()
+            || state.transfer.is_some()
+            || s.planning
+            || !s.progress.is_empty()
+            || s.document.thread_id != thread
+            || index + 1 != s.document.messages.len()
+        {
+            return;
+        }
+        let Some(card) = &s.document.messages[index].choices else {
+            return;
+        };
+        let mut picked = state
+            .choice_picks
+            .take()
+            .filter(|(id, at, _)| id == thread && *at == index)
+            .map(|(_, _, picks)| picks)
+            .unwrap_or_default();
+        if let Some(option) = option {
+            if card.multiple {
+                card.toggle_pick(&mut picked, option);
+                state.choice_picks = Some((thread.into(), index, picked));
+                cx.notify();
+                return;
+            }
+            picked = vec![option];
+        }
+        if !card.accepts(&picked) {
+            return;
+        }
+        let command = self
+            .agent
+            .workshop_preferences()
+            .map(|prefs| Command::AnswerChoice(thread.into(), index, picked, Box::new(prefs)));
+        self.request_model(command);
+        cx.notify();
+    }
+
+    fn focus_workshop_composer(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.workshop;
+        let Some(s) = &state.snapshot else { return };
+        if state.pending() || s.planning || !s.progress.is_empty() {
+            return;
+        }
+        match crate::gpui_text_input::focus_composer(
+            t(Key::WorkshopMessage),
+            &s.document.draft,
+            t(Key::WorkshopSend),
+            &self.agent.workshop_commands(),
+        ) {
+            Ok(receiver) => {
+                state.composer = Some((s.document.thread_id.clone(), receiver));
+                state.error = None;
+                state.help = None;
+            }
+            Err(error) => state.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn poll_workshop_composer(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.workshop;
+        if state.choosing_model && !self.agent.workshop_models_open() {
+            state.choosing_model = false;
+            state.help = Some(self.agent.workshop_profile_label());
+            cx.notify();
+        }
+        let Some((thread, receiver)) = &state.composer else {
+            return;
+        };
+        let value = match receiver.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+            Ok(value) => value,
+        };
+        let thread = thread.clone();
+        state.composer = None;
+        cx.notify();
+        let Some(value) = value else { return };
+        let Some(s) = &state.snapshot else { return };
+        if !state.open
+            || s.document.thread_id != thread
+            || state.pending()
+            || s.planning
+            || !s.progress.is_empty()
+        {
+            return;
+        }
+        if let Some(text) = value.strip_prefix('S')
+            && !text.trim().is_empty()
+        {
+            self.submit_workshop_text(text.to_owned(), cx);
+        } else if let Some(text) = value.strip_prefix(['D', 'S']) {
+            let files = s.document.draft_attachments.clone();
+            state.send(Ok(Command::ThreadDraft(thread, text.into(), files)));
+        }
+    }
+
+    fn submit_workshop_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(s) = &self.workshop.snapshot else {
+            return;
+        };
+        if !self.workshop.open || self.workshop.pending() || s.planning || !s.progress.is_empty() {
+            return;
+        }
+        let thread = s.document.thread_id.clone();
+        let files = s.document.draft_attachments.clone();
+        self.workshop.help = None;
+        if text.trim().starts_with('/') {
+            match self.agent.workshop_control(text.trim()) {
+                Ok(help) => {
+                    self.workshop.help = help;
+                    self.workshop.choosing_model = self.agent.workshop_models_open();
+                    if self.workshop.choosing_model {
+                        self.watch_agent_if_needed(cx);
+                    }
+                    self.workshop
+                        .send(Ok(Command::ThreadDraft(thread, String::new(), files)));
+                }
+                Err(error) => {
+                    self.workshop
+                        .send(Ok(Command::ThreadDraft(thread, text, files)));
+                    self.workshop.error = Some(error);
+                }
+            }
+        } else {
+            let command = self.workshop_submission(&thread).map(|(prefs, files)| {
+                Command::SendTo(thread.clone(), text.clone(), Box::new(prefs), files)
+            });
+            self.request_model(command);
+            if let Some(error) = self.workshop.error.take() {
+                self.workshop
+                    .send(Ok(Command::ThreadDraft(thread, text, files)));
+                self.workshop.error = Some(error);
+            }
+        }
+        cx.notify();
     }
 
     fn workshop_submission(

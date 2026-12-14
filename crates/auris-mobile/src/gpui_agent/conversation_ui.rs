@@ -694,6 +694,41 @@ impl PianoRoll {
             .to_owned();
         let open = !preview && history.choice_open(&conversation, id);
         let ready = open && self.agent.can_manage_queue();
+        let multiple = card.multiple;
+        self.choice_rows(
+            format!("agent-choice-{id}"),
+            card,
+            picked,
+            open,
+            ready,
+            cx,
+            move |view, option, cx| {
+                let action = match option {
+                    Some(option) if multiple => Operation::ToggleChoice {
+                        message: id,
+                        option,
+                    },
+                    _ => Operation::Enqueue(Submission::Choice {
+                        message: id,
+                        option,
+                    }),
+                };
+                view.agent_choice_operation(&conversation, id, action, cx);
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn choice_rows(
+        &self,
+        id: String,
+        card: &ChoiceCard,
+        picked: &[usize],
+        open: bool,
+        ready: bool,
+        cx: &Context<Self>,
+        choose: impl Fn(&mut Self, Option<usize>, &mut Context<Self>) + Clone + 'static,
+    ) -> Div {
         let mut view = div()
             .flex()
             .flex_col()
@@ -721,7 +756,7 @@ impl PianoRoll {
             };
             let row = div()
                 .id(crate::gpui::SharedString::from(format!(
-                    "agent-choice-{id}-option-{index}"
+                    "{id}-option-{index}"
                 )))
                 .flex()
                 .items_center()
@@ -753,23 +788,9 @@ impl PianoRoll {
                                 .map(|detail| div().text_size(px(12.)).child(detail)),
                         ),
                 );
-            let conversation = conversation.clone();
-            let multiple = card.multiple;
+            let choose = choose.clone();
             view = view.child(if ready {
-                row.on_click(cx.listener(move |view, _, _, cx| {
-                    let action = if multiple {
-                        Operation::ToggleChoice {
-                            message: id,
-                            option: index,
-                        }
-                    } else {
-                        Operation::Enqueue(Submission::Choice {
-                            message: id,
-                            option: Some(index),
-                        })
-                    };
-                    view.agent_choice_operation(&conversation, id, action, cx);
-                }))
+                row.on_click(cx.listener(move |view, _, _, cx| choose(view, Some(index), cx)))
             } else {
                 row
             });
@@ -777,22 +798,12 @@ impl PianoRoll {
         if open && card.multiple {
             let enabled = ready && card.accepts(picked);
             let send = button(
-                crate::gpui::SharedString::from(format!("agent-choice-{id}-send")),
+                crate::gpui::SharedString::from(format!("{id}-send")),
                 Key::ChoicesSend.get(ui_language()),
             )
             .bg(rgb(if enabled { 0x26635f } else { 0x354052 }));
             view = view.child(div().flex().justify_end().child(if enabled {
-                send.on_click(cx.listener(move |view, _, _, cx| {
-                    view.agent_choice_operation(
-                        &conversation,
-                        id,
-                        Operation::Enqueue(Submission::Choice {
-                            message: id,
-                            option: None,
-                        }),
-                        cx,
-                    );
-                }))
+                send.on_click(cx.listener(move |view, _, _, cx| choose(view, None, cx)))
             } else {
                 send
             }));
