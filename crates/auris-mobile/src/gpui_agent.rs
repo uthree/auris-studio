@@ -980,6 +980,8 @@ pub(super) struct AgentPanel {
     review_request: Option<String>,
     approved: Option<(Value, auris_session::session::AgentDocument)>,
     busy: bool,
+    manual_compact: bool,
+    compacting: bool,
     stop_requested: bool,
     queue_paused: bool,
     history: History,
@@ -1022,6 +1024,8 @@ impl AgentPanel {
             review_request: None,
             approved: None,
             busy: false,
+            manual_compact: false,
+            compacting: false,
             stop_requested: false,
             queue_paused: false,
             history: History::default(),
@@ -1260,7 +1264,8 @@ impl AgentPanel {
         if let Some(path) = self.path.as_ref() {
             settings.persist(path)?;
         }
-        let policy_changed = self.settings.policy != settings.policy;
+        let policy_changed = self.settings.policy != settings.policy
+            || self.settings.auto_compact_percent != settings.auto_compact_percent;
         let effort_changed = self.settings.provider == settings.provider
             && self.settings.profile().server == settings.profile().server
             && self.settings.profile().model == settings.profile().model
@@ -1372,6 +1377,30 @@ impl AgentPanel {
         }
     }
 
+    fn conversation_worker(
+        &self,
+        prefs: AgentPreferences,
+        memory: auris_agent::HistorySnapshot,
+    ) -> Result<Worker, String> {
+        match self.settings.provider {
+            Provider::Ollama => Worker::spawn_conversation(prefs, memory),
+            Provider::Relay => {
+                Worker::spawn_relay_conversation(prefs, memory, self.settings.credential()?)
+            }
+        }
+    }
+
+    fn summarize(&mut self, memory: auris_agent::HistorySnapshot) -> Result<(), String> {
+        self.settings.check_ready()?;
+        let worker = self.conversation_worker(self.preferences(), memory)?;
+        worker.send(r#"{"compact":true}"#)?;
+        self.worker = Some(worker);
+        self.manual_compact = true;
+        self.compacting = true;
+        self.busy = true;
+        Ok(())
+    }
+
     fn start(&mut self, prepared: Prepared, editor: &mut Editor) -> Result<(), String> {
         self.issue_invitation = None;
         if let Some(active) = &self.history.active {
@@ -1396,8 +1425,8 @@ impl AgentPanel {
             say.push_str("\n\nThe previous request was interrupted and may have made partial changes. Inspect the project before continuing. Previous request (context only): ");
             say.push_str(&json!(previous).to_string());
         }
-        let request =
-            json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments});
+        let request = json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments,
+            "auto_compact_percent": self.settings.auto_compact_percent.unwrap_or(85)});
         self.scroll.scroll_to_bottom();
         let mut preferences = AgentPreferences {
                 policy: self.settings.policy.clone(),
@@ -1444,14 +1473,7 @@ impl AgentPanel {
         preferences
             .system_prompt
             .push_str(agent_modes::instruction(self.settings.policy.mode));
-        let worker = match self.settings.provider {
-            Provider::Ollama => Worker::spawn_conversation(preferences, prepared.memory)?,
-            Provider::Relay => Worker::spawn_relay_conversation(
-                preferences,
-                prepared.memory,
-                self.settings.credential()?,
-            )?,
-        };
+        let worker = self.conversation_worker(preferences, prepared.memory)?;
         worker.send(&request.to_string())?;
         self.worker = Some(worker);
         self.review_request = (prepared.choice_question.is_none()
@@ -1551,9 +1573,11 @@ impl AgentPanel {
     }
 
     fn finish(&mut self, editor: &mut Editor) {
-        if self.busy {
+        if self.busy && !self.manual_compact {
             editor.end_agent_request();
         }
+        self.manual_compact = false;
+        self.compacting = false;
         self.busy = false;
         self.job = None;
         self.review = None;
@@ -1905,6 +1929,22 @@ impl AgentPanel {
                     (_, result) => self.reply_tool(&event["command"], result)?,
                 }
             }
+            "compacting" => self.compacting = true,
+            "compacted" => {
+                self.compacting = false;
+                let text = event["message"].as_str().unwrap_or_default().to_owned();
+                let content = if event["ok"] == true {
+                    ConversationContent::Status { text }
+                } else {
+                    ConversationContent::Error { text }
+                };
+                self.history.push(content, String::new());
+                self.scroll.scroll_to_bottom();
+                if self.manual_compact {
+                    self.finish(editor);
+                    self.save_history();
+                }
+            }
             "answer" => {
                 if let Some(text) = event["text"]
                     .as_str()
@@ -1945,6 +1985,11 @@ impl AgentPanel {
         self.history.poll_preview();
         if let Some(result) = self.history.poll() {
             match result {
+                Ok(HistoryUpdate::Compact(memory)) => {
+                    if let Err(error) = self.summarize(*memory) {
+                        self.status = Some(error);
+                    }
+                }
                 Ok(HistoryUpdate::Send(prepared)) => {
                     if let Err(error) = self.start(*prepared, editor) {
                         self.fail_turn(editor, error);
@@ -2409,7 +2454,49 @@ impl PianoRoll {
                         ),
                 );
             }
+            let (label, next) =
+                agent_approval::compact_threshold(settings.auto_compact_percent, ui_language());
             return frame
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            button(
+                                "agent-auto-compact",
+                                format!("{} · {label}", Key::AgentAutoCompact.get(ui_language())),
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if view.agent.can_switch_conversation() {
+                                        let mut settings = view.agent.settings.clone();
+                                        settings.auto_compact_percent = Some(next);
+                                        view.agent.status =
+                                            view.agent.save_connection(settings).err();
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            button("agent-compact", Key::AgentCompact.get(ui_language())).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    if view.agent.busy || !view.agent.can_compose() {
+                                        return;
+                                    }
+                                    if let Err(error) = view.agent.settings.check_ready() {
+                                        view.agent.status = Some(error);
+                                        cx.notify();
+                                        return;
+                                    }
+                                    view.agent.showing_rules = false;
+                                    view.agent.queue_paused = true;
+                                    view.agent_operation(Operation::Compact, cx);
+                                }),
+                            ),
+                        ),
+                )
                 .child(
                     button(
                         "agent-rules-back",
@@ -2799,6 +2886,11 @@ impl PianoRoll {
                 )
             })
             .child(transcript)
+            .children(
+                self.agent
+                    .compacting
+                    .then(|| Key::AgentCompacting.get(ui_language())),
+            )
             .children(
                 self.agent
                     .review

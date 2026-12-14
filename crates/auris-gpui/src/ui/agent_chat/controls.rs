@@ -684,6 +684,10 @@ impl AurisApp {
             );
         }
         let percent = self.settings.agent.auto_compact_percent.unwrap_or(85);
+        let (label, value) = super::super::agent_approval::compact_threshold(
+            self.settings.agent.auto_compact_percent,
+            self.language(),
+        );
         content
             .child(
                 div()
@@ -694,23 +698,13 @@ impl AurisApp {
                     .child(self.t(Key::AgentAutoCompact))
                     .child(button_enabled(
                         "agent-auto-compact",
-                        if percent == 0 {
-                            self.t(Key::AgentCompactOff).to_string()
-                        } else {
-                            format!("{percent}%")
-                        },
+                        label,
                         ButtonStyle::Normal,
                         ButtonState::available(percent > 0, !operation_busy),
                         theme.accent,
                         theme,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(move |this, _, _, cx| {
                             let previous = this.settings.agent.clone();
-                            let value = match this.settings.agent.auto_compact_percent.unwrap_or(85)
-                            {
-                                0 => 70,
-                                70 => 85,
-                                _ => 0,
-                            };
                             this.settings.agent.auto_compact_percent = Some(value);
                             this.agent_chat.auto_compact_percent = Some(value);
                             this.save_agent_policy(previous);

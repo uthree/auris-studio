@@ -50,6 +50,8 @@ pub(super) struct Profile {
 pub(super) struct Connection {
     #[serde(default)]
     pub(super) provider: Provider,
+    #[serde(default)]
+    pub(super) auto_compact_percent: Option<u8>,
     #[serde(flatten)]
     pub(super) policy: auris_session::agent_policy::Policy,
     #[serde(flatten)]
@@ -92,6 +94,7 @@ impl Default for Connection {
     fn default() -> Self {
         Self {
             provider: Provider::Ollama,
+            auto_compact_percent: None,
             policy: Default::default(),
             ollama: Profile {
                 server: "http://127.0.0.1:11434".into(),
@@ -111,6 +114,7 @@ impl Connection {
             url: profile.server.clone(),
             model: profile.model.clone(),
             effort: profile.effort,
+            auto_compact_percent: self.auto_compact_percent,
             ..Default::default()
         }
     }
@@ -262,6 +266,8 @@ mod tests {
         let mut settings: Connection =
             serde_json::from_str(r#"{"server":"http://localhost:11434","model":"old"}"#).unwrap();
         assert_eq!(settings.preferences().effort, ReasoningEffort::Default);
+        assert_eq!(settings.preferences().auto_compact_percent, None);
+        settings.auto_compact_percent = Some(0);
         settings.profile_mut().effort = ReasoningEffort::High;
         settings.provider = Provider::Relay;
         assert_eq!(settings.preferences().effort, ReasoningEffort::Default);
@@ -270,6 +276,7 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(restored.preferences().effort, ReasoningEffort::Minimal);
         assert_eq!(restored.preferences().provider, "openai");
+        assert_eq!(restored.preferences().auto_compact_percent, Some(0));
         restored.provider = Provider::Ollama;
         assert_eq!(restored.preferences().effort, ReasoningEffort::High);
         assert_eq!(restored.preferences().provider, "ollama");

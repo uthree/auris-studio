@@ -76,6 +76,7 @@ pub(super) enum Operation {
     RemoveQueued(usize),
     PrioritizeQueued(usize),
     DispatchQueued,
+    Compact,
     ToggleChoice {
         message: u64,
         option: usize,
@@ -105,6 +106,7 @@ pub(super) struct Prepared {
 
 pub(super) enum HistoryUpdate {
     Send(Box<Prepared>),
+    Compact(Box<HistorySnapshot>),
     Opened,
     Enqueued { wake: bool, clear_draft: bool },
     Prioritized,
@@ -498,6 +500,16 @@ fn run(
                     HistoryUpdate::KeepScroll
                 };
                 store.save(&id, &active.transcript)?
+            }
+            Operation::Compact => {
+                if store.load(&id)?.info.archived {
+                    return Err("Restore the conversation before summarizing it".into());
+                }
+                let memory = auris_agent::load_history_background(store.memory_path(&id)?, false)
+                    .recv()
+                    .map_err(|error| error.to_string())??;
+                update = HistoryUpdate::Compact(Box::new(memory));
+                active
             }
             Operation::DispatchQueued => {
                 if store.load(&id)?.info.archived {

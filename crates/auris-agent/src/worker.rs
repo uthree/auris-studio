@@ -1222,6 +1222,50 @@ mod tests {
     }
 
     #[test]
+    fn manual_compaction_persists_the_summary_and_preserves_recent_turns_on_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(".auris-conversation.json");
+        let mut memory = memory::Memory::default();
+        for index in 0..5 {
+            memory.push(&format!("Request {index}"), &"Keep the bass. ".repeat(30));
+        }
+        memory.save(&path).unwrap();
+        let snapshot = load_history_background(path.clone(), false)
+            .recv_timeout(HANG_GUARD)
+            .unwrap()
+            .unwrap();
+        let response =
+            crate::tests::completion(r#"{"role":"assistant","content":"Preserve bass."}"#, "stop");
+        let (url, seen) = crate::tests::mock_server(vec![response]);
+        let prefs = auris_session::AgentPreferences {
+            provider: "openai".into(),
+            url,
+            model: "test".into(),
+            ..Default::default()
+        };
+        let worker = Worker::spawn_relay_conversation(prefs, snapshot, None).unwrap();
+        worker.send(r#"{"compact":true}"#).unwrap();
+        loop {
+            let event = worker.events.recv_timeout(HANG_GUARD).unwrap();
+            assert_ne!(event["event"], "error", "{event}");
+            if event["event"] == "compacted" {
+                assert_eq!(event["manual"], true);
+                assert_eq!(event["ok"], true, "{event}");
+                break;
+            }
+        }
+        drop(worker);
+        let restored = load_history_background(path, false)
+            .recv_timeout(HANG_GUARD)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.summary(), Some("Preserve bass."));
+        assert_eq!(restored.turns().len(), 2);
+        assert_eq!(restored.turns()[0].0, "Request 3");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn history_load_reads_completed_turns_without_starting_a_provider() {
         let root = tempfile::tempdir().unwrap();
         let history = root.path().join(".auris-conversation.json");

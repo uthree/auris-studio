@@ -1428,14 +1428,16 @@ async fn json_conversation(
             bridge.emit(serde_json::json!({"event":"compacting"}));
             let result = compaction::compact(options, &mut memory).await;
             history = memory.messages();
-            if result.is_ok()
-                && let Some(generation) = history_generation.as_mut()
-                && let Err(error) = bridge.save_history(generation, &memory)
-            {
-                bridge.emit(
-                    serde_json::json!({"event":"notice", "message":format!("Summary was not saved: {error}")}),
-                );
-            }
+            // A mobile worker exits after manual compaction. A summary that only
+            // reached its temporary memory cannot be reported as saved.
+            let result = result.and_then(|text| {
+                if let Some(generation) = history_generation.as_mut() {
+                    bridge
+                        .save_history(generation, &memory)
+                        .map_err(|error| format!("Summary was not saved: {error}"))?;
+                }
+                Ok(text)
+            });
             let (ok, text) = match result {
                 Ok(text) => (true, text),
                 Err(error) => (false, error),

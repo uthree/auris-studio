@@ -5,6 +5,22 @@ use auris_i18n::Key;
 use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
 
+/// The same automatic summary threshold is offered in both permission menus.
+pub(crate) fn compact_threshold(value: Option<u8>, language: auris_i18n::Language) -> (String, u8) {
+    let percent = value.unwrap_or(85);
+    let label = if percent == 0 {
+        Key::AgentCompactOff.get(language).to_owned()
+    } else {
+        format!("{percent}%")
+    };
+    let next = match percent {
+        0 => 70,
+        70 => 85,
+        _ => 0,
+    };
+    (label, next)
+}
+
 /// Replies accepted by both live agent approval cards.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Approval {
