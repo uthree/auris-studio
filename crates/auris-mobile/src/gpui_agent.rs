@@ -666,25 +666,12 @@ impl Approval {
                 "checking lyric rhythm",
                 format!("lyric_rhythm · {}", track_name(*track)),
             ),
-            Command::WriteLyrics {
-                clip,
-                text,
-                reading,
-                from,
-            } => {
-                let mut summary = format!(
-                    "{} · #{clip} · {}",
-                    Key::MenuWriteLyrics.get(ui_language()),
-                    approval_value(text)
-                );
-                if let Some(reading) = reading {
-                    summary.push_str(&format!(" → {}", approval_value(reading)));
-                }
-                if let Some(index) = from {
-                    summary.push_str(&format!(" · from={index}"));
-                }
-                ("writing lyrics and captions", summary)
-            }
+            Command::WriteLyrics { .. } => (
+                "writing lyrics and captions",
+                agent_approval::vocal_details(editor.session(), &command, |key| {
+                    key.get(ui_language())
+                })?,
+            ),
             Command::EditLyrics { .. } => (
                 "editing captions",
                 format!(
@@ -693,22 +680,12 @@ impl Approval {
                     crate::agent_arguments::arrangement(&command["operation"])?
                 ),
             ),
-            Command::EditVocalNotes { clip, edits, .. } => {
-                let first =
-                    crate::agent_arguments::arrangement(command["edits"].as_array()?.first()?)?;
-                let rest = if edits.len() > 1 {
-                    format!(" (+{})", edits.len() - 1)
-                } else {
-                    String::new()
-                };
-                (
-                    "editing vocal notes",
-                    format!(
-                        "{} · #{clip} · {first}{rest}",
-                        Key::TrackKindSinger.get(ui_language())
-                    ),
-                )
-            }
+            Command::EditVocalNotes { .. } => (
+                "editing vocal notes",
+                agent_approval::vocal_details(editor.session(), &command, |key| {
+                    key.get(ui_language())
+                })?,
+            ),
             Command::MelodyShape { track } => (
                 "analyzing the melody",
                 format!(

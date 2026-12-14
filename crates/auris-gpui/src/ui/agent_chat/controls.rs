@@ -786,11 +786,20 @@ impl AurisApp {
                 self.project().name,
                 pending.operation.name
             ))
-            .children(super::super::agent_approval::vocal_details(
-                &self.session,
-                &pending.args["command"],
-                |key| self.t(key),
-            ))
+            .children(
+                super::super::agent_approval::vocal_details(
+                    &self.session,
+                    &pending.args["command"],
+                    |key| self.t(key),
+                )
+                .map(|summary| {
+                    div()
+                        .id("agent-vocal-details")
+                        .max_h_32()
+                        .overflow_y_scroll()
+                        .child(summary)
+                }),
+            )
             .when(self.agent_chat.controls.review.is_some(), |this| {
                 this.child(self.t(Key::AgentReviewing))
             })

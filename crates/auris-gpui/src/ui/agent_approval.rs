@@ -171,6 +171,83 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
     }
 }
 
+// Bound individual values while keeping the operation order and note indices visible.
+fn vocal_excerpt(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut result: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        result.push('…');
+    }
+    format!("{result:?}")
+}
+
+fn vocal_change(edit: &serde_json::Value, t: &impl Fn(Key) -> &'static str) -> Option<String> {
+    let index = edit["index"].as_u64()?;
+    let ms = |key: &str| edit[key].as_f64().map(|v| format!("{:.1} ms", v * 1000.0));
+    let kind = edit["kind"].as_str()?;
+    let change = match kind {
+        "lyric" => format!(
+            "{} · {}",
+            t(Key::PromptLyric),
+            vocal_excerpt(edit["text"].as_str()?)
+        ),
+        "phonemes" => format!(
+            "{} · {}",
+            t(Key::MenuEditPhonemes),
+            vocal_excerpt(
+                &edit["tokens"]
+                    .as_array()?
+                    .iter()
+                    .map(|v| v.as_str())
+                    .collect::<Option<Vec<_>>>()?
+                    .join(" ")
+            )
+        ),
+        "pin" | "unpin" => format!(
+            "{} #{} · {}",
+            t(Key::MobilePhonemeTiming),
+            edit["phoneme"].as_u64()?,
+            if kind == "pin" {
+                ms("seconds")?
+            } else {
+                t(Key::AgentReleasePin).to_owned()
+            }
+        ),
+        "clear_timing" => t(Key::MenuResetPhonemeTiming).to_owned(),
+        "scoop" | "fall" => format!(
+            "{} · {} {} · {}",
+            t(if kind == "scoop" {
+                Key::MenuAddScoop
+            } else {
+                Key::MenuAddFall
+            }),
+            edit["depth_semitones"],
+            t(Key::AgentVocalSemitones),
+            ms("seconds")?
+        ),
+        "vibrato" => format!(
+            "{} · {} {} · {} Hz · {} {} · {} {}",
+            t(Key::MenuAddVibrato),
+            edit["depth_semitones"],
+            t(Key::AgentVocalSemitones),
+            edit["rate_hz"],
+            t(Key::PerformPitchDelay),
+            ms("delay_seconds")?,
+            t(Key::AgentVocalFade),
+            ms("fade_in_seconds")?
+        ),
+        "clear_ornament" => t(match edit["ornament"].as_str()? {
+            "scoop" => Key::MenuRemoveScoop,
+            "fall" => Key::MenuRemoveFall,
+            "vibrato" => Key::MenuRemoveVibrato,
+            _ => return None,
+        })
+        .to_owned(),
+        _ => return None,
+    };
+    Some(format!("{} #{index} · {change}", t(Key::AgentVocalNote)))
+}
+
 /// Describe the actual singer and take without loading a voice or contacting its engine.
 pub(crate) fn vocal_details(
     session: &auris_session::prelude::Session,
@@ -179,6 +256,45 @@ pub(crate) fn vocal_details(
 ) -> Option<String> {
     use auris_session::prelude::TrackId;
     let action = command["action"].as_str()?;
+    if matches!(action, "write_lyrics" | "edit_vocal_notes") {
+        let id = auris_session::prelude::ClipId(command["clip"].as_u64()?);
+        let mut lines = vec![format!("{} #{}", t(Key::InspectorClip), id.0)];
+        if let Some((track, clip)) = session.project().midi_clip(id) {
+            if let Some(track) = session.project().track(track) {
+                lines[0].push_str(&format!(
+                    " · {} / {}",
+                    vocal_excerpt(&track.name),
+                    vocal_excerpt(&clip.name)
+                ));
+            }
+        }
+        if action == "write_lyrics" {
+            if let Some(from) = command["from"].as_u64() {
+                lines.push(format!("{} #{from}", t(Key::AgentVocalFrom)));
+            }
+            lines.push(format!(
+                "{} · {}",
+                t(Key::HistoryLyrics),
+                vocal_excerpt(command["text"].as_str()?)
+            ));
+            if let Some(reading) = command["reading"].as_str() {
+                lines.push(format!(
+                    "{} · {}",
+                    t(Key::AgentVocalReading),
+                    vocal_excerpt(reading)
+                ));
+            }
+        } else {
+            let edits = command["edits"].as_array()?;
+            if edits.is_empty() || edits.len() > 256 {
+                return None;
+            }
+            for edit in edits {
+                lines.push(vocal_change(edit, &t)?);
+            }
+        }
+        return Some(lines.join("\n"));
+    }
     if action == "list_voices" {
         let offset = command["offset"].as_u64().unwrap_or(0);
         let speaker = command["speaker_offset"].as_u64().unwrap_or(0);
@@ -281,6 +397,42 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vocal_approval_shows_every_change_and_keeps_reading_separate() {
+        use auris_session::{
+            SessionOptions,
+            prelude::{Session, Ticks},
+        };
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead");
+        let clip = session
+            .add_midi_clip(track, "Verse", Ticks::ZERO, Ticks::QUARTER)
+            .unwrap();
+        let before = session.revision();
+        let t = |key: Key| key.get(auris_i18n::Language::Japanese);
+        let summary = vocal_details(
+            &session,
+            &json!({"action":"edit_vocal_notes","clip":clip.0,"edits":[
+                {"kind":"lyric","index":1,"text":"a\nb"},
+                {"kind":"pin","index":3,"phoneme":0,"seconds":0.125},
+                {"kind":"clear_ornament","index":4,"ornament":"fall"}
+            ]}),
+            t,
+        )
+        .unwrap();
+        assert!(summary.contains("Lead") && summary.contains("Verse"));
+        assert_eq!(summary.lines().count(), 4);
+        assert!(summary.contains("125.0 ms") && summary.contains(t(Key::MenuRemoveFall)));
+        let words = vocal_details(
+            &session,
+            &json!({"action":"write_lyrics","clip":clip.0,"from":3,"text":"Moon","reading":"moon"}),
+            t,
+        )
+        .unwrap();
+        assert!(words.contains("#3") && words.contains("Moon") && words.contains("moon"));
+        assert_eq!(session.revision(), before);
+    }
 
     #[test]
     fn vocal_cards_follow_the_saved_speaker_and_requested_seed_without_rendering() {
