@@ -67,6 +67,7 @@ fn main() -> ExitCode {
         "frames" => frames(&args),
         "sing-frames" => sing_frames(&args),
         "voice-range" => voice_range(&args),
+        "voice-map" => voice_map(&args),
         "new" => new_project(&args),
         "collect" => with_path(&args, collect),
         "help" | "-h" | "--help" => {
@@ -329,10 +330,12 @@ fn headless() -> Result<Session, String> {
         .with_soundfont_library(auris_session::config_dir().join("soundfonts.json"))
         .with_shipped_dictionary(true)
         .with_plugin_paths(auris_session::Settings::load().plugin_paths)
-        .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path());
+        .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path())
+        .with_voice_timbres(auris_session::voice_timbres::VoiceTimbreBook::path());
     if cfg!(test) {
         options.soundfont_library = None;
         options.voice_ranges = None;
+        options.voice_timbres = None;
     }
     Session::new(options).map_err(|error| error.to_string())
 }
@@ -632,6 +635,65 @@ fn voice_range(args: &[String]) -> Result<(), String> {
         }
         Ok(())
     })())
+}
+
+/// Measures every installed voice's timbre, keeping it for every door, and lists the map.
+///
+/// One line per speaker: its name, its group, its three axes (brightness, breathiness, depth,
+/// each −1 to +1) and its nearest speaker by every feature. A speaker the book already holds is
+/// read rather than sung again, unless `--rescan` is given.
+fn voice_map(args: &[String]) -> Result<(), String> {
+    let mut refresh = false;
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--rescan" => refresh = true,
+            other => return Err(messages::unknown_option(LANGUAGE, other)),
+        }
+    }
+    let mut session = headless()?;
+    let job = session.voice_map_job(&auris_session::Settings::load(), refresh);
+    let result = job
+        .run(&auris_session::voice_timbres::VoiceMapControl::default())
+        .map_err(|error| error.to_string())?;
+    let map = session.finish_voice_map(result);
+    let width = map
+        .points()
+        .iter()
+        .map(|point| display_width(point.name()))
+        .max()
+        .unwrap_or(0);
+    let mut stdout = std::io::stdout().lock();
+    printed((|| {
+        for (index, point) in map.points().iter().enumerate() {
+            let nearest = map
+                .nearest(index, 1)
+                .first()
+                .map_or("-", |(other, _)| map.points()[*other].name());
+            writeln!(
+                stdout,
+                "{}  #{:<2} {:+.2} {:+.2} {:+.2}  {}",
+                pad(point.name(), width),
+                map.clusters()[index],
+                point.axes.brightness,
+                point.axes.breathiness,
+                point.axes.depth,
+                nearest
+            )?;
+        }
+        Ok(())
+    })())?;
+    for failure in map.failures() {
+        warned(format_args!(
+            "{}{}: {}",
+            failure.voice,
+            failure
+                .speaker
+                .as_ref()
+                .map_or_else(String::new, |speaker| format!(" / {speaker}")),
+            failure.reason
+        ));
+    }
+    Ok(())
 }
 
 /// Renders a singer track through its voice model and keeps the take in the project.

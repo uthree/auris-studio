@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::SessionError;
-use crate::settings::{config_dir, read_config_text, write_config_bytes};
+use crate::speaker_book::{SpeakerBook, SpeakerEntry};
 
 /// The probe that wrote an entry. Raise it whenever the probe or the estimate changes, so
 /// ranges measured the old way are measured again rather than trusted.
@@ -65,158 +65,28 @@ pub struct VoiceRangeEntry {
     pub range: VoiceRange,
 }
 
-/// Every measured voice of this installation.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct VoiceRangeBook {
-    entries: Vec<VoiceRangeEntry>,
-}
-
-impl VoiceRangeBook {
-    /// Where the book lives by default.
-    pub fn path() -> PathBuf {
-        config_dir().join("voice_ranges.json")
+impl SpeakerEntry for VoiceRangeEntry {
+    const FILE: &'static str = "voice_ranges.json";
+    const ALGORITHM: u32 = ALGORITHM;
+    fn voice(&self) -> &Path {
+        &self.voice
     }
-
-    /// Loads the book at `path`; a missing or malformed file is an empty book, for the reason
-    /// a malformed preset book is.
-    pub fn load(path: &Path) -> Self {
-        let Ok(text) = read_config_text(path) else {
-            return Self::default();
-        };
-        serde_json::from_str(&text).unwrap_or_else(|error| {
-            log::warn!("ignoring malformed {}: {error}", path.display());
-            Self::default()
-        })
+    fn speaker(&self) -> &str {
+        &self.speaker
     }
-
-    fn save(&self, path: &Path) -> Result<(), SessionError> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| SessionError::SettingsWrite {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(auris_io::IoError::from)?;
-        write_config_bytes(path, text.as_bytes()).map_err(|source| SessionError::SettingsWrite {
-            path: path.to_path_buf(),
-            source,
-        })
+    fn speaker_index(&self) -> u32 {
+        self.speaker_index
     }
-
-    /// Reloads, edits and saves the book at `path` under a cross-process lock, so the window
-    /// and an agent in another process do not each write over what the other measured.
-    fn update(path: &Path, edit: impl FnOnce(&mut Self)) -> Result<Self, SessionError> {
-        let lock_path = path.with_extension("lock");
-        if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| SessionError::SettingsWrite {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|source| SessionError::SettingsWrite {
-                path: lock_path.clone(),
-                source,
-            })?;
-        lock.lock().map_err(|source| SessionError::SettingsWrite {
-            path: lock_path,
-            source,
-        })?;
-        let mut book = Self::load(path);
-        let before = book.clone();
-        edit(&mut book);
-        if book != before {
-            book.save(path)?;
-        }
-        Ok(book)
-    }
-
-    /// A book holding `entries`, as a worker receives them.
-    pub fn from_entries(entries: Vec<VoiceRangeEntry>) -> Self {
-        Self { entries }
-    }
-
-    /// Every entry the current probe wrote.
-    pub fn entries(&self) -> impl Iterator<Item = &VoiceRangeEntry> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.algorithm == ALGORITHM)
-    }
-
-    /// The entries for one voice file, in speaker order.
-    pub fn for_voice(&self, voice: &Path) -> Vec<&VoiceRangeEntry> {
-        let mut found: Vec<_> = self
-            .entries()
-            .filter(|entry| same_file(&entry.voice, voice))
-            .collect();
-        found.sort_by_key(|entry| entry.speaker_index);
-        found
-    }
-
-    /// The entry for one voice and speaker; `None` names the voice's default speaker.
-    pub fn get(&self, voice: &Path, speaker: Option<&str>) -> Option<&VoiceRangeEntry> {
-        self.entries().find(|entry| {
-            same_file(&entry.voice, voice)
-                && match speaker {
-                    Some(name) => entry.speaker == name,
-                    None => entry.speaker_index == 0,
-                }
-        })
-    }
-
-    /// Keeps `entry`, replacing any earlier measurement of the same voice and speaker.
-    pub fn keep(&mut self, entry: VoiceRangeEntry) {
-        self.entries.retain(|kept| {
-            !(same_file(&kept.voice, &entry.voice) && kept.speaker == entry.speaker)
-        });
-        self.entries.push(entry);
+    fn algorithm(&self) -> u32 {
+        self.algorithm
     }
 }
 
-/// Whether two entry paths name one file. Windows paths compare without case, because the
-/// same voice reached through two spellings is still one voice.
-fn same_file(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
+/// Every measured singing range of this installation.
+pub type VoiceRangeBook = SpeakerBook<VoiceRangeEntry>;
 
-/// The book a session reads from, and the file it keeps it in, if any.
-pub(crate) struct VoiceRangeLibrary {
-    path: Option<PathBuf>,
-    pub(crate) book: VoiceRangeBook,
-}
-
-impl VoiceRangeLibrary {
-    pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        let book = path
-            .as_deref()
-            .map(VoiceRangeBook::load)
-            .unwrap_or_default();
-        Self { path, book }
-    }
-
-    pub(crate) fn keep(&mut self, entries: Vec<VoiceRangeEntry>) -> Result<(), SessionError> {
-        let edit = |book: &mut VoiceRangeBook| {
-            for entry in entries {
-                book.keep(entry);
-            }
-        };
-        match &self.path {
-            Some(path) => self.book = VoiceRangeBook::update(path, edit)?,
-            None => edit(&mut self.book),
-        }
-        Ok(())
-    }
-}
+/// The range book a session reads from, and the file it keeps it in, if any.
+pub(crate) type VoiceRangeLibrary = crate::speaker_book::SpeakerLibrary<VoiceRangeEntry>;
 
 /// A probe captured on the session thread, to be sung and measured on a worker.
 pub struct VoiceRangeJob {
@@ -236,29 +106,58 @@ fn probe_track(
     tempo: &TempoMap,
 ) -> (SingerTrack, Vec<(u8, f64, f64)>) {
     let (low, high) = crate::lint::VOICE_RANGE;
-    let phonemes = auris_vocal::kana_phonemes(vowel).unwrap_or_default();
+    let notes: Vec<(u8, &str)> = (low..=high).map(|pitch| (pitch, vowel)).collect();
+    let (track, spans) = sung_probe(
+        &job.singer,
+        job.frame_hop,
+        &notes,
+        NOTE_SECONDS,
+        GAP_SECONDS,
+        tempo,
+    );
+    let spans = notes
+        .iter()
+        .zip(spans)
+        .map(|(&(pitch, _), (from, to))| (pitch, from, to))
+        .collect();
+    (track, spans)
+}
+
+/// A singer track that sings `notes` as `(pitch, kana)`, each held `note_seconds` after a
+/// silence of `gap_seconds`, and the `(from, to)` seconds each note is written at.
+///
+/// Every note starts from silence, so no note glides in from the one before it: a probe reads
+/// each note on its own.
+pub(crate) fn sung_probe(
+    singer: &SingerVoice,
+    frame_hop: f64,
+    notes: &[(u8, &str)],
+    note_seconds: f64,
+    gap_seconds: f64,
+    tempo: &TempoMap,
+) -> (SingerTrack, Vec<(f64, f64)>) {
     let ticks = |seconds: f64| tempo.seconds_to_ticks(Seconds(seconds));
     let mut spans = Vec::new();
-    let mut notes = Vec::new();
-    for (index, pitch) in (low..=high).enumerate() {
-        let from = GAP_SECONDS + index as f64 * (NOTE_SECONDS + GAP_SECONDS);
-        let to = from + NOTE_SECONDS;
+    let mut written = Vec::new();
+    for (index, &(pitch, lyric)) in notes.iter().enumerate() {
+        let from = gap_seconds + index as f64 * (note_seconds + gap_seconds);
+        let to = from + note_seconds;
         let start = ticks(from);
         let mut note = Note::new(pitch, start, Ticks(ticks(to).0 - start.0));
-        note.lyric = vowel.to_string();
-        note.phonemes = phonemes.clone();
-        notes.push(note);
-        spans.push((pitch, from, to));
+        note.lyric = lyric.to_string();
+        note.phonemes = auris_vocal::kana_phonemes(lyric).unwrap_or_default();
+        written.push(note);
+        spans.push((from, to));
     }
-    let end = ticks(spans.last().map_or(0.0, |span| span.2) + GAP_SECONDS);
-    let mut clip = MidiClip::new(ClipId(0), "Range probe", Ticks::ZERO, end);
-    clip.notes = notes;
+    let end = ticks(spans.last().map_or(0.0, |span| span.1) + gap_seconds);
+    let mut clip = MidiClip::new(ClipId(0), "Voice probe", Ticks::ZERO, end);
+    clip.notes = written;
     let track = SingerTrack {
         instrument_id: auris_synth::Vocal::ID.to_string(),
         instrument_state: auris_core::PluginState::default(),
         clips: vec![clip],
-        frame_hop: job.frame_hop,
-        voice: Some(job.singer.clone()),
+        frame_hop,
+        voice: Some(singer.clone()),
         take: None,
     };
     (track, spans)
@@ -342,7 +241,9 @@ impl VoiceRangeJob {
 }
 
 /// A short digest of what sang: the backend's identity and the voice's configuration.
-fn identity_digest(provenance: Option<&auris_core::synthesis::SynthesisProvenance>) -> String {
+pub(crate) fn identity_digest(
+    provenance: Option<&auris_core::synthesis::SynthesisProvenance>,
+) -> String {
     let Some(provenance) = provenance else {
         return String::new();
     };
@@ -367,6 +268,169 @@ pub fn describe(entry: &VoiceRangeEntry) -> serde_json::Value {
         "usable": span(entry.range.usable),
         "comfortable": span(entry.range.comfortable),
     })
+}
+
+/// How a voice's measured range holds a melody, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RangeFit {
+    /// Every note lies inside the comfortable span: sung cleanly.
+    Comfortable,
+    /// Every note lies inside the usable span, some outside the comfortable one: sung in
+    /// tune, but rough or breathy at the edge.
+    Usable,
+    /// The voice has not been measured, so nothing is known either way.
+    Unmeasured,
+    /// Some note lies outside the usable span: not sung as written.
+    Outside,
+}
+
+/// How `range` holds a melody spanning `span` (lowest and highest MIDI note, inclusive).
+/// `None` is a voice not measured.
+pub fn range_fit(range: Option<&VoiceRange>, span: (u8, u8)) -> RangeFit {
+    let Some(range) = range else {
+        return RangeFit::Unmeasured;
+    };
+    let holds =
+        |edges: Option<(u8, u8)>| edges.is_some_and(|(low, high)| low <= span.0 && span.1 <= high);
+    if holds(range.comfortable) {
+        RangeFit::Comfortable
+    } else if holds(range.usable) {
+        RangeFit::Usable
+    } else {
+        RangeFit::Outside
+    }
+}
+
+/// How far, in semitones, the middle of a melody lies from the middle of where a voice is
+/// comfortable (its usable span when no comfortable one was found): smaller means the melody
+/// sits where the voice is happiest. `None` when nothing was measured.
+pub fn range_offset(range: Option<&VoiceRange>, span: (u8, u8)) -> Option<f64> {
+    let (low, high) = range.and_then(|range| range.comfortable.or(range.usable))?;
+    let middle = |(low, high): (u8, u8)| (f64::from(low) + f64::from(high)) / 2.0;
+    Some((middle((low, high)) - middle(span)).abs())
+}
+
+/// A failure in a range scan: the voice, the speaker when only one failed, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangeScanFailure {
+    /// The voice's display name.
+    pub voice: String,
+    /// The speaker, when one speaker failed rather than the whole voice.
+    pub speaker: Option<String>,
+    /// What went wrong.
+    pub reason: String,
+}
+
+/// One voice a range scan measures, and the speakers it measures there.
+pub(crate) struct RangeScanVoice {
+    pub(crate) name: String,
+    pub(crate) load: crate::SingerVoiceLoadJob,
+    pub(crate) speakers: Vec<String>,
+}
+
+/// Every speaker a range scan measures, captured on the session thread for a worker.
+pub struct VoiceRangeScanJob {
+    pub(crate) voices: Vec<RangeScanVoice>,
+}
+
+/// What a finished range scan left behind, once the session has kept it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RangeScanReport {
+    /// How many speakers were measured and kept.
+    pub measured: usize,
+    /// The speakers that could not be measured.
+    pub failures: Vec<RangeScanFailure>,
+    /// Whether the scan was cancelled before it measured everyone.
+    pub cancelled: bool,
+    /// Why the measurements could not be written down, if they could not; those speakers are
+    /// measured again next time.
+    pub unsaved: Option<String>,
+}
+
+/// What a range scan hands back to the session.
+pub struct VoiceRangeScanResult {
+    pub(crate) entries: Vec<VoiceRangeEntry>,
+    pub(crate) loaded: Vec<crate::SingerVoiceLoadResult>,
+    /// The speakers that could not be measured.
+    pub failures: Vec<RangeScanFailure>,
+    /// Whether the scan stopped because it was cancelled.
+    pub cancelled: bool,
+}
+
+impl VoiceRangeScanResult {
+    /// How many speakers were measured.
+    pub fn measured(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl VoiceRangeScanJob {
+    /// How many speakers the scan will measure.
+    pub fn speakers(&self) -> usize {
+        self.voices.iter().map(|voice| voice.speakers.len()).sum()
+    }
+
+    /// Loads each voice and measures its speakers one at a time, so progress and
+    /// cancellation move speaker by speaker. Touches no document. What was measured before a
+    /// cancellation is kept.
+    pub fn run(self, control: &crate::voice_timbres::VoiceMapControl) -> VoiceRangeScanResult {
+        control.found(self.speakers());
+        let cancelled = control.cancelled();
+        let mut result = VoiceRangeScanResult {
+            entries: Vec::new(),
+            loaded: Vec::new(),
+            failures: Vec::new(),
+            cancelled: false,
+        };
+        for voice in self.voices {
+            if cancelled.load(Ordering::Relaxed) {
+                result.cancelled = true;
+                break;
+            }
+            let count = voice.speakers.len();
+            let loaded = match voice.load.run(cancelled) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => {
+                    result.cancelled = true;
+                    break;
+                }
+                Err(error) => {
+                    result.failures.push(RangeScanFailure {
+                        voice: voice.name,
+                        speaker: None,
+                        reason: error.to_string(),
+                    });
+                    (0..count).for_each(|_| control.finished());
+                    continue;
+                }
+            };
+            for speaker in voice.speakers {
+                if cancelled.load(Ordering::Relaxed) {
+                    result.cancelled = true;
+                    break;
+                }
+                control.sang();
+                let measured = loaded
+                    .range_job(Some(std::slice::from_ref(&speaker)))
+                    .and_then(|job| job.run(cancelled));
+                control.finished();
+                match measured {
+                    Ok(Some(entries)) => result.entries.extend(entries),
+                    Ok(None) => result.cancelled = true,
+                    Err(error) => result.failures.push(RangeScanFailure {
+                        voice: voice.name.clone(),
+                        speaker: Some(speaker),
+                        reason: error.to_string(),
+                    }),
+                }
+            }
+            result.loaded.push(loaded);
+            if result.cancelled {
+                break;
+            }
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -407,9 +471,7 @@ mod tests {
     fn an_entry_from_another_probe_is_not_read() {
         let mut stale = entry("/v/a.voicevox.json", "Alto", 0, (52, 79));
         stale.algorithm = ALGORITHM + 1;
-        let book = VoiceRangeBook {
-            entries: vec![stale],
-        };
+        let book = VoiceRangeBook::from_entries(vec![stale]);
         assert!(book.get(Path::new("/v/a.voicevox.json"), None).is_none());
     }
 

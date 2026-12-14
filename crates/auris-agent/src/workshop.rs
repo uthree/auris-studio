@@ -2027,7 +2027,8 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
             .with_performance_presets(
                 auris_session::performance_presets::PerformancePresetBook::path(),
             )
-            .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path());
+            .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path())
+            .with_voice_timbres(auris_session::voice_timbres::VoiceTimbreBook::path());
     }
     options
 }
@@ -3161,6 +3162,7 @@ const PHASE_SCORE_TOOLS: &[&str] = &[
     "lyric_rhythm",
     "list_voices",
     "measure_voice_range",
+    "search_voices",
     "set_singer_voice",
     "sing",
     "inspect_singer",
@@ -3377,9 +3379,9 @@ fn execute(
     let workspace_file = CANDIDATE_WORKSPACE_FILES.contains(&action);
     let vocal = matches!(
         action,
-        "list_voices" | "measure_voice_range" | "set_singer_voice" | "sing"
+        "list_voices" | "measure_voice_range" | "search_voices" | "set_singer_voice" | "sing"
     );
-    let vocal_heavy = matches!(action, "measure_voice_range" | "sing");
+    let vocal_heavy = matches!(action, "measure_voice_range" | "search_voices" | "sing");
     let command: auris_session::live_agent::Command =
         serde_json::from_value(command).map_err(|e| e.to_string())?;
     if let Some(request) = command.inspection_request() {

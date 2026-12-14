@@ -188,6 +188,8 @@ pub enum MenuCommand {
     },
     /// Choose a voice file for one explicit singer track.
     ChooseSingerVoice(TrackId),
+    /// Open Find Voices for one explicit singer track.
+    FindVoices(TrackId),
     /// Apply one installed voice to the explicit singer track.
     SingerVoice {
         /// The track to change.
@@ -1087,6 +1089,10 @@ impl AurisApp {
             MenuCommand::ChooseSingerVoice(track) => {
                 self.select_track(track);
                 self.choose_singer_voice(cx);
+            }
+            MenuCommand::FindVoices(track) => {
+                self.select_track(track);
+                self.open_voice_map(cx);
             }
             MenuCommand::SingerVoice { track, voice } => {
                 self.select_track(track);

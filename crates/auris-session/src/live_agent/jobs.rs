@@ -155,6 +155,7 @@ impl Session {
             }
             command @ (Command::ListVoices { .. }
             | Command::MeasureVoiceRange { .. }
+            | Command::SearchVoices { .. }
             | Command::SetSingerVoice { .. }
             | Command::Sing { .. }) => self
                 .begin_agent_vocal(command, settings)

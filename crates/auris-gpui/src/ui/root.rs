@@ -610,6 +610,13 @@ impl AurisApp {
                     .on_action(Self::window_listener(cx, Self::on_export_singer_frames))
                     .on_action(Self::window_listener(cx, Self::on_export_video))
                     .on_action(Self::window_listener(cx, Self::on_choose_singer_voice))
+                    .on_action(Self::window_listener(
+                        cx,
+                        |this, _: &actions::FindVoices, _, cx| {
+                            this.open_voice_map(cx);
+                            cx.notify();
+                        },
+                    ))
                     .on_action(Self::window_listener(cx, Self::on_next_singer_speaker))
                     .on_action(Self::window_listener(cx, Self::on_sing))
                     .on_action(Self::window_listener(cx, Self::on_collect_assets))

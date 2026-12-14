@@ -86,6 +86,7 @@ pub fn tool_group(name: &str) -> &'static str {
         | "sing"
         | "list_voices"
         | "measure_voice_range"
+        | "search_voices"
         | "inspect_singer"
         | "set_singer_voice"
         | "edit_vocal_notes"

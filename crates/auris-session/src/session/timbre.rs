@@ -747,7 +747,7 @@ pub(super) fn render_reference(
 fn failure(message: impl Into<String>) -> SessionError {
     SessionError::MusicAnalysis(message.into())
 }
-fn level_match(audio: &mut AudioBuffer) {
+pub(super) fn level_match(audio: &mut AudioBuffer) {
     let energy = audio
         .channels()
         .iter()

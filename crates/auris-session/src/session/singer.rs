@@ -2120,6 +2120,21 @@ impl Session {
         self.voice_range(&path, voice.speaker.as_deref())
     }
 
+    /// The lowest and highest note a singer track writes, over its clips that are not muted:
+    /// the span a voice for it has to sing. `None` for a track with no notes, or no singer.
+    pub fn singer_melody_span(&self, track: TrackId) -> Option<(u8, u8)> {
+        let singer = self.require_singer(track).ok()?;
+        let pitches = singer
+            .clips
+            .iter()
+            .filter(|clip| !clip.muted)
+            .flat_map(|clip| clip.notes.iter().map(|note| note.pitch));
+        pitches.fold(None, |span, pitch| match span {
+            None => Some((pitch, pitch)),
+            Some((low, high)) => Some((low.min(pitch), high.max(pitch))),
+        })
+    }
+
     /// The measured ranges of every singer track that has one, for the linter.
     pub(crate) fn singer_ranges(&self) -> std::collections::BTreeMap<TrackId, (u8, u8)> {
         self.project
@@ -2139,7 +2154,7 @@ impl Session {
         voice: &SingerVoiceLoadResult,
         speakers: Option<&[String]>,
     ) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
-        self.voice_range_job(&voice.path, &voice.loaded, speakers)
+        range_job(&voice.path, &voice.loaded, speakers)
     }
 
     /// Measures a voice file's range for its speakers by name, or every speaker, and keeps the
@@ -2151,7 +2166,7 @@ impl Session {
         speakers: Option<&[String]>,
     ) -> Result<Vec<crate::voice_ranges::VoiceRangeEntry>, SessionError> {
         let loaded = self.loaded_voice_at(file)?;
-        let job = self.voice_range_job(file, &loaded, speakers)?;
+        let job = range_job(file, &loaded, speakers)?;
         let entries = job
             .run(&AtomicBool::new(false))?
             .ok_or(auris_singer::SingError::Cancelled)?;
@@ -2167,44 +2182,105 @@ impl Session {
         self.voice_ranges.keep(entries)
     }
 
-    fn voice_range_job(
-        &self,
+    /// Sings a voice file's timbre probe for its speakers by name, or every speaker. The
+    /// synchronous door, for a CLI or a test; the voice map runs
+    /// [`crate::voice_timbres::VoiceMapJob`] on a worker instead.
+    pub fn sing_voice_timbre_probe(
+        &mut self,
         file: &Path,
-        loaded: &LoadedVoice,
         speakers: Option<&[String]>,
-    ) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
-        let offered = loaded.info.speakers();
-        let chosen: Vec<(u32, String)> = match speakers {
-            Some(names) => names
-                .iter()
-                .map(|name| Ok((speaker_id(&loaded.info, Some(name))?, name.clone())))
-                .collect::<Result<_, SessionError>>()?,
-            // A voice with no speaker list has one speaker, its default.
-            None if offered.is_empty() => vec![(0, voice_name(&loaded.info, file))],
-            None => offered
-                .iter()
-                .enumerate()
-                .map(|(index, name)| (index as u32, name.clone()))
-                .collect(),
-        };
-        if chosen.is_empty() || chosen.len() > crate::voice_ranges::MAX_SPEAKERS {
-            return Err(SessionError::TooManyRangeSpeakers {
-                limit: crate::voice_ranges::MAX_SPEAKERS,
-                offered: offered.len().max(1),
-            });
-        }
-        let (singer, frame_hop) = self.singer_voice_choice(file, loaded);
-        Ok(crate::voice_ranges::VoiceRangeJob {
-            voice: file.to_path_buf(),
-            model: Arc::clone(&loaded.model),
-            singer,
-            frame_hop,
-            sources: loaded.capabilities.curves,
-            sample_rate: loaded.info.sample_rate,
-            speakers: chosen,
-        })
+    ) -> Result<Vec<crate::voice_timbres::VoiceProbe>, SessionError> {
+        let loaded = self.loaded_voice_at(file)?;
+        let job = timbre_job(file, &loaded, speakers, crate::voice_timbres::probe_notes())?;
+        Ok(job
+            .sing(&AtomicBool::new(false))?
+            .ok_or(auris_singer::SingError::Cancelled)?)
     }
+}
 
+/// A timbre probe of a loaded voice. The probe names the voice by its absolute path: it is
+/// sung and thrown away, never saved in a project.
+/// A range probe of a loaded voice, for its speakers by name or every speaker. The voice is named
+/// by its absolute path: the probe is sung, never saved, so where a document would keep it does
+/// not matter.
+fn range_job(
+    file: &Path,
+    loaded: &LoadedVoice,
+    speakers: Option<&[String]>,
+) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
+    let chosen = probe_speakers(file, loaded, speakers)?;
+    Ok(crate::voice_ranges::VoiceRangeJob {
+        voice: file.to_path_buf(),
+        model: Arc::clone(&loaded.model),
+        singer: SingerVoice {
+            path: AssetPath::external(file),
+            name: voice_name(&loaded.info, file),
+            consonants: None,
+            levels: None,
+            speaker: None,
+        },
+        frame_hop: loaded.info.hop_seconds(),
+        sources: loaded.capabilities.curves,
+        sample_rate: loaded.info.sample_rate,
+        speakers: chosen,
+    })
+}
+
+fn timbre_job(
+    file: &Path,
+    loaded: &LoadedVoice,
+    speakers: Option<&[String]>,
+    notes: Vec<(u8, &'static str)>,
+) -> Result<crate::voice_timbres::VoiceTimbreJob, SessionError> {
+    let chosen = probe_speakers(file, loaded, speakers)?;
+    Ok(crate::voice_timbres::VoiceTimbreJob {
+        voice: file.to_path_buf(),
+        model: Arc::clone(&loaded.model),
+        singer: SingerVoice {
+            path: AssetPath::external(file),
+            name: voice_name(&loaded.info, file),
+            consonants: None,
+            levels: None,
+            speaker: None,
+        },
+        frame_hop: loaded.info.hop_seconds(),
+        sources: loaded.capabilities.curves,
+        sample_rate: loaded.info.sample_rate,
+        speakers: chosen,
+        notes,
+    })
+}
+
+/// The speakers a probe sings, by position and name: those named, or every one the voice
+/// offers. A voice with no speaker list has one speaker, its default.
+fn probe_speakers(
+    file: &Path,
+    loaded: &LoadedVoice,
+    speakers: Option<&[String]>,
+) -> Result<Vec<(u32, String)>, SessionError> {
+    let offered = loaded.info.speakers();
+    let chosen: Vec<(u32, String)> = match speakers {
+        Some(names) => names
+            .iter()
+            .map(|name| Ok((speaker_id(&loaded.info, Some(name))?, name.clone())))
+            .collect::<Result<_, SessionError>>()?,
+        None if offered.is_empty() => vec![(0, voice_name(&loaded.info, file))],
+        None => offered
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (index as u32, name.clone()))
+            .collect(),
+    };
+    if chosen.is_empty() || chosen.len() > crate::voice_ranges::MAX_SPEAKERS {
+        return Err(SessionError::TooManyRangeSpeakers {
+            limit: crate::voice_ranges::MAX_SPEAKERS,
+            offered: offered.len().max(1),
+        });
+    }
+    Ok(chosen)
+}
+
+impl Session {
     /// The loaded model behind a plan's voice, for rendering on a caller's thread.
     pub fn voice_model_at(&mut self, file: &Path) -> Result<Arc<Mutex<VoiceModel>>, SessionError> {
         Ok(self.loaded_voice_at(file)?.model)
@@ -2612,6 +2688,30 @@ impl SingerVoiceLoadResult {
     /// Resolves a saved speaker name against the already-loaded model metadata.
     pub fn speaker_id(&self, speaker: Option<&str>) -> Result<u32, SessionError> {
         speaker_id(&self.loaded.info, speaker)
+    }
+
+    /// The voice's display name, as a track header shows it.
+    pub fn voice_name(&self) -> String {
+        voice_name(&self.loaded.info, &self.path)
+    }
+
+    /// A timbre probe of this voice for its speakers by name, or every speaker, singing
+    /// `notes` as `(pitch, syllable)`. Needs no session: the map worker builds its probes here.
+    pub fn timbre_job(
+        &self,
+        speakers: Option<&[String]>,
+        notes: Vec<(u8, &'static str)>,
+    ) -> Result<crate::voice_timbres::VoiceTimbreJob, SessionError> {
+        timbre_job(&self.path, &self.loaded, speakers, notes)
+    }
+
+    /// A range probe of this voice for its speakers by name, or every speaker. Needs no
+    /// session: the range scan builds its probes on the worker that loaded the voice.
+    pub fn range_job(
+        &self,
+        speakers: Option<&[String]>,
+    ) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
+        range_job(&self.path, &self.loaded, speakers)
     }
 }
 
