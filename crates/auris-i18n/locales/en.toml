@@ -37,6 +37,7 @@ MobileZipConnectionHelp = "VOICEVOX connection files contain the Engine URL. Lea
 MobileZipConnectionOff = "☐ Include connection files"
 MobileZipConnectionOn = "☑ Include connection files"
 MobileZipContinue = "Continue to ZIP export"
+MobileAgentRulesHelp = "Tap an operation to cycle Default, Allow and Deny. Allow skips confirmation for that operation. Wildcards only toggle denial. Deny always wins, including in Bypass. Read-only and Plan prohibit edits."
 MobileZipReading = "Checking voice bank documents…"
 MobileZipMissing = "No terms detected. Check sharing conditions with the voice provider."
 MobileZipUnreadable = "Preview unavailable. Check the original document with the provider."

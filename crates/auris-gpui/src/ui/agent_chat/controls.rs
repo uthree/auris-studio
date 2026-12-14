@@ -1,7 +1,7 @@
 //! Permission decisions and controls owned by the desktop session.
 use super::*;
 use crate::ui::chat_commands::{self, Scope};
-use auris_session::agent_policy::{Decision, Mode, OPERATIONS, Operation};
+use auris_session::agent_policy::{Decision, Mode, Operation};
 
 use super::super::agent_approval::MODES;
 pub(super) use super::super::agent_approval::mode_warns;
@@ -687,32 +687,14 @@ impl AurisApp {
             .p_2()
             .text_xs()
             .child(self.t(Key::AgentPermissionHelp));
-        for operation in ["*", "edit_project.*"]
-            .into_iter()
-            .chain(OPERATIONS.iter().copied())
+        for super::super::agent_approval::RuleRow {
+            operation,
+            state,
+            next,
+            allow,
+            deny,
+        } in super::super::agent_approval::rules(&self.settings.agent.policy)
         {
-            let broad = matches!(operation, "*" | "edit_project.*");
-            let allow = self
-                .settings
-                .agent
-                .policy
-                .allow
-                .iter()
-                .any(|name| name == operation);
-            let deny = self
-                .settings
-                .agent
-                .policy
-                .deny
-                .iter()
-                .any(|name| name == operation);
-            let state = if deny {
-                Key::AgentRuleDeny
-            } else if allow {
-                Key::AgentRuleAllow
-            } else {
-                Key::AgentRuleDefault
-            };
             content = content.child(
                 div()
                     .flex()
@@ -728,13 +710,6 @@ impl AurisApp {
                         if deny { theme.danger } else { theme.accent },
                         theme,
                         cx.listener(move |this, _, _, cx| {
-                            let next = if deny {
-                                None
-                            } else if allow || broad {
-                                Some(false)
-                            } else {
-                                Some(true)
-                            };
                             let previous = this.settings.agent.clone();
                             if this.settings.agent.policy.set_rule(operation, next).is_ok() {
                                 if this.agent_chat.controls.pending.is_some() {

@@ -963,6 +963,7 @@ pub(super) struct AgentPanel {
     settings: Connection,
     choosing_provider: bool,
     choosing_mode: bool,
+    showing_rules: bool,
     path: Option<PathBuf>,
     voice_shelf: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
@@ -1002,6 +1003,7 @@ impl AgentPanel {
             pending_problem: None,
             choosing_provider: false,
             choosing_mode: false,
+            showing_rules: false,
             path,
             voice_shelf,
             input: None,
@@ -1244,9 +1246,9 @@ impl AgentPanel {
                 .map_err(|error| error.to_string())?;
             file.persist(path).map_err(|error| error.to_string())?;
         }
-        let mode_changed = self.settings.mode != settings.mode;
+        let policy_changed = self.settings.policy != settings.policy;
         self.settings = settings;
-        if mode_changed {
+        if policy_changed {
             self.queue_paused = !self.history.queued().is_empty();
         } else {
             self.pause_queue_for_connection_change();
@@ -1386,7 +1388,7 @@ impl AgentPanel {
             json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments});
         self.scroll.scroll_to_bottom();
         let mut preferences = AgentPreferences {
-                policy: agent_modes::policy(self.settings.mode),
+                policy: self.settings.policy.clone(),
                 withheld_tools,
                 system_prompt: concat!(
                     "Help the user edit the open Auris sketch. Inspect the project before editing. ",
@@ -1429,7 +1431,7 @@ impl AgentPanel {
         preferences.system_prompt.push(' ');
         preferences
             .system_prompt
-            .push_str(agent_modes::instruction(self.settings.mode));
+            .push_str(agent_modes::instruction(self.settings.policy.mode));
         let worker = match self.settings.provider {
             Provider::Ollama => Worker::spawn_conversation(preferences, prepared.memory)?,
             Provider::Relay => Worker::spawn_relay_conversation(
@@ -1728,8 +1730,11 @@ impl AgentPanel {
             .document
             .as_ref()
             .is_some_and(|doc| !doc.matches(editor.session()))
-            || self.settings.mode != auris_session::agent_policy::Mode::AutoReview
-            || agent_modes::denial(self.settings.mode, &pending.operation).is_some()
+            || agent_modes::decision(
+                &self.settings.policy,
+                &pending.operation,
+                pending.needs_confirmation,
+            ) != auris_session::agent_policy::Decision::Review
         {
             self.pending = None;
             return self.reject(
@@ -1766,18 +1771,20 @@ impl AgentPanel {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
                 if let Some(approval) = Approval::from_event(&event, editor) {
-                    if let Some(reason) =
-                        agent_modes::denial(self.settings.mode, &approval.operation)
-                    {
+                    use auris_session::agent_policy::Decision;
+                    let decision = agent_modes::decision(
+                        &self.settings.policy,
+                        &approval.operation,
+                        approval.needs_confirmation,
+                    );
+                    if let Decision::Deny(reason) = decision {
                         self.reject(&event["id"], &reason)?;
                     } else if approval.command["action"] == "listen"
                         && self.settings.provider != Provider::Relay
                     {
                         self.reject(&event["id"], "Listening requires an audio-capable relay.")?;
-                    } else if approval.needs_confirmation
-                        && self.settings.mode != auris_session::agent_policy::Mode::Bypass
-                    {
-                        if self.settings.mode == auris_session::agent_policy::Mode::AutoReview {
+                    } else if decision != Decision::Allow {
+                        if decision == Decision::Review {
                             match self.start_review(&approval, event["args"].clone()) {
                                 Ok(job) => self.review = Some((approval.id, job)),
                                 Err(reason) => self.history.push(
@@ -2284,6 +2291,88 @@ impl PianoRoll {
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;
+        if self.agent.showing_rules && !self.agent.busy {
+            let mut rows = div()
+                .id("agent-rules")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(Key::MobileAgentRulesHelp.get(ui_language())),
+                );
+            for (index, rule) in agent_approval::rules(&settings.policy).enumerate() {
+                let operation = rule.operation;
+                if let Some(name) = operation.strip_prefix("edit_project.") {
+                    let tool = name.split('.').next().unwrap_or(name);
+                    if !matches!(tool, "*" | "inspect") && !TOOLS.contains(&tool) {
+                        continue;
+                    }
+                } else if operation != "*" {
+                    continue;
+                }
+                let next = rule.next;
+                let color = if rule.deny {
+                    0x74383b
+                } else if rule.allow {
+                    0x26635f
+                } else {
+                    0x292e39
+                };
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div().flex_1().min_w_0().text_sm().child(
+                                operation
+                                    .strip_prefix("edit_project.")
+                                    .filter(|s| *s != "*")
+                                    .unwrap_or(operation),
+                            ),
+                        )
+                        .child(
+                            button(("agent-rule", index), rule.state.get(ui_language()))
+                                .bg(rgb(color))
+                                .min_h(px(44.))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if !view.agent.busy
+                                        && view.agent.can_manage_queue()
+                                        && view.agent.showing_rules
+                                    {
+                                        let mut settings = view.agent.settings.clone();
+                                        view.agent.status = settings
+                                            .policy
+                                            .set_rule(operation, next)
+                                            .and_then(|_| view.agent.save_connection(settings))
+                                            .err();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            return frame
+                .child(
+                    button(
+                        "agent-rules-back",
+                        Key::AgentBackToConversation.get(ui_language()),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.agent.showing_rules = false;
+                        cx.notify();
+                    })),
+                )
+                .children(self.agent.status.clone())
+                .child(rows);
+        }
         let profile = settings.profile();
         let setup = div()
             .flex()
@@ -2297,12 +2386,25 @@ impl PianoRoll {
                     .child(super::gpui_roll::workshop_button(cx))
                     .child(
                         button(
+                            "agent-permissions",
+                            Key::AgentPermissions.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if !view.agent.busy && view.agent.can_manage_queue() {
+                                view.agent.choosing_mode = false;
+                                view.agent.choosing_provider = false;
+                                view.agent.showing_rules = true;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
                             "agent-mode",
                             format!(
                                 "{} · {}",
                                 Key::AgentApprovalMode.get(ui_language()),
-                                agent_approval::mode_key(agent_modes::policy(settings.mode).mode)
-                                    .get(ui_language())
+                                agent_approval::mode_key(settings.policy.mode).get(ui_language())
                             ),
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -2376,7 +2478,7 @@ impl PianoRoll {
                                 move |view, _, _, cx| {
                                     if !view.agent.busy && view.agent.can_manage_queue() {
                                         let mut settings = view.agent.settings.clone();
-                                        settings.mode = mode;
+                                        settings.policy.mode = mode;
                                         view.agent.status =
                                             view.agent.save_connection(settings).err();
                                         view.agent.choosing_mode = false;
@@ -2567,7 +2669,7 @@ impl PianoRoll {
                     .text_size(px(12.))
                     .child(profile.server.clone())
             }))
-            .when(agent_approval::mode_warns(settings.mode), |frame| {
+            .when(agent_approval::mode_warns(settings.policy.mode), |frame| {
                 frame.child(
                     div()
                         .text_sm()

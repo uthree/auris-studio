@@ -1,23 +1,16 @@
 //! Agent modes supported by the Android permission dialog.
 use auris_session::agent_policy::{Decision, Mode, Operation, Policy};
 
-pub(crate) fn policy(mode: Mode) -> Policy {
-    Policy {
-        mode,
-        ..Default::default()
-    }
-}
-
-/// The host can deny an operation before asking. Its normal approval still follows.
-pub(crate) fn denial(mode: Mode, operation: &Operation) -> Option<String> {
-    match policy(mode).decide(operation) {
-        Decision::Deny(reason) => Some(reason),
-        _ => None,
-    }
+/// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
+/// Denials, including read-only restrictions, always take precedence.
+pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
+    let mut operation = operation.clone();
+    operation.confirm |= confirm;
+    policy.decide(&operation)
 }
 
 pub(crate) fn instruction(mode: Mode) -> &'static str {
-    match policy(mode).mode {
+    match mode {
         Mode::Edit => "Request approval before changing the song.",
         Mode::Plan => {
             "Inspect the song and propose a plan. Do not request edits until the user switches to Edit mode."
@@ -47,13 +40,28 @@ mod tests {
         let choose =
             parse(json!({"action":"set_singer_voice","track":1,"voice":"example.voicevox.json"}));
         let sing = parse(json!({"action":"sing","track":1}));
+        let mut policy = Policy::default();
+        assert_eq!(decision(&policy, &sing, true), Decision::Ask);
+        policy.mode = Mode::AutoReview;
+        assert_eq!(decision(&policy, &sing, true), Decision::Review);
+        policy.set_rule(&list.name, Some(true)).unwrap();
+        policy.set_rule(&sing.name, Some(true)).unwrap();
+        assert_eq!(decision(&policy, &sing, true), Decision::Allow);
         for mode in [Mode::ReadOnly, Mode::Plan] {
-            assert!(denial(mode, &list).is_none());
-            assert!(denial(mode, &choose).is_some());
-            assert!(denial(mode, &sing).is_some());
+            policy.mode = mode;
+            assert_eq!(decision(&policy, &list, true), Decision::Allow);
+            assert!(matches!(
+                decision(&policy, &choose, true),
+                Decision::Deny(_)
+            ));
+            assert!(matches!(decision(&policy, &sing, true), Decision::Deny(_)));
         }
-        assert!(denial(Mode::Edit, &sing).is_none());
-        assert_eq!(policy(Mode::Bypass).decide(&sing), Decision::Allow);
+        policy.mode = Mode::Bypass;
+        policy.set_rule("edit_project.*", Some(false)).unwrap();
+        assert!(matches!(decision(&policy, &list, false), Decision::Deny(_)));
+        assert!(matches!(decision(&policy, &sing, true), Decision::Deny(_)));
+        policy.set_rule("edit_project.*", None).unwrap();
+        assert_eq!(decision(&policy, &sing, true), Decision::Allow);
         assert!(instruction(Mode::AutoReview).contains("reviewer"));
         assert_ne!(instruction(Mode::Plan), instruction(Mode::ReadOnly));
     }

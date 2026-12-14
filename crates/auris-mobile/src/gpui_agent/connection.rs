@@ -1,8 +1,12 @@
 //! Android agent connection profiles and endpoint-bound relay authentication.
 
+#[cfg(target_os = "android")]
 use crate::gpui_roll::ui_language;
+#[cfg(target_os = "android")]
 use auris_i18n::Key;
+#[cfg(target_os = "android")]
 use gpui_mobile::android::jni as mobile_jni;
+#[cfg(target_os = "android")]
 use jni::{
     jni_sig, jni_str,
     objects::{JString, JValue},
@@ -17,6 +21,7 @@ pub(super) enum Provider {
     Relay,
 }
 
+#[cfg(target_os = "android")]
 impl Provider {
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -43,8 +48,8 @@ pub(super) struct Profile {
 pub(super) struct Connection {
     #[serde(default)]
     pub(super) provider: Provider,
-    #[serde(default)]
-    pub(super) mode: auris_session::agent_policy::Mode,
+    #[serde(flatten)]
+    pub(super) policy: auris_session::agent_policy::Policy,
     #[serde(flatten)]
     ollama: Profile,
     #[serde(default)]
@@ -55,7 +60,7 @@ impl Default for Connection {
     fn default() -> Self {
         Self {
             provider: Provider::Ollama,
-            mode: Default::default(),
+            policy: Default::default(),
             ollama: Profile {
                 server: "http://127.0.0.1:11434".into(),
                 model: String::new(),
@@ -65,6 +70,7 @@ impl Default for Connection {
     }
 }
 
+#[cfg(target_os = "android")]
 impl Connection {
     pub(super) fn profile(&self) -> &Profile {
         match self.provider {
@@ -166,5 +172,36 @@ impl Connection {
                 Key::AgentRelayTokenSaveFailed.get(ui_language()).into()
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auris_session::agent_policy::Mode;
+
+    #[test]
+    fn saved_agent_rules_keep_existing_profiles_and_legacy_modes() {
+        let mut settings: Connection = serde_json::from_str(
+            r#"{"mode":"plan","server":"http://localhost:11434","model":"old","relay":{"server":"https://example.org","model":"another"}}"#
+        ).unwrap();
+        assert_eq!(settings.policy.mode, Mode::Plan);
+        assert_eq!(settings.ollama.model, "old");
+        assert_eq!(settings.relay.model, "another");
+        settings
+            .policy
+            .set_rule("edit_project.list_voices", Some(true))
+            .unwrap();
+        settings
+            .policy
+            .set_rule("edit_project.sing", Some(false))
+            .unwrap();
+        let restored: Connection =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(restored == settings);
+        let legacy: Connection =
+            serde_json::from_str(r#"{"server":"http://localhost:11434","model":"old"}"#).unwrap();
+        assert_eq!(legacy.policy.mode, Mode::Edit);
+        assert!(legacy.policy.allow.is_empty());
     }
 }

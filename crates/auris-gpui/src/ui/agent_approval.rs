@@ -5,6 +5,42 @@ use auris_i18n::Key;
 use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
 
+/// Shared selection and next action for a permission row.
+pub(crate) struct RuleRow {
+    pub(crate) operation: &'static str,
+    pub(crate) state: Key,
+    pub(crate) next: Option<bool>,
+    pub(crate) allow: bool,
+    pub(crate) deny: bool,
+}
+
+/// Broad rules can be denied or reset. Only individual operations offer one-tap grants.
+pub(crate) fn rules(
+    policy: &auris_session::agent_policy::Policy,
+) -> impl Iterator<Item = RuleRow> + '_ {
+    ["*", "edit_project.*"]
+        .into_iter()
+        .chain(auris_session::agent_policy::OPERATIONS.iter().copied())
+        .map(|operation| {
+            let broad = matches!(operation, "*" | "edit_project.*");
+            let allow = policy.allow.iter().any(|name| name == operation);
+            let deny = policy.deny.iter().any(|name| name == operation);
+            RuleRow {
+                operation,
+                allow,
+                deny,
+                state: if deny {
+                    Key::AgentRuleDeny
+                } else if allow {
+                    Key::AgentRuleAllow
+                } else {
+                    Key::AgentRuleDefault
+                },
+                next: if deny { None } else { Some(!allow && !broad) },
+            }
+        })
+}
+
 /// Available modes in the order presented by both panels.
 pub(crate) const MODES: [Mode; 5] = [
     Mode::ReadOnly,
