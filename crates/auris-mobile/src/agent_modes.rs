@@ -1,4 +1,7 @@
 //! Agent modes supported by the Android permission dialog.
+use auris_toolbox::phase_commands::PhaseCommand;
+#[path = "../../auris-gpui/src/ui/phase_turn.rs"]
+pub(crate) mod phase_turn;
 use auris_session::agent_policy::{Decision, Mode, Operation, Policy};
 
 /// One edit event may redeem a permission, against the original document only.

@@ -218,12 +218,9 @@ fn catalogue(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)> {
         .chain(phases)
 }
 
-/// The composition command that was typed without the brief it needs, if any.
-pub(crate) fn missing_brief(text: &str) -> Option<&'static str> {
-    PhaseCommand::parse(text)
-        .filter(|(command, instruction)| command.needs_instruction() && instruction.is_empty())
-        .map(|(command, _)| command.name())
-}
+#[path = "phase_turn.rs"]
+pub(crate) mod phase_turn;
+pub(crate) use phase_turn::missing_brief;
 
 const SLASH_COMMANDS: &[(&str, bool, Key)] = &[
     ("/mode", true, Key::AgentSlashMode),

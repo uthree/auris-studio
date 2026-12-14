@@ -69,18 +69,7 @@ pub(super) use super::super::agent_approval::Approval;
 use super::super::agent_approval::approval_summary;
 use super::super::agent_approval::mode_key;
 
-/// A read-only turn keeps the user's rules but not their mode: plan mode refuses every change,
-/// even under an allow rule or bypass, and leaves reads and network questions as they were.
-pub(super) fn turn_policy(
-    chosen: &auris_session::agent_policy::Policy,
-    read_only: bool,
-) -> auris_session::agent_policy::Policy {
-    let mut policy = chosen.clone();
-    if read_only {
-        policy.mode = Mode::Plan;
-    }
-    policy
-}
+pub(super) use super::super::chat_commands::phase_turn::turn_policy;
 
 pub(crate) use super::super::reasoning_options::effort_choices;
 

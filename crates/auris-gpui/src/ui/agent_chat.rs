@@ -751,12 +751,7 @@ pub(crate) fn framed_say(text: &str, project: Option<&Path>) -> String {
 /// tools it runs itself, and the window holds its own live edits to it for as long as the turn
 /// lasts.
 fn turn_wire(message: &PendingAgentSend) -> (String, bool) {
-    let command = auris_agent::PhaseCommand::parse(&message.text);
-    let said = command.map_or_else(
-        || message.text.clone(),
-        |(command, instruction)| command.assignment(instruction),
-    );
-    let read_only = command.is_some_and(|(command, _)| command.read_only());
+    let (said, read_only) = super::chat_commands::phase_turn::assignment(&message.text);
     let framed = format!(
         "[Window context: {}]\n{}",
         message.selection_context,
