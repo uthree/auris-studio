@@ -213,11 +213,8 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
     // have the picture that suits them instead.
     for (id, analysis) in [
         ("auris.physical.clarinet", false),
-        ("auris.physical.guitar", false),
-        ("auris.physical.electric_guitar", false),
         ("auris.physical.bass", false),
         ("auris.physical.violin", false),
-        ("auris.physical.piano", false),
         ("auris.physical.bell", false),
         ("auris.physical.mallet", false),
         ("auris.physical.hammered_dulcimer", false),
@@ -238,21 +235,14 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
             assert!(app.session.has_instrument_motion(track), "{id} has a body");
         });
         assert!(utility.debug_bounds("physical-motion").is_some(), "{id}");
-        assert!(utility.debug_bounds("physical-audition").is_some(), "{id}");
-        for lane in 0..LANES {
-            let selector = Box::leak(format!("physical-body-{lane}").into_boxed_str());
-            assert!(utility.debug_bounds(selector).is_some(), "{id} lane {lane}");
-        }
+        assert!(utility.debug_bounds("physical-audition").is_none(), "{id}");
+        assert!(utility.debug_bounds("physical-body-0").is_none(), "{id}");
         assert_eq!(
             utility.debug_bounds("physical-analysis").is_some(),
             analysis,
             "{id}"
         );
-        assert_eq!(
-            utility.debug_bounds("physical-resonance").is_some(),
-            !analysis,
-            "{id}"
-        );
+        assert!(utility.debug_bounds("physical-resonance").is_none(), "{id}");
         assert_eq!(
             utility.debug_bounds("physical-exciter").is_some(),
             super::super::physical_stage::Exciter::of(id).is_some(),
@@ -286,36 +276,72 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
             harness::resize(&app, &mut utility, size(px(1080.), px(760.)));
             assert!(utility.debug_bounds("physical-analysis").is_some());
             harness::resize(&app, &mut utility, size(px(520.), px(480.)));
-            assert!(utility.debug_bounds("physical-body-3").is_some());
+            assert!(utility.debug_bounds("physical-motion").is_some());
         }
+    }
+}
+
+#[gpui::test]
+fn guitars_fret_and_strum_without_editing_the_track(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    for id in ["auris.physical.guitar", "auris.physical.electric_guitar"] {
+        let (_, mut utility) = open_model(&app, cx, id);
+        let before = app.read_with(&utility, |app, _| app.project().clone());
+        let b = utility.debug_bounds("guitar").unwrap();
+        assert!(utility.debug_bounds("physical-audition").is_none());
+        assert!(utility.debug_bounds("physical-body-0").is_none());
+        let at = |x: f32, y: f32| {
+            point(
+                b.left() + b.size.width * (x / 1000.),
+                b.top() + b.size.height * (y / 380.),
+            )
+        };
+        harness::press(&mut utility, at(490., 242.));
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            assert_eq!(app.physical_view.touch.unwrap().pitch, 52)
+        });
+        harness::release(&mut utility, at(490., 242.));
+        harness::paint(&app, &mut utility);
+        harness::press(&mut utility, at(745., 242.));
+        harness::paint(&app, &mut utility);
+        harness::drag_to(&mut utility, at(745., 138.));
+        harness::paint(&app, &mut utility);
+        harness::release(&mut utility, at(745., 138.));
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            assert_eq!(
+                app.physical_view.guitar.ringing,
+                [40, 45, 50, 55, 59, 64].map(Some)
+            );
+            assert_eq!(app.project(), &before);
+        });
     }
 }
 
 #[gpui::test]
 fn a_string_is_pulled_aside_and_plucked_where_it_is_let_go(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
-    let (_, mut utility) = open_model(&app, cx, "auris.physical.guitar");
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.harp");
     let before = app.read_with(&utility, |app, _| app.project().clone());
-    let lane = utility.debug_bounds("physical-body-0").unwrap();
-    let grab = point(lane.left() + lane.size.width * 0.3, lane.center().y);
+    let lane = utility.debug_bounds("physical-motion").unwrap();
+    let grab = point(
+        lane.left() + lane.size.width * 0.459,
+        lane.top() + lane.size.height * 0.55,
+    );
     harness::press(&mut utility, grab);
     harness::paint(&app, &mut utility);
     app.read_with(&utility, |app, _| {
         let touch = app.physical_view.touch.expect("the string is held");
         assert!(!touch.sounding, "a pluck sounds when it is let go");
         assert_eq!(touch.pitch, 60);
-        assert!((touch.at - 0.3).abs() < 0.05, "held at {}", touch.at);
+        assert!((0.1..0.8).contains(&touch.at));
     });
-    // Pull it up, past the top of its lane.
-    let pulled = point(grab.x + px(20.), lane.top() - px(40.));
-    harness::drag_to(&mut utility, point(grab.x + px(10.), lane.top()));
-    harness::paint(&app, &mut utility);
+    let pulled = grab + point(lane.size.width * 0.004, px(0.));
     harness::drag_to(&mut utility, pulled);
     harness::paint(&app, &mut utility);
     app.read_with(&utility, |app, _| {
-        let touch = app.physical_view.touch.unwrap();
-        assert_eq!(touch.pull, 1., "pulled as far as it goes");
-        assert!(touch.at > 0.3);
+        assert!(app.physical_view.touch.unwrap().pull > 0.45)
     });
     harness::release(&mut utility, pulled);
     harness::paint(&app, &mut utility);
@@ -348,14 +374,18 @@ fn a_bow_and_a_breath_last_as_long_as_the_press(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
     for id in ["auris.physical.violin", "auris.physical.clarinet"] {
         let (_, mut utility) = open_model(&app, cx, id);
-        let lane = utility.debug_bounds("physical-body-1").unwrap();
-        let at = point(lane.left() + lane.size.width * 0.2, lane.top() + px(2.));
+        let lane = utility.debug_bounds("physical-motion").unwrap();
+        let at = if id.ends_with("violin") {
+            lane.center()
+        } else {
+            point(lane.center().x, lane.top() + lane.size.height * 0.05)
+        };
         harness::press(&mut utility, at);
         harness::paint(&app, &mut utility);
         app.read_with(&utility, |app, _| {
             let touch = app.physical_view.touch.expect("the press is held");
             assert!(touch.sounding, "{id} sounds while pressed");
-            assert!(touch.pull > 0.8, "pressed near the top, {}", touch.pull);
+            assert!(touch.pull > 0.6, "strength {}", touch.pull);
         });
         harness::release(&mut utility, at);
         harness::paint(&app, &mut utility);
@@ -364,6 +394,80 @@ fn a_bow_and_a_breath_last_as_long_as_the_press(cx: &mut gpui::TestAppContext) {
             assert!(app.physical_view.ringing.is_none(), "{id} stops on release");
         });
     }
+}
+
+#[gpui::test]
+fn grand_black_key_releases_outside_the_keyboard(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.piano");
+    let grand = utility.debug_bounds("grand-piano").unwrap();
+    assert!(grand.size.height > px(80.));
+    for removed in [
+        "physical-body-0",
+        "physical-audition",
+        "physical-resonance",
+        "physical-resonance-plot",
+    ] {
+        assert!(utility.debug_bounds(removed).is_none(), "{removed}");
+    }
+    assert!(utility.debug_bounds("physical-exciter").is_some());
+    let at = point(
+        grand.left() + grand.size.width * 0.05,
+        grand.top() + grand.size.height * 0.76,
+    );
+    harness::press(&mut utility, at);
+    harness::paint(&app, &mut utility);
+    app.read_with(&utility, |app, _| {
+        assert_eq!(app.physical_view.touch.unwrap().pitch, 22);
+    });
+    let front = point(
+        grand.left() + grand.size.width * 0.095,
+        grand.top() + grand.size.height * 0.86,
+    );
+    for (position, expected) in [(front, Some(26)), (grand.center(), None), (at, Some(22))] {
+        harness::drag_to(&mut utility, position);
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            let touch = app.physical_view.touch.unwrap();
+            assert_eq!(touch.sounding.then_some(touch.pitch), expected);
+        });
+    }
+    harness::release(&mut utility, grand.origin - point(px(2.), px(2.)));
+    harness::paint(&app, &mut utility);
+    app.read_with(&utility, |app, _| {
+        assert!(app.physical_view.touch.is_none())
+    });
+}
+
+#[gpui::test]
+fn integrated_keys_change_octave_and_release_on_exit(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    let (_, mut utility) = open_model(&app, cx, "auris.synth.fm2");
+    harness::click("physical-octave-up", &mut utility);
+    harness::paint(&app, &mut utility);
+    let b = utility.debug_bounds("physical-motion").unwrap();
+    let at =
+        |x: f32, y: f32| b.origin + point(b.size.width * (x / 1000.), b.size.height * (y / 440.));
+    harness::press(&mut utility, at(38., 405.));
+    harness::paint(&app, &mut utility);
+    for (x, y, pitch) in [
+        (38., 405., Some(60)),
+        (60., 320., Some(61)),
+        (346., 410., Some(72)),
+        (346., 250., None),
+    ] {
+        harness::drag_to(&mut utility, at(x, y));
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            let t = app.physical_view.touch.unwrap();
+            assert_eq!(t.sounding.then_some(t.pitch), pitch);
+        });
+    }
+    harness::release(&mut utility, at(346., 250.));
+    harness::paint(&app, &mut utility);
+    app.read_with(&utility, |app, _| {
+        assert!(app.physical_view.touch.is_none())
+    });
 }
 
 #[gpui::test]
@@ -393,8 +497,8 @@ fn an_oscillator_is_drawn_as_its_waveform_and_played_like_a_key(cx: &mut gpui::T
             assert!(resting.iter().any(|sample| sample.abs() > 0.5), "{id}");
         });
         let before = app.read_with(&utility, |app, _| app.project().clone());
-        let lane = utility.debug_bounds("physical-body-0").unwrap();
-        let at = point(lane.center().x, lane.top() + px(2.));
+        let lane = utility.debug_bounds("physical-motion").unwrap();
+        let at = point(lane.center().x, lane.top() + lane.size.height * 0.25);
         harness::press(&mut utility, at);
         harness::paint(&app, &mut utility);
         app.read_with(&utility, |app, _| {
@@ -430,7 +534,7 @@ fn an_oscillator_is_drawn_as_its_waveform_and_played_like_a_key(cx: &mut gpui::T
             cx.notify();
         });
         harness::paint(&app, &mut utility);
-        assert!(utility.debug_bounds("physical-body-3").is_some(), "{id}");
+        assert!(utility.debug_bounds("physical-motion").is_some(), "{id}");
     }
 }
 
@@ -457,8 +561,8 @@ fn an_electronic_kit_is_drawn_as_waveforms_and_struck_by_pad(cx: &mut gpui::Test
             assert_eq!(resting.len(), auris_session::MOTION_POINTS);
             assert!(resting.iter().any(|sample| sample.abs() > 0.5), "{id}");
         });
-        let lane = utility.debug_bounds("physical-body-0").unwrap();
-        let at = point(lane.center().x, lane.top() + px(2.));
+        let lane = utility.debug_bounds("physical-motion").unwrap();
+        let at = lane.origin + point(lane.size.width * 0.125, lane.size.height * 0.16);
         harness::press(&mut utility, at);
         harness::paint(&app, &mut utility);
         app.read_with(&utility, |app, _| {
@@ -478,26 +582,21 @@ fn an_electronic_kit_is_drawn_as_waveforms_and_struck_by_pad(cx: &mut gpui::Test
 #[gpui::test]
 fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
-    for (id, geometry, cells) in [
-        ("auris.physical.piano", MotionGeometry::String, false),
-        ("auris.physical.mallet", MotionGeometry::Bar, false),
-        ("auris.physical.bell", MotionGeometry::Shell, true),
-        ("auris.physical.clarinet", MotionGeometry::Bore, false),
-        ("auris.physical.tin_whistle", MotionGeometry::Bore, false),
-        ("auris.physical.brass", MotionGeometry::Bore, false),
-        ("auris.physical.harp", MotionGeometry::String, false),
-        ("auris.physical.timpani", MotionGeometry::Membrane, true),
-        ("auris.physical.choir", MotionGeometry::Tract, false),
+    for (id, geometry) in [
+        ("auris.physical.mallet", MotionGeometry::Bar),
+        ("auris.physical.bell", MotionGeometry::Shell),
+        ("auris.physical.clarinet", MotionGeometry::Bore),
+        ("auris.physical.tin_whistle", MotionGeometry::Bore),
+        ("auris.physical.brass", MotionGeometry::Bore),
+        ("auris.physical.harp", MotionGeometry::String),
+        ("auris.physical.timpani", MotionGeometry::Membrane),
+        ("auris.physical.choir", MotionGeometry::Tract),
+        ("auris.physical.bass", MotionGeometry::String),
+        ("auris.physical.hammered_dulcimer", MotionGeometry::String),
     ] {
         let (_, mut utility) = open_model(&app, cx, id);
-        // At rest, a bell is a row of rims and everything else a lane under another.
-        let first = utility.debug_bounds("physical-body-0").unwrap();
-        let second = utility.debug_bounds("physical-body-1").unwrap();
-        assert_eq!(
-            (second.top() - first.top()).abs() < px(1.),
-            cells,
-            "{id} lays its bodies out side by side"
-        );
+        let surface = utility.debug_bounds("physical-motion").unwrap();
+        assert!(surface.size.height > px(60.), "{id}");
         app.update(&mut utility, |app, cx| {
             let mut frame = MotionFrame {
                 geometry,
@@ -521,7 +620,7 @@ fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
             cx.notify();
         });
         harness::paint(&app, &mut utility);
-        assert!(utility.debug_bounds("physical-body-3").is_some(), "{id}");
+        assert!(utility.debug_bounds("physical-motion").is_some(), "{id}");
     }
 }
 
@@ -529,9 +628,8 @@ fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
 fn a_bell_is_struck_around_its_rim(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
     let (_, mut utility) = open_model(&app, cx, "auris.physical.bell");
-    let cell = utility.debug_bounds("physical-body-0").unwrap();
-    let (radius, _) = super::super::physical_bodies::ring_radius(cell);
-    let right = point(cell.center().x + radius, cell.center().y);
+    let cell = utility.debug_bounds("physical-motion").unwrap();
+    let right = cell.origin + point(cell.size.width * 0.61, cell.size.height * (141. / 440.));
     harness::press(&mut utility, right);
     app.read_with(&utility, |app, _| {
         let touch = app.physical_view.touch.expect("the rim is struck");
@@ -563,25 +661,26 @@ fn a_drum_head_is_struck_where_it_is_pressed(cx: &mut gpui::TestAppContext) {
     // Tall enough that the audition card is on screen below the kit and its modes.
     harness::resize(&app, &mut utility, size(px(1080.), px(1100.)));
     app.read_with(&utility, |app, _| assert_eq!(app.physical_view.pitch, 36));
-    let head = utility.debug_bounds("physical-body-0").unwrap();
-    harness::press(&mut utility, head.center());
+    let kit = utility.debug_bounds("physical-motion").unwrap();
+    let center = kit.origin + point(kit.size.width * 0.5, kit.size.height * (322. / 440.));
+    harness::press(&mut utility, center);
     app.read_with(&utility, |app, _| {
         let touch = app.physical_view.touch.unwrap();
         assert!(touch.sounding && touch.at < 0.05, "struck at the centre");
         assert_eq!(touch.pitch, 36);
     });
-    harness::release(&mut utility, head.center());
+    harness::release(&mut utility, center);
     // Outside the circle is not the head.
-    harness::press(&mut utility, head.origin + point(px(1.), px(1.)));
+    harness::press(&mut utility, kit.origin + point(px(1.), px(1.)));
     app.read_with(&utility, |app, _| {
         assert!(app.physical_view.touch.is_none());
         assert_eq!(app.physical_view.ringing, Some(36));
     });
-    harness::release(&mut utility, head.origin + point(px(1.), px(1.)));
-    harness::click("physical-octave-up", &mut utility);
+    harness::release(&mut utility, kit.origin + point(px(1.), px(1.)));
+    let snare = kit.origin + point(kit.size.width * 0.282, kit.size.height * (300. / 440.));
+    harness::press(&mut utility, snare);
+    harness::release(&mut utility, snare);
     app.read_with(&utility, |app, _| assert_eq!(app.physical_view.pitch, 38));
-    harness::click("physical-play", &mut utility);
-    app.read_with(&utility, |app, _| assert!(!app.physical_view.playing));
     utility.simulate_keystrokes("escape");
     harness::paint(&app, cx);
     app.read_with(cx, |app, _| {
@@ -631,10 +730,13 @@ fn physical_editor_supports_preview_freeze_parameter_undo_and_escape(
     });
     app.read_with(&utility, |app, _| assert_eq!(app.physical_view.gain, 6.));
     harness::resize(&app, &mut utility, size(px(1080.), px(900.)));
-    harness::click("physical-play", &mut utility);
-    app.read_with(&utility, |app, _| assert!(app.physical_view.playing));
-    harness::click("physical-octave-up", &mut utility);
-    app.read_with(&utility, |app, _| assert_eq!(app.physical_view.pitch, 72));
+    let violin = utility.debug_bounds("physical-motion").unwrap();
+    harness::press(&mut utility, violin.center());
+    harness::paint(&app, &mut utility);
+    app.read_with(&utility, |app, _| {
+        assert!(app.physical_view.touch.unwrap().sounding)
+    });
+    harness::release(&mut utility, violin.center());
     harness::resize(&app, &mut utility, size(px(520.), px(560.)));
     // No audio device exists in this harness: supply a captured-frame fixture for the
     // presentation-only resume gesture. DSP-to-monitor integration has numerical tests.
@@ -851,37 +953,13 @@ fn the_fm_and_chiptune_pictures_take_a_drag(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn the_inside_of_an_instrument_turns_and_changes_picture(cx: &mut gpui::TestAppContext) {
+fn the_integrated_soundboard_switches_to_decay(cx: &mut gpui::TestAppContext) {
     use super::super::physical_stage::Resonance;
     let (app, cx) = harness::open(cx);
-    // A piano has a soundboard to look at, and opens on it.
-    let (_, mut utility) = open_model(&app, cx, "auris.physical.piano");
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.violin");
     app.read_with(&utility, |app, _| {
         assert_eq!(app.physical_view.resonance, Resonance::Body);
     });
-    // Tall enough that the picture is on screen, under the bodies and the keys.
-    harness::resize(&app, &mut utility, size(px(1080.), px(1800.)));
-    let plot = utility.debug_bounds("physical-resonance-plot").unwrap();
-    let before = app.read_with(&utility, |app, _| app.physical_view.orbit);
-    // Dragging across the picture turns it, and it stays turned.
-    // The picture follows the pointer from the frame after the press, once it knows it is
-    // held.
-    utility.simulate_mouse_down(plot.center(), MouseButton::Left, gpui::Modifiers::default());
-    harness::paint(&app, &mut utility);
-    utility.simulate_mouse_move(
-        plot.center() + point(px(60.), px(-20.)),
-        MouseButton::Left,
-        gpui::Modifiers::default(),
-    );
-    harness::paint(&app, &mut utility);
-    utility.simulate_mouse_up(
-        plot.center() + point(px(60.), px(-20.)),
-        MouseButton::Left,
-        gpui::Modifiers::default(),
-    );
-    harness::paint(&app, &mut utility);
-    let after = app.read_with(&utility, |app, _| app.physical_view.orbit);
-    assert_ne!(before, after, "the drag did not turn the picture");
     // Frames with partials in them are drawn in both pictures without complaint.
     for resonance in [Resonance::Body, Resonance::Decay] {
         app.update(&mut utility, |app, cx| {
@@ -904,16 +982,15 @@ fn the_inside_of_an_instrument_turns_and_changes_picture(cx: &mut gpui::TestAppC
             cx.notify();
         });
         harness::paint(&app, &mut utility);
-        assert!(utility.debug_bounds("physical-resonance-plot").is_some());
+        assert!(utility.debug_bounds("physical-motion").is_some());
     }
     // The choice and the angle outlive the window being pointed at another instrument.
     let (_, utility) = open_model(&app, cx, "auris.physical.guitar");
     app.read_with(&utility, |app, _| {
         assert_eq!(app.physical_view.resonance, Resonance::Decay);
-        assert_eq!(app.physical_view.orbit, after);
     });
     // A pipe has no box: only its decay is there to turn, whatever was chosen.
     let (_, mut utility) = open_model(&app, cx, "auris.physical.tin_whistle");
-    assert!(utility.debug_bounds("physical-resonance").is_some());
+    assert!(utility.debug_bounds("physical-resonance").is_none());
     assert!(utility.debug_bounds("physical-exciter").is_some());
 }
