@@ -50,6 +50,10 @@ jobs:
       - name: Test the shared GPUI preview
         if: matrix.abi == 'x86_64'
         run: cargo test --locked -p auris-mobile --features gpui-desktop-probe --example gpui_desktop_probe
+      - name: Fetch the desktop Japanese dictionary for physical devices
+        if: matrix.abi == 'arm64-v8a'
+        shell: pwsh
+        run: ./tools/fetch-dictionary.ps1
       - name: Build and verify the debug APK
         shell: pwsh
         run: ./tools/mobile-probe/build-gpui-android.ps1 -Abi ${{ matrix.abi }}
