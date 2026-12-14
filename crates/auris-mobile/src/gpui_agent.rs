@@ -90,6 +90,7 @@ use agent_vocal_progress::VocalProgress;
 mod agent_transcript;
 pub(crate) mod attachment_preview;
 mod attachments;
+mod melody;
 pub(crate) use attachments::pick_reference;
 mod connection;
 mod conversation_ui;
@@ -116,6 +117,7 @@ use crate::agent_modes::TOOLS;
 
 #[derive(Clone, Copy)]
 enum Input {
+    MidiLyric,
     Server,
     RelayToken,
     Model,
@@ -952,6 +954,8 @@ impl Drop for PendingAgentJob {
 }
 
 pub(super) struct AgentPanel {
+    midi: Option<crate::agent_midi::Draft>,
+    midi_pending: bool,
     job: Option<PendingAgentJob>,
     auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
@@ -1017,6 +1021,8 @@ impl AgentPanel {
             .unwrap_or_default();
         Self {
             settings,
+            midi: None,
+            midi_pending: false,
             job: None,
             auditions: Default::default(),
             pending_problem: None,
@@ -1092,7 +1098,8 @@ impl AgentPanel {
     }
 
     fn can_manage_queue(&self) -> bool {
-        !self.stop_requested
+        !self.midi_pending
+            && !self.stop_requested
             && self.input.is_none()
             && self.attachment_picker.is_none()
             && !self.history.pending()
@@ -1241,6 +1248,13 @@ impl AgentPanel {
         let default_prompt;
         let profile = self.settings.profile();
         let (title, current) = match input {
+            Input::MidiLyric => (
+                Key::AgentMidiLyric.get(ui_language()),
+                self.midi
+                    .as_ref()
+                    .and_then(|d| d.current())
+                    .map_or("", |n| n.lyric.as_str()),
+            ),
             Input::SystemPrompt => {
                 let prompt = if self.settings.system_prompt.is_empty() {
                     default_prompt = auris_agent::default_system_prompt();
@@ -1322,6 +1336,12 @@ impl AgentPanel {
             } else if let Some(text) = value.strip_prefix('S') {
                 self.history.draft = Some(text.to_owned());
                 return self.submit_composer();
+            }
+            return Ok(());
+        }
+        if matches!(input, Input::MidiLyric) {
+            if let Some(d) = &mut self.midi {
+                d.lyric(value);
             }
             return Ok(());
         }
@@ -2652,6 +2672,12 @@ impl PianoRoll {
         queue_height: crate::gpui::Pixels,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if self.agent.midi_pending {
+            return div().child(Key::AgentMidiLoading.get(ui_language()));
+        }
+        if let Some(d) = &self.agent.midi {
+            return self.melody_editor(d, cx);
+        }
         let header = self.render_conversation_header(cx);
         let frame = div()
             .flex()
@@ -3631,6 +3657,17 @@ impl PianoRoll {
                                         cx.notify();
                                     },
                                 )),
+                            )
+                        },
+                    )
+                    .when(
+                        self.agent.can_compose() && self.agent.can_attach_music(),
+                        |row| {
+                            row.child(
+                                button("agent-new-midi", Key::AgentMidiNew.get(ui_language()))
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.begin_melody(None, cx)),
+                                    ),
                             )
                         },
                     )

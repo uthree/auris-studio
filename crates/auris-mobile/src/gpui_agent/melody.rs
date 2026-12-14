@@ -1,0 +1,265 @@
+use super::*;
+use crate::{
+    agent_midi::{Action, Draft, STEP},
+    gpui::Div,
+};
+use auris_session::midi_reference::MidiReference;
+
+impl PianoRoll {
+    pub(super) fn begin_melody(&mut self, file: Option<StagedAttachment>, cx: &mut Context<Self>) {
+        if !self.agent.can_compose() || self.agent.busy {
+            return;
+        }
+        let Some(active) = &self.agent.history.active else {
+            return;
+        };
+        let conversation = active.info.id.clone();
+        self.close_agent_file_preview();
+        self.agent.status = None;
+        if let Some(file) = file {
+            self.agent.midi_pending = true;
+            cx.spawn(async move |view, cx| {
+                let path = file.path.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { MidiReference::read(&file.path) })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    let panel = &mut view.agent;
+                    panel.midi_pending = false;
+                    if panel
+                        .history
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.info.id == conversation)
+                        && panel.draft_attachments().iter().any(|f| f.path == path)
+                    {
+                        match result {
+                            Ok(score) => {
+                                panel.midi = Some(Draft::new(score, conversation, Some(path)))
+                            }
+                            Err(error) => panel.status = Some(error),
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else if let Ok(editor) = &self.editor {
+            let project = editor.project();
+            let score = MidiReference::new(
+                Key::AgentMidiMelody.get(ui_language()).to_owned(),
+                project.tempo_map.clone(),
+                project.signatures.clone(),
+            );
+            self.agent.midi = Some(Draft::new(score, conversation, None));
+        }
+        cx.notify();
+    }
+
+    fn finish_melody(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.agent.midi.take() else {
+            return;
+        };
+        self.agent.midi_pending = true;
+        cx.spawn(async move |view, cx| {
+            let (draft, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = StagedAttachment::melody(&draft.score);
+                    (draft, result)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let panel = &mut view.agent;
+                panel.midi_pending = false;
+                if panel
+                    .history
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.info.id == draft.conversation && !a.info.archived)
+                {
+                    let result = result.and_then(|file| {
+                        if let Some(path) = &draft.replacing {
+                            let original = panel
+                                .attachments
+                                .get_mut(&draft.conversation)
+                                .and_then(|files| files.iter_mut().find(|f| f.path == *path))
+                                .ok_or_else(|| {
+                                    Key::AgentMusicUnavailable.get(ui_language()).to_owned()
+                                })?;
+                            *original = file;
+                            Ok(())
+                        } else {
+                            panel.add_music_attachment(file)
+                        }
+                    });
+                    panel.status = result.err();
+                    if panel.status.is_some() {
+                        panel.midi = Some(draft);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn melody_editor(&self, d: &Draft, cx: &Context<Self>) -> Div {
+        use Action::*;
+        let lang = ui_language();
+        let act = |action| {
+            cx.listener(move |view, _, _, cx| {
+                if let Some(draft) = &mut view.agent.midi {
+                    draft.apply(action);
+                }
+                cx.notify();
+            })
+        };
+        let row = || div().flex().flex_wrap().items_center().gap(px(4.));
+        let mut grid = div().flex().flex_col().gap(px(1.));
+        let mut cells = [[None; 8]; 12];
+        for (i, n) in d.notes().iter().enumerate() {
+            if !(d.low..=d.low + 11).contains(&n.pitch)
+                || n.start.0 >= d.start + 8 * STEP
+                || n.start.0 + n.length.0 <= d.start
+            {
+                continue;
+            }
+            for (col, slot) in cells[(n.pitch - d.low) as usize].iter_mut().enumerate() {
+                let t = d.start + col as i64 * STEP;
+                if n.start.0 < t + STEP
+                    && n.start.0 + n.length.0 > t
+                    && (slot.is_none() || *slot != d.selected)
+                {
+                    *slot = Some(i);
+                }
+            }
+        }
+        for r in (0..12).rev() {
+            let pitch = d.low + r as u8;
+            let mut line = div().flex().gap(px(1.)).items_center().child(
+                div()
+                    .w(px(40.))
+                    .text_sm()
+                    .child(midi_name(i32::from(pitch))),
+            );
+            for c in 0..8 {
+                let color = match cells[r][c] {
+                    Some(i) if Some(i) == d.selected => 0xffbf66,
+                    Some(_) => 0x53bfb3,
+                    None if c % 4 == 0 => 0x354760,
+                    None if matches!(pitch % 12, 1 | 3 | 6 | 8 | 10) => 0x202733,
+                    None => 0x2b3545,
+                };
+                line = line.child(
+                    div()
+                        .id(("melody-cell", r * 8 + c))
+                        .flex_1()
+                        .h(px(26.))
+                        .rounded_sm()
+                        .bg(rgb(color))
+                        .on_click(act(Cell(pitch, d.start + c as i64 * STEP))),
+                );
+            }
+            grid = grid.child(line);
+        }
+        let mut body = div()
+            .id("melody-editor")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(Key::AgentMidiHint.get(lang))
+            .child(
+                row()
+                    .child(button("part-back", "‹").on_click(act(Part(-1))))
+                    .child(format!(
+                        "{}/{} {}",
+                        d.track + 1,
+                        d.score.tracks.len(),
+                        d.score.tracks[d.track].name
+                    ))
+                    .child(button("part-next", "›").on_click(act(Part(1)))),
+            )
+            .child(
+                row()
+                    .child(button("oct-down", "−12").on_click(act(Octave(-1))))
+                    .child(button("oct-up", "+12").on_click(act(Octave(1))))
+                    .child(button("page-back", "◀").on_click(act(Page(-1))))
+                    .child(format!(
+                        "{} {}–{}",
+                        Key::AgentMidiBeats.get(lang),
+                        d.start / (STEP * 4) + 1,
+                        d.start / (STEP * 4) + 2
+                    ))
+                    .child(button("page-next", "▶").on_click(act(Page(1)))),
+            )
+            .child(grid);
+        if let Some(n) = d.current() {
+            body = body
+                .child(format!(
+                    "{} · {} {:.2} · {} {:.2} · {}",
+                    midi_name(n.pitch.into()),
+                    Key::AgentMidiBeats.get(lang),
+                    1. + n.start.0 as f64 / (STEP * 4) as f64,
+                    Key::AgentMidiLength.get(lang),
+                    n.length.0 as f64 / (STEP * 4) as f64,
+                    n.lyric
+                ))
+                .child(
+                    row()
+                        .children(
+                            [
+                                (Key::AgentMidiPitchDown, Pitch(-1)),
+                                (Key::AgentMidiPitchUp, Pitch(1)),
+                                (Key::AgentMidiEarlier, Move(-1)),
+                                (Key::AgentMidiLater, Move(1)),
+                                (Key::AgentMidiShorter, Length(-1)),
+                                (Key::AgentMidiLonger, Length(1)),
+                                (Key::AgentMidiDelete, Delete),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (key, action))| {
+                                button(("melody-edit", i), key.get(lang)).on_click(act(action))
+                            }),
+                        )
+                        .child(
+                            button("melody-lyric", Key::AgentMidiLyric.get(lang)).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.agent_input(Input::MidiLyric, cx)
+                                }),
+                            ),
+                        ),
+                );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(6.))
+            .child(body)
+            .children(self.agent.status.clone())
+            .child(
+                row()
+                    .child(
+                        button("melody-cancel", Key::Cancel.get(lang)).on_click(cx.listener(
+                            |view, _, _, cx| {
+                                view.agent.midi = None;
+                                view.agent.status = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(button("melody-undo", Key::CmdUndo.get(lang)).on_click(act(Undo)))
+                    .when(d.score.tracks.iter().any(|t| !t.notes.is_empty()), |row| {
+                        row.child(
+                            button("melody-save", Key::AgentMidiApply.get(lang))
+                                .on_click(cx.listener(|view, _, _, cx| view.finish_melody(cx))),
+                        )
+                    }),
+            )
+    }
+}

@@ -17,6 +17,8 @@ mod agent_connection;
 #[path = "../../auris-gpui/src/ui/agent_limits.rs"]
 mod agent_limits;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_midi;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_modes;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[path = "../../auris-gpui/src/ui/agent_selection.rs"]

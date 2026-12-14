@@ -177,6 +177,17 @@ impl AgentPanel {
     }
 }
 
+impl StagedAttachment {
+    pub(super) fn melody(
+        score: &auris_session::midi_reference::MidiReference,
+    ) -> Result<Self, String> {
+        let directory = Arc::new(tempfile::tempdir().map_err(|e| e.to_string())?);
+        Ok(Self {
+            path: score.save_snapshot(directory.path())?,
+            _directory: directory,
+        })
+    }
+}
 impl PianoRoll {
     pub(super) fn attach_agent_clip(&mut self) -> Result<(), String> {
         if !self.agent.can_compose() || !self.agent.can_attach_music() {
@@ -300,6 +311,26 @@ impl PianoRoll {
                                                 cx,
                                             );
                                         })),
+                                )
+                                .when(
+                                    ready
+                                        && !self.agent.busy
+                                        && auris_agent::attachment_kind(&file.path)
+                                            == Some(AttachmentKind::Midi),
+                                    |row| {
+                                        let file = file.clone();
+                                        row.child(
+                                            button(
+                                                ("edit-melody", index),
+                                                Key::AgentQueueEditShort.get(ui_language()),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |view, _, _, cx| {
+                                                    view.begin_melody(Some(file.clone()), cx)
+                                                }),
+                                            ),
+                                        )
+                                    },
                                 )
                                 .children(ready.then(|| {
                                     button(

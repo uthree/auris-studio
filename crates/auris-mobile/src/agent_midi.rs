@@ -1,0 +1,246 @@
+//! Touch editing state for a detached conversational score.
+use auris_session::{
+    midi_reference::{MAX_REFERENCE_NOTES, MidiReference},
+    prelude::{Note, Ticks},
+};
+use std::path::PathBuf;
+
+pub(super) const STEP: i64 = Ticks::QUARTER.0 / 4;
+pub(super) const PAGE: i64 = STEP * 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Cell(u8, i64),
+    Page(i64),
+    Octave(i16),
+    Part(isize),
+    Pitch(i16),
+    Move(i64),
+    Length(i64),
+    Delete,
+    Undo,
+}
+
+pub(super) struct Draft {
+    pub score: MidiReference,
+    pub replacing: Option<PathBuf>,
+    pub conversation: String,
+    pub track: usize,
+    pub selected: Option<usize>,
+    pub low: u8,
+    pub start: i64,
+    undo: Vec<(usize, usize, Option<Note>, bool)>,
+}
+
+impl Draft {
+    pub fn new(score: MidiReference, conversation: String, replacing: Option<PathBuf>) -> Self {
+        let mut draft = Self {
+            score,
+            conversation,
+            replacing,
+            track: 0,
+            selected: None,
+            low: 60,
+            start: 0,
+            undo: vec![],
+        };
+        draft.first();
+        draft
+    }
+    fn first(&mut self) {
+        self.selected = self
+            .notes()
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, n)| n.start)
+            .map(|(i, _)| i);
+        self.start = 0;
+        self.low = 60;
+        self.focus();
+    }
+    fn focus(&mut self) {
+        if let Some((p, t)) = self.current().map(|n| (n.pitch, n.start.0)) {
+            self.low = (p / 12 * 12).min(116);
+            self.start = t / PAGE * PAGE;
+        }
+    }
+    pub fn notes(&self) -> &[Note] {
+        &self.score.tracks[self.track].notes
+    }
+    pub fn current(&self) -> Option<&Note> {
+        self.notes().get(self.selected?)
+    }
+    fn remember(&mut self, i: usize, deleted: bool) {
+        if self.undo.len() == 128 {
+            self.undo.remove(0);
+        }
+        self.undo
+            .push((self.track, i, self.notes().get(i).cloned(), deleted));
+    }
+    pub fn lyric(&mut self, value: &str) {
+        if let Some(i) = self.selected
+            && self.notes()[i].lyric != value
+        {
+            self.remember(i, false);
+            let n = &mut self.score.tracks[self.track].notes[i];
+            n.lyric = value.to_owned();
+            n.phonemes.clear();
+            n.phoneme_seconds.clear();
+        }
+    }
+    pub fn apply(&mut self, action: Action) {
+        use Action::*;
+        match action {
+            Page(d) => {
+                self.start = (self.start + d * PAGE).clamp(0, Ticks::QUARTER.0 * 1_000_000 - PAGE);
+                self.selected = None;
+            }
+            Octave(d) => {
+                self.low = (self.low as i16 + d * 12).clamp(0, 116) as u8;
+                self.selected = None;
+            }
+            Part(d) => {
+                self.track = self
+                    .track
+                    .saturating_add_signed(d)
+                    .min(self.score.tracks.len() - 1);
+                self.first();
+            }
+            Cell(p, t) => {
+                let hit = self
+                    .notes()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| {
+                        n.pitch == p && n.start.0 < t + STEP && n.start.0 + n.length.0 > t
+                    })
+                    .min_by_key(|(_, n)| n.start.0.abs_diff(t))
+                    .map(|(i, _)| i);
+                if hit.is_some() {
+                    self.selected = hit;
+                    return;
+                }
+                if self
+                    .score
+                    .tracks
+                    .iter()
+                    .map(|t| t.notes.len())
+                    .sum::<usize>()
+                    >= MAX_REFERENCE_NOTES
+                {
+                    return;
+                }
+                let i = self.notes().len();
+                self.remember(i, false);
+                self.score.tracks[self.track]
+                    .notes
+                    .push(Note::new(p, Ticks(t), Ticks(STEP)));
+                self.selected = Some(i);
+            }
+            Undo => {
+                if let Some((track, i, prior, deleted)) = self.undo.pop() {
+                    self.track = track;
+                    let notes = &mut self.score.tracks[track].notes;
+                    self.selected = prior.as_ref().map(|_| i);
+                    match prior {
+                        None => {
+                            notes.remove(i);
+                        }
+                        Some(n) if deleted => notes.insert(i, n),
+                        Some(n) => notes[i] = n,
+                    }
+                    self.focus();
+                }
+            }
+            _ => {
+                let Some(i) = self.selected else { return };
+                self.remember(i, matches!(action, Delete));
+                let notes = &mut self.score.tracks[self.track].notes;
+                let n = &mut notes[i];
+                let end = Ticks::QUARTER.0 * 1_000_000;
+                match action {
+                    Pitch(d) => n.pitch = (n.pitch as i16 + d).clamp(0, 127) as u8,
+                    Move(d) => n.start.0 = (n.start.0 + d * STEP).clamp(0, end - n.length.0),
+                    Length(d) => {
+                        n.length.0 =
+                            (n.length.0 + d * STEP).clamp(STEP.min(n.length.0), end - n.start.0)
+                    }
+                    Delete => {
+                        notes.remove(i);
+                        self.selected = None;
+                    }
+                    _ => unreachable!(),
+                }
+                self.focus();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action::*, *};
+    #[test]
+    fn editing_a_copy_leaves_the_original_file_and_reading_intact() {
+        let mut score = MidiReference::new("Singer".into(), Default::default(), Default::default());
+        let mut n = Note::new(60, Ticks::ZERO, Ticks::QUARTER);
+        n.lyric = "あ".into();
+        n.phonemes = vec!["a".into()];
+        n.phoneme_seconds = vec![0.1];
+        score.tracks[0].notes.push(n);
+        let temp = tempfile::tempdir().unwrap();
+        let source = score.save_snapshot(temp.path()).unwrap();
+        let mut draft = Draft::new(
+            MidiReference::read(&source).unwrap(),
+            "chat".into(),
+            Some(source.clone()),
+        );
+        draft.lyric("い");
+        let edited = draft.score.save_snapshot(temp.path()).unwrap();
+        assert_eq!(draft.conversation, "chat");
+        assert_eq!(draft.replacing.as_ref(), Some(&source));
+        assert_ne!(source, edited);
+        assert_eq!(MidiReference::read(&source).unwrap(), score);
+        let changed = MidiReference::read(&edited).unwrap();
+        let note = &changed.tracks[0].notes[0];
+        assert_eq!(note.lyric, "い");
+        assert!(note.phonemes.is_empty() && note.phoneme_seconds.is_empty());
+        draft.apply(Undo);
+        assert_eq!(draft.score, score);
+    }
+
+    #[test]
+    fn compose_edit_undo_and_keep_other_channels() {
+        let mut score = MidiReference::new("Test".into(), Default::default(), Default::default());
+        let mut part = score.tracks[0].clone();
+        part.channel = 9;
+        score.tracks.push(part);
+        let mut d = Draft::new(score, "chat".into(), None);
+        d.apply(Cell(60, 0));
+        d.lyric("あ");
+        d.apply(Length(1));
+        d.apply(Cell(60, STEP));
+        assert_eq!(d.notes().len(), 1);
+        d.apply(Pitch(2));
+        d.apply(Move(1));
+        d.apply(Part(1));
+        d.apply(Page(1));
+        d.apply(Octave(1));
+        d.apply(Cell(d.low, d.start));
+        d.apply(Delete);
+        d.apply(Undo);
+        assert_eq!(d.current().unwrap().start.0, PAGE);
+        assert_eq!(d.current().unwrap().pitch, 72);
+        d.apply(Part(-1));
+        let n = d.current().unwrap();
+        assert_eq!(
+            (n.pitch, n.start.0, n.length.0, n.lyric.as_str()),
+            (62, STEP, STEP * 2, "あ")
+        );
+        d.apply(Undo);
+        assert_eq!(d.track, 1);
+        assert!(d.notes().is_empty());
+        assert_eq!(d.score.tracks[1].channel, 9);
+        d.score.encode().unwrap();
+    }
+}
