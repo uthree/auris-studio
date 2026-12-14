@@ -201,8 +201,13 @@ impl SingerPanel {
         }
         let content = content.child(
             button("singer-voice", voice_label)
+                .flex_shrink_0()
                 .on_click(cx.listener(|view, _, _, cx| view.show_singer_voices(cx))),
         );
+        // Keep selection lists independent of the current portrait and render controls.
+        if let Some(voices) = self.voice_buttons(track, cx) {
+            return content.child(voices.flex_shrink_0());
+        }
         let content = content.children(
             session
                 .singer_portrait_source(track)
@@ -237,8 +242,7 @@ impl SingerPanel {
         let Some(info) = info else {
             return content
                 .child(Key::SingerNoVoice.get(ui_language()))
-                .child(frames)
-                .children(self.voice_buttons(track, cx));
+                .child(frames);
         };
 
         let revision = session.revision();
@@ -259,14 +263,13 @@ impl SingerPanel {
             .unwrap_or_else(|| Key::SingerDefaultSpeaker.get(ui_language()).to_string());
         let content =
             content
-                .children(self.voice_buttons(track, cx))
                 .child(singer_labels::backend_key(info.backend).get(ui_language()))
                 .child(Key::SingerSpeakerLabel.get(ui_language()))
                 .child(button("singer-speaker", speaker).on_click(
                     cx.listener(move |view, _, _, cx| view.show_singer_speakers(track, cx)),
                 ));
-        let content = if matches!(self.menu, Menu::Speakers) {
-            content
+        if matches!(self.menu, Menu::Speakers) {
+            return content
                 .children((info.backend == BackendKind::Voicevox).then(|| {
                     button(
                         "voicevox-refresh-singers",
@@ -281,8 +284,10 @@ impl SingerPanel {
                         .into_iter()
                         .enumerate()
                         .map(|(index, speaker)| {
-                            button(("singer-speaker-choice", index), speaker.clone()).on_click(
-                                cx.listener(move |view, _, _, cx| {
+                            button(("singer-speaker-choice", index), speaker.clone())
+                                .min_h(px(44.))
+                                .flex_shrink_0()
+                                .on_click(cx.listener(move |view, _, _, cx| {
                                     view.edit(
                                         |editor| {
                                             Ok(editor
@@ -292,13 +297,10 @@ impl SingerPanel {
                                         cx,
                                     );
                                     view.singer.menu = Menu::Hidden;
-                                }),
-                            )
+                                }))
                         }),
-                )
-        } else {
-            content
-        };
+                );
+        }
         let failure = self.failures.get(&track);
         let is_voicevox = info.backend == BackendKind::Voicevox;
         content
@@ -405,6 +407,7 @@ impl SingerPanel {
                     div()
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(px(4.))
                         .flex_shrink_0()
                         .children(
@@ -628,6 +631,16 @@ impl PianoRoll {
         let cache = &mut self.singer.portraits;
         if cache.pending.is_some() {
             return;
+        }
+        if confirmed.is_some() {
+            // A failed shelf icon may have been cached while the Engine was offline.
+            let icon = auris_session::SingerPortraitSource::for_library_voice(
+                source.path().to_owned(),
+                None,
+            );
+            if matches!(self.singer.icons.get(&icon), Some(Err(_))) {
+                self.singer.icons.forget(&icon);
+            }
         }
         cache.forget(&source);
         let generation = cache.generation;
