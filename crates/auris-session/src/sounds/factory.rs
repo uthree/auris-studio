@@ -435,7 +435,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 Physical::new(Model::Timpani),
                 &[
                     ("Timpani", &[]),
-                    ("Timpani roll", &[("technique", 1.0), ("level", -15.1)]),
+                    ("Timpani roll", &[("technique", 1.0), ("level", -13.7)]),
                     // Wooden sticks: a harder, shorter stroke.
                     (
                         "Hard-stick timpani",
