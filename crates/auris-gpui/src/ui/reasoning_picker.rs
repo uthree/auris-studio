@@ -4,7 +4,7 @@ use auris_i18n::{Key, Language};
 use auris_session::ReasoningEffort;
 use gpui::{prelude::*, *};
 
-use super::agent_chat::controls::effort_key;
+use super::reasoning_options::{effort_key, short_key};
 use crate::theme::Theme;
 
 /// Dismiss the topmost reasoning popover before editor-wide Escape bindings run.
@@ -85,15 +85,7 @@ impl Render for ReasoningPicker {
         self.slider_choices = normalized_choices(&self.options.choices);
         let theme = self.options.theme.clone();
         let language = self.options.language;
-        let trigger_label = match self.options.effort {
-            ReasoningEffort::Default => Key::AgentEffortDefaultShort,
-            ReasoningEffort::Minimal => Key::AgentEffortMinimalShort,
-            ReasoningEffort::Medium => Key::AgentEffortMediumShort,
-            ReasoningEffort::Xhigh => Key::AgentEffortXhighShort,
-            ReasoningEffort::Max => Key::AgentEffortMaxShort,
-            effort => effort_key(effort),
-        }
-        .get(language);
+        let trigger_label = short_key(self.options.effort).get(language);
         let enabled = self.options.enabled;
         if !enabled {
             self.open = false;

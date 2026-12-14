@@ -23,6 +23,8 @@ mod agent_approval;
 mod model_picker;
 #[path = "../../auris-gpui/src/ui/agent_chat/model_search.rs"]
 mod model_search;
+#[path = "../../auris-gpui/src/ui/reasoning_options.rs"]
+mod reasoning_options;
 use agent_approval::Approval as Answer;
 #[path = "../../auris-gpui/src/ui/agent_vocal_progress.rs"]
 mod agent_vocal_progress;
@@ -963,6 +965,7 @@ pub(super) struct AgentPanel {
     choosing_provider: bool,
     models: Option<model_picker::Picker>,
     choosing_mode: bool,
+    choosing_effort: bool,
     showing_rules: bool,
     path: Option<PathBuf>,
     voice_shelf: Option<PathBuf>,
@@ -1004,6 +1007,7 @@ impl AgentPanel {
             choosing_provider: false,
             models: None,
             choosing_mode: false,
+            choosing_effort: false,
             showing_rules: false,
             path,
             voice_shelf,
@@ -1257,8 +1261,12 @@ impl AgentPanel {
             settings.persist(path)?;
         }
         let policy_changed = self.settings.policy != settings.policy;
+        let effort_changed = self.settings.provider == settings.provider
+            && self.settings.profile().server == settings.profile().server
+            && self.settings.profile().model == settings.profile().model
+            && self.settings.profile().effort != settings.profile().effort;
         self.settings = settings;
-        if policy_changed {
+        if policy_changed || effort_changed {
             self.queue_paused = !self.history.queued().is_empty();
         } else {
             self.pause_queue_for_connection_change();
@@ -1330,13 +1338,7 @@ impl AgentPanel {
     }
 
     fn preferences(&self) -> AgentPreferences {
-        let profile = self.settings.profile();
-        AgentPreferences {
-            provider: self.settings.provider.dialect().into(),
-            url: profile.server.clone(),
-            model: profile.model.clone(),
-            ..Default::default()
-        }
+        self.settings.preferences()
     }
 
     pub(super) fn start_issue_diagnosis(
@@ -1456,6 +1458,7 @@ impl AgentPanel {
             && prepared.interrupted_request.is_none())
         .then(|| prepared.prompt.clone());
         editor.begin_agent_request(&prepared.prompt);
+        self.choosing_effort = false;
         self.busy = true;
         Ok(())
     }
@@ -2433,6 +2436,24 @@ impl PianoRoll {
                     .child(super::gpui_roll::workshop_button(cx))
                     .child(
                         button(
+                            "agent-effort",
+                            format!(
+                                "{} · {}",
+                                Key::AgentEffort.get(ui_language()),
+                                reasoning_options::short_key(profile.effort).get(ui_language())
+                            ),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if view.agent.can_switch_conversation() {
+                                view.agent.choosing_mode = false;
+                                view.agent.choosing_provider = false;
+                                view.agent.choosing_effort = !view.agent.choosing_effort;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
                             "agent-permissions",
                             Key::AgentPermissions.get(ui_language()),
                         )
@@ -2440,6 +2461,7 @@ impl PianoRoll {
                             if !view.agent.busy && view.agent.can_manage_queue() {
                                 view.agent.choosing_mode = false;
                                 view.agent.choosing_provider = false;
+                                view.agent.choosing_effort = false;
                                 view.agent.showing_rules = true;
                                 cx.notify();
                             }
@@ -2457,6 +2479,7 @@ impl PianoRoll {
                         .on_click(cx.listener(|view, _, _, cx| {
                             if !view.agent.busy && view.agent.can_manage_queue() {
                                 view.agent.choosing_provider = false;
+                                view.agent.choosing_effort = false;
                                 view.agent.choosing_mode = !view.agent.choosing_mode;
                                 cx.notify();
                             }
@@ -2474,6 +2497,7 @@ impl PianoRoll {
                         .on_click(cx.listener(|view, _, _, cx| {
                             if !view.agent.busy && view.agent.can_manage_queue() {
                                 view.agent.choosing_mode = false;
+                                view.agent.choosing_effort = false;
                                 view.agent.choosing_provider = !view.agent.choosing_provider;
                                 cx.notify();
                             }
@@ -2515,6 +2539,37 @@ impl PianoRoll {
                             )
                     })),
             )
+            .children((self.agent.choosing_effort && !self.agent.busy).then(|| {
+                let provider = settings.provider;
+                div().flex().flex_wrap().gap(px(6.)).children(
+                    reasoning_options::effort_choices(provider == Provider::Relay)
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(index, effort)| {
+                            button(
+                                ("agent-effort-option", index),
+                                reasoning_options::effort_key(effort).get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .when(profile.effort == effort, |b| b.bg(rgb(0x26635f)))
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if view.agent.can_switch_conversation()
+                                        && view.agent.settings.provider == provider
+                                    {
+                                        let mut settings = view.agent.settings.clone();
+                                        settings.profile_mut().effort = effort;
+                                        view.agent.status =
+                                            view.agent.save_connection(settings).err();
+                                        view.agent.choosing_effort = false;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        }),
+                )
+            }))
             .children((self.agent.choosing_mode && !self.agent.busy).then(|| {
                 div().flex().flex_wrap().gap(px(6.)).children(
                     agent_approval::MODES

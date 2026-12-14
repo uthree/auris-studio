@@ -93,6 +93,7 @@ mod problems_ui;
 pub(crate) mod project_chooser;
 pub mod prompt;
 pub(crate) mod provider_logo;
+pub(crate) mod reasoning_options;
 pub(crate) mod reasoning_picker;
 pub(crate) mod reference_piano_roll;
 pub(crate) mod resonance_view;

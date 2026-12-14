@@ -70,6 +70,7 @@ impl PianoRoll {
         self.agent.models = Some(picker);
         self.agent.choosing_provider = false;
         self.agent.choosing_mode = false;
+        self.agent.choosing_effort = false;
         self.watch_agent_if_needed(cx);
         cx.notify();
     }

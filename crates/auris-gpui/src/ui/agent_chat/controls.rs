@@ -82,41 +82,7 @@ pub(super) fn turn_policy(
     policy
 }
 
-pub(crate) fn effort_key(effort: ReasoningEffort) -> Key {
-    match effort {
-        ReasoningEffort::Default => Key::AgentEffortDefault,
-        ReasoningEffort::None => Key::AgentEffortNone,
-        ReasoningEffort::Minimal => Key::AgentEffortMinimal,
-        ReasoningEffort::Low => Key::AgentEffortLow,
-        ReasoningEffort::Medium => Key::AgentEffortMedium,
-        ReasoningEffort::High => Key::AgentEffortHigh,
-        ReasoningEffort::Xhigh => Key::AgentEffortXhigh,
-        ReasoningEffort::Max => Key::AgentEffortMax,
-    }
-}
-
-pub(crate) fn effort_choices(openai: bool) -> &'static [ReasoningEffort] {
-    if openai {
-        &[
-            ReasoningEffort::Default,
-            ReasoningEffort::None,
-            ReasoningEffort::Minimal,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Xhigh,
-        ]
-    } else {
-        &[
-            ReasoningEffort::Default,
-            ReasoningEffort::None,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Max,
-        ]
-    }
-}
+pub(crate) use super::super::reasoning_options::effort_choices;
 
 /// The requests an automatic reviewer may weigh an operation against: the newest ones the user
 /// typed in this window, as many as fit the review's evidence budget.

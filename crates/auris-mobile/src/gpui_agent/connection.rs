@@ -21,8 +21,8 @@ pub(super) enum Provider {
     Relay,
 }
 
-#[cfg(target_os = "android")]
 impl Provider {
+    #[cfg(target_os = "android")]
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Ollama => "Ollama",
@@ -42,6 +42,8 @@ impl Provider {
 pub(super) struct Profile {
     pub(super) server: String,
     pub(super) model: String,
+    #[serde(default)]
+    pub(super) effort: auris_session::ReasoningEffort,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -94,14 +96,25 @@ impl Default for Connection {
             ollama: Profile {
                 server: "http://127.0.0.1:11434".into(),
                 model: String::new(),
+                effort: Default::default(),
             },
             relay: Profile::default(),
         }
     }
 }
 
-#[cfg(target_os = "android")]
 impl Connection {
+    pub(super) fn preferences(&self) -> auris_session::AgentPreferences {
+        let profile = self.profile();
+        auris_session::AgentPreferences {
+            provider: self.provider.dialect().into(),
+            url: profile.server.clone(),
+            model: profile.model.clone(),
+            effort: profile.effort,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn profile(&self) -> &Profile {
         match self.provider {
             Provider::Ollama => &self.ollama,
@@ -115,7 +128,10 @@ impl Connection {
             Provider::Relay => &mut self.relay,
         }
     }
+}
 
+#[cfg(target_os = "android")]
+impl Connection {
     pub(super) fn check_ready(&self) -> Result<(), String> {
         let profile = self.profile();
         if profile.model.is_empty() || profile.server.is_empty() {
@@ -238,6 +254,26 @@ mod tests {
         let saved: Connection = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(saved.policy.allow, ["edit_project.sing"]);
         assert!(saved == settings);
+    }
+
+    #[test]
+    fn effort_is_saved_per_provider_and_forwarded_to_worker_settings() {
+        use auris_session::ReasoningEffort;
+        let mut settings: Connection =
+            serde_json::from_str(r#"{"server":"http://localhost:11434","model":"old"}"#).unwrap();
+        assert_eq!(settings.preferences().effort, ReasoningEffort::Default);
+        settings.profile_mut().effort = ReasoningEffort::High;
+        settings.provider = Provider::Relay;
+        assert_eq!(settings.preferences().effort, ReasoningEffort::Default);
+        settings.profile_mut().effort = ReasoningEffort::Minimal;
+        let mut restored: Connection =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.preferences().effort, ReasoningEffort::Minimal);
+        assert_eq!(restored.preferences().provider, "openai");
+        restored.provider = Provider::Ollama;
+        assert_eq!(restored.preferences().effort, ReasoningEffort::High);
+        assert_eq!(restored.preferences().provider, "ollama");
+        assert_eq!(restored.preferences().model, "old");
     }
 
     #[test]
