@@ -560,35 +560,15 @@ impl Approval {
                     format!("Clip #{clip}{target}: {fields}"),
                 )
             }
-            Command::ListVoices { offset } => (
-                "listing installed voices",
-                format!(
-                    "{} · {}-{}",
-                    Key::SingerVoiceLabel.get(ui_language()),
-                    offset.saturating_add(1),
-                    offset.saturating_add(16)
-                ),
-            ),
-            Command::SetSingerVoice {
-                track,
-                voice,
-                speaker,
-            } => (
-                Key::EditSetSingerVoice.get(ui_language()),
-                format!(
-                    "{}\n{}\n{}",
-                    track_name(*track),
-                    voice,
-                    speaker.as_deref().unwrap_or_default()
-                ),
-            ),
-            Command::Sing { track, seed } => (
-                Key::CmdSing.get(ui_language()),
-                format!(
-                    "{}{}",
-                    track_name(*track),
-                    seed.map(|n| format!(" · seed {n}")).unwrap_or_default()
-                ),
+            Command::ListVoices { .. } | Command::SetSingerVoice { .. } | Command::Sing { .. } => (
+                match &parsed {
+                    Command::ListVoices { .. } => "listing installed voices",
+                    Command::SetSingerVoice { .. } => "choosing a voice",
+                    _ => "rendering a sung take",
+                },
+                agent_approval::vocal_details(editor.session(), &command, |key| {
+                    key.get(ui_language())
+                })?,
             ),
             Command::InspectSinger { track, .. } => (
                 "inspecting a singer",

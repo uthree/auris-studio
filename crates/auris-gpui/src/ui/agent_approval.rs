@@ -32,6 +32,9 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.edit_recipe" if replaces && edit["replace_hand_edits"] == true => {
             Some(Key::AgentApprovalHandEdits)
         }
+        "edit_project.list_voices" => Some(Key::AgentApprovalListVoices),
+        "edit_project.set_singer_voice" => Some(Key::AgentApprovalSetVoice),
+        "edit_project.sing" => Some(Key::AgentApprovalSing),
         "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
         "edit_project.inspect_instrument" => Some(Key::AgentApprovalReadPatch),
@@ -47,6 +50,71 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         _ if operation.mutating => Some(Key::AgentApprovalEdits),
         _ => None,
     }
+}
+
+/// Describe the actual singer and take without loading a voice or contacting its engine.
+pub(crate) fn vocal_details(
+    session: &auris_session::prelude::Session,
+    command: &serde_json::Value,
+    t: impl Fn(Key) -> &'static str,
+) -> Option<String> {
+    use auris_session::prelude::TrackId;
+    let action = command["action"].as_str()?;
+    if action == "list_voices" {
+        let offset = command["offset"].as_u64().unwrap_or(0);
+        return Some(format!(
+            "{} · {}-{}",
+            t(Key::SingerVoiceLabel),
+            offset.saturating_add(1),
+            offset.saturating_add(16)
+        ));
+    }
+    if !matches!(action, "sing" | "set_singer_voice") {
+        return None;
+    }
+    let id = TrackId(command["track"].as_u64()?);
+    let track = session.project().track(id)?;
+    let singer = track.kind.as_singer()?;
+    let mut lines = vec![format!(
+        "{} · {} (#{})",
+        t(Key::TrackKindSinger),
+        track.name,
+        id.0
+    )];
+    if action == "set_singer_voice" {
+        lines.push(format!(
+            "{} · {}",
+            t(Key::SingerVoiceLabel),
+            command["voice"].as_str()?
+        ));
+        lines.push(format!(
+            "{} · {}",
+            t(Key::SingerSpeakerLabel),
+            command["speaker"]
+                .as_str()
+                .unwrap_or_else(|| t(Key::SingerDefaultSpeaker))
+        ));
+    } else {
+        match session.singer_voice_info(id) {
+            Ok(Some(info)) => {
+                lines.push(format!("{} · {}", t(Key::SingerVoiceLabel), info.name));
+                lines.push(format!(
+                    "{} · {}",
+                    t(Key::SingerSpeakerLabel),
+                    info.speaker
+                        .as_deref()
+                        .unwrap_or_else(|| t(Key::SingerDefaultSpeaker))
+                ));
+            }
+            _ => lines.push(t(Key::SingerNoVoice).to_owned()),
+        }
+        let seed = command["seed"]
+            .as_u64()
+            .or_else(|| singer.take.as_ref().map(|take| take.seed))
+            .unwrap_or_default();
+        lines.push(format!("{} · {seed}", t(Key::PartSeed)));
+    }
+    Some(lines.join("\n"))
 }
 
 pub(crate) fn approval_heading(
@@ -79,6 +147,48 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vocal_cards_follow_the_saved_speaker_and_requested_seed_without_rendering() {
+        use auris_session::{SessionOptions, prelude::Session};
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead");
+        let lang = auris_i18n::Language::Japanese;
+        let t = |key: Key| key.get(lang);
+        let sing = json!({"action":"sing","track":track.0});
+        let absent = vocal_details(&session, &sing, t).unwrap();
+        assert!(absent.contains(t(Key::SingerNoVoice)) && absent.ends_with("· 0"));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("lead.voicevox.json");
+        std::fs::write(&path,json!({"format_version":1,"name":"Solo","url":"http://127.0.0.1:1",
+            "styles":[{"name":"Soft","query_style_id":6000,"decode_style_id":3001},{"name":"Strong","query_style_id":6001,"decode_style_id":3002}]}).to_string()).unwrap();
+        session.set_singer_voice(track, Some(&path)).unwrap();
+        session.set_singer_speaker(track, Some("Soft")).unwrap();
+        let revision = session.revision();
+        let choose =
+            json!({"action":"set_singer_voice","track":track.0,"voice":path,"speaker":"Strong"});
+        let requested = vocal_details(&session, &choose, t).unwrap();
+        assert!(requested.contains("lead.voicevox.json") && requested.contains("Strong"));
+        let active = vocal_details(
+            &session,
+            &json!({"action":"sing","track":track.0,"seed":17}),
+            t,
+        )
+        .unwrap();
+        assert!(active.contains("Lead") && active.contains("Soft") && active.ends_with("· 17"));
+        assert_eq!(session.revision(), revision);
+        for (command, key) in [
+            (sing, Key::AgentApprovalSing),
+            (choose, Key::AgentApprovalSetVoice),
+            (
+                json!({"action":"list_voices"}),
+                Key::AgentApprovalListVoices,
+            ),
+        ] {
+            let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            assert_eq!(approval_summary(&op, &command), Some(key));
+        }
+    }
 
     #[test]
     fn inspection_cards_identify_the_requested_data() {
