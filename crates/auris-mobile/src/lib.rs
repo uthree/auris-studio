@@ -18,6 +18,8 @@ mod agent_connection;
 mod agent_limits;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_modes;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod auto_sing;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_markdown;

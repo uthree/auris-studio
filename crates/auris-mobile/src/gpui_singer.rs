@@ -43,6 +43,7 @@ enum Menu {
 }
 
 struct Work {
+    automatic: bool,
     cancelled: AtomicBool,
     progress: AtomicU32,
     revision: u64,
@@ -50,6 +51,8 @@ struct Work {
 
 #[derive(Default)]
 pub(super) struct SingerPanel {
+    auto: crate::auto_sing::AutoSing,
+    timer: Option<(TrackId, u64, crate::gpui::Task<()>)>,
     menu: Menu,
     work: Option<Arc<Work>>,
     badge: Option<(TrackId, u64, SingerTakeState)>,
@@ -62,6 +65,8 @@ impl SingerPanel {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.auto = Default::default();
+        self.timer = None;
         if let Some(work) = &self.work {
             work.cancelled.store(true, Ordering::Relaxed);
         }
@@ -223,7 +228,19 @@ impl SingerPanel {
                 )
                 .on_click(cx.listener(move |view, _, _, cx| view.open_voicevox_setup(track, cx)))
             }))
-            .child(singer_labels::take_key(badge).get(ui_language()))
+            .child(
+                if self
+                    .timer
+                    .as_ref()
+                    .is_some_and(|(id, rev, _)| *id == track && *rev == revision)
+                    && badge != SingerTakeState::Current
+                {
+                    Key::SingerQueued
+                } else {
+                    singer_labels::take_key(badge)
+                }
+                .get(lang),
+            )
             .child(
                 button("sing", Key::CmdSing.get(ui_language())).on_click(cx.listener(
                     move |view, _, _, cx| {
@@ -234,6 +251,25 @@ impl SingerPanel {
                         }
                     },
                 )),
+            )
+            .child(
+                button(
+                    "auto-sing",
+                    if self.auto.enabled(track) {
+                        Key::MobileAutoSingOn
+                    } else {
+                        Key::MobileAutoSingOff
+                    }
+                    .get(lang),
+                )
+                .h_auto()
+                .min_h(px(44.))
+                .py_2()
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.singer.auto.toggle(track);
+                    v.singer.timer = None;
+                    cx.notify();
+                })),
             )
             .child(frames)
     }
@@ -390,6 +426,7 @@ enum Action {
     ChooseProject(StagedVoiceBank),
     Speakers,
     Sing(Option<Box<VoicevoxConnection>>),
+    Auto,
 }
 
 enum ImportedVoice {
@@ -500,6 +537,75 @@ impl PianoRoll {
         }
     }
 
+    fn auto_ready(&self) -> bool {
+        self.document_transfer.is_none()
+            && !self.agent.busy
+            && !self.singer.busy()
+            && matches!(self.singer.menu, Menu::Hidden)
+            && self.editor.as_ref().is_ok_and(|editor| {
+                !editor.session().is_recording() && !editor.session().is_playing()
+            })
+    }
+
+    pub(super) fn schedule_auto_sing(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let track = editor.track();
+        let revision = editor.session().revision();
+        if let Some(work) = &self.singer.work
+            && work.automatic
+            && work.revision != revision
+        {
+            work.cancelled.store(true, Ordering::Relaxed);
+        }
+        if !self.singer.auto.pending(track, revision) || !self.auto_ready() {
+            self.singer.timer = None;
+            return;
+        }
+        if self
+            .singer
+            .timer
+            .as_ref()
+            .is_some_and(|(id, rev, _)| (*id, *rev) == (track, revision))
+        {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let task = cx.spawn(async move |view, cx| {
+            executor.timer(Duration::from_millis(800)).await;
+            let _ = view.update(cx, |v, cx| {
+                v.singer.timer = None;
+                cx.notify();
+                if !v.auto_ready() {
+                    return;
+                }
+                let Ok(editor) = &v.editor else { return };
+                let session = editor.session();
+                if editor.track() != track
+                    || !v.singer.auto.claim(track, revision, session.revision())
+                {
+                    return;
+                }
+                if !editor
+                    .project()
+                    .track(track)
+                    .and_then(|t| t.kind.as_singer())
+                    .is_some_and(|s| {
+                        s.voice.is_some() && s.clips.iter().any(|c| !c.notes.is_empty())
+                    })
+                {
+                    return;
+                }
+                if matches!(
+                    session.singer_take_state(track),
+                    Ok(SingerTakeState::Absent | SingerTakeState::Behind)
+                ) {
+                    v.run_singer_action(track, Action::Auto, cx);
+                }
+            });
+        });
+        self.singer.timer = Some((track, revision, task));
+    }
+
     fn run_singer_action(&mut self, track: TrackId, action: Action, cx: &mut Context<Self>) {
         if self.singer.work.is_some() {
             return;
@@ -520,7 +626,17 @@ impl PianoRoll {
             return Ok(());
         }
         let session = editor.singer_session();
+        let automatic = matches!(action, Action::Auto);
         let path = match &action {
+            Action::Auto => {
+                let info = session
+                    .singer_voice_info(track)?
+                    .ok_or(Key::SingerNoVoice.get(ui_language()))?;
+                // Leave manifest reads to the automatic-access worker. Explicit
+                // connection lookup here would bypass its path checks.
+                session.preflight_singer_plan(track)?;
+                info.path
+            }
             Action::Choose(path, _) => path.clone(),
             Action::ChooseProject(bank) => bank.entry().to_owned(),
             Action::Sing(confirmation) => {
@@ -546,12 +662,14 @@ impl PianoRoll {
         };
         let release = session.release_other_singer_models(&path);
         let job = match action {
+            Action::Auto => session.begin_singer_voice_load_for_automatic_access(track)?,
             Action::Choose(..) | Action::ChooseProject(_) => {
                 session.begin_local_singer_voice_load(&path)
             }
             Action::Speakers | Action::Sing(_) => session.begin_singer_track_voice_load(track)?,
         };
         let work = Arc::new(Work {
+            automatic,
             cancelled: AtomicBool::new(false),
             progress: AtomicU32::new(MODEL_LOADING),
             revision: session.revision(),
@@ -685,8 +803,19 @@ impl PianoRoll {
                     bank.publish();
                 }
                 Action::Speakers => self.singer.menu = Menu::Speakers,
-                Action::Sing(confirmation) => {
-                    if let Some(connection) = confirmation
+                Action::Auto | Action::Sing(_) => {
+                    if work.automatic {
+                        let model = load.model();
+                        let model = model
+                            .try_lock()
+                            .map_err(|_| Key::SingerLoadingModel.get(ui_language()))?;
+                        if model.backend_kind() == BackendKind::Voicevox
+                            && !model.uses_voicevox_core()
+                        {
+                            return Err(Key::MobileAutoSingRemote.get(ui_language()).into());
+                        }
+                    }
+                    if let Action::Sing(Some(connection)) = action
                         && session.singer_voicevox_connection(track)? != *connection
                     {
                         return Err(Key::VoicevoxConnectionChanged.get(ui_language()).into());

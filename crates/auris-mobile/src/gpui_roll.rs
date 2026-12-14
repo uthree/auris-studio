@@ -709,6 +709,8 @@ impl Render for PianoRoll {
             editor.cancel_stale_check();
         }
         #[cfg(target_os = "android")]
+        self.schedule_auto_sing(cx);
+        #[cfg(target_os = "android")]
         let (top, bottom, left, right) = {
             let safe = window.insets().safe_area;
             // Android can deliver the status bar inset after the first frame.

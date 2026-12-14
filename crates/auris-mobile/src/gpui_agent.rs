@@ -904,7 +904,7 @@ pub(super) struct AgentPanel {
     review: Option<(u64, auris_agent::approval_review::ReviewJob)>,
     review_request: Option<String>,
     approved: Option<agent_modes::EditGrant>,
-    busy: bool,
+    pub(super) busy: bool,
     tokens_in: u64,
     tokens_out: u64,
     context_window: Option<u64>,
