@@ -217,7 +217,6 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
         ("auris.physical.electric_guitar", false),
         ("auris.physical.bass", false),
         ("auris.physical.violin", false),
-        ("auris.physical.piano", false),
         ("auris.physical.bell", false),
         ("auris.physical.mallet", false),
         ("auris.physical.hammered_dulcimer", false),
@@ -372,6 +371,15 @@ fn grand_black_key_releases_outside_the_keyboard(cx: &mut gpui::TestAppContext) 
     let (_, mut utility) = open_model(&app, cx, "auris.physical.piano");
     let grand = utility.debug_bounds("grand-piano").unwrap();
     assert!(grand.size.height > px(80.));
+    for removed in [
+        "physical-body-0",
+        "physical-audition",
+        "physical-resonance",
+        "physical-resonance-plot",
+    ] {
+        assert!(utility.debug_bounds(removed).is_none(), "{removed}");
+    }
+    assert!(utility.debug_bounds("physical-exciter").is_some());
     let at = point(
         grand.left() + grand.size.width * 0.05,
         grand.top() + grand.size.height * 0.76,
@@ -501,7 +509,6 @@ fn an_electronic_kit_is_drawn_as_waveforms_and_struck_by_pad(cx: &mut gpui::Test
 fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
     for (id, geometry, cells) in [
-        ("auris.physical.piano", MotionGeometry::String, true),
         ("auris.physical.mallet", MotionGeometry::Bar, false),
         ("auris.physical.bell", MotionGeometry::Shell, true),
         ("auris.physical.clarinet", MotionGeometry::Bore, false),
@@ -512,7 +519,7 @@ fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
         ("auris.physical.choir", MotionGeometry::Tract, false),
     ] {
         let (_, mut utility) = open_model(&app, cx, id);
-        // The piano pairs string details under the grand. Bells form a row of rims.
+        // Bells form a row of rims.
         let first = utility.debug_bounds("physical-body-0").unwrap();
         let second = utility.debug_bounds("physical-body-1").unwrap();
         assert_eq!(
@@ -876,8 +883,7 @@ fn the_fm_and_chiptune_pictures_take_a_drag(cx: &mut gpui::TestAppContext) {
 fn the_inside_of_an_instrument_turns_and_changes_picture(cx: &mut gpui::TestAppContext) {
     use super::super::physical_stage::Resonance;
     let (app, cx) = harness::open(cx);
-    // A piano has a soundboard to look at, and opens on it.
-    let (_, mut utility) = open_model(&app, cx, "auris.physical.piano");
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.violin");
     app.read_with(&utility, |app, _| {
         assert_eq!(app.physical_view.resonance, Resonance::Body);
     });

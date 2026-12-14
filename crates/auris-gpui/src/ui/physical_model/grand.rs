@@ -1,7 +1,82 @@
 //! Plan view of the grand. Key centres register the action, strings and pointer hits.
+use super::super::physical_stage::{
+    GRAND_ASPECT, PLATE, body_surface, decay_surface, newest_voice,
+};
 use super::super::{paint, physical_bodies::polygon};
 use super::*;
+use auris_session::MOTION_PARTIALS;
 use gpui::{Window, point, size};
+
+pub(super) struct Surface {
+    values: Vec<f32>,
+    columns: usize,
+    decay: bool,
+}
+
+impl Surface {
+    pub(super) fn new(view: &PhysicalView, frame: &MotionFrame) -> Self {
+        match view.resonance {
+            Resonance::Body => Self {
+                values: body_surface(&frame.body, GRAND_ASPECT, view.gain),
+                columns: PLATE.0,
+                decay: false,
+            },
+            Resonance::Decay => {
+                let pitch = newest_voice(frame).map_or(f32::from(view.pitch), |v| v.pitch);
+                Self {
+                    values: decay_surface(&view.history, pitch),
+                    columns: MOTION_PARTIALS,
+                    decay: true,
+                }
+            }
+        }
+    }
+
+    // Stretch each column from the curved inner rim to the action. The modal
+    // coefficients come from the radiator, the spatial basis is illustrative.
+    fn paint(&self, window: &mut Window, rim: &[Point<Pixels>], base: Pixels, color: Hsla) {
+        let left = rim[0].x;
+        let width = rim[rim.len() - 1].x - left;
+        if width < px(1.) || self.values.iter().all(|&v| v == 0.) {
+            return;
+        }
+        let rows = self.values.len() / self.columns;
+        let depths: Vec<_> = (0..self.columns)
+            .map(|i| {
+                let t = i as f32 / (self.columns - 1) as f32;
+                let x = left + width * (0.022 + 0.956 * t);
+                let j = rim.partition_point(|p| p.x < x);
+                let (a, b) = (rim[j - 1], rim[j]);
+                let y = a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x));
+                (x, base - y - width * 0.016)
+            })
+            .collect();
+        let mut line = Vec::with_capacity(2 * self.columns);
+        let mut rest = Vec::with_capacity(self.columns);
+        for (row, samples) in self.values.chunks_exact(self.columns).enumerate() {
+            let t = row as f32 / (rows - 1) as f32;
+            let depth = if self.decay { 0.76 * (1. - t) } else { t };
+            line.clear();
+            rest.clear();
+            let mut peak = 0_f32;
+            for (&value, &(x, height)) in samples.iter().zip(&depths) {
+                let y = base - height * depth;
+                let scale = if self.decay { 0.21 } else { 0.16 };
+                line.push(point(
+                    x,
+                    base - height * (depth + scale * value).clamp(0., 1.),
+                ));
+                rest.push(point(x, y));
+                peak = peak.max(value.abs());
+            }
+            if peak > 0. {
+                paint::polyline(window, &line, px(1.2), color.opacity(0.14 + 0.64 * peak));
+                line.extend(rest.iter().rev().copied());
+                polygon(window, &line, color.opacity(0.04 + 0.16 * peak));
+            }
+        }
+    }
+}
 
 const WHITE: f32 = 18.;
 const TOP: f32 = 360.;
@@ -55,13 +130,13 @@ fn hit(x: f32, y: f32) -> Option<u8> {
 }
 
 pub(super) fn view(
-    bodies: &Bodies,
+    frame: MotionFrame,
+    gain: f32,
+    surface: Surface,
     theme: &Theme,
     effects: bool,
     cx: &mut Context<AurisApp>,
 ) -> AnyElement {
-    let frame = bodies.frame;
-    let gain = bodies.gain;
     let theme = theme.clone();
     let area = Rc::new(Cell::new(None));
     let layout = area.clone();
@@ -75,7 +150,7 @@ pub(super) fn view(
                 move |bounds, _, _| layout.set(Some(bounds)),
                 move |bounds, _, window, _| {
                     paint::clipped(window, bounds, |window| {
-                        draw(window, bounds, &theme, &frame, gain, effects);
+                        draw(window, bounds, &theme, &frame, gain, effects, &surface);
                     });
                 },
             )
@@ -125,6 +200,7 @@ fn draw(
     frame: &MotionFrame,
     gain: f32,
     effects: bool,
+    surface: &Surface,
 ) {
     let c = &theme.atelier.colors;
     let steel = c.text_faint;
@@ -168,6 +244,7 @@ fn draw(
     for (width, color) in [(18., steel), (14., c.sunken), (10., steel.opacity(0.18))] {
         paint::polyline(window, &rim, sx * width, color);
     }
+    surface.paint(window, &rim[1..rim.len() - 2], p(0., 304.).y, c.accent);
     let resonance = frame.body.iter().fold(0_f32, |peak, v| peak.max(v.abs()));
     for bridge in [
         curve((218., 70.), (327., 45.), (408., 67.), (496., 106.)),
@@ -324,6 +401,28 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grand_uses_the_observed_board_and_newest_notes_partial_history() {
+        let mut view = PhysicalView::default();
+        let mut frame = MotionFrame {
+            active: 1,
+            ..Default::default()
+        };
+        frame.body[0] = 0.01;
+        frame.voices[0].pitch = 67.;
+        frame.voices[0].level = 0.5;
+        frame.voices[0].partials[2] = 0.3;
+        view.accept_frame(frame);
+        let board = Surface::new(&view, &frame);
+        assert!(board.values.iter().any(|&v| v > 0.));
+        assert!(board.values[..PLATE.0].iter().all(|&v| v == 0.));
+        view.resonance = Resonance::Decay;
+        let decay = Surface::new(&view, &frame);
+        let latest = decay.values.last_chunk::<MOTION_PARTIALS>().unwrap();
+        assert_eq!(latest[2], 1.);
+        assert_eq!(latest[0], 0.);
+    }
 
     #[test]
     fn key_fronts_and_overlapping_accidentals_play_the_drawn_pitch() {

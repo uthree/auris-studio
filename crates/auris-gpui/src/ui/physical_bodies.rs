@@ -3,8 +3,7 @@
 //! Atelier draws a string ([`atelier::viz::StringLane`]) and a head ([`atelier::viz::Heatmap`]);
 //! everything else a physical model rings with is drawn here, in the same ink: the rest position
 //! on `grid`, the fixed parts of the instrument on `text_faint`, the voice in its series colour
-//! with trails fading behind it, and a released voice at rest strength. A piano string has its
-//! hammer under it and its damper over it, a mallet bar lies thick on its two nodal supports, a
+//! with trails fading behind it, and a released voice at rest strength. A mallet bar lies thick on its two nodal supports, a
 //! bell's rim is a ring, and a bore or a vocal tract is a tube whose air is shaded by pressure.
 //!
 //! Every lane keeps [`super::physical_model`]'s ten-pixel inset at each end, so a press is read
@@ -31,15 +30,6 @@ const TRAILS: f32 = 0.35;
 /// What a non-string body is, with what each one needs beyond its motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shape {
-    /// A piano string: the hammer that struck it below, its damper above.
-    Piano {
-        /// Where the hammer meets the string, from zero to one.
-        hammer: Option<f32>,
-        /// Whether the hammer is against the string now.
-        striking: bool,
-        /// Whether the damper is down on the string.
-        damped: bool,
-    },
     /// A free bar on two supports at its nodes, and where the mallet lands on it.
     Bar {
         /// Where the mallet strikes, from zero to one.
@@ -123,11 +113,6 @@ impl RenderOnce for BodyPlot {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 paint::clipped(window, bounds, |window| match self.shape {
-                    Shape::Piano {
-                        hammer,
-                        striking,
-                        damped,
-                    } => paint_piano(window, bounds, &self, hammer, striking, damped),
                     Shape::Bar { mallet } => paint_bar(window, bounds, &self, mallet),
                     Shape::Ring { contact } => paint_ring(window, bounds, &self, contact),
                     Shape::Bore(end) => paint_bore(window, bounds, &self, end),
@@ -222,21 +207,6 @@ impl BodyPlot {
         }
     }
 
-    /// The end posts a string is stretched between, as Atelier's lane draws them.
-    fn paint_anchors(&self, window: &mut Window, lane: &Lane) {
-        for end in [lane.left, lane.left + lane.width] {
-            paint::rounded_rect(
-                window,
-                Bounds::new(
-                    point(end - px(1.5), lane.middle - px(8.)),
-                    size(px(3.), px(16.)),
-                ),
-                px(1.5),
-                self.ink.fixed,
-            );
-        }
-    }
-
     /// A struck place: a dot in the voice colour, ringed so it reads on the curve.
     fn paint_contact(&self, window: &mut Window, at: Point<Pixels>) {
         let radius = px(5.);
@@ -271,84 +241,6 @@ pub(super) fn polygon(window: &mut Window, points: &[Point<Pixels>], color: Hsla
     path.close();
     if let Ok(built) = path.build() {
         window.paint_path(built, color);
-    }
-}
-
-fn paint_piano(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    plot: &BodyPlot,
-    hammer: Option<f32>,
-    striking: bool,
-    damped: bool,
-) {
-    let lane = Lane::of(bounds);
-    paint::polyline(
-        window,
-        &[
-            point(lane.left, lane.middle),
-            point(lane.left + lane.width, lane.middle),
-        ],
-        px(1.),
-        plot.ink.rest,
-    );
-    plot.paint_anchors(window, &lane);
-    // The damper sits over the string just past the hammer line, felt on a wire from above.
-    let damper_at = hammer.unwrap_or(0.12) + 0.08;
-    let damper = size(px(16.), px(6.));
-    let lifted = if damped { px(0.) } else { px(9.) };
-    let damper_top = lane.middle - px(1.) - damper.height - lifted;
-    let damper_x = lane.x(damper_at) - damper.width / 2.;
-    paint::rect(
-        window,
-        Bounds::new(
-            point(damper_x + damper.width / 2. - px(0.5), bounds.top()),
-            size(px(1.), (damper_top - bounds.top()).max(px(0.))),
-        ),
-        plot.ink.fixed,
-    );
-    paint::rounded_rect(
-        window,
-        Bounds::new(point(damper_x, damper_top), damper),
-        px(2.),
-        plot.ink.fixed.opacity(if damped { 1. } else { 0.6 }),
-    );
-    plot.paint_trails(window, |values| lane.curve(values, lane.half), false);
-    let now = lane.curve(&plot.points, lane.half);
-    paint::polyline(
-        window,
-        &now,
-        px(2.),
-        plot.ink.voice.opacity(plot.strength()),
-    );
-    if let Some(at) = hammer {
-        // A felt head on its shank, against the string while it strikes and just below it after.
-        let head = size(px(10.), px(7.));
-        let x = lane.x(at);
-        let string = lane.middle - lane.half * plot.value_at(at).clamp(-1., 1.);
-        let top = if striking {
-            string + px(1.)
-        } else {
-            lane.middle + px(9.)
-        };
-        paint::rect(
-            window,
-            Bounds::new(
-                point(x - px(1.), top + head.height),
-                size(px(2.), (bounds.bottom() - top - head.height).max(px(0.))),
-            ),
-            plot.ink.fixed,
-        );
-        paint::rounded_rect(
-            window,
-            Bounds::new(point(x - head.width / 2., top), head),
-            px(3.),
-            if striking {
-                plot.ink.voice
-            } else {
-                plot.part()
-            },
-        );
     }
 }
 

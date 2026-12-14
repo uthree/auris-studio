@@ -44,11 +44,13 @@ pub(crate) const DECAY_FRAMES: usize = 40;
 /// The quietest a partial is drawn, in decibels under the loudest in the picture.
 const FLOOR_DB: f32 = -60.0;
 
+pub(super) const GRAND_ASPECT: f32 = 1.6;
+
 /// How much wider than deep the body a model's strings drive is, for laying its modes out;
 /// `None` for a model with no such body.
 pub(crate) fn body_plate(id: &str) -> Option<f32> {
     match id {
-        "auris.physical.piano" => Some(1.6),
+        "auris.physical.piano" => Some(GRAND_ASPECT),
         "auris.physical.hammered_dulcimer" => Some(2.2),
         "auris.physical.guitar" | "auris.physical.bass" => Some(1.25),
         "auris.physical.violin" => Some(1.7),
@@ -261,6 +263,93 @@ pub(crate) fn newest_voice(frame: &MotionFrame) -> Option<&MotionVoice> {
 }
 
 impl AurisApp {
+    pub(super) fn resonance_control(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.physical_view.resonance;
+        SegmentedControl::new(
+            "physical-resonance-view",
+            [Key::PhysicalViewBody, Key::PhysicalViewDecay].map(|key| Segment::label(self.t(key))),
+            usize::from(shown == Resonance::Decay),
+        )
+        .size(ControlSize::Small)
+        .on_select(cx.listener(|this, index: &usize, _, cx| {
+            this.physical_view.resonance = if *index == 0 {
+                Resonance::Body
+            } else {
+                Resonance::Decay
+            };
+            cx.notify();
+        }))
+    }
+    pub(super) fn motion_plots(&self, id: &str, frame: &MotionFrame, theme: &Theme) -> AnyElement {
+        let tokens = &theme.atelier;
+        let spacing = tokens.spacing;
+        let newest = newest_voice(frame);
+        let loudest = loudest_partial([frame]);
+        let mut spectrum = LinePlot::new()
+            .x_range(1., MOTION_PARTIALS as f32)
+            .y_range(0., 1.);
+        for index in lane_voices(frame).into_iter().flatten() {
+            let voice = &frame.voices[index];
+            spectrum = spectrum.series(
+                Series::stems(partial_stems(voice, loudest)).color(voice_color(theme, voice.pitch)),
+            );
+        }
+        let well = |height: f32, plot: AnyElement| {
+            div()
+                .h(gpui::rems(height))
+                .rounded(tokens.shape.radius_sm)
+                .bg(tokens.colors.sunken)
+                .overflow_hidden()
+                .p(spacing.xs)
+                .child(plot)
+        };
+        let titled = |title: &str, plot: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(gpui::rems(12.))
+                .gap(spacing.xs)
+                .child(
+                    Label::new(title.to_owned())
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Muted),
+                )
+                .child(well(7., plot))
+        };
+        let mut plots = div().flex().flex_wrap().gap(spacing.md).child(titled(
+            self.t(Key::PhysicalSpectrum),
+            spectrum.into_any_element(),
+        ));
+        if let Some(exciter) = Exciter::of(id) {
+            let scope = newest.map_or([0.; MOTION_SCOPE], |voice| voice.scope);
+            let (low, high) = exciter.range(&scope);
+            let mut trace = LinePlot::new().x_range(0., 1.).y_range(low, high);
+            if let Some(rest) = exciter.rest() {
+                trace = trace.series(
+                    Series::line(vec![(0., rest), (1., rest)])
+                        .color(tokens.colors.text_faint)
+                        .faint(),
+                );
+            }
+            if let Some(voice) = newest {
+                trace = trace.series(
+                    Series::line(scope_points(&scope)).color(voice_color(theme, voice.pitch)),
+                );
+            }
+            plots = plots.child(
+                div()
+                    .id("physical-exciter")
+                    .debug_selector(|| "physical-exciter".into())
+                    .flex()
+                    .flex_1()
+                    .min_w(gpui::rems(12.))
+                    .child(titled(self.t(exciter.caption()), trace.into_any_element())),
+            );
+        }
+
+        plots.into_any_element()
+    }
     /// The inside of the physical instrument `id`, or `None` for anything else.
     pub(crate) fn physical_resonance(
         &self,
@@ -335,16 +424,6 @@ impl AurisApp {
                 )
             }
         };
-        let loudest = loudest_partial([frame]);
-        let mut spectrum = LinePlot::new()
-            .x_range(1., MOTION_PARTIALS as f32)
-            .y_range(0., 1.);
-        for index in lane_voices(frame).into_iter().flatten() {
-            let voice = &frame.voices[index];
-            spectrum = spectrum.series(
-                Series::stems(partial_stems(voice, loudest)).color(voice_color(theme, voice.pitch)),
-            );
-        }
         let well = |height: f32, plot: AnyElement| {
             div()
                 .h(gpui::rems(height))
@@ -354,70 +433,10 @@ impl AurisApp {
                 .p(spacing.xs)
                 .child(plot)
         };
-        let titled = |title: &str, plot: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(gpui::rems(12.))
-                .gap(spacing.xs)
-                .child(
-                    Label::new(title.to_owned())
-                        .size(TextSize::XSmall)
-                        .color(TextColor::Muted),
-                )
-                .child(well(7., plot))
-        };
-        let mut plots = div().flex().flex_wrap().gap(spacing.md).child(titled(
-            self.t(Key::PhysicalSpectrum),
-            spectrum.into_any_element(),
-        ));
-        if let Some(exciter) = Exciter::of(id) {
-            let scope = newest.map_or([0.; MOTION_SCOPE], |voice| voice.scope);
-            let (low, high) = exciter.range(&scope);
-            let mut trace = LinePlot::new().x_range(0., 1.).y_range(low, high);
-            if let Some(rest) = exciter.rest() {
-                trace = trace.series(
-                    Series::line(vec![(0., rest), (1., rest)])
-                        .color(tokens.colors.text_faint)
-                        .faint(),
-                );
-            }
-            if let Some(voice) = newest {
-                trace = trace.series(
-                    Series::line(scope_points(&scope)).color(voice_color(theme, voice.pitch)),
-                );
-            }
-            plots = plots.child(
-                div()
-                    .id("physical-exciter")
-                    .debug_selector(|| "physical-exciter".into())
-                    .flex()
-                    .flex_1()
-                    .min_w(gpui::rems(12.))
-                    .child(titled(self.t(exciter.caption()), trace.into_any_element())),
-            );
-        }
         let mut header = SectionHeader::new(self.t(Key::PhysicalResonance))
             .description(self.t(Key::PhysicalResonanceHint));
         if plate.is_some() {
-            header = header.action(
-                SegmentedControl::new(
-                    "physical-resonance-view",
-                    [Key::PhysicalViewBody, Key::PhysicalViewDecay]
-                        .map(|key| Segment::label(self.t(key))),
-                    usize::from(shown == Resonance::Decay),
-                )
-                .size(ControlSize::Small)
-                .on_select(cx.listener(|this, index: &usize, _, cx| {
-                    this.physical_view.resonance = if *index == 0 {
-                        Resonance::Body
-                    } else {
-                        Resonance::Decay
-                    };
-                    cx.notify();
-                })),
-            );
+            header = header.action(self.resonance_control(cx));
         }
         Some(
             Card::new()
@@ -441,7 +460,7 @@ impl AurisApp {
                         .size(TextSize::XSmall)
                         .color(TextColor::Faint),
                 )
-                .child(plots)
+                .child(self.motion_plots(id, frame, theme))
                 .into_any_element(),
         )
     }
