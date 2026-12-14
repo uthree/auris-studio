@@ -112,7 +112,9 @@ pub enum Operation {
         #[schemars(range(min = -24, max = 24))]
         transpose: i32,
         /// Lay a source track's notes onto an existing current track instead of a new one,
-        /// for example a vocal over another song's backing. That track keeps its sound.
+        /// for example a vocal over another song's backing. That track keeps its sound, effects
+        /// and singer voice, so map parts of one role played alike. A source track with nothing
+        /// in these bars is passed over and listed in unused_into.
         #[serde(default)]
         into: Vec<PlaceInto>,
         /// Timeline maps to leave as the current score has them over the placed bars.

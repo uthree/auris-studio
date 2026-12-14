@@ -239,6 +239,14 @@ impl Session {
                 ));
             }
         }
+        // One mapping is naturally reused for every excerpt of a song, and a part that rests over
+        // these bars is not in this one: it is passed over and reported rather than refused.
+        let unused_into: Vec<u64> = into_map
+            .keys()
+            .filter(|track| !excerpt.tracks().iter().any(|held| held.id == **track))
+            .map(|track| track.0)
+            .collect();
+        into_map.retain(|track, _| !unused_into.contains(&track.0));
         let at = match at_bar {
             Some(0) => return Err("at_bar is 1-based".into()),
             Some(bar) => self.project.signatures.bar_start(bar),
@@ -349,6 +357,7 @@ impl Session {
             "transpose": transpose,
             "resing": placement.resing.iter().map(|t| t.0).collect::<Vec<_>>(),
             "skipped": skipped,
+            "unused_into": unused_into,
             "unreadable_recordings": unreadable,
             "dropped_notes": placement.dropped_notes,
             "revision": self.agent_document_revision()?,
@@ -407,6 +416,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::Operation;
+    use super::PlaceInto;
     use crate::prelude::*;
     use crate::{Session, SessionOptions};
     use serde_json::Value;
@@ -509,6 +519,36 @@ mod tests {
         session.undo();
         assert_eq!(session.project().tracks.len(), tracks);
         assert_eq!(session.project().tempo_map.bpm_at(bar(3)), 120.0);
+    }
+
+    #[test]
+    fn an_into_naming_a_track_absent_from_the_bars_is_passed_over_and_reported() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = saved_song(folder.path());
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let voice = session.add_singer_track("Voice");
+        session.add_input_project(7, "Source", &path).unwrap();
+        let outline = call(&mut session, Operation::Outline { source: 7 }).unwrap();
+        let lead = outline["tracks"][0]["track"].as_u64().unwrap();
+        let mut operation = place(session.agent_document_revision().unwrap());
+        if let Operation::Place { into, at_bar, .. } = &mut operation {
+            *at_bar = Some(1);
+            *into = vec![
+                PlaceInto {
+                    track: lead,
+                    into: voice.0,
+                },
+                // The mapping of another excerpt, whose drums this song has none of.
+                PlaceInto {
+                    track: 999,
+                    into: voice.0,
+                },
+            ];
+        }
+        let report = call(&mut session, operation).unwrap();
+        assert_eq!(report["unused_into"], serde_json::json!([999]));
+        assert_eq!(report["placed"][0]["track"], voice.0);
+        assert_eq!(report["placed"][0]["created"], false);
     }
 
     #[test]

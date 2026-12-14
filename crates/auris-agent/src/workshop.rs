@@ -330,8 +330,9 @@ pub fn is_project_file(path: &std::path::Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("auris"))
 }
 
-/// What the director reads, in the conversation, about a project attached to a message.
-fn input_reference(input: &InputProject) -> auris_session::workshop::Reference {
+/// What the director reads, in the conversation, about a project attached to a message: the
+/// reference the message carries in place of the file.
+pub fn input_reference(input: &InputProject) -> auris_session::workshop::Reference {
     let missing = match input.missing.is_empty() {
         true => String::new(),
         false => format!(" Missing assets: {}.", input.missing.join(", ")),
@@ -2045,7 +2046,8 @@ pub fn direct_trial(
     let voices = auris_session::library::voices_with_settings(settings);
     let prompt = json!({"conversation_summary": conversation_summary(document),
         "conversation": document.model_messages(), "selected": null, "selected_score": null,
-        "candidate_history": [], "preference_evidence": null, "installed_voices": voices})
+        "candidate_history": [], "input_projects": input_projects(document),
+        "preference_evidence": null, "installed_voices": voices})
     .to_string();
     let mut planner = crate::song_ideas::SongPlanner::conversation(prefs, prompt)?;
     loop {
