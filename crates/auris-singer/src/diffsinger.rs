@@ -962,6 +962,9 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         "e̥" => "e",
         "o̥" => "o",
         "ɴ" => "N",
+        "ʔ" => "cl",
+        "kʷ" => "kw",
+        "gʷ" => "gw",
         "ɾ" => "r",
         "ɸ" => "f",
         "ɸʲ" => "fy",
@@ -974,7 +977,7 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         "gʲ" => "gy",
         "tʲ" => "ty",
         "dʲ" => "dy",
-        "nʲ" => "ny",
+        "nʲ" | "ɲ" => "ny",
         "mʲ" => "my",
         "ɾʲ" => "ry",
         "bʲ" => "by",
@@ -1212,6 +1215,16 @@ mod tests {
         ];
         for (ipa, expected) in [("ɯ", 1), ("ɴ", 2), ("ɕ", 3), ("ɾʲ", 4)] {
             assert_eq!(diffsinger_symbol(ipa, &symbols), Some(expected));
+        }
+    }
+
+    #[test]
+    fn japanese_closure_and_contracted_onsets_match_both_banks() {
+        for prefix in ["", "ja/"] {
+            let symbols = ["cl", "ny", "kw", "gw", "u"].map(|s| format!("{prefix}{s}"));
+            for (id, ipa) in ["ʔ", "ɲ", "kʷ", "gʷ", "ɯ̥"].iter().enumerate() {
+                assert_eq!(diffsinger_symbol(ipa, &symbols), Some(id));
+            }
         }
     }
 

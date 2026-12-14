@@ -40,6 +40,10 @@ fn layout(frames: &SingerFrames, notes: &SingerScore) -> (Vec<Phone>, Vec<Group>
         }
         // A pickup consonant belongs to the incoming syllable but uses time
         // before the vowel. Do not borrow from an edited or truncated note.
+        // A written sokuon occupies its own beat. A following stop must
+        // not replace the closure, even if both have the same model ID.
+        let closure =
+            phones.len() == first + 1 && frames.inventory[frames.phonemes[start] as usize] == "ʔ";
         if !note.timing_pinned
             && note.key.is_some()
             && let Some(previous) = groups.last_mut()
@@ -57,7 +61,7 @@ fn layout(frames: &SingerFrames, notes: &SingerScore) -> (Vec<Phone>, Vec<Group>
             frames: start..end,
             phones: first..phones.len(),
             rest: note.key.is_none(),
-            pinned: note.timing_pinned,
+            pinned: note.timing_pinned || closure,
         });
         start = end;
     }
@@ -224,6 +228,16 @@ mod tests {
             ],
         };
         (frames, notes)
+    }
+
+    #[test]
+    fn a_written_closure_survives_the_next_stop() {
+        let (mut frames, mut notes) = syllable(false);
+        frames.inventory[0] = "ʔ".into();
+        notes.notes[0].key = Some(67);
+        let (phones, groups) = layout(&frames, &notes);
+        apply(&mut frames, &phones, &groups, &[0., 100., 1.]);
+        assert_eq!(&frames.phonemes[..6], &[0, 0, 0, 0, 0, 1]);
     }
 
     #[test]
