@@ -1,4 +1,7 @@
+use crate::gpui;
 use crate::gpui_roll::ui_language;
+#[path = "../../auris-gpui/src/ui/singer_artwork.rs"]
+mod artwork;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -40,6 +43,7 @@ enum Menu {
     Voicevox(Box<voicevox::Setup>),
     VoicevoxStyles(Box<voicevox::Styles>),
     VoicevoxConfirm(TrackId, Box<VoicevoxConnection>),
+    Portrait(auris_session::SingerPortraitSource, Box<VoicevoxConnection>),
 }
 
 struct Work {
@@ -53,6 +57,8 @@ struct Work {
 
 #[derive(Default)]
 pub(super) struct SingerPanel {
+    portraits: artwork::ArtworkCache<4>,
+    icons: artwork::ArtworkCache<256>,
     auto: crate::auto_sing::AutoSing,
     failures: std::collections::HashMap<TrackId, super::singer_schedule::SingerFailure>,
     timer: Option<(TrackId, u64, crate::gpui::Task<()>)>,
@@ -68,6 +74,8 @@ impl SingerPanel {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.portraits.invalidate();
+        self.icons.invalidate();
         self.auto = Default::default();
         self.failures.clear();
         self.timer = None;
@@ -146,6 +154,43 @@ impl SingerPanel {
             }
             Menu::Voicevox(form) if form.track == track => Some(form.render(cx)),
             Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
+            Menu::Portrait(source, connection)
+                if session
+                    .singer_portrait_source(track)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    == Some(source) =>
+            {
+                let source = source.clone();
+                let connection = connection.clone();
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(connection.url.clone())
+                        .child(connection.speaker.clone())
+                        .child(
+                            button("portrait-confirm", Key::SingerPortraitRetry.get(lang))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.singer.menu = Menu::Hidden;
+                                    view.request_portrait(
+                                        source.clone(),
+                                        Some(connection.clone()),
+                                        cx,
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(button("portrait-close", Key::Cancel.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.singer.menu = Menu::Hidden;
+                                cx.notify();
+                            }),
+                        )),
+                )
+            }
             Menu::VoicevoxConfirm(selected_track, connection) if *selected_track == track => {
                 Some(voicevox::confirm(track, connection, cx))
             }
@@ -157,6 +202,30 @@ impl SingerPanel {
         let content = content.child(
             button("singer-voice", voice_label)
                 .on_click(cx.listener(|view, _, _, cx| view.show_singer_voices(cx))),
+        );
+        let content = content.children(
+            session
+                .singer_portrait_source(track)
+                .ok()
+                .flatten()
+                .and_then(|source| match self.portraits.get(&source)? {
+                    Ok(_) => self.portraits.card(&source),
+                    Err(_) => Some(
+                        button("singer-portrait-retry", Key::SingerPortraitRetry.get(lang))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let Ok(editor) = &view.editor else { return };
+                                match editor.session().singer_voicevox_connection(track) {
+                                    Ok(connection) => {
+                                        view.singer.menu =
+                                            Menu::Portrait(source.clone(), Box::new(connection))
+                                    }
+                                    Err(error) => view.report_singer_error(error, cx),
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ),
+                }),
         );
         let frames = button("export-singer-frames", Key::CmdExportSingerFrames.get(lang))
             .h_auto()
@@ -338,6 +407,19 @@ impl SingerPanel {
                         .flex_wrap()
                         .gap(px(4.))
                         .flex_shrink_0()
+                        .children(
+                            self.icons
+                                .get(&auris_session::SingerPortraitSource::for_library_voice(
+                                    path.clone(),
+                                    None,
+                                ))
+                                .and_then(|result| result.as_ref().ok()?.as_ref())
+                                .map(|image| {
+                                    gpui::img(Arc::clone(image))
+                                        .size(px(24.))
+                                        .object_fit(gpui::ObjectFit::Contain)
+                                }),
+                        )
                         .child(
                             button(("singer-voice-choice", index), name.clone())
                                 .min_h(px(44.))
@@ -482,6 +564,93 @@ enum ImportedVoice {
 }
 
 impl PianoRoll {
+    pub(super) fn poll_singer_portrait(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.singer.icons.release_images(window);
+        if self.panel == super::Panel::Sound
+            && self.editor.as_ref().is_ok_and(|e| e.is_singer())
+            && let Menu::Voices(voices) = &self.singer.menu
+            && self.singer.icons.pending.is_none()
+            && let Some(source) = voices
+                .iter()
+                .map(|(_, path)| {
+                    auris_session::SingerPortraitSource::for_library_voice(path.clone(), None)
+                })
+                .filter(|source| source.backend() == Some(BackendKind::Voicevox))
+                .take(256)
+                .find(|source| self.singer.icons.get(source).is_none())
+        {
+            let generation = self.singer.icons.generation;
+            self.singer.icons.pending = Some((source.clone(), generation));
+            cx.spawn(async move |view, cx| {
+                let worker = source.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { artwork::icon(&worker) })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.singer.icons.finish(source, generation, result);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let cache = &mut self.singer.portraits;
+        cache.release_images(window);
+        if self.panel != super::Panel::Sound
+            || cache.pending.is_some()
+            || !matches!(self.singer.menu, Menu::Hidden)
+        {
+            return;
+        }
+        let Ok(editor) = &self.editor else { return };
+        if !editor.is_singer() {
+            return;
+        }
+        let Ok(Some(source)) = editor.session().singer_portrait_source(editor.track()) else {
+            return;
+        };
+        if cache.get(&source).is_some() {
+            return;
+        }
+        self.request_portrait(source, None, cx);
+    }
+
+    fn request_portrait(
+        &mut self,
+        source: auris_session::SingerPortraitSource,
+        confirmed: Option<Box<VoicevoxConnection>>,
+        cx: &mut Context<Self>,
+    ) {
+        let cache = &mut self.singer.portraits;
+        if cache.pending.is_some() {
+            return;
+        }
+        cache.forget(&source);
+        let generation = cache.generation;
+        cache.pending = Some((source.clone(), generation));
+        cx.spawn(async move |view, cx| {
+            let worker = source.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match confirmed {
+                        Some(connection) => artwork::confirmed(&connection),
+                        None => artwork::load(&worker),
+                    }
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.singer.portraits.finish(source, generation, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn add_singer(&mut self, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
         let name =
@@ -1071,6 +1240,10 @@ impl PianoRoll {
             };
             let _ = view.update(cx, |view, cx| {
                 view.document_transfer = None;
+                if matches!(&completion, Ok(Some(_))) {
+                    view.singer.portraits.invalidate();
+                    view.singer.icons.invalidate();
+                }
                 match completion {
                     #[cfg(target_os="android")]
                     Ok(Some(ImportedVoice::Core)) => {

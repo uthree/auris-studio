@@ -1,6 +1,6 @@
 //! Bounded, off-thread decoding for the singer inspector's artwork.
 
-use gpui::RenderImage;
+use super::gpui::RenderImage;
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, imageops};
 use std::{io::Cursor, sync::Arc};
 

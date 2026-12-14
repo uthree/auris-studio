@@ -89,7 +89,6 @@ mod picker_label;
 pub(crate) mod pitch_performance;
 pub mod plugin_editor;
 pub mod plugin_window;
-mod portrait_image;
 pub(crate) mod preference_form;
 mod preset_picker;
 mod problems_ui;
