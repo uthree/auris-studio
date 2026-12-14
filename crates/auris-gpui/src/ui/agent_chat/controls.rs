@@ -3,13 +3,8 @@ use super::*;
 use crate::ui::chat_commands::{self, Scope};
 use auris_session::agent_policy::{Decision, Mode, OPERATIONS, Operation};
 
-const MODES: [Mode; 5] = [
-    Mode::ReadOnly,
-    Mode::Edit,
-    Mode::Plan,
-    Mode::AutoReview,
-    Mode::Bypass,
-];
+use super::super::agent_approval::MODES;
+pub(super) use super::super::agent_approval::mode_warns;
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -74,12 +69,6 @@ pub(super) enum Approval {
     Always,
     Deny,
     Reviewed,
-}
-
-/// Whether a mode takes the person at the keyboard out of the loop, and so has to say so on
-/// screen for as long as it is chosen rather than once when it is picked.
-pub(super) fn mode_warns(mode: Mode) -> bool {
-    matches!(mode, Mode::Bypass)
 }
 
 #[cfg(test)]
@@ -419,15 +408,8 @@ impl AurisApp {
         use auris_agent::approval_review::Verdict;
         match result {
             Ok(review) => {
-                let label = self.t(match review.verdict {
-                    Verdict::Approve => Key::AgentRuleAllow,
-                    Verdict::Ask => Key::AgentAwaitingApproval,
-                    Verdict::Deny => Key::AgentRuleDeny,
-                });
                 self.agent_chat.push_entry(ChatEntry::Status(
-                    self.t(Key::AgentReviewResult)
-                        .replace("{decision}", label)
-                        .replace("{reason}", &review.reason),
+                    super::super::agent_approval::review_result(&review, self.language()),
                 ));
                 match review.verdict {
                     Verdict::Approve => self.agent_approval(Approval::Reviewed),

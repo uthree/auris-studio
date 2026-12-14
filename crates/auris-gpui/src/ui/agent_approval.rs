@@ -5,6 +5,37 @@ use auris_i18n::Key;
 use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
 
+/// Available modes in the order presented by both panels.
+pub(crate) const MODES: [Mode; 5] = [
+    Mode::ReadOnly,
+    Mode::Edit,
+    Mode::Plan,
+    Mode::AutoReview,
+    Mode::Bypass,
+];
+
+/// Keep the warning visible for as long as confirmations are bypassed.
+pub(crate) fn mode_warns(mode: Mode) -> bool {
+    matches!(mode, Mode::Bypass)
+}
+
+/// Translate a review result without interpreting the model's explanation as a template.
+pub(crate) fn review_result(
+    review: &auris_agent::approval_review::Review,
+    language: auris_i18n::Language,
+) -> String {
+    use auris_agent::approval_review::Verdict;
+    let key = match review.verdict {
+        Verdict::Approve => Key::AgentRuleAllow,
+        Verdict::Ask => Key::AgentAwaitingApproval,
+        Verdict::Deny => Key::AgentRuleDeny,
+    };
+    Key::AgentReviewResult
+        .get(language)
+        .replace("{decision}", key.get(language))
+        .replace("{reason}", &review.reason)
+}
+
 /// Label the same permission mode in both agent panels.
 pub(crate) fn mode_key(mode: Mode) -> Key {
     match mode {

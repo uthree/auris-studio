@@ -84,13 +84,13 @@ pub(crate) fn start_relay(
     )
 }
 
-enum CompletionRoute {
+pub(crate) enum CompletionRoute {
     Configured(Box<auris_session::AgentPreferences>),
     Relay(Options),
 }
 
 impl CompletionRoute {
-    async fn complete(
+    pub(crate) async fn complete(
         self,
         instructions: &str,
         input: &str,

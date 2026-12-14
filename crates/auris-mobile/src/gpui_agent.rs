@@ -972,6 +972,8 @@ pub(super) struct AgentPanel {
     pending_music_attachment: Option<StagedAttachment>,
     worker: Option<Worker>,
     pending: Option<Approval>,
+    review: Option<(u64, auris_agent::approval_review::ReviewJob)>,
+    review_request: Option<String>,
     approved: Option<(Value, Option<auris_session::session::AgentDocument>)>,
     busy: bool,
     stop_requested: bool,
@@ -1009,6 +1011,8 @@ impl AgentPanel {
             pending_music_attachment: None,
             worker: None,
             pending: None,
+            review: None,
+            review_request: None,
             approved: None,
             busy: false,
             stop_requested: false,
@@ -1418,7 +1422,7 @@ impl AgentPanel {
                     "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
                     "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
                     "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
-                    "The host asks for approval for each project operation. Reply in the user's language.",
+                    "The host enforces the selected permission mode. Reply in the user's language.",
                 ).into(),
                 ..self.preferences()
             };
@@ -1436,6 +1440,9 @@ impl AgentPanel {
         };
         worker.send(&request.to_string())?;
         self.worker = Some(worker);
+        self.review_request = (prepared.choice_question.is_none()
+            && prepared.interrupted_request.is_none())
+        .then(|| prepared.prompt.clone());
         editor.begin_agent_request(&prepared.prompt);
         self.busy = true;
         Ok(())
@@ -1456,6 +1463,7 @@ impl AgentPanel {
         if self.history.pending() || self.stop_requested {
             return Ok(());
         }
+        self.review = None;
         let Some(approval) = self.pending.take() else {
             return Ok(());
         };
@@ -1506,6 +1514,8 @@ impl AgentPanel {
         }
         self.busy = false;
         self.job = None;
+        self.review = None;
+        self.review_request = None;
         self.pending = None;
         self.approved = None;
         self.worker = None;
@@ -1519,6 +1529,8 @@ impl AgentPanel {
         self.job = None;
         // Cancel immediately, but record the stop after any in-flight queue snapshot returns.
         self.worker = None;
+        self.review = None;
+        self.review_request = None;
         self.pending = None;
         self.approved = None;
         if self.history.pending() {
@@ -1670,6 +1682,86 @@ impl AgentPanel {
         self.send(json!({"event":"edit_result","ok":ok,"text":detail}))
     }
 
+    fn start_review(
+        &self,
+        approval: &Approval,
+        args: Value,
+    ) -> Result<auris_agent::approval_review::ReviewJob, String> {
+        let request = self
+            .review_request
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("This turn requires manual confirmation.")?;
+        let operation = approval.operation.name.clone();
+        match self.settings.provider {
+            Provider::Ollama => auris_agent::approval_review::start(
+                self.preferences(),
+                vec![request],
+                operation,
+                args,
+                None,
+            ),
+            Provider::Relay => auris_agent::approval_review::start_relay(
+                self.preferences(),
+                self.settings.credential()?,
+                request,
+                operation,
+                args,
+            ),
+        }
+    }
+
+    fn poll_review(&mut self, editor: &Editor) -> Result<(), String> {
+        use auris_agent::approval_review::Verdict;
+        let Some((id, job)) = &self.review else {
+            return Ok(());
+        };
+        let Some(result) = job.poll() else {
+            return Ok(());
+        };
+        let id = *id;
+        self.review = None;
+        let Some(pending) = self.pending.as_ref().filter(|p| p.id == id) else {
+            return Ok(());
+        };
+        if pending
+            .document
+            .as_ref()
+            .is_some_and(|doc| !doc.matches(editor.session()))
+            || self.settings.mode != auris_session::agent_policy::Mode::AutoReview
+            || agent_modes::denial(self.settings.mode, &pending.operation).is_some()
+        {
+            self.pending = None;
+            return self.reject(
+                &json!(id),
+                "The project or permission mode changed during review.",
+            );
+        }
+        let (text, verdict) = match result {
+            Ok(review) => (
+                agent_approval::review_result(&review, ui_language()),
+                review.verdict,
+            ),
+            Err(reason) => (
+                Key::AgentReviewFailed
+                    .get(ui_language())
+                    .replace("{reason}", &reason),
+                Verdict::Ask,
+            ),
+        };
+        self.history
+            .push(ConversationContent::Status { text }, String::new());
+        self.scroll.scroll_to_bottom();
+        match verdict {
+            Verdict::Approve => self.decide(true),
+            Verdict::Ask => Ok(()),
+            Verdict::Deny => {
+                self.pending = None;
+                self.reject(&json!(id), "Independent review denied this operation.")
+            }
+        }
+    }
+
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
@@ -1682,7 +1774,22 @@ impl AgentPanel {
                         && self.settings.provider != Provider::Relay
                     {
                         self.reject(&event["id"], "Listening requires an audio-capable relay.")?;
-                    } else if approval.needs_confirmation {
+                    } else if approval.needs_confirmation
+                        && self.settings.mode != auris_session::agent_policy::Mode::Bypass
+                    {
+                        if self.settings.mode == auris_session::agent_policy::Mode::AutoReview {
+                            match self.start_review(&approval, event["args"].clone()) {
+                                Ok(job) => self.review = Some((approval.id, job)),
+                                Err(reason) => self.history.push(
+                                    ConversationContent::Status {
+                                        text: Key::AgentReviewFailed
+                                            .get(ui_language())
+                                            .replace("{reason}", &reason),
+                                    },
+                                    String::new(),
+                                ),
+                            }
+                        }
                         self.pending = Some(approval);
                         self.scroll.scroll_to_bottom();
                     } else {
@@ -1845,6 +1952,10 @@ impl AgentPanel {
         }
         if self.stop_requested {
             self.finish_stop(editor);
+            return;
+        }
+        if let Err(error) = self.poll_review(editor) {
+            self.fail_turn(editor, error);
             return;
         }
         if let Some(id) = self.resume_conversation.clone() {
@@ -2253,7 +2364,7 @@ impl PianoRoll {
             )
             .children((self.agent.choosing_mode && !self.agent.busy).then(|| {
                 div().flex().flex_wrap().gap(px(6.)).children(
-                    agent_modes::MODES
+                    agent_approval::MODES
                         .into_iter()
                         .enumerate()
                         .map(|(index, mode)| {
@@ -2456,7 +2567,21 @@ impl PianoRoll {
                     .text_size(px(12.))
                     .child(profile.server.clone())
             }))
+            .when(agent_approval::mode_warns(settings.mode), |frame| {
+                frame.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xffbf66))
+                        .child(Key::AgentBypassWarning.get(ui_language())),
+                )
+            })
             .child(transcript)
+            .children(
+                self.agent
+                    .review
+                    .is_some()
+                    .then(|| Key::AgentReviewing.get(ui_language())),
+            )
             .children(approval)
             .when(!awaiting, |frame| {
                 frame.children(self.render_agent_file_preview(cx))

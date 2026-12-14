@@ -88,6 +88,46 @@ pub fn start_with_evidence(
     project_folder: Option<PathBuf>,
     completed_operations: Vec<serde_json::Value>,
 ) -> Result<ReviewJob, String> {
+    launch(
+        crate::completion::CompletionRoute::Configured(Box::new(prefs)),
+        user_requests,
+        operation,
+        arguments,
+        project_folder,
+        completed_operations,
+    )
+}
+
+/// Review one live operation through the selected relay with its endpoint-bound credential.
+/// No project files, local environment credentials or conversation history are attached.
+pub fn start_relay(
+    prefs: auris_session::AgentPreferences,
+    credential: Option<String>,
+    user_request: String,
+    operation: String,
+    arguments: serde_json::Value,
+) -> Result<ReviewJob, String> {
+    let backends::Backend::Rig(options) = backends::Backend::for_relay(&prefs, credential)? else {
+        return Err("Expected an OpenAI-compatible relay".into());
+    };
+    launch(
+        crate::completion::CompletionRoute::Relay(options),
+        vec![user_request],
+        operation,
+        arguments,
+        None,
+        vec![],
+    )
+}
+
+fn launch(
+    route: crate::completion::CompletionRoute,
+    user_requests: Vec<String>,
+    operation: String,
+    arguments: serde_json::Value,
+    project_folder: Option<PathBuf>,
+    completed_operations: Vec<serde_json::Value>,
+) -> Result<ReviewJob, String> {
     if !arguments["request"]["grantRoot"].is_null() {
         return Err("Session-wide write access requires manual confirmation".into());
     }
@@ -103,7 +143,7 @@ pub fn start_with_evidence(
                 tokio::select! {
                     biased;
                     _ = cancelled => Err("Approval review cancelled".into()),
-                    result = tokio::time::timeout(std::time::Duration::from_secs(90), review(&prefs, &evidence.prompt)) =>
+                    result = tokio::time::timeout(std::time::Duration::from_secs(90), review(route, &evidence.prompt)) =>
                         result.map_err(|_| "Approval review timed out".to_string())?,
                 }
             })?;
@@ -118,8 +158,8 @@ pub fn start_with_evidence(
     })
 }
 
-async fn review(prefs: &auris_session::AgentPreferences, prompt: &str) -> Result<Review, String> {
-    let text = crate::completion::prompt(prefs, INSTRUCTIONS, prompt, 1024).await?;
+async fn review(route: crate::completion::CompletionRoute, prompt: &str) -> Result<Review, String> {
+    let text = route.complete(INSTRUCTIONS, prompt, 1024).await?;
     parse(&text)
 }
 
@@ -179,7 +219,53 @@ mod tests {
             url,
             ..Default::default()
         };
-        assert!(review(&prefs, "{}").await.is_err());
+        assert!(
+            review(
+                crate::completion::CompletionRoute::Configured(Box::new(prefs)),
+                "{}"
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_review_uses_an_isolated_tool_free_request() {
+        use crate::tests::{completion, mock_server};
+        let message = serde_json::json!({"role":"assistant","content":r#"{"verdict":"ask","reason":"Check voice."}"#});
+        let (url, seen) = mock_server(vec![completion(&message.to_string(), "stop")]);
+        let prefs = auris_session::AgentPreferences {
+            backend: "rig".into(),
+            provider: "openai".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let job = start_relay(
+            prefs,
+            None,
+            "Sing the chorus".into(),
+            "edit_project.sing".into(),
+            serde_json::json!({"command":{"action":"sing","track":42}}),
+        )
+        .unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(result) = job.poll() {
+                    break result.unwrap();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.verdict, Verdict::Ask);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let request: serde_json::Value = serde_json::from_str(&seen[0]).unwrap();
+        assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
+        assert!(seen[0].contains("Sing the chorus"));
+        assert!(seen[0].contains("edit_project.sing"));
     }
 
     #[tokio::test]
