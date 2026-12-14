@@ -25,6 +25,24 @@ struct RuntimeOptions {
 
 static LIB: OnceLock<Library> = OnceLock::new();
 static CORE: Mutex<Option<Core>> = Mutex::new(None);
+static RENDER: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(super) fn render_guard() -> Result<std::sync::RwLockReadGuard<'static, ()>> {
+    RENDER
+        .try_read()
+        .map_err(|_| error("model library is changing"))
+}
+
+/// Whether the private model folder exists, including a damaged installation.
+pub fn voicevox_core_installed() -> bool {
+    ROOT.get().is_some_and(|root| root.is_dir())
+}
+
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Set the private folder containing the dictionary and user-installed VVM files.
@@ -169,18 +187,49 @@ impl Core {
 /// The caller checks both singing roles before the folder is made visible.
 pub fn install_voicevox_core_models(
     folder: &Path,
+    replace: bool,
     validate: impl FnOnce(&Value) -> std::result::Result<(), String>,
 ) -> Result<()> {
     let root = ROOT.get().ok_or_else(|| error("no model directory"))?;
+    let _exclusive = RENDER
+        .try_write()
+        .map_err(|_| error("synthesis in progress"))?;
     let mut slot = CORE.lock().map_err(error)?;
-    if slot.is_some() || root.try_exists().map_err(error)? {
-        return Err(error("a CORE model folder is already installed"));
+    if root.try_exists().map_err(error)? != replace {
+        return Err(error("model library changed, reopen the voice menu"));
     }
     let core = Core::load(folder)?;
     validate(&core.metas).map_err(error)?;
-    std::fs::rename(folder, root).map_err(error)?;
+    // The picker owns a temporary parent and removes the old set on drop.
+    // Never fall back to deleting a working installation before publication.
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let flags = if replace {
+        RenameFlags::EXCHANGE
+    } else {
+        RenameFlags::NOREPLACE
+    };
+    renameat_with(CWD, folder, CWD, root, flags).map_err(error)?;
     *slot = Some(core);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     Ok(())
+}
+
+/// Detach the installed set atomically, leaving project audio and manifests intact.
+pub fn remove_voicevox_core_models() -> Result<()> {
+    let root = ROOT.get().ok_or_else(|| error("no model directory"))?;
+    let _exclusive = RENDER
+        .try_write()
+        .map_err(|_| error("synthesis in progress"))?;
+    let mut slot = CORE.lock().map_err(error)?;
+    let trash = tempfile::tempdir_in(
+        root.parent()
+            .ok_or_else(|| error("invalid model directory"))?,
+    )
+    .map_err(error)?;
+    std::fs::rename(root, trash.path().join("models")).map_err(error)?;
+    *slot = None;
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    trash.close().map_err(error)
 }
 
 fn with_core<T>(f: impl FnOnce(&Core) -> Result<T>) -> Result<T> {

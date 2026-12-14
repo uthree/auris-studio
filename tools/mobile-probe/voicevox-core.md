@@ -22,7 +22,11 @@ containing the user's .vvm files directly and an `open_jtalk_dic` subdirectory
 with the unpacked dictionary. Include both melody and decoding styles, or
 one dual-role sing style. Import loads the models on a worker before moving
 the staged copy to private storage. Only one model set can be installed.
-The current implementation keeps it resident until the process exits.
+Open VOICEVOX CORE in the singer voice list to select, replace or remove it.
+Replacement validates the new folder before atomically swapping the sets.
+Removal requires confirmation. Neither operation changes previously rendered
+audio or the original user files. Replacement needs room for both sets during
+validation.
 
 The normal VOICEVOX setup opens with `voicevox://local`. Select styles and
 save the connection. Use that address to select the installed set again.

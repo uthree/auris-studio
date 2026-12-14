@@ -652,7 +652,9 @@ impl VoicevoxBackend {
         if crate::is_voicevox_core(&self.config.url) {
             return match endpoint {
                 "/version" => json!("0.16.4"),
-                "/engine_manifest" => json!({"name":"VOICEVOX CORE"}),
+                "/engine_manifest" => {
+                    json!({"name":"VOICEVOX CORE","generation":native::generation()})
+                }
                 "/singers" => native::voicevox_core_metas().unwrap_or(Value::Null),
                 _ => Value::Null,
             };
@@ -1220,6 +1222,10 @@ impl SingingBackend for VoicevoxBackend {
         seed: u64,
         progress: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<crate::SingingRender, SingError> {
+        #[cfg(target_os = "android")]
+        let _models = crate::is_voicevox_core(&self.config.url)
+            .then(native::render_guard)
+            .transpose()?;
         validate_frames(frames)?;
         let score = score.ok_or_else(|| SingError::Unsupported {
             backend: NAME,

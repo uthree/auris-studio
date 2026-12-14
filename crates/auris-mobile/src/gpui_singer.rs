@@ -35,6 +35,8 @@ enum Menu {
     Hidden,
     Voices(Vec<(String, PathBuf)>),
     Speakers,
+    #[cfg(target_os = "android")]
+    CoreModels(TrackId, bool),
     Voicevox(Box<voicevox::Setup>),
     VoicevoxStyles(Box<voicevox::Styles>),
     VoicevoxConfirm(TrackId, Box<VoicevoxConnection>),
@@ -110,6 +112,10 @@ impl SingerPanel {
         }
 
         let extra = match &self.menu {
+            #[cfg(target_os = "android")]
+            Menu::CoreModels(id, confirm) if *id == track => {
+                Some(core_controls(track, *confirm, cx))
+            }
             Menu::Voicevox(form) if form.track == track => Some(form.render(cx)),
             Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
             Menu::VoicevoxConfirm(selected_track, connection) if *selected_track == track => {
@@ -220,6 +226,7 @@ impl SingerPanel {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
+                .children(core_button(track, cx))
                 .children(voices.iter().enumerate().map(|(index, (name, path))| {
                     let path = path.clone();
                     let entry = path.clone();
@@ -294,6 +301,67 @@ impl SingerPanel {
                 ),
         )
     }
+}
+
+fn core_button(track: TrackId, cx: &Context<PianoRoll>) -> Option<Stateful<Div>> {
+    #[cfg(target_os = "android")]
+    if auris_session::voice_setup::voicevox_core_installed() {
+        return Some(button("core-models", "VOICEVOX CORE").on_click(cx.listener(
+            move |view, _, _, cx| {
+                view.singer.menu = Menu::CoreModels(track, false);
+                cx.notify();
+            },
+        )));
+    }
+    let _ = (track, cx);
+    None
+}
+
+#[cfg(target_os = "android")]
+fn core_controls(track: TrackId, confirm: bool, cx: &Context<PianoRoll>) -> Div {
+    let lang = ui_language();
+    let panel = div().flex().flex_col().gap(px(6.)).child("VOICEVOX CORE");
+    let panel = if confirm {
+        panel.child(Key::SingerCoreDeletePrompt.get(lang)).child(
+            button("core-delete-confirm", Key::SingerCoreDelete.get(lang)).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.remove_core_models(track, cx);
+                },
+            )),
+        )
+    } else {
+        panel
+            .child(
+                button("core-select", Key::BrowserSetupVoicevox.get(lang)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.open_local_voicevox_setup(track, cx);
+                    },
+                )),
+            )
+            .child(
+                button("core-replace", Key::SingerCoreReplace.get(lang)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        if let Err(error) = view.start_voice_import(track, false, true, cx) {
+                            view.report_singer_error(error, cx);
+                        }
+                    },
+                )),
+            )
+            .child(
+                button("core-delete", Key::SingerCoreDelete.get(lang)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.singer.menu = Menu::CoreModels(track, true);
+                        cx.notify();
+                    },
+                )),
+            )
+    };
+    panel.child(
+        button("core-cancel", Key::Cancel.get(lang)).on_click(cx.listener(|view, _, _, cx| {
+            view.singer.menu = Menu::Voices(view.voice_choices());
+            cx.notify();
+        })),
+    )
 }
 
 enum Action {
@@ -653,8 +721,35 @@ impl PianoRoll {
         cx.notify();
     }
 
+    #[cfg(target_os = "android")]
+    fn remove_core_models(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        if self.document_transfer.is_some()
+            || self.singer.work.is_some()
+            || !matches!(self.singer.menu,Menu::CoreModels(id,true) if id==track)
+        {
+            return;
+        }
+        self.singer.menu = Menu::Hidden;
+        self.document_transfer = Some(Key::SingerCoreRemoving.get(ui_language()));
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let result = executor
+                .spawn(async { auris_session::voice_setup::remove_voicevox_core_models() })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                if let Err(error) = result {
+                    view.report_singer_error(error, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn import_voice_folder(&mut self, track: TrackId, into_project: bool, cx: &mut Context<Self>) {
-        let result = self.start_voice_import(track, into_project, cx);
+        let result = self.start_voice_import(track, into_project, false, cx);
         if let Err(error) = result {
             self.report_singer_error(error, cx);
         }
@@ -664,8 +759,14 @@ impl PianoRoll {
         &mut self,
         track: TrackId,
         into_project: bool,
+        replace_core: bool,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if self.document_transfer.is_some() || self.singer.work.is_some() {
+            return Err("Voice library is busy".into());
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = replace_core;
         let shelf = self.project_library()?.voices_directory();
         let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
         let document = editor.document().to_owned();
@@ -699,8 +800,8 @@ impl PianoRoll {
                                     #[cfg(target_os="android")]
                                     {
                                         let folder=picked_voice_folder(staging.path())?;
-                                        if folder.join("open_jtalk_dic").is_dir() {
-                                            auris_session::voice_setup::install_voicevox_core_models(&folder)?;
+                                        if replace_core || folder.join("open_jtalk_dic").is_dir() {
+                                            auris_session::voice_setup::install_voicevox_core_models(&folder,replace_core)?;
                                             return Ok(Some(ImportedVoice::Core));
                                         }
                                     }

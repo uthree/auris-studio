@@ -1153,13 +1153,15 @@ fn validate_voicevox(setup: &VoicevoxSetup) -> Result<(), VoiceSetupError> {
 }
 
 #[cfg(target_os = "android")]
-pub use auris_singer::set_voicevox_core_directory;
+pub use auris_singer::{
+    remove_voicevox_core_models, set_voicevox_core_directory, voicevox_core_installed,
+};
 
 /// Install an app-private copy of a user-selected CORE model and dictionary folder.
 /// Run on a worker, as validation loads the dictionary and all models.
 #[cfg(target_os = "android")]
-pub fn install_voicevox_core_models(folder: &std::path::Path) -> Result<(), String> {
-    auris_singer::install_voicevox_core_models(folder, |metas| {
+pub fn install_voicevox_core_models(folder: &std::path::Path, replace: bool) -> Result<(), String> {
+    auris_singer::install_voicevox_core_models(folder, replace, |metas| {
         VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes())
             .map(|_| ())
             .map_err(|e| e.to_string())
