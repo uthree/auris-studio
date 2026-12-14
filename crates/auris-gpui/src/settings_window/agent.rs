@@ -83,6 +83,7 @@ struct AgentDraft {
     opencode_path: String,
     antigravity_path: String,
     context_tokens: Option<u32>,
+    ollama: auris_session::settings::OllamaSettings,
     output_tokens: Option<u32>,
     max_tool_failures: Option<u8>,
     max_tool_calls: Option<u32>,
@@ -101,6 +102,7 @@ impl AgentSettings {
             opencode_path: self.fields[4].content().trim().to_owned(),
             antigravity_path: self.fields[5].content().trim().to_owned(),
             context_tokens: self.prefs.context_tokens,
+            ollama: self.prefs.ollama,
             output_tokens: self.prefs.output_tokens,
             max_tool_failures: self.prefs.max_tool_failures,
             max_tool_calls: self.prefs.max_tool_calls,
@@ -123,6 +125,7 @@ impl AgentSettings {
         self.prefs.opencode_path = draft.opencode_path.clone();
         self.prefs.antigravity_path = draft.antigravity_path.clone();
         self.prefs.context_tokens = draft.context_tokens;
+        self.prefs.ollama = draft.ollama;
         self.prefs.output_tokens = draft.output_tokens;
         self.prefs.max_tool_failures = draft.max_tool_failures;
         self.prefs.max_tool_calls = draft.max_tool_calls;
@@ -175,6 +178,7 @@ impl AgentSettings {
             opencode_path: prefs.opencode_path.trim().to_owned(),
             antigravity_path: prefs.antigravity_path.trim().to_owned(),
             context_tokens: prefs.context_tokens,
+            ollama: prefs.ollama,
             output_tokens: prefs.output_tokens,
             max_tool_failures: prefs.max_tool_failures,
             max_tool_calls: prefs.max_tool_calls,
@@ -600,6 +604,7 @@ impl SettingsWindow {
                 prefs.api_key_env = draft.api_key_env;
             }
             prefs.context_tokens = draft.context_tokens;
+            prefs.ollama = draft.ollama;
             prefs.output_tokens = draft.output_tokens;
             prefs.max_tool_failures = draft.max_tool_failures;
             prefs.max_tool_calls = draft.max_tool_calls;
@@ -1136,6 +1141,101 @@ impl SettingsWindow {
                     .into_any_element(),
             );
             rows.push(note(self.t(Key::AgentOutputTokensHelp), &theme));
+            let ollama = self.agent.prefs.ollama.bounded();
+            let mut choices = vec![-1, 0, 5, 10, 20, 30, 60, 120, ollama.keep_alive];
+            choices.sort_unstable();
+            choices.dedup();
+            let choices = choices
+                .into_iter()
+                .map(|n| {
+                    (
+                        n,
+                        match n {
+                            -1 => self.t(Key::AgentOllamaAlways).to_string(),
+                            0 => self.t(Key::AgentOllamaUnload).to_string(),
+                            _ => n.to_string(),
+                        },
+                        String::new(),
+                    )
+                })
+                .collect();
+            rows.push(
+                FormField::new(self.t(Key::AgentOllamaKeepAlive))
+                    .child(self.dropdown(
+                        "agent-ollama-keep-alive",
+                        choices,
+                        &ollama.keep_alive,
+                        |this, value, cx| {
+                            this.agent.prefs.ollama.keep_alive = value;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+            let mut choices = vec![1, 5, 10, 20, 30, 60, 120, ollama.idle_minutes];
+            choices.sort_unstable();
+            choices.dedup();
+            let choices = choices
+                .into_iter()
+                .map(|n| (n, n.to_string(), String::new()))
+                .collect();
+            rows.push(
+                FormField::new(self.t(Key::AgentOllamaIdle))
+                    .child(self.dropdown(
+                        "agent-ollama-idle-minutes",
+                        choices,
+                        &ollama.idle_minutes,
+                        |this, value, cx| {
+                            this.agent.prefs.ollama.idle_minutes = value;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+            let mut choices = vec![15, 30, 60, 120, 240, 480, ollama.candidate_minutes];
+            choices.sort_unstable();
+            choices.dedup();
+            let choices = choices
+                .into_iter()
+                .map(|n| (n, n.to_string(), String::new()))
+                .collect();
+            rows.push(
+                FormField::new(self.t(Key::AgentOllamaCandidate))
+                    .child(self.dropdown(
+                        "agent-ollama-candidate-minutes",
+                        choices,
+                        &ollama.candidate_minutes,
+                        |this, value, cx| {
+                            this.agent.prefs.ollama.candidate_minutes = value;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+            let mut choices = vec![1, 2, 3, ollama.parallel];
+            choices.sort_unstable();
+            choices.dedup();
+            let choices = choices
+                .into_iter()
+                .map(|n| (n, n.to_string(), String::new()))
+                .collect();
+            rows.push(
+                FormField::new(self.t(Key::AgentOllamaParallel))
+                    .child(self.dropdown(
+                        "agent-ollama-parallel",
+                        choices,
+                        &ollama.parallel,
+                        |this, value, cx| {
+                            this.agent.prefs.ollama.parallel = value;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
         }
         let limit = self.agent.prefs.tool_call_limit();
         let mut limits = vec![100, 250, 500, 1000, 2000, 5000, 10000];
@@ -1259,7 +1359,7 @@ impl SettingsWindow {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -1590,7 +1690,10 @@ mod tests {
             .unwrap();
     }
 
-    fn click_visible_control(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(in super::super) fn click_visible_control(
+        selector: &'static str,
+        cx: &mut VisualTestContext,
+    ) {
         let body = cx.debug_bounds("settings-body").unwrap();
         let field = cx.debug_bounds(selector).unwrap();
         // Additional settings can move a control below the initial viewport.
@@ -1951,6 +2054,15 @@ mod tests {
         cx.simulate_keystrokes("secondary-a secondary-v");
         click_visible_control("agent-key-env", cx);
         cx.simulate_input("OLLAMA_KEY");
+        for selector in [
+            "agent-ollama-keep-alive",
+            "agent-ollama-idle-minutes",
+            "agent-ollama-candidate-minutes",
+            "agent-ollama-parallel",
+        ] {
+            click_visible_control(selector, cx);
+            cx.simulate_keystrokes("down enter");
+        }
         click_visible_control("agent-output-tokens", cx);
         cx.simulate_keystrokes("down enter");
         app.update(cx, |this, _| {
@@ -1964,6 +2076,10 @@ mod tests {
             assert_eq!(this.settings.agent.url, "http://127.0.0.1:2");
             assert_eq!(this.settings.agent.api_key_env, "OLLAMA_KEY");
             assert_eq!(this.settings.agent.output_tokens, Some(8192));
+            assert_eq!(this.settings.agent.ollama.keep_alive, 60);
+            assert_eq!(this.settings.agent.ollama.idle_minutes, 30);
+            assert_eq!(this.settings.agent.ollama.candidate_minutes, 240);
+            assert_eq!(this.settings.agent.ollama.parallel, 2);
             assert_eq!(
                 this.settings.agent.policy.mode,
                 auris_session::agent_policy::Mode::Plan
