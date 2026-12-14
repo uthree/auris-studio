@@ -76,39 +76,12 @@ impl AurisApp {
     /// rather than falling back to the kind, so an empty sampler does not look like a working
     /// one. Audio and bus tracks play no instrument, and their kind is still the useful word.
     pub(crate) fn track_sound_label(&self, track: TrackId) -> TrackSoundLabel {
-        let Some(entry) = self.project().track(track) else {
-            return TrackSoundLabel::Kind(Key::TrackKindAudio);
-        };
-        let kind = track_kind_key(&entry.kind);
-        let named = match &entry.kind {
-            TrackKind::Singer(_) => {
-                return match self.singer_voice_label(track) {
-                    Some(voice) => TrackSoundLabel::Named { name: voice, kind },
-                    None => TrackSoundLabel::Unset {
-                        placeholder: Key::TrackVoiceNone,
-                        kind,
-                    },
-                };
-            }
-            TrackKind::Instrument(inner) | TrackKind::Drum(inner) => {
-                match inner.instrument_id.as_str() {
-                    SAMPLER_ID if self.session.track_plays_recordings(track) => self
-                        .session
-                        .track_sample_name(track)
-                        .filter(|_| self.session.track_sample_is_loaded(track)),
-                    SAMPLER_ID => self.session.track_preset_name(track),
-                    id => Some(self.instrument_label(track, id)),
-                }
-            }
-            TrackKind::Audio(_) | TrackKind::Bus => return TrackSoundLabel::Kind(kind),
-        };
-        match named {
-            Some(name) => TrackSoundLabel::Named { name, kind },
-            None => TrackSoundLabel::Unset {
-                placeholder: Key::TrackSoundNone,
-                kind,
-            },
-        }
+        track_sound::label(
+            &self.session,
+            track,
+            || self.singer_voice_label(track),
+            |id| self.instrument_label(track, id),
+        )
     }
 
     /// A plugin's one-line description for the browser.
@@ -137,64 +110,9 @@ impl AurisApp {
 
 pub use crate::ui::history_ui::edit_key;
 
-/// What a track header says about what plays the track; see
-/// [`AurisApp::track_sound_label`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TrackSoundLabel {
-    /// Something plays it, and this is its name.
-    Named {
-        /// The sound, instrument or voice, as its owner calls it.
-        name: String,
-        /// The track's kind, which the label no longer shows and its tooltip still does.
-        kind: Key,
-    },
-    /// The track has room for a sound and nothing in it that will play.
-    Unset {
-        /// What to say instead of a name.
-        placeholder: Key,
-        /// The track's kind, for the tooltip.
-        kind: Key,
-    },
-    /// A track that plays no instrument at all, for which the kind is the right word.
-    Kind(Key),
-}
-
-impl TrackSoundLabel {
-    /// The words drawn in the header.
-    pub(crate) fn text(&self, language: Language) -> String {
-        match self {
-            Self::Named { name, .. } => name.clone(),
-            Self::Unset { placeholder, .. } => placeholder.get(language).to_string(),
-            Self::Kind(kind) => kind.get(language).to_string(),
-        }
-    }
-
-    /// The fuller account for the tooltip: the kind the label replaced, then the label.
-    pub(crate) fn tooltip(&self, language: Language) -> String {
-        match self {
-            Self::Named { kind, .. } | Self::Unset { kind, .. } => {
-                format!("{} · {}", kind.get(language), self.text(language))
-            }
-            Self::Kind(kind) => kind.get(language).to_string(),
-        }
-    }
-
-    /// `true` when nothing will play, which the header draws more quietly than a name.
-    pub(crate) fn is_unset(&self) -> bool {
-        matches!(self, Self::Unset { .. })
-    }
-}
-
-/// What a track's kind is called in its header.
-pub fn track_kind_key(kind: &TrackKind) -> Key {
-    match kind {
-        TrackKind::Instrument(_) => Key::TrackKindInstrument,
-        TrackKind::Drum(_) => Key::TrackKindDrum,
-        TrackKind::Singer(_) => Key::TrackKindSinger,
-        TrackKind::Audio(_) => Key::TrackKindAudio,
-        TrackKind::Bus => Key::TrackKindBus,
-    }
-}
+#[path = "track_sound.rs"]
+mod track_sound;
+pub(crate) use track_sound::TrackSoundLabel;
 
 /// Why the VOICEVOX Engine could not be started or stopped, in the user's language.
 pub fn voicevox_engine_error_text(error: &VoicevoxEngineError, language: Language) -> String {

@@ -1,4 +1,6 @@
 use crate::gpui_roll::ui_language;
+#[path = "../../auris-gpui/src/track_sound.rs"]
+mod track_sound;
 use auris_i18n::{Key, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
@@ -524,12 +526,12 @@ impl PianoRoll {
                         .children(midi_panel_button(cx)),
                 )
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
-                    let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
-                        track_clip_row(("track", index), track.name, track.color, track.selected)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit(|editor| editor.select(index as i32), cx);
-                            })),
-                    );
+                    let row = div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .child(track_header(editor, &track, index, cx));
                     if track.selected {
                         row.child(track_actions(
                             editor,
@@ -538,11 +540,11 @@ impl PianoRoll {
                             editor.track_rows().len(),
                             cx,
                         ))
+                        .children(track_clips(editor, self.playhead, cx))
                     } else {
                         row
                     }
                 }))
-                .children(track_clips(editor, self.playhead, cx))
                 .child(history_controls(cx))
                 .child(super::history::open_button(cx))
                 .child(super::problems::open_button(cx)),
@@ -839,6 +841,120 @@ impl PianoRoll {
     }
 }
 
+fn track_header(
+    editor: &Editor,
+    track: &crate::editor::TrackRow<'_>,
+    index: usize,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let session = editor.session();
+    let id = track.id;
+    let lang = ui_language();
+    let sound = track_sound::label(
+        session,
+        id,
+        || {
+            let info = session.singer_voice_info(id).ok()??;
+            Some(format!(
+                "{} · {}",
+                info.name,
+                info.speaker
+                    .as_deref()
+                    .unwrap_or(Key::SingerDefaultSpeaker.get(lang))
+            ))
+        },
+        |plugin| {
+            if let Some(name) = session.hosted_instrument_name(id) {
+                return name.to_owned();
+            }
+            session
+                .registry()
+                .descriptor(plugin)
+                .map(|d| auris_i18n::audio::plugin_name(&d.name, lang).to_string())
+                .unwrap_or_else(|| plugin.to_owned())
+        },
+    );
+    let mixer = &session
+        .project()
+        .track(id)
+        .expect("track row belongs to the project")
+        .mixer;
+    let selected = track.selected;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .px(px(6.))
+        .py(px(4.))
+        .bg(rgb(if selected { 0x214849 } else { 0x292e39 }))
+        .child(
+            div()
+                .w(px(4.))
+                .h(px(44.))
+                .rounded_full()
+                .bg(rgb(track.color & 0xffffff)),
+        )
+        .child(
+            div()
+                .id(("track", index))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .min_h(px(48.))
+                .child(
+                    div()
+                        .truncate()
+                        .child(format!("{}   {}", index + 1, track.name)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .truncate()
+                        .text_color(rgb(if sound.is_unset() { 0xffbf66 } else { 0xb7c5d8 }))
+                        .child(sound.tooltip(lang)),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.select(index as i32), cx)
+                })),
+        )
+        .children(
+            [
+                (Key::MuteInitial, mixer.mute, "track-mute"),
+                (Key::SoloInitial, mixer.solo, "track-solo"),
+            ]
+            .into_iter()
+            .map(|(key, active, control)| {
+                button((control, index), key.get(lang))
+                    .w(px(44.))
+                    .h(px(44.))
+                    .justify_center()
+                    .when(active, |b| {
+                        b.bg(rgb(if key == Key::MuteInitial {
+                            0x923e49
+                        } else {
+                            0x886415
+                        }))
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(
+                            |editor| {
+                                editor.select(index as i32)?;
+                                if key == Key::MuteInitial {
+                                    editor.set_mute(!active)
+                                } else {
+                                    editor.set_solo(!active)
+                                }
+                            },
+                            cx,
+                        )
+                    }))
+            }),
+        )
+}
+
 pub(super) fn track_clip_row(
     id: impl Into<ElementId>,
     name: &str,
@@ -1006,7 +1122,10 @@ fn track_actions(
     cx: &Context<PianoRoll>,
 ) -> Div {
     let id = track.id;
-    let actions = div().flex().gap(px(6.)).flex_wrap();
+    let actions = div().flex().gap(px(6.)).flex_wrap().child(
+        button("track-arrangement", Panel::Arrangement.label())
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx))),
+    );
     #[cfg(target_os = "android")]
     let actions = {
         let name = track.name.to_owned();
