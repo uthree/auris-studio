@@ -839,8 +839,7 @@ impl AurisApp {
             if changed_thread || snapshot.error.is_some() {
                 s.switching = false;
             }
-            let follow_tail =
-                f32::from(s.scroll.max_offset().height) + f32::from(s.scroll.offset().y) < 64.0;
+            let follow_tail = super::workshop_ui::follows_transcript(&s.scroll);
             let initial = s.snapshot.is_none() || changed_thread;
             let added = s
                 .snapshot

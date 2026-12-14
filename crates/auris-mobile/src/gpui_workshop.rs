@@ -102,6 +102,7 @@ pub(super) struct State {
     menu: Option<String>,
     deleting: Option<String>,
     worker: Option<Workshop>,
+    scroll: crate::gpui::ScrollHandle,
     snapshot: Option<Snapshot>,
     watcher: Option<Task<()>>,
     error: Option<String>,
@@ -238,6 +239,19 @@ impl PianoRoll {
                                     state.listening = None;
                                     state.captured = None;
                                     state.players.clear();
+                                    state.scroll = crate::gpui::ScrollHandle::new();
+                                } else if state.open
+                                    && state.help.is_none()
+                                    && state.snapshot.as_ref().is_some_and(|old| {
+                                        old.document.messages.len()
+                                            < snapshot.document.messages.len()
+                                            || old.document.rounds.len()
+                                                < snapshot.document.rounds.len()
+                                    })
+                                    && super::workshop_ui::follows_transcript(&state.scroll)
+                                {
+                                    // Draft updates and progress ticks must not move the transcript.
+                                    state.scroll.scroll_to_bottom();
                                 }
                                 state.snapshot = Some(snapshot);
                                 state.sync_idle_audition();
@@ -931,6 +945,7 @@ impl PianoRoll {
         }
         let mut body = div()
             .id("workshop-scroll")
+            .track_scroll(&state.scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -2134,6 +2149,9 @@ impl PianoRoll {
             };
             match result {
                 Ok(help) => {
+                    if help.is_some() {
+                        self.workshop.scroll.set_offset(Default::default());
+                    }
                     self.workshop.help = help;
                     self.workshop.choosing_model = self.agent.workshop_models_open();
                     if self.workshop.choosing_model {

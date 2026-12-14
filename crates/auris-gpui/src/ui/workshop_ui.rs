@@ -16,6 +16,19 @@ use std::{
     sync::Arc,
 };
 
+/// Follow replies while the reader is within one short message of the end.
+pub(super) fn follows_transcript(scroll: &gpui::ScrollHandle) -> bool {
+    #[cfg(target_os = "android")]
+    let height = scroll.max_offset().y;
+    #[cfg(not(target_os = "android"))]
+    let height = scroll.max_offset().height;
+    near_end(f32::from(height), f32::from(scroll.offset().y))
+}
+
+fn near_end(range: f32, offset: f32) -> bool {
+    range + offset < 64.0
+}
+
 pub(super) fn more_candidates_prefix(draft: &str, request: &str) -> Option<String> {
     if draft.contains(request) {
         None
@@ -502,6 +515,16 @@ impl CandidateAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workshop_follow_respects_reading_older_replies() {
+        assert!(near_end(0., 0.));
+        assert!(near_end(800., -800.));
+        assert!(near_end(800., -737.));
+        assert!(!near_end(800., -736.));
+        assert!(!near_end(800., 0.));
+    }
+
     #[test]
     fn production_figures_read_as_a_clock_and_a_short_count() {
         assert_eq!(clock(0.4), "0:00");
