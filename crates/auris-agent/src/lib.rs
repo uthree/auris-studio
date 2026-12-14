@@ -65,6 +65,7 @@ struct Options {
     /// Explicit Ollama request context, including tools, history and output.
     context_tokens: u32,
     /// Ollama output limit per response.
+    ollama: auris_session::settings::OllamaSettings,
     output_tokens: u32,
     /// Ollama thinking override.
     thinking: Option<bool>,
@@ -102,6 +103,10 @@ enum Command {
     Models(Options),
     /// Print usage and leave.
     Help,
+}
+
+fn uses_ollama(prefs: &auris_session::AgentPreferences) -> bool {
+    matches!(prefs.backend.trim(), "" | "rig") && matches!(prefs.provider.trim(), "" | "ollama")
 }
 
 impl Options {
@@ -276,6 +281,7 @@ fn parse_args(
     Ok(Command::Run(Options {
         system_prompt: live_system_prompt(prefs),
         context_tokens,
+        ollama: prefs.ollama.bounded(),
         output_tokens,
         thinking,
         effort,
@@ -751,7 +757,10 @@ fn build_with(
                 .as_deref()
                 .map_or(config.clone(), |url| config.with_base_url(url));
             let client = config.client();
-            let mut params = serde_json::json!({"num_ctx":options.context_tokens});
+            let mut params = serde_json::json!({
+                "num_ctx": options.context_tokens,
+                "keep_alive": format!("{}m", options.ollama.keep_alive),
+            });
             match options.effort {
                 ReasoningEffort::Default => {
                     if let Some(thinking) = options.thinking {
@@ -766,10 +775,14 @@ fn build_with(
                 // high-temperature chat preset. This changes only this request, not Ollama.
                 // The native `/api/chat` route: `num_ctx` and `think` are refused by the
                 // daemon's OpenAI-compatible one, which `completion` now builds.
-                AgentBuilder::new(client.native_completion(&options.model))
-                    .temperature(0.0)
-                    .max_tokens(u64::from(options.output_tokens))
-                    .additional_params(params),
+                AgentBuilder::new(
+                    client
+                        .native_completion(&options.model)
+                        .with_idle_timeout(Some(options.ollama.idle_timeout())),
+                )
+                .temperature(0.0)
+                .max_tokens(u64::from(options.output_tokens))
+                .additional_params(params),
             ))
         }
         Provider::OpenAi => {
@@ -1233,6 +1246,7 @@ impl AgentHook for Reporter {
 /// Independent model, context and tool-failure budgets for one user turn.
 #[derive(Clone, Copy)]
 struct TurnLimits {
+    patience: std::time::Duration,
     max_turns: usize,
     context_tokens: Option<u32>,
     output_tokens: u32,
@@ -1244,6 +1258,11 @@ impl From<&Options> for TurnLimits {
         Self {
             max_turns: options.max_turns,
             context_tokens: options.context_limit(),
+            patience: if options.provider == Provider::Ollama {
+                options.ollama.idle_timeout()
+            } else {
+                CONVERSATION_PATIENCE
+            },
             output_tokens: options.output_tokens,
             tool_failures: options.tool_failure_limit,
         }
@@ -1287,10 +1306,13 @@ async fn converse_with_bridge(
     let mut reasoning_delta_seen = false;
     let mut context_tokens = 0;
     loop {
-        let item =
-            runtime::await_active(async { stream.next().await.transpose() }, activity.clone())
-                .await?
-                .ok_or_else(|| "model stream ended without a final response".to_string())?;
+        let item = runtime::await_active(
+            async { stream.next().await.transpose() },
+            activity.clone(),
+            limits.patience,
+        )
+        .await?
+        .ok_or_else(|| "model stream ended without a final response".to_string())?;
         *activity.lock().unwrap() = (std::time::Instant::now(), 0);
         match item {
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
@@ -1555,6 +1577,7 @@ async fn converse(
         TurnLimits {
             max_turns,
             context_tokens: context,
+            patience: CONVERSATION_PATIENCE,
             output_tokens: 4096,
             tool_failures: auris_session::AgentPreferences::default().tool_failure_limit(),
         },
@@ -2182,6 +2205,9 @@ mod tests {
             panic!()
         };
         options.output_tokens = 32768;
+        options.ollama.keep_alive = -1;
+        options.ollama.idle_minutes = 45;
+        assert_eq!(TurnLimits::from(&options).patience.as_secs(), 2700);
         runtime::preflight(&mut options).await.unwrap();
         assert_eq!(options.context_limit(), Some(128000));
         let agent = build_agent(&options).unwrap();
@@ -2199,6 +2225,7 @@ mod tests {
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 2);
         let body: serde_json::Value = serde_json::from_str(&requests[1]).unwrap();
+        assert_eq!(body["keep_alive"], "-1m");
         assert_eq!(body["options"]["num_ctx"], 128000);
         assert_eq!(body["options"]["temperature"], 0.0);
         assert_eq!(body["options"]["num_predict"], 32768);
@@ -2617,6 +2644,7 @@ mod tests {
         let agent = build_agent(&Options {
             system_prompt: preamble(),
             context_tokens: 32768,
+            ollama: Default::default(),
             output_tokens: 4096,
             thinking: None,
             effort: ReasoningEffort::Default,
@@ -2684,6 +2712,7 @@ mod tests {
         let agent = build_agent(&Options {
             system_prompt: preamble(),
             context_tokens: 32768,
+            ollama: Default::default(),
             output_tokens: 4096,
             thinking: None,
             effort: ReasoningEffort::Default,

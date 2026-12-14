@@ -879,6 +879,7 @@ impl AurisApp {
             workshop.preferences.max_tool_calls = self.settings.agent.max_tool_calls;
             workshop.preferences.context_tokens = self.settings.agent.context_tokens;
             workshop.preferences.output_tokens = self.settings.agent.output_tokens;
+            workshop.preferences.ollama = self.settings.agent.ollama;
         }
     }
 
@@ -1957,7 +1958,7 @@ impl AurisApp {
                 "compose" => Key::WorkshopComposing,
                 "sing" => Key::WorkshopSinging,
                 "render" => Key::WorkshopRendering,
-                "render_wait" => Key::WorkshopQueued,
+                "render_wait" | "queued" => Key::WorkshopQueued,
                 "stopping" => Key::WorkshopStopping,
                 "planning" => Key::WorkshopPlanning,
                 "recovering" => Key::WorkshopRecovering,
@@ -2487,12 +2488,16 @@ mod tests {
             prefs.max_tool_calls = Some(5000);
             prefs.context_tokens = Some(131072);
             prefs.output_tokens = Some(32768);
+            prefs.ollama.parallel = 2;
+            prefs.ollama.idle_minutes = 60;
             this.agent_apply_preferences_with(prefs, |_| Ok::<(), String>(()))
                 .unwrap();
             let prefs = &this.song_workshop.as_ref().unwrap().preferences;
             assert_eq!(prefs.tool_call_limit(), 5000);
             assert_eq!(prefs.context_tokens, Some(131072));
             assert_eq!(prefs.output_tokens, Some(32768));
+            assert_eq!(prefs.ollama.parallel, 2);
+            assert_eq!(prefs.ollama.idle_minutes, 60);
             assert_eq!(prefs.model, "workshop-choice");
         });
     }

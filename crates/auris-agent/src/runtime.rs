@@ -681,7 +681,11 @@ impl AgentHook for Guard {
     }
 }
 
-pub(super) async fn await_active<F, T, E>(request: F, activity: Activity) -> Result<T, String>
+pub(super) async fn await_active<F, T, E>(
+    request: F,
+    activity: Activity,
+    patience: std::time::Duration,
+) -> Result<T, String>
 where
     F: std::future::IntoFuture<Output = Result<T, E>>,
     E: std::fmt::Display,
@@ -693,8 +697,8 @@ where
             result = &mut request => return result.map_err(|e| e.to_string()),
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
                 let (last, tools) = *activity.lock().unwrap();
-                if tools == 0 && last.elapsed() > CONVERSATION_PATIENCE {
-                    return Err("model request timed out after 300 seconds without progress; earlier edits remain in the open document and may be unsaved".into());
+                if tools == 0 && last.elapsed() > patience {
+                    return Err(format!("model request timed out after {} seconds without progress; earlier edits remain in the open document and may be unsaved", patience.as_secs()));
                 }
             }
         }

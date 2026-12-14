@@ -14,6 +14,17 @@ pub struct SongPlanner {
 }
 
 impl SongPlanner {
+    fn deadline(prefs: &AgentPreferences) -> Instant {
+        // The streaming watchdog enforces idle time. Allow slow Ollama planning
+        // the same overall budget as a candidate instead of cutting it off at 3 min.
+        let budget = if crate::uses_ollama(prefs) {
+            Duration::from_secs(u64::from(prefs.ollama.bounded().candidate_minutes) * 60)
+        } else {
+            Duration::from_secs(180)
+        };
+        Instant::now() + budget
+    }
+
     pub(crate) fn conversation(prefs: AgentPreferences, prompt: String) -> Result<Self, String> {
         Self::conversation_with_attachments(prefs, prompt, &[])
     }
@@ -41,7 +52,7 @@ impl SongPlanner {
         worker.send(&serde_json::json!({"say":prompt,"attachments":attachments}).to_string())?;
         Ok(Self {
             worker,
-            deadline: Instant::now() + Duration::from_secs(180),
+            deadline: Self::deadline(&prefs),
         })
     }
     /// Start an isolated conversation; no open project or conversation history is exposed.
@@ -82,7 +93,7 @@ impl SongPlanner {
         worker.send(&serde_json::json!({"say":prompt,"policy":prefs.policy}).to_string())?;
         Ok(Self {
             worker,
-            deadline: Instant::now() + Duration::from_secs(180),
+            deadline: Self::deadline(&prefs),
         })
     }
 
