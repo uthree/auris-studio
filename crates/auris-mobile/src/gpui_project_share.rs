@@ -9,7 +9,10 @@ use super::{PianoRoll, button, media::picked_file, ui_language};
 use crate::gpui::{Div, div, prelude::*, px};
 use auris_i18n::Key;
 
+use super::audio_export_ui::CreditDraft;
+
 pub(super) struct ArchiveReview {
+    credits: Option<CreditDraft>,
     share: bool,
     name: String,
     copy_dir: tempfile::TempDir,
@@ -150,7 +153,10 @@ impl PianoRoll {
             let name = export_name(editor.document(), "auris.zip");
             let copy_dir = tempfile::tempdir()?;
             let job = editor.prepare_project_copy(copy_dir.path())?;
+            let credits = CreditDraft::archive(editor.project(), ui_language());
+            view.audio_export.credit_status = None;
             let review = ArchiveReview {
+                credits,
                 share,
                 name,
                 copy_dir,
@@ -181,6 +187,11 @@ impl PianoRoll {
                 .detach();
                 return Ok(());
             }
+            if review.credits.is_some() {
+                view.project_browser.archive = Some(review);
+                cx.notify();
+                return Ok(());
+            }
             view.package_archive(review, false, cx)
         });
     }
@@ -209,6 +220,13 @@ impl PianoRoll {
                     cx.notify();
                 })),
             );
+        if let Some(credits) = &review.credits {
+            body = body
+                .child(credits.panel(lang, Key::MobileZipTakeHelp, |text| {
+                    Self::copy_credit_button(text, cx)
+                }))
+                .children(self.audio_export.credit_status.clone());
+        }
         let connections = review.job.voice_connection_entries();
         if !connections.is_empty() {
             body = body.child(

@@ -209,39 +209,60 @@ pub(crate) fn voice_credits<E: IntoElement>(
     language: Language,
     copy: impl FnOnce(String) -> E,
 ) -> Option<Div> {
-    let (lines, unknown) = credit_draft(session.project(), target, language);
-    if lines.is_empty() && unknown.is_empty() {
-        return None;
-    }
-    let mut panel = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .flex_shrink_0()
-        .text_sm()
-        .child(Key::ExportVoiceCreditHelp.get(language));
-    if !unknown.is_empty() {
-        panel = panel.child(format!(
-            "{}: {}",
-            Key::ExportVoiceCreditUnknown.get(language),
-            unknown.join(", ")
-        ));
-    }
-    if !lines.is_empty() {
-        let text = lines.join("\n");
-        panel = panel.child(div().child(text.clone())).child(copy(text));
-    }
-    Some(panel)
+    let draft = credit_draft(credit_tracks(session.project(), target), language)?;
+    Some(draft.panel(language, Key::ExportVoiceCreditHelp, copy))
 }
 
-fn credit_draft(
-    project: &Project,
-    target: AudioExportTarget,
+/// Credit information captured alongside the project snapshot being exported.
+pub(crate) struct CreditDraft {
+    lines: Vec<String>,
+    unknown: Vec<String>,
+}
+
+impl CreditDraft {
+    /// A project archive includes saved takes even on muted or non-solo tracks.
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn archive(project: &Project, language: Language) -> Option<Self> {
+        credit_draft(&project.tracks, language)
+    }
+
+    /// Show known singers separately from tracks that require manual attribution.
+    pub(crate) fn panel<E: IntoElement>(
+        &self,
+        language: Language,
+        help: Key,
+        copy: impl FnOnce(String) -> E,
+    ) -> Div {
+        let Self { lines, unknown } = self;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_shrink_0()
+            .text_sm()
+            .child(help.get(language));
+        if !unknown.is_empty() {
+            panel = panel.child(format!(
+                "{}: {}",
+                Key::ExportVoiceCreditUnknown.get(language),
+                unknown.join(", ")
+            ));
+        }
+        if !lines.is_empty() {
+            let text = lines.join("\n");
+            panel = panel.child(div().child(text.clone())).child(copy(text));
+        }
+        panel
+    }
+}
+
+fn credit_draft<'a>(
+    tracks: impl IntoIterator<Item = &'a auris_session::prelude::Track>,
     language: Language,
-) -> (Vec<String>, Vec<String>) {
+) -> Option<CreditDraft> {
     let mut lines = Vec::new();
     let mut unknown = Vec::new();
-    for track in credit_tracks(project, target) {
+    for track in tracks {
         let Some(singer) = track.kind.as_singer() else {
             continue;
         };
@@ -259,7 +280,7 @@ fn credit_draft(
             unknown.push(track.name.clone());
         }
     }
-    (lines, unknown)
+    (!lines.is_empty() || !unknown.is_empty()).then_some(CreditDraft { lines, unknown })
 }
 
 fn rendered_credit(singer: &auris_session::prelude::SingerTrack) -> Option<(Key, String)> {
@@ -377,11 +398,23 @@ mod tests {
         evidence
             .settings
             .insert("voicevox_style_name".into(), "Singer / Style".into());
-        let (lines, unknown) =
-            super::credit_draft(&project, AudioExportTarget::Mix, super::Language::English);
+        let language = super::Language::English;
+        let super::CreditDraft { lines, unknown } =
+            super::credit_draft(credit_tracks(&project, AudioExportTarget::Mix), language).unwrap();
         assert_eq!(unknown, ["Legacy"]);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].ends_with(":Singer"));
+        project.tracks[0].mixer.mute = true;
+        project.tracks[1].mixer.solo = true;
+        assert!(
+            super::credit_draft(credit_tracks(&project, AudioExportTarget::Mix), language)
+                .is_none()
+        );
+        let archive = super::CreditDraft::archive(&project, language).unwrap();
+        project.tracks.clear();
+        assert!(super::CreditDraft::archive(&project, language).is_none());
+        assert_eq!(archive.lines, lines);
+        assert_eq!(archive.unknown, unknown);
     }
 
     #[test]

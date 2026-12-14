@@ -72,25 +72,27 @@ impl PianoRoll {
             self.editor.as_ref().ok()?.session(),
             target,
             ui_language(),
-            |text| {
-                button(
-                    "copy-voice-credits",
-                    Key::ExportVoiceCredits.get(ui_language()),
-                )
-                .min_h(px(44.))
-                .h_auto()
-                .block()
-                .py_2()
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.audio_export.credit_status =
-                        Some(match crate::gpui_android::copy_private_text(&text) {
-                            Ok(()) => Key::CopiedToClipboard.get(ui_language()).into(),
-                            Err(err) => err,
-                        });
-                    cx.notify();
-                }))
-            },
+            |text| Self::copy_credit_button(text, cx),
         )
+    }
+
+    pub(super) fn copy_credit_button(text: String, cx: &Context<Self>) -> Stateful<Div> {
+        button(
+            "copy-voice-credits",
+            Key::ExportVoiceCredits.get(ui_language()),
+        )
+        .min_h(px(44.))
+        .h_auto()
+        .block()
+        .py_2()
+        .on_click(cx.listener(move |v, _, _, cx| {
+            v.audio_export.credit_status =
+                Some(match crate::gpui_android::copy_private_text(&text) {
+                    Ok(()) => Key::CopiedToClipboard.get(ui_language()).into(),
+                    Err(err) => err,
+                });
+            cx.notify();
+        }))
     }
 
     pub(super) fn show_audio_export(
