@@ -56,6 +56,36 @@ pub(super) struct Connection {
     relay: Profile,
 }
 
+impl Connection {
+    pub(super) fn persist(&self, path: &std::path::Path) -> Result<(), String> {
+        let mut file =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing settings directory")?)
+                .map_err(|error| error.to_string())?;
+        serde_json::to_writer(file.as_file_mut(), self).map_err(|error| error.to_string())?;
+        file.persist(path).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Apply an exact grant only after the complete settings file was saved.
+    pub(super) fn grant(
+        &mut self,
+        operation: &auris_session::agent_policy::Operation,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        if matches!(
+            self.policy.decide(operation),
+            auris_session::agent_policy::Decision::Deny(_)
+        ) {
+            return Err("The operation is forbidden by the current policy.".into());
+        }
+        let mut next = self.clone();
+        next.policy.set_rule(&operation.name, Some(true))?;
+        next.persist(path)?;
+        *self = next;
+        Ok(())
+    }
+}
+
 impl Default for Connection {
     fn default() -> Self {
         Self {
@@ -179,6 +209,36 @@ impl Connection {
 mod tests {
     use super::*;
     use auris_session::agent_policy::Mode;
+
+    #[test]
+    fn persistent_grants_fail_closed_and_only_apply_to_the_requested_operation() {
+        use auris_session::agent_policy::Operation;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.json");
+        let mut settings = Connection::default();
+        let sing = Operation::parse(
+            "edit_project",
+            &serde_json::json!({"command":{"action":"sing","track":1}}),
+        )
+        .unwrap();
+        assert!(
+            settings
+                .grant(&sing, &dir.path().join("missing/agent.json"))
+                .is_err()
+        );
+        assert!(settings.policy.allow.is_empty());
+        settings
+            .policy
+            .set_rule("edit_project.*", Some(false))
+            .unwrap();
+        assert!(settings.grant(&sing, &path).is_err());
+        assert!(!path.exists());
+        settings.policy.set_rule("edit_project.*", None).unwrap();
+        settings.grant(&sing, &path).unwrap();
+        let saved: Connection = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.policy.allow, ["edit_project.sing"]);
+        assert!(saved == settings);
+    }
 
     #[test]
     fn saved_agent_rules_keep_existing_profiles_and_legacy_modes() {

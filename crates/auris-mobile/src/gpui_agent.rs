@@ -20,6 +20,7 @@ use crate::{
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
 mod agent_approval;
+use agent_approval::Approval as Answer;
 #[path = "../../auris-gpui/src/ui/agent_vocal_progress.rs"]
 mod agent_vocal_progress;
 use crate::agent_modes;
@@ -121,7 +122,7 @@ struct Approval {
     label: &'static str,
     summary: String,
     command: Value,
-    document: Option<auris_session::session::AgentDocument>,
+    document: auris_session::session::AgentDocument,
     needs_confirmation: bool,
     details: bool,
 }
@@ -864,13 +865,7 @@ impl Approval {
             label,
             summary,
             command,
-            document: (parsed.is_mutating()
-                || parsed.needs_worker()
-                || matches!(
-                    parsed,
-                    Command::Listen { .. } | Command::InspectAudio { .. }
-                ))
-            .then(|| editor.session().agent_document()),
+            document: editor.session().agent_document(),
             needs_confirmation: !matches!(
                 parsed,
                 Command::OfferChoices { .. } | Command::SuggestIssueReport { .. }
@@ -975,7 +970,7 @@ pub(super) struct AgentPanel {
     pending: Option<Approval>,
     review: Option<(u64, auris_agent::approval_review::ReviewJob)>,
     review_request: Option<String>,
-    approved: Option<(Value, Option<auris_session::session::AgentDocument>)>,
+    approved: Option<(Value, auris_session::session::AgentDocument)>,
     busy: bool,
     stop_requested: bool,
     queue_paused: bool,
@@ -1239,12 +1234,7 @@ impl AgentPanel {
             return Ok(());
         }
         if let Some(path) = self.path.as_ref() {
-            let mut file =
-                tempfile::NamedTempFile::new_in(path.parent().expect("settings directory"))
-                    .map_err(|error| error.to_string())?;
-            serde_json::to_writer(file.as_file_mut(), &settings)
-                .map_err(|error| error.to_string())?;
-            file.persist(path).map_err(|error| error.to_string())?;
+            settings.persist(path)?;
         }
         let policy_changed = self.settings.policy != settings.policy;
         self.settings = settings;
@@ -1461,15 +1451,42 @@ impl AgentPanel {
         self.send(json!({"event":"permission_result", "id":id, "ok":false, "reason":reason}))
     }
 
-    fn decide(&mut self, allow: bool) -> Result<(), String> {
+    fn decide(&mut self, id: u64, answer: Answer, editor: &Editor) -> Result<(), String> {
         if self.history.pending() || self.stop_requested {
             return Ok(());
         }
-        self.review = None;
-        let Some(approval) = self.pending.take() else {
+        let Some(pending) = self.pending.as_ref().filter(|p| p.id == id) else {
             return Ok(());
         };
-        if allow {
+        self.review = None;
+        if answer != Answer::Deny {
+            if !pending.document.matches(editor.session())
+                || matches!(
+                    self.settings.policy.decide(&pending.operation),
+                    auris_session::agent_policy::Decision::Deny(_)
+                )
+            {
+                self.pending = None;
+                return self.reject(
+                    &json!(id),
+                    "The project or permission policy changed. Request fresh approval.",
+                );
+            }
+            if answer == Answer::Always {
+                let saved = self
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| "Agent settings are unavailable".to_owned())
+                    .and_then(|path| self.settings.grant(&pending.operation, path));
+                if let Err(error) = saved {
+                    self.status = Some(error);
+                    return Ok(());
+                }
+                self.queue_paused = !self.history.queued().is_empty();
+            }
+        }
+        let approval = self.pending.take().expect("matching approval");
+        if answer != Answer::Deny {
             self.allow(approval)?;
         } else {
             self.reject(&json!(approval.id), "The user declined this operation.")?;
@@ -1726,10 +1743,7 @@ impl AgentPanel {
         let Some(pending) = self.pending.as_ref().filter(|p| p.id == id) else {
             return Ok(());
         };
-        if pending
-            .document
-            .as_ref()
-            .is_some_and(|doc| !doc.matches(editor.session()))
+        if !pending.document.matches(editor.session())
             || agent_modes::decision(
                 &self.settings.policy,
                 &pending.operation,
@@ -1758,7 +1772,7 @@ impl AgentPanel {
             .push(ConversationContent::Status { text }, String::new());
         self.scroll.scroll_to_bottom();
         match verdict {
-            Verdict::Approve => self.decide(true),
+            Verdict::Approve => self.decide(id, Answer::Reviewed, editor),
             Verdict::Ask => Ok(()),
             Verdict::Deny => {
                 self.pending = None;
@@ -1817,7 +1831,7 @@ impl AgentPanel {
                     Some((approved, _)) if approved != command => {
                         Err("This operation has no matching approval.".into())
                     }
-                    Some((_, Some(document))) if !document.matches(editor.session()) => {
+                    Some((_, document)) if !document.matches(editor.session()) => {
                         Err("The project changed while this operation was awaiting approval. Inspect it again before editing.".into())
                     }
                     Some(_) => {
@@ -2583,6 +2597,25 @@ impl PianoRoll {
                         }),
                 );
         let approval = self.agent.pending.as_ref().map(|approval| {
+            let id = approval.id;
+            let respond = |answer: Answer| {
+                let label = answer.label().get(ui_language());
+                button(label, label)
+                    .bg(rgb(match answer {
+                        Answer::Deny => 0x553942,
+                        Answer::Always => 0x343a48,
+                        _ => 0x26635f,
+                    }))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Ok(editor) = &mut view.editor
+                            && let Err(error) = view.agent.decide(id, answer, editor)
+                        {
+                            view.agent.stop(editor);
+                            view.agent.status = Some(error);
+                        }
+                        cx.notify();
+                    }))
+            };
             div()
                 .flex()
                 .flex_col()
@@ -2608,24 +2641,9 @@ impl PianoRoll {
                     div()
                         .flex()
                         .gap(px(6.))
-                        .children(
-                            [(Key::AgentAllowOnce, true), (Key::AgentDenyOnce, false)].map(
-                                |(key, allow)| {
-                                    let label = key.get(ui_language());
-                                    button(label, label)
-                                        .bg(rgb(if allow { 0x26635f } else { 0x553942 }))
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            if let Err(error) = view.agent.decide(allow) {
-                                                if let Ok(editor) = &mut view.editor {
-                                                    view.agent.stop(editor);
-                                                }
-                                                view.agent.status = Some(error);
-                                            }
-                                            cx.notify();
-                                        }))
-                                },
-                            ),
-                        )
+                        .flex_wrap()
+                        .child(respond(Answer::Once))
+                        .child(respond(Answer::Deny))
                         .child(
                             button(
                                 "agent-approval-details",
@@ -2646,6 +2664,17 @@ impl PianoRoll {
                             })),
                         ),
                 )
+                .when(approval.details && self.agent.path.is_some(), |card| {
+                    card.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().text_sm().child(approval.operation.name.clone()))
+                            .child(respond(Answer::Always)),
+                    )
+                })
         });
         let attach_files = || {
             self.agent.can_compose().then(|| {

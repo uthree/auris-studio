@@ -5,6 +5,26 @@ use auris_i18n::Key;
 use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
 
+/// Replies accepted by both live agent approval cards.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Approval {
+    Once,
+    Always,
+    Deny,
+    Reviewed,
+}
+
+impl Approval {
+    /// A review can grant only a one-time permission.
+    pub(crate) fn label(self) -> Key {
+        match self {
+            Self::Once | Self::Reviewed => Key::AgentAllowOnce,
+            Self::Always => Key::AgentAllowAlways,
+            Self::Deny => Key::AgentDenyOnce,
+        }
+    }
+}
+
 /// Shared selection and next action for a permission row.
 pub(crate) struct RuleRow {
     pub(crate) operation: &'static str,

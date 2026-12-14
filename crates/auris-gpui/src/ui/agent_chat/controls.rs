@@ -63,13 +63,7 @@ fn completed_review_operations(entries: &[ChatEntry]) -> Vec<serde_json::Value> 
     completed
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Approval {
-    Once,
-    Always,
-    Deny,
-    Reviewed,
-}
+pub(super) use super::super::agent_approval::Approval;
 
 #[cfg(test)]
 use super::super::agent_approval::approval_summary;
@@ -768,10 +762,10 @@ impl AurisApp {
         let theme = &self.theme;
         // One answer leads. "Always" outlives this request, so it is the quietest of the three,
         // set apart at the far end rather than sitting beside "once" as its equal.
-        let respond = |id: &'static str, key: Key, style: ButtonStyle, answer: Approval| {
+        let respond = |id: &'static str, style: ButtonStyle, answer: Approval| {
             button(
                 id,
-                self.t(key),
+                self.t(answer.label()),
                 style,
                 false,
                 theme.accent,
@@ -789,20 +783,13 @@ impl AurisApp {
             .gap_1()
             .child(respond(
                 "agent-allow-once",
-                Key::AgentAllowOnce,
                 ButtonStyle::Primary,
                 Approval::Once,
             ))
-            .child(respond(
-                "agent-deny",
-                Key::AgentDenyOnce,
-                ButtonStyle::Normal,
-                Approval::Deny,
-            ))
+            .child(respond("agent-deny", ButtonStyle::Normal, Approval::Deny))
             .child(div().flex_1())
             .child(respond(
                 "agent-allow-always",
-                Key::AgentAllowAlways,
                 ButtonStyle::Ghost,
                 Approval::Always,
             ));
