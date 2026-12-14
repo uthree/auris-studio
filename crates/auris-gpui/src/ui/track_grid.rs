@@ -871,6 +871,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn piano_tile_uses_the_grand_without_capturing_keyboard_gestures(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        app.update(cx, |app, _| {
+            app.session
+                .add_instrument_track("Piano", "auris.physical.piano")
+                .unwrap();
+        });
+        toggle_grid_from_palette(cx);
+        paint(&app, cx);
+        let tile = cx.debug_bounds("grand-thumbnail").unwrap();
+        assert!(tile.size.width > px(0.) && tile.size.height > px(0.));
+        assert!(cx.debug_bounds("grand-piano").is_none());
+    }
+
+    #[gpui::test]
     fn grid_reflows_with_the_available_region_and_clears_replaced_frozen_sources(
         cx: &mut TestAppContext,
     ) {

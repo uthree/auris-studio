@@ -14,13 +14,17 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    fn board(frame: &MotionFrame, gain: f32) -> Self {
+        Self {
+            values: body_surface(&frame.body, GRAND_ASPECT, gain),
+            columns: PLATE.0,
+            decay: false,
+        }
+    }
+
     pub(super) fn new(view: &PhysicalView, frame: &MotionFrame) -> Self {
         match view.resonance {
-            Resonance::Body => Self {
-                values: body_surface(&frame.body, GRAND_ASPECT, view.gain),
-                columns: PLATE.0,
-                decay: false,
-            },
+            Resonance::Body => Self::board(frame, view.gain),
             Resonance::Decay => {
                 let pitch = newest_voice(frame).map_or(f32::from(view.pitch), |v| v.pitch);
                 Self {
@@ -248,6 +252,33 @@ pub(super) fn view(
     panel.into_any_element()
 }
 
+/// Grid tiles keep their own selection gestures and always show the live board.
+pub(super) fn thumbnail(frame: MotionFrame, theme: Theme) -> AnyElement {
+    div()
+        .debug_selector(|| "grand-thumbnail".into())
+        .size_full()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let width = bounds.size.width.min(bounds.size.height * 2.);
+                    if width < px(1.) {
+                        return;
+                    }
+                    let half = point(width / 2., width / 4.);
+                    let fitted = Bounds::new(bounds.center() - half, size(width, width / 2.));
+                    let gain = 24.;
+                    let board = Surface::board(&frame, gain);
+                    paint::clipped(window, fitted, |window| {
+                        draw(window, fitted, &theme, &frame, gain, true, &board);
+                    });
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
 fn draw(
     window: &mut Window,
     b: Bounds<Pixels>,
@@ -338,7 +369,7 @@ fn draw(
         paint::polyline(
             window,
             &[p(k.x, 307.), p(x, y)],
-            px(0.85),
+            (sx * 1.6).clamp(px(0.4), px(0.85)),
             steel.opacity(if k.pitch < 45 { 0.74 } else { 0.43 }),
         );
         block(window, x - 2.4, y - 2.4, 4.8, 4.8, 2.4, steel);
@@ -432,7 +463,7 @@ fn draw(
             paint::polyline(window, &envelope, px(1.2), ink.opacity(0.78));
             paint::polyline(window, &path, sx * 10., ink.opacity(0.12));
         }
-        paint::polyline(window, &path, px(2.), ink);
+        paint::polyline(window, &path, (sx * 4.).clamp(px(1.), px(2.)), ink);
         block(window, x - 4., y - 4., 8., 8., 4., ink);
         let hammer = 327. - 20. * voice.excitation.clamp(0., 1.);
         block(window, k.x - 1., hammer, 2., 359. - hammer, 0., ink);

@@ -1290,7 +1290,7 @@ fn resting_geometry(id: &str, observed: MotionGeometry) -> MotionGeometry {
     }
 }
 
-/// One track's model on its overview tile: the loudest body, without labels or a surface.
+/// A read-only overview of the grand, or the loudest body of another model.
 pub(crate) fn model_thumbnail(
     id: String,
     frame: Option<MotionFrame>,
@@ -1298,6 +1298,9 @@ pub(crate) fn model_thumbnail(
     theme: Theme,
 ) -> AnyElement {
     let frame = frame.unwrap_or_default();
+    if id == "auris.physical.piano" {
+        return grand::thumbnail(frame, theme);
+    }
     let loudest = (0..LANES)
         .filter(|index| active(&frame.voices[*index]))
         .max_by(|a, b| frame.voices[*a].level.total_cmp(&frame.voices[*b].level));
