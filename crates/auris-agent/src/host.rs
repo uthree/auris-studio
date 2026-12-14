@@ -181,7 +181,7 @@ impl ToolHost {
             permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
             // tool_help, discover_tools and capabilities describe the catalog this model was
             // offered: a withheld tool found through discovery would be offered after all.
-            let mut catalog = Self::catalog();
+            let mut catalog = Self::catalog_for(self.bridge.hearing());
             catalog.retain(|tool| !self.bridge.withheld().contains(&tool.name));
             let result = toolbox::runtime::call_live_reference_in(name, args, &catalog)
                 .expect("registered reference tool");
@@ -435,6 +435,32 @@ mod tests {
                 .unwrap();
         }
         edit(json!({"phase":"arrangement","foreground":[2]})).await;
+    }
+
+    #[tokio::test]
+    async fn reference_catalog_tracks_the_current_models_audio_support() {
+        let (bridge, commands, events) = crate::worker::test_bridge();
+        let host = ToolHost::new(bridge.clone());
+        for hearing in [false, true, false] {
+            bridge.set_hearing(hearing);
+            let owner = async {
+                let request = next_event(&events).await;
+                assert_eq!(request["tool"], "capabilities");
+                commands
+                    .send(
+                        json!({"event":"permission_result","id":request["id"],"ok":true})
+                            .to_string(),
+                    )
+                    .unwrap();
+            };
+            let (reply, ()) = tokio::join!(host.call("capabilities", json!({})), owner);
+            let view: Value =
+                serde_json::from_str(reply.unwrap()["text"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                view["tools"].as_array().unwrap().contains(&json!("listen")),
+                hearing
+            );
+        }
     }
 
     #[tokio::test]

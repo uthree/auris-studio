@@ -351,6 +351,10 @@ impl Bridge {
         &self.0.withheld
     }
 
+    pub(super) fn hearing(&self) -> bool {
+        self.0.hearing.load(Ordering::Relaxed)
+    }
+
     pub(super) fn set_hearing(&self, hearing: bool) {
         self.0.hearing.store(hearing, Ordering::Relaxed);
     }
@@ -368,7 +372,7 @@ impl Bridge {
         &self,
         audition: &auris_session::audio_audition::Audition,
     ) -> Result<String, String> {
-        if !self.0.hearing.load(Ordering::Relaxed) {
+        if !self.hearing() {
             return Err("listen is unavailable: this model has no audio input".into());
         }
         let mut content = Vec::new();

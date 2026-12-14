@@ -49,6 +49,7 @@ tempfile.workspace = true
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
+auris-toolbox.workspace = true
 serde = { workspace = true, features = ["derive"] }
 url.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }

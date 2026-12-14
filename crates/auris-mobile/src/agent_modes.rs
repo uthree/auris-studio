@@ -1,6 +1,79 @@
 //! Agent modes supported by the Android permission dialog.
 use auris_session::agent_policy::{Decision, Mode, Operation, Policy};
 
+const REFERENCES: &[&str] = &[
+    "read_report",
+    "search_documentation",
+    "tool_help",
+    "discover_tools",
+    "capabilities",
+];
+
+pub(crate) fn reference(name: &str) -> bool {
+    REFERENCES.contains(&name)
+}
+
+pub(crate) const TOOLS: &[&str] = &[
+    "inspect_project",
+    "production_record",
+    "lint_project",
+    "modulation_spectrum",
+    "inspect_audio",
+    "listen",
+    "apply_lint_fixes",
+    "ignore_lint",
+    "read_notes",
+    "edit_notes",
+    "add_track",
+    "rename_track",
+    "remove_track",
+    "set_instrument",
+    "add_clip",
+    "generate_phrase",
+    "accompaniment",
+    "melody_shape",
+    "arrangement_shape",
+    "edit_recipe",
+    "set_drum_assignment",
+    "inspect_instrument",
+    "set_instrument_params",
+    "inspect_performance",
+    "set_performance",
+    "performance_presets",
+    "set_loop",
+    "mixer_graph",
+    "automation",
+    "inspect_singer",
+    "list_voices",
+    "set_singer_voice",
+    "sing",
+    "analyze_lyrics",
+    "diagnose_song",
+    "repair_lyrics",
+    "lyric_accent",
+    "lyric_rhythm",
+    "write_lyrics",
+    "edit_lyrics",
+    "edit_vocal_notes",
+    "edit_timeline",
+    "edit_clip",
+    "edit_clip_curve",
+    "edit_glissando",
+    "suggest_harmony",
+    "edit_harmony",
+    "edit_comments",
+    "layer",
+    "design_sfx",
+    "suggest_issue_report",
+    "offer_choices",
+];
+
+pub(crate) fn available(name: &str, relay: bool, dictionary: bool) -> bool {
+    (TOOLS.contains(&name) || reference(name))
+        && (name != "listen" || relay)
+        && (name != "lyric_accent" || dictionary)
+}
+
 /// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
 /// Denials, including read-only restrictions, always take precedence.
 pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
@@ -45,6 +118,66 @@ pub(crate) fn production_permission(args: &serde_json::Value) -> Option<Operatio
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn android_references_obey_policy_and_the_actual_catalog() {
+        use auris_toolbox::{live_agent, runtime};
+        let mut catalog = live_agent::definitions();
+        catalog.retain(|tool| available(&tool.name, false, false));
+        let call =
+            |name: &str, args| runtime::call_live_reference_in(name, args, &catalog).unwrap();
+        for &name in REFERENCES {
+            assert!(catalog.iter().any(|d| d.name == name));
+            let operation = Operation::parse(name, &json!({})).unwrap();
+            assert!(!operation.mutating);
+            let mut policy = Policy {
+                mode: Mode::ReadOnly,
+                ..Default::default()
+            };
+            assert_eq!(decision(&policy, &operation, false), Decision::Allow);
+            policy.set_rule(name, Some(false)).unwrap();
+            assert!(matches!(
+                decision(&policy, &operation, false),
+                Decision::Deny(_)
+            ));
+        }
+        let result = call("capabilities", json!({})).unwrap();
+        let view: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let names = view["tools"].as_array().unwrap();
+        for name in ["listen", "lyric_accent", "script_tools", "search_internet"] {
+            assert!(!names.contains(&json!(name)));
+            assert!(call("tool_help", json!({"name":name})).is_err());
+        }
+        assert!(available("listen", true, false));
+        assert!(available("lyric_accent", false, true));
+        assert!(
+            call("tool_help", json!({"name":"sing"}))
+                .unwrap()
+                .contains("track")
+        );
+        assert!(
+            call("discover_tools", json!({"query":"inspect_singer"}))
+                .unwrap()
+                .contains("inspect_singer")
+        );
+        assert!(
+            call("search_documentation", json!({"query":"VOICEVOX"}))
+                .unwrap()
+                .contains("VOICEVOX")
+        );
+        let report =
+            auris_toolbox::present_domain_report(&json!({"lyrics":vec!["verse";2000]}).to_string())
+                .unwrap();
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let page = call(
+            "read_report",
+            json!({"report_id":report["report_id"],"path":"/lyrics","offset":32}),
+        )
+        .unwrap();
+        let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+        assert_eq!(page["data"][0], "verse");
+        assert_eq!(page["next_offset"], 48);
+    }
 
     #[test]
     fn production_permissions_distinguish_notes_from_inspection() {

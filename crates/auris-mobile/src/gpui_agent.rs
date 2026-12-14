@@ -58,60 +58,7 @@ pub(super) fn copy_project_conversations(
     Ok(())
 }
 
-const TOOLS: &[&str] = &[
-    "inspect_project",
-    "production_record",
-    "lint_project",
-    "modulation_spectrum",
-    "inspect_audio",
-    "listen",
-    "apply_lint_fixes",
-    "ignore_lint",
-    "read_notes",
-    "edit_notes",
-    "add_track",
-    "rename_track",
-    "remove_track",
-    "set_instrument",
-    "add_clip",
-    "generate_phrase",
-    "accompaniment",
-    "melody_shape",
-    "arrangement_shape",
-    "edit_recipe",
-    "set_drum_assignment",
-    "inspect_instrument",
-    "set_instrument_params",
-    "inspect_performance",
-    "set_performance",
-    "performance_presets",
-    "set_loop",
-    "mixer_graph",
-    "automation",
-    "inspect_singer",
-    "list_voices",
-    "set_singer_voice",
-    "sing",
-    "analyze_lyrics",
-    "diagnose_song",
-    "repair_lyrics",
-    "lyric_accent",
-    "lyric_rhythm",
-    "write_lyrics",
-    "edit_lyrics",
-    "edit_vocal_notes",
-    "edit_timeline",
-    "edit_clip",
-    "edit_clip_curve",
-    "edit_glissando",
-    "suggest_harmony",
-    "edit_harmony",
-    "edit_comments",
-    "layer",
-    "design_sfx",
-    "suggest_issue_report",
-    "offer_choices",
-];
+use crate::agent_modes::TOOLS;
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -138,7 +85,26 @@ struct Approval {
 
 impl Approval {
     fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
-        if event["tool"] == "production_record" {
+        let tool = event["tool"].as_str()?;
+        if agent_modes::reference(tool) {
+            let command = event["args"].clone();
+            command.as_object()?;
+            let operation = auris_session::agent_policy::Operation::parse(tool, &command).ok()?;
+            if operation.mutating {
+                return None;
+            }
+            return Some(Self {
+                operation,
+                needs_confirmation: false,
+                id: event["id"].as_u64()?,
+                label: "reading a reference",
+                summary: tool.to_owned(),
+                command,
+                document: editor.session().agent_document(),
+                details: false,
+            });
+        }
+        if tool == "production_record" {
             let command = event["args"].clone();
             let operation = agent_modes::production_permission(&command)?;
             return Some(Self {
@@ -1442,9 +1408,11 @@ impl AgentPanel {
             .map(|tool| tool.name)
             .chain([auris_toolbox::internet_search::NAME.into()])
             .filter(|name| {
-                !TOOLS.contains(&name.as_str())
-                    || (name == "listen" && self.settings.provider != Provider::Relay)
-                    || (name == "lyric_accent" && editor.session().japanese_dictionary().is_none())
+                !agent_modes::available(
+                    name,
+                    self.settings.provider == Provider::Relay,
+                    editor.session().japanese_dictionary().is_some(),
+                )
             })
             .collect();
         let mut say = prepared.prompt.clone();
@@ -1484,6 +1452,8 @@ impl AgentPanel {
                     "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
+                    "Find available operations with discover_tools and capabilities. Check tool_help before unfamiliar edits. Use search_documentation for Auris workflows. ",
+                    "Page large results with read_report using the returned report_id, report_path and next_offset. Never repeat an edit just to read its result. ",
                     "For multi-turn composition, read production_record after inspecting the project. Track the user’s intent, unresolved lyrics and synthesis, and protected lead tracks there. ",
                     "Use its enter_phase and set_roles operations for staged composition. Follow current phase locks. Never treat saved notes as permission. ",
                     "Use list_voices to discover installed voices and set_singer_voice only with a returned path. After selecting a voice, check speakers with inspect_singer. ",
@@ -1603,8 +1573,9 @@ impl AgentPanel {
         self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
         // Only edit_project sends a follow-up edit event. A production record
         // update must never grant permission to execute a document command.
-        self.approved = (approval.operation.name != "production_record")
-            .then_some((approval.command, approval.document));
+        self.approved = (approval.operation.name != "production_record"
+            && !agent_modes::reference(&approval.operation.name))
+        .then_some((approval.command, approval.document));
         Ok(())
     }
 
@@ -2520,7 +2491,9 @@ impl PianoRoll {
                     if !matches!(tool, "*" | "inspect") && !TOOLS.contains(&tool) {
                         continue;
                     }
-                } else if !matches!(operation, "*" | "production_record") {
+                } else if !matches!(operation, "*" | "production_record")
+                    && !agent_modes::reference(operation)
+                {
                     continue;
                 }
                 let next = rule.next;
