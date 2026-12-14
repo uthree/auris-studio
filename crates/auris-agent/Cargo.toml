@@ -20,6 +20,9 @@ auris-session.workspace = true
 auris-toolbox.workspace = true
 futures.workspace = true
 html5ever = "0.27"
+# Decodes pages that declare a legacy charset, such as Shift_JIS.
+encoding_rs = "0.8"
+url.workspace = true
 log.workspace = true
 # Use the facade with only the runtime and HTTP transport features this crate uses. This keeps
 # provider construction in the facade while avoiding unused integration features.

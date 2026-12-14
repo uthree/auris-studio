@@ -2103,6 +2103,7 @@ AgentApprovalRunCommand = "このコンピューターでコマンドを実行�
 AgentApprovalChangeFiles = "このコンピューター上のファイルを変更します。"
 AgentApprovalReadOutside = "プロジェクトフォルダ外のファイルを読み取ります。"
 AgentApprovalInternet = "インターネットを検索します。"
+AgentApprovalReadWebPage = "Web ページを読み込みます。"
 AgentApprovalReplaces = "曲の既存の内容を削除または置き換える可能性があります。"
 AgentApprovalEdits = "曲を編集します。"
 AgentApprovalIgnoreLint = "理由を記録して、Lint の指摘を無視します。"

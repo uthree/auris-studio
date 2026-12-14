@@ -316,6 +316,7 @@ pub const OPERATIONS: &[&str] = &[
     "discover_tools",
     "capabilities",
     "search_internet",
+    "read_web_page",
     "cli_command",
     "script_tools",
     "cli_file_change",
@@ -391,8 +392,10 @@ impl Operation {
                 // A native read is free only inside the folder the CLI works in. The worker
                 // decides that from the path the CLI asked for, and says so here; anything
                 // else — another project, a home directory's keys — asks like a network call.
-                confirm: matches!(tool, "search_internet" | "cli_command" | "cli_file_change")
-                    || (tool == "cli_file_read" && args["within_project"] != true),
+                confirm: matches!(
+                    tool,
+                    "search_internet" | "read_web_page" | "cli_command" | "cli_file_change"
+                ) || (tool == "cli_file_read" && args["within_project"] != true),
             })
         } else {
             Err(format!("Tool '{tool}' is not available to the live agent"))
@@ -703,6 +706,7 @@ mod tests {
         "list_progressions",
         "production_record",
         "read_report",
+        "read_web_page",
         "search_documentation",
         "search_instruments",
         "search_internet",
@@ -1085,6 +1089,10 @@ mod tests {
                 serde_json::json!({"command":{"action":"remove_track","track":1}}),
             ),
             ("search_internet", serde_json::json!({"query":"music"})),
+            (
+                "read_web_page",
+                serde_json::json!({"url":"https://example.com/"}),
+            ),
         ] {
             assert_eq!(
                 Policy::default().decide(&Operation::parse(tool, &args).unwrap()),

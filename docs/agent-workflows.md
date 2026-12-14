@@ -25,6 +25,12 @@ Use [shared script tools](agent-script-tools.md) to reuse Python and Node.js wor
 
 Live backends offer `search_internet` with DuckDuckGo's non-JavaScript HTML results by default.
 Set `BRAVE_SEARCH_API_KEY` to use Brave Search instead.
+`read_web_page` reads one result as text: the title, the body as light Markdown with
+numbered links, in windows of up to 20,000 characters that `start` continues. It reads
+static HTML and plain text only (no JavaScript, sign-in or PDF), refuses this machine and
+private-network addresses on every redirect, and asks for approval for each page.
+Automatic composition (workshop candidates) offers neither tool, since nobody is there to
+approve the request.
 Search uses the common host, runtime discovery/help and network permission gate in
 Claude, Codex and rig. Transmitted schemas and default `tool_help` responses omit
 explanatory field prose while retaining every validation constraint. Request
