@@ -247,6 +247,15 @@ pub fn voicevox_core_metas() -> Result<Value> {
     with_core(|c| Ok(c.metas.clone()))
 }
 
+/// Read a character resource against the same model set as the metadata.
+/// The callback must not call CORE again while the installation lock is held.
+pub fn with_voicevox_core_resources<T>(read: impl FnOnce(&Value, &Path) -> T) -> Result<T> {
+    with_core(|core| {
+        let root = ROOT.get().ok_or_else(|| error("no model directory"))?;
+        Ok(read(&core.metas, root))
+    })
+}
+
 fn encode(value: &Value) -> Result<CString> {
     CString::new(serde_json::to_vec(value).map_err(error)?).map_err(error)
 }

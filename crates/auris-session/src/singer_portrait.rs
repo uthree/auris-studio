@@ -142,6 +142,9 @@ fn load_artwork(
         Some(BackendKind::Voicevox) => {
             let connection =
                 read_voicevox_connection(&source.path, source.speaker.as_deref(), source.track)?;
+            if auris_singer::is_voicevox_core(&connection.url) {
+                return Ok(None);
+            }
             if source.automatic && !automatic_voicevox_url_safe(&connection.url) {
                 return Err(SingerPortraitError::Invalid(
                     "automatic VOICEVOX artwork access is limited to the loopback host".into(),

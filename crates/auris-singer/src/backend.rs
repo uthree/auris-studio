@@ -153,6 +153,10 @@ pub trait SingingBackend: Send {
     fn automatic_access_safe(&self) -> bool {
         true
     }
+    /// Whether this voice uses the in-process Android CORE model library.
+    fn uses_voicevox_core(&self) -> bool {
+        false
+    }
     /// Sings frames, reporting progress as `(completed chunks, total chunks)`.
     ///
     /// Sample score-bearing frames with the sources in [`Self::capabilities`]: host-owned
@@ -345,6 +349,11 @@ impl VoiceModel {
     /// VOICEVOX Engine. The cache must still ask this before an automatic render reuses it.
     pub fn automatic_access_safe(&self) -> bool {
         self.backend.automatic_access_safe()
+    }
+
+    /// Whether this connection needs the app's local CORE model installation.
+    pub fn uses_voicevox_core(&self) -> bool {
+        self.backend.uses_voicevox_core()
     }
 
     /// Sings frames and returns mono samples at [`VoiceInfo::sample_rate`].

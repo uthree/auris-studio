@@ -31,6 +31,9 @@ validation.
 The normal VOICEVOX setup opens with `voicevox://local`. Select styles and
 save the connection. Use that address to select the installed set again.
 The address is Android-specific. Project transfers do not install the models.
+Optionally include the Engine resource layout
+`character_info/<speaker UUID>/policy.md` in the imported folder. The style
+picker reads this local UTF-8 file as plain text without contacting an Engine.
 Consult each voice's terms and attribution requirements separately.
 
 For device verification disable networking, import and synthesize a short

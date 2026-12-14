@@ -122,6 +122,21 @@ impl VocalJob {
                         );
                         entry["automatic_access"] = model.is_ok().into();
                         if let Ok(model) = model {
+                            entry["runtime"] = if model.uses_voicevox_core() {
+                                "voicevox_core"
+                            } else {
+                                "voicevox_engine"
+                            }
+                            .into();
+                            #[cfg(target_os = "android")]
+                            if model.uses_voicevox_core()
+                                && !auris_singer::voicevox_core_installed()
+                            {
+                                entry["automatic_access"] = false.into();
+                                entry["missing_models"] = true.into();
+                                page.push(entry);
+                                continue;
+                            }
                             let mut speakers = model.info().speakers();
                             entry["speaker_count"] = speakers.len().into();
                             speakers.truncate(8);
@@ -131,7 +146,7 @@ impl VocalJob {
                     page.push(entry);
                 }
                 let next = offset + page.len();
-                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries. Use set_singer_voice with a returned voice path and optional exact speaker name. Only the first eight speakers are previewed. Use inspect_singer after selection for the full list."}).to_string())
+                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries. For missing_models ask the user to import the CORE model folder. A saved connection does not prove the style is installed. Use set_singer_voice with a returned voice path and optional exact speaker name. Only the first eight speakers are previewed. Use inspect_singer after selection for the full list."}).to_string())
             }
             Work::Load {
                 job,

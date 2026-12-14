@@ -862,18 +862,43 @@ fn engine_singers(agent: &ureq::Agent, root: &str) -> Result<Vec<EngineSinger>, 
 }
 
 impl VoicevoxStyle {
-    /// Fetch the named singer's policy from the selected Engine on a worker thread.
+    /// Read the named singer's policy from the selected Engine or installed CORE folder on a worker thread.
     /// Recheck the style identity in case the Engine changed since the picker opened.
     /// Request URL metadata to avoid downloading audio and portraits. Never follow those URLs.
     pub fn fetch_policy(&self, url: &str) -> Result<String, VoiceSetupError> {
         let root = url.trim().trim_end_matches('/');
         validate_voicevox_url(root)?;
+        #[cfg(target_os = "android")]
+        if auris_singer::is_voicevox_core(root) {
+            return auris_singer::with_voicevox_core_resources(|metas, root| {
+                self.local_policy(metas, root)
+            })
+            .map_err(|e| VoiceSetupError::Connection(e.to_string()))?;
+        }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(3)))
             .build()
             .into();
         let singers = engine_singers(&agent, root)?;
+        let uuid = self.policy_uuid(&singers)?;
+        let response = agent
+            .get(&format!(
+                "{root}/singer_info?speaker_uuid={uuid}&resource_format=url"
+            ))
+            .call()
+            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
+        let bytes = read_voicevox_response(response, "/singer_info", MAX_SINGER_CATALOG_BYTES)?;
+        #[derive(Deserialize)]
+        struct SingerInfo {
+            policy: String,
+        }
+        let info: SingerInfo = serde_json::from_slice(&bytes)
+            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
+        Self::policy_text(&info.policy)
+    }
+
+    fn policy_uuid<'a>(&self, singers: &'a [EngineSinger]) -> Result<&'a str, VoiceSetupError> {
         let mut matching = singers.iter().filter(|s| {
             s.styles.iter().any(|style| {
                 style.id == self.id
@@ -908,20 +933,35 @@ impl VoicevoxStyle {
                     && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
             .ok_or_else(unavailable)?;
-        let response = agent
-            .get(&format!(
-                "{root}/singer_info?speaker_uuid={uuid}&resource_format=url"
-            ))
-            .call()
-            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
-        let bytes = read_voicevox_response(response, "/singer_info", MAX_SINGER_CATALOG_BYTES)?;
-        #[derive(Deserialize)]
-        struct SingerInfo {
-            policy: String,
+        Ok(uuid)
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    fn local_policy(
+        &self,
+        metas: &serde_json::Value,
+        root: &Path,
+    ) -> Result<String, VoiceSetupError> {
+        let singers: Vec<EngineSinger> = serde_json::from_value(metas.clone())
+            .map_err(|e| VoiceSetupError::Invalid(e.to_string()))?;
+        let uuid = self.policy_uuid(&singers)?;
+        let mut path = root.to_owned();
+        for component in ["character_info", uuid, "policy.md"] {
+            path.push(component);
+            if path.symlink_metadata()?.is_symlink() {
+                return Err(VoiceSetupError::Invalid(
+                    "Linked policy paths are not supported".into(),
+                ));
+            }
         }
-        let info: SingerInfo = serde_json::from_slice(&bytes)
-            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
-        let text = info.policy.trim();
+        let bytes = read_voice_config(&path)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| VoiceSetupError::Invalid(e.to_string()))?;
+        Self::policy_text(text)
+    }
+
+    fn policy_text(policy: &str) -> Result<String, VoiceSetupError> {
+        let text = policy.trim();
         if text.is_empty() || text.len() > 256 * 1024 || text.contains('\0') {
             return Err(VoiceSetupError::Connection(
                 "VOICEVOX singer policy is empty or invalid".into(),
@@ -1406,6 +1446,32 @@ mod tests {
             catalog.speaker_choices(&collision)[0].name,
             "ずんだもん / あまあま (3001)"
         );
+    }
+
+    #[test]
+    fn core_policy_is_bounded_and_matches_the_selected_character() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("character_info").join("abc-123");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("policy.md");
+        let style = VoicevoxStyle {
+            id: 2,
+            singer: "Singer".into(),
+            name: "Normal".into(),
+        };
+        let mut metas = serde_json::json!([{"name":"Singer","speaker_uuid":"abc-123","styles":[{"id":2,"name":"Normal","type":"frame_decode"}]}]);
+        let read = |metas: &serde_json::Value| style.local_policy(metas, root.path());
+        assert!(read(&metas).is_err());
+        std::fs::write(&path, "Credit\r\nExample").unwrap();
+        assert_eq!(read(&metas).unwrap(), "Credit\nExample");
+        metas[0]["name"] = "Other".into();
+        assert!(read(&metas).is_err());
+        metas[0]["name"] = "Singer".into();
+        metas[0]["speaker_uuid"] = "../character_info/abc-123".into();
+        assert!(read(&metas).is_err());
+        metas[0]["speaker_uuid"] = "abc-123".into();
+        std::fs::write(&path, vec![b'x'; 256 * 1024 + 1]).unwrap();
+        assert!(read(&metas).is_err());
     }
 
     #[test]

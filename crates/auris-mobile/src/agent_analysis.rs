@@ -335,6 +335,7 @@ mod tests {
             json!(["Default", "First"])
         );
         assert_eq!(catalog["voices"][0]["automatic_access"], true);
+        assert_eq!(catalog["voices"][0]["runtime"], "voicevox_engine");
         assert!(!text.contains(&url));
         assert_eq!(catalog["voices"][0]["voice"], path.to_str().unwrap());
         let choose = |file: &std::path::Path| Command::SetSingerVoice {

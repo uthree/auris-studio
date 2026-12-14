@@ -55,7 +55,9 @@ impl Policy {
         if self.source != url {
             return None;
         }
+        let local = url.trim().trim_end_matches('/') == "voicevox://local";
         let text = match &self.text {
+            Some(Err(())) if local => Key::VoiceCorePolicyUnavailable.get(lang),
             Some(Ok(text)) => text.as_str(),
             Some(Err(())) => Key::VoicePolicyUnavailable.get(lang),
             None => Key::VoiceSetupChecking.get(lang),
@@ -68,7 +70,14 @@ impl Policy {
                 .gap_1()
                 .text_sm()
                 .child(style.label())
-                .child(Key::VoicePolicySource.get(lang))
+                .child(
+                    if local {
+                        Key::VoiceCorePolicySource
+                    } else {
+                        Key::VoicePolicySource
+                    }
+                    .get(lang),
+                )
                 .child(
                     div()
                         .id(("voice-policy", style.id as usize))

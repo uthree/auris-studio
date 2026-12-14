@@ -19,7 +19,7 @@ mod voicevox;
 #[cfg(target_os = "android")]
 pub use voicevox::native::{
     install_voicevox_core_models, remove_voicevox_core_models, set_voicevox_core_directory,
-    voicevox_core_installed, voicevox_core_metas,
+    voicevox_core_installed, voicevox_core_metas, with_voicevox_core_resources,
 };
 
 /// The reserved in-process singing endpoint, available on Android only.

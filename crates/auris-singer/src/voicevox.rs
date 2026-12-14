@@ -1198,6 +1198,10 @@ impl SingingBackend for VoicevoxBackend {
         &self.path
     }
 
+    fn uses_voicevox_core(&self) -> bool {
+        crate::is_voicevox_core(&self.config.url)
+    }
+
     fn automatic_access_safe(&self) -> bool {
         self.automatic_access_safe
     }
