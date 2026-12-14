@@ -15,6 +15,7 @@ pub(super) struct ArchiveReview {
     copy_dir: tempfile::TempDir,
     job: auris_session::SaveJob,
     confirming: bool,
+    connections: bool,
     notices: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
 }
 
@@ -156,8 +157,11 @@ impl PianoRoll {
                 job,
                 notices: Default::default(),
                 confirming: false,
+                connections: false,
             };
-            if !review.job.voice_bank_entries().is_empty() {
+            if !review.job.voice_bank_entries().is_empty()
+                || !review.job.voice_connection_entries().is_empty()
+            {
                 view.document_transfer = Some(Key::MobileZipReading.get(ui_language()));
                 cx.spawn(async move |view, cx| {
                     let review = cx
@@ -204,11 +208,55 @@ impl PianoRoll {
                     v.project_browser.archive = None;
                     cx.notify();
                 })),
-            )
+            );
+        let connections = review.job.voice_connection_entries();
+        if !connections.is_empty() {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .child(Key::MobileZipConnectionHelp.get(lang)),
+            );
+            for (track, voice, path) in connections {
+                let entry = path.resolve(Some(Path::new(""))).unwrap_or_default();
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .flex_shrink_0()
+                        .child(format!("{track} — {voice} ({})", entry.display())),
+                );
+            }
+            body = body.child(
+                action(
+                    "zip-connections",
+                    if review.connections {
+                        Key::MobileZipConnectionOn
+                    } else {
+                        Key::MobileZipConnectionOff
+                    },
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    if let Some(review) = &mut v.project_browser.archive {
+                        review.connections = !review.connections;
+                        review.confirming = false;
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        let banks = review.job.voice_bank_entries();
+        if banks.is_empty() {
+            return div().flex().flex_col().flex_1().min_h_0().child(
+                body.child(
+                    action("zip-continue", Key::MobileZipContinue)
+                        .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
+                ),
+            );
+        }
+        body = body
             .child(Key::MobileZipVoices.get(lang))
             .child(div().text_sm().child(Key::MobileZipVoiceHelp.get(lang)));
         let mut seen = std::collections::HashSet::new();
-        for (track, voice, path) in review.job.voice_bank_entries() {
+        for (track, voice, path) in banks {
             let entry = path.resolve(Some(Path::new(""))).unwrap_or_default();
             body = body.child(
                 div()
@@ -314,8 +362,14 @@ impl PianoRoll {
             name,
             copy_dir,
             job,
+            connections,
             ..
         } = review;
+        let job = if connections {
+            job
+        } else {
+            job.without_voice_connections()
+        };
         self.start_file_export(
             name,
             ZIP,

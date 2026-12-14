@@ -459,7 +459,31 @@ impl SaveJob {
     /// Track, voice and relative entry for each managed bank this snapshot would copy.
     /// Multiple tracks may share one bank. External libraries are never collected here.
     pub fn voice_bank_entries(&self) -> Vec<(String, String, AssetPath)> {
-        self.voice_banks
+        self.voice_entries(&self.voice_banks)
+    }
+
+    /// Track, voice and file for each project-local VOICEVOX connection in this copy.
+    pub fn voice_connection_entries(&self) -> Vec<(String, String, AssetPath)> {
+        self.voice_entries(&self.voices)
+    }
+
+    /// Keep relative voice references without copying connection files into a shared folder.
+    pub fn without_voice_connections(mut self) -> Self {
+        for asset in self.voices.drain(..) {
+            if let Some(voice) = self
+                .project
+                .track_mut(asset.track)
+                .and_then(|track| track.kind.as_singer_mut())
+                .and_then(|singer| singer.voice.as_mut())
+            {
+                voice.path = asset.stored;
+            }
+        }
+        self
+    }
+
+    fn voice_entries(&self, assets: &[VoiceAssetCopy]) -> Vec<(String, String, AssetPath)> {
+        assets
             .iter()
             .filter_map(|asset| {
                 let track = self.project.track(asset.track)?;
@@ -3840,6 +3864,43 @@ mod tests {
             r#"{"format_version":1,"name":"Test singer","styles":[{"name":"Ritsu","query_style_id":6000,"decode_style_id":3009}]}"#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn shared_copy_can_omit_voicevox_connections_without_losing_style_or_source() {
+        let scratch = Scratch::new("share-voicevox");
+        let mut live = session();
+        live.save_as(&scratch.join("First.auris")).unwrap();
+        let original = scratch.join("First/test.voicevox.json");
+        write_voicevox_connection(&original);
+        let track = live.add_singer_track("Vocal");
+        live.set_singer_voice(track, Some(&original)).unwrap();
+        live.set_singer_speaker(track, Some("Ritsu")).unwrap();
+        let job = live.begin_save_as(&scratch.join("Share.auris")).unwrap();
+        assert!(job.voice_bank_entries().is_empty());
+        let entries = job.voice_connection_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].2, AssetPath::inside("test.voicevox.json"));
+        let saved = job
+            .without_voice_connections()
+            .write_copy_without_voice_banks(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert!(saved.uncollected.is_empty());
+        assert!(original.is_file());
+        assert!(
+            !saved
+                .document
+                .parent()
+                .unwrap()
+                .join("test.voicevox.json")
+                .exists()
+        );
+        let mut reopened = session();
+        reopened.open(&saved.document).unwrap();
+        let voice = reopened.singer_voice(track).unwrap().unwrap();
+        assert_eq!(voice.path, AssetPath::inside("test.voicevox.json"));
+        assert_eq!(voice.speaker.as_deref(), Some("Ritsu"));
     }
 
     #[test]
