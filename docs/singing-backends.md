@@ -265,6 +265,9 @@ styles took about four minutes. A measurement is looked up by the voice file's p
 name, so measure again after editing the file; a new version of the probe discards the old
 measurements.
 
+The [voice map](voice-map.md) shows a speaker's measured range beside how it sounds, and the
+agent's `search_voices` checks a melody span against it.
+
 ## Adding a curve predictor
 
 `auris_singer::CurveGenerator` is the common interface for a backend that predicts pitch,
