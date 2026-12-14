@@ -168,40 +168,7 @@ impl Default for VoicevoxFields {
     }
 }
 
-struct DiffSingerFields {
-    folder: TextField,
-    phonemes: TextField,
-    acoustic: TextField,
-    vocoder: TextField,
-    sample_rate: TextField,
-    hop: TextField,
-    mel_bins: TextField,
-    mel_base: TextField,
-    continuous: bool,
-    variable_depth: bool,
-    key_shift: bool,
-    speed: bool,
-}
-
-impl Default for DiffSingerFields {
-    fn default() -> Self {
-        let setup = DiffSingerSetup::default();
-        Self {
-            folder: TextField::new(String::new()),
-            phonemes: TextField::new(setup.phonemes),
-            acoustic: TextField::new(setup.acoustic),
-            vocoder: TextField::new(setup.vocoder),
-            sample_rate: TextField::new(setup.sample_rate.to_string()),
-            hop: TextField::new(setup.hop_size.to_string()),
-            mel_bins: TextField::new(setup.num_mel_bins.to_string()),
-            mel_base: TextField::new(setup.mel_base),
-            continuous: setup.use_continuous_acceleration,
-            variable_depth: setup.use_variable_depth,
-            key_shift: setup.use_key_shift_embed,
-            speed: setup.use_speed_embed,
-        }
-    }
-}
+type DiffSingerFields = crate::ui::diffsinger_form::Fields<TextField>;
 
 struct LeapSingerFields {
     setup: LeapSingerSetup,
@@ -297,7 +264,7 @@ impl VoiceSetupWindow {
             checking: false,
             saving: false,
             request_generation: 0,
-            diffsinger: DiffSingerFields::default(),
+            diffsinger: DiffSingerFields::new(DiffSingerSetup::default(), TextField::new),
             leapsinger: LeapSingerSetup::default().into(),
             status: String::new(),
             status_failed: false,
@@ -771,20 +738,7 @@ impl VoiceSetupWindow {
 
     fn render_diffsinger(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
-        let toggles = [
-            (
-                Key::VoiceSetupContinuous,
-                self.diffsinger.continuous,
-                0usize,
-            ),
-            (
-                Key::VoiceSetupVariableDepth,
-                self.diffsinger.variable_depth,
-                1,
-            ),
-            (Key::VoiceSetupKeyShift, self.diffsinger.key_shift, 2),
-            (Key::VoiceSetupSpeed, self.diffsinger.speed, 3),
-        ];
+        let toggles = self.diffsinger.toggles();
         div()
             .flex()
             .flex_col()
@@ -803,34 +757,23 @@ impl VoiceSetupWindow {
                 self.render_field(Field::DiffMelBins, Key::VoiceSetupMelBins, cx),
                 self.render_field(Field::DiffMelBase, Key::VoiceSetupMelBase, cx),
             ])
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(toggles.into_iter().map(|(label, active, index)| {
-                        button(
-                            ("diff-option", index),
-                            self.t(label),
-                            ButtonStyle::Normal,
-                            active,
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                match index {
-                                    0 => this.diffsinger.continuous = !this.diffsinger.continuous,
-                                    1 => {
-                                        this.diffsinger.variable_depth =
-                                            !this.diffsinger.variable_depth
-                                    }
-                                    2 => this.diffsinger.key_shift = !this.diffsinger.key_shift,
-                                    _ => this.diffsinger.speed = !this.diffsinger.speed,
-                                }
-                                cx.notify();
-                            }),
-                        )
-                    })),
-            )
+            .child(div().flex().flex_wrap().gap_1().children(toggles.map(
+                |(label, active, index)| {
+                    button(
+                        ("diff-option", index),
+                        self.t(label),
+                        ButtonStyle::Normal,
+                        active,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.invalidate_request();
+                            this.diffsinger.toggle(index);
+                            cx.notify();
+                        }),
+                    )
+                },
+            )))
             .into_any_element()
     }
 
@@ -978,32 +921,7 @@ impl VoiceSetupWindow {
     }
 
     fn diffsinger_setup(&self) -> Result<DiffSingerSetup, String> {
-        Ok(DiffSingerSetup {
-            folder: PathBuf::from(self.diffsinger.folder.content().trim()),
-            phonemes: self.diffsinger.phonemes.content().trim().into(),
-            acoustic: self.diffsinger.acoustic.content().trim().into(),
-            vocoder: self.diffsinger.vocoder.content().trim().into(),
-            sample_rate: parse(
-                &self.diffsinger.sample_rate,
-                self.t(Key::VoiceSetupSampleRate),
-                self.language,
-            )?,
-            hop_size: parse(
-                &self.diffsinger.hop,
-                self.t(Key::VoiceSetupHopSize),
-                self.language,
-            )?,
-            num_mel_bins: parse(
-                &self.diffsinger.mel_bins,
-                self.t(Key::VoiceSetupMelBins),
-                self.language,
-            )?,
-            mel_base: self.diffsinger.mel_base.content().trim().into(),
-            use_continuous_acceleration: self.diffsinger.continuous,
-            use_variable_depth: self.diffsinger.variable_depth,
-            use_key_shift_embed: self.diffsinger.key_shift,
-            use_speed_embed: self.diffsinger.speed,
-        })
+        self.diffsinger.parse(self.language, TextField::content)
     }
 
     fn choose_engine(&mut self, cx: &mut Context<Self>) {
@@ -1024,12 +942,33 @@ impl VoiceSetupWindow {
     }
 
     fn choose_voicebank(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_request();
+        let generation = self.request_generation;
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new().pick_folder().await;
             if let Some(picked) = picked {
-                let path = picked.path().display().to_string();
+                let folder = picked.path().to_path_buf();
+                let result = cx
+                    .background_executor()
+                    .spawn(
+                        async move { auris_session::voice_setup::read_diffsinger_setup(&folder) },
+                    )
+                    .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.diffsinger.folder = TextField::new(path);
+                    if this.saving || generation != this.request_generation {
+                        return;
+                    }
+                    match result {
+                        Ok(setup) => {
+                            this.diffsinger = DiffSingerFields::new(setup, TextField::new);
+                            this.status_failed = false;
+                            this.status.clear();
+                        }
+                        Err(error) => {
+                            this.status = error.to_string();
+                            this.status_failed = true;
+                        }
+                    }
                     this.active = Field::DiffFolder;
                     cx.notify();
                 });
@@ -1686,18 +1625,6 @@ impl AurisApp {
             Err(error) => self.set_status(error.to_string()),
         }
     }
-}
-
-fn parse<T: std::str::FromStr>(
-    field: &TextField,
-    label: &str,
-    language: Language,
-) -> Result<T, String> {
-    field
-        .content()
-        .trim()
-        .parse()
-        .map_err(|_| messages::voice_setup_invalid_field(language, label))
 }
 
 #[cfg(test)]

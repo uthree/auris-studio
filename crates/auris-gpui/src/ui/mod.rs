@@ -38,6 +38,7 @@ mod contour_graph;
 mod convert;
 #[cfg(test)]
 mod design_language_tests;
+pub(crate) mod diffsinger_form;
 pub mod drop;
 pub mod drum_assignments;
 pub mod drum_editor;

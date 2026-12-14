@@ -27,6 +27,10 @@ use crate::{
 
 use super::{PianoRoll, button, singer_labels};
 
+#[path = "gpui_singer/diff.rs"]
+mod diff;
+#[path = "../../auris-gpui/src/ui/diffsinger_form.rs"]
+mod diffsinger_form;
 #[path = "gpui_singer/leap.rs"]
 mod leap;
 #[path = "gpui_singer/voicevox.rs"]
@@ -43,6 +47,7 @@ enum Menu {
     Speakers,
     #[cfg(target_os = "android")]
     CoreModels(TrackId, bool),
+    Diff(Box<diff::Form>),
     Leap(Box<leap::Form>),
     Voicevox(Box<voicevox::Setup>),
     VoicevoxStyles(Box<voicevox::Styles>),
@@ -158,6 +163,7 @@ impl SingerPanel {
             Menu::CoreModels(id, confirm) if *id == track => {
                 Some(core_controls(track, *confirm, cx))
             }
+            Menu::Diff(form) if form.track == track => Some(form.render(cx)),
             Menu::Leap(form) if form.track == track => Some(form.render(cx)),
             Menu::Voicevox(form) if form.track == track => Some(form.render(cx)),
             Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
@@ -515,6 +521,16 @@ impl SingerPanel {
                     ),
                 )
                 .child(
+                    button("diff-setup", Key::BrowserSetupDiffSinger.get(ui_language()))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Err(error) = view.start_voice_import(track, ImportMode::Diff, cx)
+                            {
+                                view.report_singer_error(error, cx);
+                            }
+                        })),
+                )
+                .child(
                     button("leap-setup", Key::BrowserSetupLeapSinger.get(ui_language()))
                         .min_h(px(44.))
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -627,10 +643,12 @@ enum ImportMode {
     Library,
     Project,
     ReplaceCore,
+    Diff,
     Leap,
 }
 
 enum ImportedVoice {
+    Diff(Box<diff::Form>),
     Leap(Box<leap::Form>),
     #[cfg(target_os = "android")]
     Core,
@@ -1321,6 +1339,10 @@ impl PianoRoll {
                     Ok(Ok(true)) => {
                         break executor
                             .spawn(async move {
+                                if mode == ImportMode::Diff {
+                                    return diff::Form::open(track, staging, shelf)
+                                        .map(|form| Some(ImportedVoice::Diff(Box::new(form))));
+                                }
                                 if mode == ImportMode::Leap {
                                     return leap::Form::open(track, staging, shelf)
                                         .map(|form| Some(ImportedVoice::Leap(Box::new(form))));
@@ -1368,6 +1390,11 @@ impl PianoRoll {
                     Ok(Some(ImportedVoice::Core)) => {
                         if view.editor.as_ref().is_ok_and(|editor|editor.document()==document) {
                             view.open_local_voicevox_setup(track,cx);
+                        }
+                    }
+                    Ok(Some(ImportedVoice::Diff(form))) => {
+                        if view.editor.as_ref().is_ok_and(|editor| editor.document() == document && editor.track() == track) {
+                            view.singer.menu = Menu::Diff(form);
                         }
                     }
                     Ok(Some(ImportedVoice::Leap(form))) => {

@@ -233,6 +233,7 @@ impl VoicevoxCatalog {
 
 /// The supported part of a DiffSinger deployment configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiffSingerSetup {
     /// Voicebank folder in which `dsconfig.yaml` is written.
     #[serde(skip)]
@@ -254,6 +255,7 @@ pub struct DiffSingerSetup {
     /// Whether the acoustic model accepts a continuous diffusion step count.
     pub use_continuous_acceleration: bool,
     /// Whether the acoustic model accepts a variable diffusion depth.
+    #[serde(alias = "use_shallow_diffusion")]
     pub use_variable_depth: bool,
     /// Whether the model accepts the neutral key-shift input.
     pub use_key_shift_embed: bool,
@@ -1099,6 +1101,60 @@ struct EngineStyle {
     kind: String,
 }
 
+/// Opens supported fields in an existing bank or starts a new configuration
+/// when the selected folder does not yet have a dsconfig.yaml.
+pub fn read_diffsinger_setup(folder: &Path) -> Result<DiffSingerSetup, VoiceSetupError> {
+    let mut setup: DiffSingerSetup = match read_voice_config(&folder.join("dsconfig.yaml")) {
+        Ok(raw) => serde_yaml_ng::from_slice(&raw).map_err(|error| {
+            VoiceSetupError::Invalid(format!(
+                "Invalid existing DiffSinger configuration: {error}"
+            ))
+        })?,
+        Err(VoiceSetupError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound && folder.is_dir() =>
+        {
+            DiffSingerSetup::default()
+        }
+        Err(error) => return Err(error),
+    };
+    setup.folder = folder.to_owned();
+    Ok(setup)
+}
+
+/// Writes a portable DiffSinger bank from a document picker copy. Paths entered
+/// in the form must stay within that copy even before probing for missing files.
+pub fn write_portable_diffsinger_config(
+    setup: &DiffSingerSetup,
+) -> Result<PathBuf, VoiceSetupError> {
+    let root = setup.folder.canonicalize()?;
+    for entry in [&setup.acoustic, &setup.phonemes, &setup.vocoder] {
+        if entry.contains(['\\', ':'])
+            || Path::new(entry).components().any(|part| {
+                !matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            return Err(VoiceSetupError::Invalid(
+                "Choose files inside the selected voice folder".into(),
+            ));
+        }
+    }
+    for file in [
+        setup.folder.join(&setup.acoustic),
+        setup.folder.join(&setup.phonemes),
+        setup.folder.join(&setup.vocoder).join("vocoder.yaml"),
+    ] {
+        if file.try_exists()? && !file.canonicalize()?.starts_with(&root) {
+            return Err(VoiceSetupError::Invalid(
+                "Choose files inside the selected voice folder".into(),
+            ));
+        }
+    }
+    write_diffsinger_config(setup)
+}
+
 /// Validates and writes `dsconfig.yaml` into a DiffSinger voicebank folder.
 pub fn write_diffsinger_config(setup: &DiffSingerSetup) -> Result<PathBuf, VoiceSetupError> {
     if !setup.folder.is_dir() {
@@ -1169,6 +1225,8 @@ pub fn write_diffsinger_config(setup: &DiffSingerSetup) -> Result<PathBuf, Voice
     let supported = supported.as_mapping().ok_or_else(|| {
         VoiceSetupError::Encode("DiffSinger setup must encode as a mapping".into())
     })?;
+    // The reader accepts this old spelling but rejects duplicate aliases.
+    fields.remove("use_shallow_diffusion");
     // The setup form edits only its own fields; the voicebank owns every auxiliary setting.
     for (key, value) in supported {
         fields.insert(key.clone(), value.clone());
@@ -1882,6 +1940,43 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn portable_diffsinger_setup_preserves_extra_fields_and_upgrades_depth_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let path = folder.join("dsconfig.yaml");
+        let mut setup = read_diffsinger_setup(folder).unwrap();
+        assert_eq!(setup.hop_size, 512);
+        assert!(!path.exists());
+        std::fs::create_dir(folder.join("dsvocoder")).unwrap();
+        for file in ["phonemes.txt", "custom.onnx", "dsvocoder/vocoder.yaml"] {
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+        std::fs::write(
+            &path,
+            "acoustic: custom.onnx\nuse_shallow_diffusion: true\nmax_depth: 600\nnum_mel_bins: 2\n",
+        )
+        .unwrap();
+        setup = read_diffsinger_setup(folder).unwrap();
+        assert!(setup.use_variable_depth);
+        assert_eq!(setup.num_mel_bins, 2);
+        write_portable_diffsinger_config(&setup).unwrap();
+        assert_eq!(read_diffsinger_setup(folder).unwrap(), setup);
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(original.contains("max_depth: 600"));
+        assert!(!original.contains("use_shallow_diffusion"));
+        for unsafe_path in [
+            "../custom.onnx",
+            "/custom.onnx",
+            "C:/custom.onnx",
+            r"..\custom.onnx",
+        ] {
+            setup.acoustic = unsafe_path.into();
+            assert!(write_portable_diffsinger_config(&setup).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]
