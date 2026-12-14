@@ -602,50 +602,16 @@ impl Approval {
                     track_name(*track)
                 ),
             ),
-            Command::DiagnoseSong { comparisons } => (
-                "comparing vocal phrases",
-                comparisons
-                    .iter()
-                    .map(|pair| {
-                        format!(
-                            "Clip #{} → #{} · {} notes",
-                            pair.reference.clip,
-                            pair.target.clip,
-                            pair.target.notes.len()
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+            Command::DiagnoseSong { .. } | Command::RepairLyrics { .. } => (
+                match &parsed {
+                    Command::RepairLyrics { request } if request.apply => "repairing lyrics",
+                    Command::RepairLyrics { .. } => "previewing lyric repairs",
+                    _ => "comparing vocal phrases",
+                },
+                agent_approval::vocal_details(editor.session(), &command, |key| {
+                    key.get(ui_language())
+                })?,
             ),
-            Command::RepairLyrics { request } => {
-                let candidates = request
-                    .candidates
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        let reading = c
-                            .reading
-                            .as_ref()
-                            .map(|s| format!(" ({s})"))
-                            .unwrap_or_default();
-                        format!("{}. {}{reading}", i + 1, c.text)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let (label, action) = if request.apply {
-                    ("repairing lyrics", "Apply the first passing reading")
-                } else {
-                    ("previewing lyric repairs", "Preview only")
-                };
-                (
-                    label,
-                    format!(
-                        "{action} · Clip #{} · {} notes\n{candidates}",
-                        request.target.clip,
-                        request.target.notes.len()
-                    ),
-                )
-            }
             Command::AnalyzeLyrics { text, .. } => (
                 "analyzing lyrics",
                 format!(

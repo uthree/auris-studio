@@ -154,6 +154,9 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.list_voices" => Some(Key::AgentApprovalListVoices),
         "edit_project.set_singer_voice" => Some(Key::AgentApprovalSetVoice),
         "edit_project.sing" => Some(Key::AgentApprovalSing),
+        "edit_project.repair_lyrics" if operation.mutating => Some(Key::AgentRepairApply),
+        "edit_project.repair_lyrics" => Some(Key::AgentRepairPreview),
+        "edit_project.diagnose_song" => Some(Key::AgentComparePhrases),
         "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
         "edit_project.inspect_instrument" => Some(Key::AgentApprovalReadPatch),
@@ -248,6 +251,53 @@ fn vocal_change(edit: &serde_json::Value, t: &impl Fn(Key) -> &'static str) -> O
     Some(format!("{} #{index} · {change}", t(Key::AgentVocalNote)))
 }
 
+fn phrase_details(
+    session: &auris_session::Session,
+    span: &serde_json::Value,
+    role: Key,
+    t: &impl Fn(Key) -> &'static str,
+) -> Option<String> {
+    use auris_session::prelude::ClipId;
+    let id = ClipId(span["clip"].as_u64()?);
+    let indices = span["notes"].as_array()?;
+    if !(1..=256).contains(&indices.len()) {
+        return None;
+    }
+    let mut indices = indices
+        .iter()
+        .map(|i| usize::try_from(i.as_u64()?).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let mut line = format!("{} · {} #{}", t(role), t(Key::InspectorClip), id.0);
+    if let Some((track, clip)) = session.project().midi_clip(id) {
+        if let Some(track) = session.project().track(track) {
+            line.push_str(&format!(
+                " · {} / {}",
+                vocal_excerpt(&track.name),
+                vocal_excerpt(&clip.name)
+            ));
+        }
+        if indices.iter().all(|&index| index < clip.notes.len()) {
+            indices.sort_by_key(|&index| (clip.notes[index].start, index));
+            let current = indices
+                .iter()
+                .flat_map(|&index| clip.notes[index].lyric.chars())
+                .take(121)
+                .collect::<String>();
+            line.push_str(&format!(
+                " · {} {}",
+                t(Key::AgentCurrentLyric),
+                vocal_excerpt(&current)
+            ));
+        }
+    }
+    let slots = indices
+        .iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{line} · {} {slots}", t(Key::AgentVocalNote)))
+}
+
 /// Describe the actual singer and take without loading a voice or contacting its engine.
 pub(crate) fn vocal_details(
     session: &auris_session::prelude::Session,
@@ -256,6 +306,76 @@ pub(crate) fn vocal_details(
 ) -> Option<String> {
     use auris_session::prelude::TrackId;
     let action = command["action"].as_str()?;
+    if action == "diagnose_song" || action == "repair_lyrics" {
+        let mut lines = Vec::new();
+        if action == "diagnose_song" {
+            let pairs = command["comparisons"].as_array()?;
+            if !(1..=16).contains(&pairs.len()) {
+                return None;
+            }
+            for (i, pair) in pairs.iter().enumerate() {
+                lines.push(format!(
+                    "{}. {}",
+                    i + 1,
+                    phrase_details(session, &pair["reference"], Key::AgentPhraseReference, &t)?
+                ));
+                lines.push(phrase_details(
+                    session,
+                    &pair["target"],
+                    Key::AgentPhraseTarget,
+                    &t,
+                )?);
+            }
+        } else {
+            lines.push(phrase_details(
+                session,
+                &command["target"],
+                Key::AgentPhraseTarget,
+                &t,
+            )?);
+            if !command["reference"].is_null() {
+                lines.push(phrase_details(
+                    session,
+                    &command["reference"],
+                    Key::AgentPhraseReference,
+                    &t,
+                )?);
+            }
+            if let Some(words) = command["required_keywords"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+            {
+                if words.len() > 32 {
+                    return None;
+                }
+                let words = words
+                    .iter()
+                    .map(|v| v.as_str().map(vocal_excerpt))
+                    .collect::<Option<Vec<_>>>()?;
+                lines.push(format!(
+                    "{} · {}",
+                    t(Key::AgentRequiredWords),
+                    words.join(", ")
+                ));
+            }
+            let candidates = command["candidates"].as_array()?;
+            if !(1..=3).contains(&candidates.len()) {
+                return None;
+            }
+            for (i, candidate) in candidates.iter().enumerate() {
+                let mut line = format!("{}. {}", i + 1, vocal_excerpt(candidate["text"].as_str()?));
+                if let Some(reading) = candidate["reading"].as_str() {
+                    line.push_str(&format!(
+                        " · {} {}",
+                        t(Key::AgentVocalReading),
+                        vocal_excerpt(reading)
+                    ));
+                }
+                lines.push(line);
+            }
+        }
+        return Some(lines.join("\n"));
+    }
     if matches!(action, "write_lyrics" | "edit_vocal_notes") {
         let id = auris_session::prelude::ClipId(command["clip"].as_u64()?);
         let mut lines = vec![format!("{} #{}", t(Key::InspectorClip), id.0)];
@@ -397,6 +517,47 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lyric_repair_cards_distinguish_preview_from_apply_and_keep_candidate_order() {
+        use auris_session::{
+            SessionOptions,
+            prelude::{Note, Session, Ticks},
+        };
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead");
+        let clip = session
+            .add_midi_clip(track, "Verse", Ticks::ZERO, Ticks::from_beats(4.))
+            .unwrap();
+        for (index, word) in ["a", "b"].into_iter().enumerate() {
+            let mut note = Note::new(60, Ticks(index as i64 * 480), Ticks(240));
+            note.lyric = word.to_owned();
+            session.add_note(clip, note).unwrap();
+        }
+        let before = session.project().clone();
+        let t = |key: Key| key.get(auris_i18n::Language::Japanese);
+        let target = json!({"clip":clip.0,"notes":[1,0]});
+        let reference = json!({"clip":clip.0,"notes":[0]});
+        let mut command = json!({"action":"repair_lyrics","expected_revision":"r1","target":target,"reference":reference,"required_keywords":["moon"],"candidates":[{"text":"first","reading":"kana"},{"text":"second"}]});
+        for key in [Key::AgentRepairPreview, Key::AgentRepairApply] {
+            let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            assert_eq!(approval_summary(&op, &command), Some(key));
+            let text = vocal_details(&session, &command, t).unwrap();
+            assert!(text.contains("ab") && text.contains("#0, #1") && text.contains("moon"));
+            assert!(
+                text.contains("kana")
+                    && text.contains("1. \"first\"")
+                    && text.contains("2. \"second\"")
+            );
+            command["apply"] = json!(true);
+        }
+        let diagnose = json!({"action":"diagnose_song","comparisons":[{"reference":reference,"target":target}]});
+        let text = vocal_details(&session, &diagnose, t).unwrap();
+        assert!(
+            text.contains(t(Key::AgentPhraseReference)) && text.contains(t(Key::AgentPhraseTarget))
+        );
+        assert_eq!(session.project(), &before);
+    }
 
     #[test]
     fn vocal_approval_shows_every_change_and_keeps_reading_separate() {
