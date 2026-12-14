@@ -19,6 +19,7 @@ struct Group {
     phones: Range<usize>,
     rest: bool,
     pinned: bool,
+    after_closure: bool,
 }
 
 // Keep note boundaries even when two adjacent syllables have identical tokens.
@@ -26,6 +27,7 @@ fn layout(frames: &SingerFrames, notes: &SingerScore) -> (Vec<Phone>, Vec<Group>
     let mut phones = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
     let mut start = 0;
+    let mut after_closure = false;
     for note in &notes.notes {
         let end = start + note.frame_length as usize;
         let mut first = phones.len();
@@ -62,7 +64,9 @@ fn layout(frames: &SingerFrames, notes: &SingerScore) -> (Vec<Phone>, Vec<Group>
             phones: first..phones.len(),
             rest: note.key.is_none(),
             pinned: note.timing_pinned || closure,
+            after_closure,
         });
+        after_closure = closure || (note.key.is_none() && note.timing_pinned);
         start = end;
     }
     (phones, groups)
@@ -189,6 +193,27 @@ fn apply(
             target = (group.frames.start + (count as f64 * sum / total).round() as usize)
                 .clamp(target + minimum[i], group.frames.end - reserved);
             let src = &phone.source;
+            // After a closure, the onset cannot anticipate the beat. Scaling
+            // its weight with a long vowel can delay the vowel by half a beat.
+            // Keep a single onset within its host allocation and leave room
+            // for both the vowel and any pickup belonging to the next note.
+            if group.after_closure && i == 0 && runs.len() > 1 {
+                let symbol = &old.inventory[old.phonemes[src.start] as usize];
+                let next = &runs[1];
+                let nucleus = &old.inventory[old.phonemes[next.source.start] as usize];
+                if !is_syllabic(symbol)
+                    && next.note_start == phone.note_start
+                    && is_syllabic(nucleus)
+                {
+                    let length = match symbol.as_str() {
+                        "t" | "k" | "p" => ((0.040 / old.hop_seconds).round() as usize)
+                            .max(1)
+                            .min(src.len()),
+                        _ => src.len(),
+                    };
+                    target = (group.frames.start + length).min(group.frames.end - reserved);
+                }
+            }
             let end = blend(src.end, target);
             frames.phonemes[at..end].fill(old.phonemes[src.start]);
             for t in at..end {
@@ -248,6 +273,33 @@ mod tests {
         let (phones, groups) = layout(&frames, &notes);
         apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1.0);
         assert_eq!(&frames.phonemes[..6], &[0, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn folded_and_written_closures_keep_onsets_short_without_moving_edits() {
+        for written in [true, false] {
+            for (symbol, expected) in [("t", 4), ("p", 4), ("k", 4), ("ɕ", 6)] {
+                let (mut frames, mut notes) = syllable(false);
+                notes.notes[0].timing_pinned = !written;
+                if written {
+                    notes.notes[0].key = Some(67);
+                    frames.inventory[0] = "ʔ".into();
+                }
+                frames.inventory[1] = symbol.into();
+                frames.hop_seconds = 0.01;
+                frames.phonemes.resize(45, 2);
+                frames.phonemes[5..11].fill(1);
+                frames.energy.resize(45, 1.);
+                frames.f0_hz.resize(45, 440.);
+                notes.notes[1].frame_length = 40;
+                let (phones, groups) = layout(&frames, &notes);
+                apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1.);
+                assert_eq!(
+                    frames.phonemes.iter().position(|&p| p == 2),
+                    Some(5 + expected)
+                );
+            }
+        }
     }
 
     #[test]

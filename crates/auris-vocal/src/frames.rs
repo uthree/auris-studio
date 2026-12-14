@@ -128,6 +128,7 @@ pub struct SingerFrames {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SingerNote {
     /// Preserve host timing for this entire note if any phoneme has a manual duration.
+    /// On a rest, reserve the full gap for a folded Japanese sokuon.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timing_pinned: bool,
     /// The equal-tempered key nearest where a sung note sounds, or `None` for a rest.
@@ -191,6 +192,7 @@ struct TimedNote<'a> {
     pitch: f32,
     /// A readable lyric, using saved pronunciation for non-kana and continuation notes.
     lyric: String,
+    folded_closure: bool,
     /// Attack strength, 0 to 1.
     velocity: f32,
     /// The phonemes sung, `a` where none were written.
@@ -413,8 +415,10 @@ pub fn render_score_with_origins(
             _ => {
                 sources.push(identity.map(|index| origins[index]));
                 score.notes.push(SingerNote {
-                    timing_pinned: active
-                        .is_some_and(|n| n.phoneme_seconds.iter().any(|&s| s > 0.0)),
+                    timing_pinned: match active {
+                        Some(n) => n.phoneme_seconds.iter().any(|&s| s > 0.0),
+                        None => previous_identity.is_some_and(|i: usize| notes[i].folded_closure),
+                    },
                     key,
                     frame_length: 1,
                     lyric: lyric.to_string(),
@@ -537,6 +541,8 @@ fn timed_notes_with_origins<'a>(
                         start: 0.0,
                         end: 0.0,
                         pitch: tuning.sounding_pitch(note.pitch) as f32,
+                        folded_closure: note.lyric.trim_end().ends_with(['っ', 'ッ'])
+                            && !phonemes.iter().any(|p| p == "ʔ"),
                         lyric: score_lyric(&note.lyric, &note.phonemes),
                         velocity: note.velocity.clamp(0.0, 1.0),
                         phonemes,
@@ -1051,6 +1057,19 @@ mod tests {
             [64, 67, 67],
             "a different simultaneous note and the later repeated syllable still sound"
         );
+    }
+
+    #[test]
+    fn only_the_gap_after_a_folded_closure_is_reserved() {
+        for (label, pinned) in [("あっ", true), ("アッ", true), ("あ", false)] {
+            let mut first = sung(67, 0., 0.75, &["a"]);
+            first.lyric = label.into();
+            let singer = track(vec![first, sung(67, 1., 1., &["t", "a"])]);
+            let score = render_score(&singer, &map(), &Tuning::standard());
+            assert_eq!(score.notes[2].key, None);
+            assert_eq!(score.notes[2].timing_pinned, pinned);
+            assert!(!score.notes[0].timing_pinned);
+        }
     }
 
     #[test]

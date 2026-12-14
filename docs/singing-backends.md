@@ -56,7 +56,11 @@ a duration predictor (`dur`). Auris fits the predicted phoneme lengths to the sc
 placing pickup consonants before the vowel beat when space permits. Across a rest, pickup consonants retain their host length
 within the available pause. Between sung notes, Auris reserves that length when the
 preceding syllable has room for it. Notes with explicit
-phoneme lengths retain their timing. Set `predict_dur: false` in the main bank config
+phoneme lengths retain their timing. For Japanese lyrics, a gap following a written
+trailing sokuon reserves the closure, just like a separate sokuon note.
+The duration predictor keeps the next single consonant within its host
+allocation and limits /t/, /k/ and /p/ to about 40 ms at full strength.
+Set `predict_dur: false` in the main bank config
 to keep the host timings.
 
 Auris also detects an optional `dspitch/dsconfig.yaml`. Its `linguistic` and
