@@ -400,7 +400,7 @@ impl Model {
             Self::Guitar => 0.806,
             Self::ElectricGuitar => 0.733,
             Self::Bass => 0.776,
-            Self::Violin => 1.345,
+            Self::Violin => 1.123,
             Self::Mallet => 0.634,
             Self::Bell => 0.329,
             Self::Clarinet => 2.481,
