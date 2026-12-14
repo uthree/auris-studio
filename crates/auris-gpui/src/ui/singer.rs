@@ -1,7 +1,6 @@
 //! The selected singer's voice, speaker and rendering state, kept beside its track controls.
 
-#[path = "singer_labels.rs"]
-mod labels;
+use super::singer_labels as labels;
 #[cfg(test)]
 #[path = "voicevox_speaker_tests.rs"]
 mod voicevox_speaker_tests;

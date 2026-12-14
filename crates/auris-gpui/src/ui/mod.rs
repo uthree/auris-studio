@@ -127,6 +127,7 @@ mod selection_geometry;
 pub(crate) mod silent_export;
 mod silent_export_ui;
 pub mod singer;
+mod singer_labels;
 pub(crate) mod singer_portrait;
 pub(crate) mod song_workshop;
 mod soundfont_picker;

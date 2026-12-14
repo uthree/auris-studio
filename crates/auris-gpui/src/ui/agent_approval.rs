@@ -1,6 +1,8 @@
 //! Shared live operation warning for desktop and Android approval cards.
+#[cfg(not(target_os = "android"))]
+use super::singer_labels;
 #[cfg(target_os = "android")]
-use crate::gpui;
+use crate::{gpui, gpui_roll::singer_labels};
 use auris_i18n::Key;
 use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
@@ -205,6 +207,9 @@ pub(crate) fn vocal_details(
         track.name,
         id.0
     )];
+    if let Ok(state) = session.singer_take_state(id) {
+        lines.push(t(singer_labels::take_key(state)).to_owned());
+    }
     if action == "set_singer_voice" {
         lines.push(format!(
             "{} · {}",
@@ -221,7 +226,12 @@ pub(crate) fn vocal_details(
     } else {
         match session.singer_voice_info(id) {
             Ok(Some(info)) => {
-                lines.push(format!("{} · {}", t(Key::SingerVoiceLabel), info.name));
+                lines.push(format!(
+                    "{} · {} ({})",
+                    t(Key::SingerVoiceLabel),
+                    info.name,
+                    t(singer_labels::backend_key(info.backend))
+                ));
                 lines.push(format!(
                     "{} · {}",
                     t(Key::SingerSpeakerLabel),
@@ -306,6 +316,10 @@ mod tests {
             t,
         )
         .unwrap();
+        assert!(active.contains(t(Key::VoiceBackendVoicevox)));
+        assert!(active.contains(t(Key::SingerTakeAbsent)));
+        assert!(requested.contains(t(Key::SingerTakeAbsent)));
+        assert!(!active.contains("127.0.0.1"));
         assert!(active.contains("Lead") && active.contains("Soft") && active.ends_with("· 17"));
         assert_eq!(session.revision(), revision);
         for (command, key) in [
