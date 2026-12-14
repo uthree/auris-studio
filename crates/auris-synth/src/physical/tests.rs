@@ -3436,6 +3436,21 @@ fn a_harp_and_a_timpano_ring_on_after_the_key_is_let_go() {
 }
 
 #[test]
+fn the_bass_timpano_keeps_its_note_and_a_soft_stroke_favours_it() {
+    let ratio = |velocity, start, end| {
+        let mut drum = rig(Model::Timpani, 48_000.0);
+        let audio = drum.render(120_000, &[on(41, velocity)]);
+        let partial = |multiple| windowed(&audio[start..end], 48_000.0, hz(41) * multiple);
+        partial(1.0) / partial(1.5)
+    };
+    let late = ratio(0.85, 72_000, 120_000);
+    assert!(late > 1.0, "late note/fifth {late}");
+    let soft = ratio(0.4, 7200, 24000);
+    let loud = ratio(0.85, 7200, 24000);
+    assert!(soft > loud * 2.0, "soft {soft}, loud {loud}");
+}
+
+#[test]
 fn a_timpanos_fifth_rings_on_after_its_note() {
     let mut drum = rig(Model::Timpani, 48_000.0);
     let audio = drum.render(144_000, &[on(50, 0.8)]);
@@ -3471,6 +3486,28 @@ fn a_timpanos_modes_ring_in_two_orientations_and_beat() {
     let spread =
         (steps.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / steps.len() as f64).sqrt();
     assert!(spread > 0.3, "steps of {steps:?}");
+}
+
+#[test]
+fn a_timpani_roll_keeps_the_mallet_sound_between_strokes() {
+    let mut drum = rig(Model::Timpani, 48_000.0);
+    drum.set_param("technique", 1.0);
+    let audio = drum.render(96_000, &[on(45, 0.7)]);
+    // A second difference rejects the pitched body. Measure the fluctuation of
+    // the remaining contact sound over five-millisecond windows.
+    let high: Vec<_> = audio[24_000..]
+        .windows(3)
+        .map(|x| x[0] - 2.0 * x[1] + x[2])
+        .collect();
+    let mut levels: Vec<_> = high
+        .as_chunks::<240>()
+        .0
+        .iter()
+        .map(|chunk| level_db(chunk))
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    let span = levels[levels.len() * 9 / 10] - levels[levels.len() / 10];
+    assert!((2.0..14.0).contains(&span), "contact range {span} dB");
 }
 
 #[test]
