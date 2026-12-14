@@ -566,7 +566,7 @@ impl VoiceSetupWindow {
         } else {
             &self.voicevox.decode
         };
-        let selected = selected.content().trim().parse::<u32>().ok();
+        let selected = selected.content();
         let id = if query {
             "voicevox-query-options"
         } else {
@@ -584,65 +584,63 @@ impl VoiceSetupWindow {
                 }),
                 &theme,
             ))
-            .child(
-                div()
-                    .id(id)
-                    .max_h(px(120.0))
-                    .overflow_y_scroll()
-                    .children(styles.iter().map(|style| {
-                        let chosen = style.clone();
-                        let style_id = style.id;
-                        button(
-                            (id, style.id as usize),
-                            style.label(),
-                            ButtonStyle::Normal,
-                            selected == Some(style.id),
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                this.select_style(&chosen, query);
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(move || format!("{id}-{style_id}"))
-                        .w_full()
-                        .justify_start()
-                        .h_auto()
-                        .min_h(Metrics::CONTROL_HEIGHT)
-                        .py_1()
-                    })),
-            )
+            .child(voicevox_form::style_list(
+                id,
+                styles,
+                selected,
+                120.,
+                |style, active| {
+                    let chosen = style.clone();
+                    let style_id = style.id;
+                    button(
+                        (id, style.id as usize),
+                        style.label(),
+                        ButtonStyle::Normal,
+                        active,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_style(&chosen, query);
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(move || format!("{id}-{style_id}"))
+                    .w_full()
+                    .justify_start()
+                    .h_auto()
+                    .min_h(Metrics::CONTROL_HEIGHT)
+                    .py_1()
+                    .flex_shrink_0()
+                },
+            ))
             .children(
-                styles
-                    .iter()
-                    .find(|style| Some(style.id) == selected)
-                    .map(|style| {
-                        let style = style.clone();
-                        let url = self.voicevox.url.content().trim().to_owned();
-                        button(
-                            if query {
-                                "query-policy"
-                            } else {
-                                "decode-policy"
-                            },
-                            self.t(Key::VoicePolicyOpen),
-                            ButtonStyle::Normal,
-                            false,
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                if this.voicevox.url.content().trim() == url {
-                                    crate::ui::voice_policy::Policy::request(
-                                        url.clone(),
-                                        style.clone(),
-                                        |v| Some(&mut v.policy),
-                                        this,
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )
-                    }),
+                voicevox_form::selected_style(styles, selected).map(|style| {
+                    let style = style.clone();
+                    let url = self.voicevox.url.content().trim().to_owned();
+                    button(
+                        if query {
+                            "query-policy"
+                        } else {
+                            "decode-policy"
+                        },
+                        self.t(Key::VoicePolicyOpen),
+                        ButtonStyle::Normal,
+                        false,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.voicevox.url.content().trim() == url {
+                                crate::ui::voice_policy::Policy::request(
+                                    url.clone(),
+                                    style.clone(),
+                                    |v| Some(&mut v.policy),
+                                    this,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                }),
             )
             .into_any_element()
     }

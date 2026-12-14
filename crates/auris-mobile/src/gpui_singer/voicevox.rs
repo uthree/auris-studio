@@ -143,11 +143,8 @@ impl Setup {
             );
         let pane = if let Some(catalog) = &self.catalog {
             let style = |id: &'static str, slot: StyleSlot, selected: &str| {
-                let label = slot
-                    .list(catalog)
-                    .iter()
-                    .find(|style| Some(style.id) == selected.parse::<u32>().ok())
-                    .map_or_else(|| selected.to_string(), VoicevoxStyle::label);
+                let current = voicevox_form::selected_style(slot.list(catalog), selected);
+                let label = current.map_or_else(|| selected.to_string(), VoicevoxStyle::label);
                 div()
                     .flex()
                     .flex_col()
@@ -165,19 +162,14 @@ impl Setup {
                                 }
                             })),
                     )
-                    .children(
-                        slot.list(catalog)
-                            .iter()
-                            .find(|s| Some(s.id) == selected.parse::<u32>().ok())
-                            .map(|style| {
-                                let style = style.clone();
-                                button((id, 0usize), Key::VoicePolicyOpen.get(ui_language()))
-                                    .min_h(px(44.))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        read_policy(v, style.clone(), cx)
-                                    }))
-                            }),
-                    )
+                    .children(current.map(|style| {
+                        let style = style.clone();
+                        button((id, 0usize), Key::VoicePolicyOpen.get(ui_language()))
+                            .min_h(px(44.))
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| read_policy(v, style.clone(), cx)),
+                            )
+                    }))
             };
             pane.child(messages::voicevox_engine_connected(
                 ui_language(),
@@ -195,16 +187,21 @@ impl Setup {
             ))
             .children(self.policy.render(&self.draft.url, ui_language()))
             .children(self.menu.map(|slot| {
-                div()
-                    .id("voicevox-setup-style-list")
-                    .max_h(px(216.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .children(slot.list(catalog).iter().enumerate().map(|(index, style)| {
+                let input = match slot {
+                    StyleSlot::Melody => &self.draft.query,
+                    StyleSlot::Singing => &self.draft.decode,
+                };
+                voicevox_form::style_list(
+                    "voicevox-setup-style-list",
+                    slot.list(catalog),
+                    input,
+                    216.,
+                    |style, active| {
                         let style = style.clone();
-                        button(("voicevox-setup-style", index), style.label())
+                        button(("voicevox-setup-style", style.id as usize), style.label())
+                            .when(active, |row| row.bg(crate::gpui::rgb(0x2563ab)))
+                            .min_h(px(44.))
+                            .mb(px(4.))
                             .flex_shrink_0()
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(form) = view.voicevox_setup(track) {
@@ -213,7 +210,8 @@ impl Setup {
                                     cx.notify();
                                 }
                             }))
-                    }))
+                    },
+                )
             }))
         } else {
             pane.child(Key::VoiceSetupChooseSingers.get(ui_language()))

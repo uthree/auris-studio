@@ -60,6 +60,41 @@ pub(crate) fn parse<'a>(
     })
 }
 
+#[cfg(target_os = "android")]
+use crate::gpui;
+use gpui::{div, prelude::*, px};
+
+/// Resolve a typed ID only within the current role's catalog.
+pub(crate) fn selected_style<'a>(
+    styles: &'a [VoicevoxStyle],
+    input: &str,
+) -> Option<&'a VoicevoxStyle> {
+    let id = input.trim().parse::<u32>().ok()?;
+    styles.iter().find(|style| style.id == id)
+}
+
+/// Both panels scroll the same list. Each host supplies its themed button.
+pub(crate) fn style_list<E: IntoElement>(
+    id: &'static str,
+    styles: &[VoicevoxStyle],
+    input: &str,
+    height: f32,
+    row: impl Fn(&VoicevoxStyle, bool) -> E,
+) -> gpui::Stateful<gpui::Div> {
+    let selected = selected_style(styles, input).map(|style| style.id);
+    div()
+        .id(id)
+        .max_h(px(height))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .children(
+            styles
+                .iter()
+                .map(|style| row(style, selected == Some(style.id))),
+        )
+}
+
 /// Keep a custom connection name when changing the singing style.
 pub(crate) fn suggested_name(
     name: &str,
@@ -67,11 +102,7 @@ pub(crate) fn suggested_name(
     previous_id: &str,
     selected: &VoicevoxStyle,
 ) -> Option<String> {
-    let previous = catalog.and_then(|c| {
-        c.decode
-            .iter()
-            .find(|s| Some(s.id) == previous_id.trim().parse::<u32>().ok())
-    });
+    let previous = catalog.and_then(|c| selected_style(&c.decode, previous_id));
     (name == VoicevoxSetup::default().name || previous.is_some_and(|s| s.singer == name))
         .then(|| selected.singer.clone())
 }
@@ -79,6 +110,19 @@ pub(crate) fn suggested_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_matches_trimmed_ids_in_the_active_role_only() {
+        let styles = [VoicevoxStyle {
+            id: 3000,
+            singer: "Lead".into(),
+            name: "Soft".into(),
+        }];
+        assert_eq!(selected_style(&styles, " 3000 "), Some(&styles[0]));
+        for input in ["", "30", "3000x", "6000"] {
+            assert!(selected_style(&styles, input).is_none());
+        }
+    }
+
     #[test]
     fn manual_connection_round_trips_offline_and_rejects_partial_ids() {
         let input = |f| match f {
