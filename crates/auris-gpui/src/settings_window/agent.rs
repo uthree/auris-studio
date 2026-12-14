@@ -1140,10 +1140,7 @@ impl SettingsWindow {
             rows.push(note(self.t(Key::AgentOutputTokensHelp), &theme));
         }
         let limit = self.agent.prefs.tool_call_limit();
-        let mut limits = vec![100, 250, 500, 1000, 2000, 5000, 10000];
-        limits.push(limit);
-        limits.sort_unstable();
-        limits.dedup();
+        let limits = crate::ui::agent_limits::tool_calls(limit);
         rows.push(
             FormField::new(self.t(Key::AgentToolCallLimit))
                 .description(self.t(Key::AgentToolCallLimitHelp))
@@ -1169,7 +1166,7 @@ impl SettingsWindow {
                 .child(
                     self.dropdown(
                         "agent-tool-failure-limit",
-                        (1..=20usize)
+                        crate::ui::agent_limits::tool_failures()
                             .map(|n| (n, n.to_string(), String::new()))
                             .collect(),
                         &self.agent.prefs.tool_failure_limit(),

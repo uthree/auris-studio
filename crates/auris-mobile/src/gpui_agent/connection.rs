@@ -51,6 +51,10 @@ pub(super) struct Connection {
     #[serde(default)]
     pub(super) provider: Provider,
     #[serde(default)]
+    pub(super) max_tool_calls: Option<u32>,
+    #[serde(default)]
+    pub(super) max_tool_failures: Option<u8>,
+    #[serde(default)]
     pub(super) auto_compact_percent: Option<u8>,
     #[serde(default)]
     pub(super) context_tokens: Option<u32>,
@@ -98,6 +102,8 @@ impl Default for Connection {
     fn default() -> Self {
         Self {
             provider: Provider::Ollama,
+            max_tool_calls: None,
+            max_tool_failures: None,
             auto_compact_percent: None,
             context_tokens: None,
             output_tokens: None,
@@ -120,6 +126,8 @@ impl Connection {
             url: profile.server.clone(),
             model: profile.model.clone(),
             effort: profile.effort,
+            max_tool_calls: self.max_tool_calls,
+            max_tool_failures: self.max_tool_failures,
             auto_compact_percent: self.auto_compact_percent,
             context_tokens: if self.provider == Provider::Ollama {
                 self.context_tokens
@@ -245,6 +253,27 @@ impl Connection {
 mod tests {
     use super::*;
     use auris_session::agent_policy::Mode;
+
+    #[test]
+    fn tool_limits_survive_provider_changes_and_legacy_settings() {
+        let mut old = serde_json::to_value(Connection::default()).unwrap();
+        old.as_object_mut().unwrap().remove("max_tool_calls");
+        old.as_object_mut().unwrap().remove("max_tool_failures");
+        let mut settings: Connection = serde_json::from_value(old).unwrap();
+        assert_eq!(settings.preferences().tool_call_limit(), 1000);
+        assert_eq!(settings.preferences().tool_failure_limit(), 5);
+        settings.max_tool_calls = Some(250);
+        settings.max_tool_failures = Some(2);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.json");
+        settings.persist(&path).unwrap();
+        let mut saved: Connection = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for provider in [Provider::Relay, Provider::Ollama] {
+            saved.provider = provider;
+            assert_eq!(saved.preferences().tool_call_limit(), 250);
+            assert_eq!(saved.preferences().tool_failure_limit(), 2);
+        }
+    }
 
     #[test]
     fn persistent_grants_fail_closed_and_only_apply_to_the_requested_operation() {

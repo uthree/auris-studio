@@ -979,6 +979,7 @@ pub(super) struct AgentPanel {
     choosing_mode: bool,
     choosing_effort: bool,
     showing_rules: bool,
+    expanded_tool_limit: Option<Key>,
     path: Option<PathBuf>,
     voice_shelf: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
@@ -1026,6 +1027,7 @@ impl AgentPanel {
             choosing_mode: false,
             choosing_effort: false,
             showing_rules: false,
+            expanded_tool_limit: None,
             path,
             voice_shelf,
             input: None,
@@ -1283,6 +1285,8 @@ impl AgentPanel {
             settings.persist(path)?;
         }
         let policy_changed = self.settings.policy != settings.policy
+            || self.settings.max_tool_calls != settings.max_tool_calls
+            || self.settings.max_tool_failures != settings.max_tool_failures
             || self.settings.auto_compact_percent != settings.auto_compact_percent;
         let effort_changed = self.settings.provider == settings.provider
             && self.settings.profile().server == settings.profile().server
@@ -2515,6 +2519,85 @@ impl PianoRoll {
                         .child(Key::AgentOutputTokensHelp.get(ui_language())),
                 );
             }
+            let prefs = settings.preferences();
+            for (field, help, id, current) in [
+                (
+                    Key::AgentToolCallLimit,
+                    Key::AgentToolCallLimitHelp,
+                    "agent-tool-call-limit",
+                    prefs.tool_call_limit(),
+                ),
+                (
+                    Key::AgentToolFailureLimit,
+                    Key::AgentToolFailureLimitHelp,
+                    "agent-tool-failure-limit",
+                    prefs.tool_failure_limit(),
+                ),
+            ] {
+                let expanded = self.agent.expanded_tool_limit == Some(field);
+                rows = rows.child(
+                    button(
+                        id,
+                        format!(
+                            "{} {} · {current}",
+                            if expanded { "▾" } else { "▸" },
+                            field.get(ui_language())
+                        ),
+                    )
+                    .min_h(px(44.))
+                    .h_auto()
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.agent.expanded_tool_limit = (!expanded).then_some(field);
+                        cx.notify();
+                    })),
+                );
+                if expanded {
+                    let calls = field == Key::AgentToolCallLimit;
+                    let values = if calls {
+                        crate::agent_limits::tool_calls(current)
+                    } else {
+                        crate::agent_limits::tool_failures().collect()
+                    };
+                    rows = rows
+                        .child(
+                            div()
+                                .text_sm()
+                                .flex_shrink_0()
+                                .child(help.get(ui_language())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .flex_shrink_0()
+                                .gap(px(4.))
+                                .children(values.into_iter().map(|value| {
+                                    button((id, value), value.to_string())
+                                        .min_h(px(44.))
+                                        .min_w(px(44.))
+                                        .when(current == value, |row| row.bg(rgb(0x26635f)))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if !view.agent.can_switch_conversation() {
+                                                return;
+                                            }
+                                            let mut next = view.agent.settings.clone();
+                                            if calls {
+                                                next.max_tool_calls = Some(value as u32);
+                                            } else {
+                                                next.max_tool_failures = Some(value as u8);
+                                            }
+                                            view.agent.status =
+                                                view.agent.save_connection(next).err();
+                                            if view.agent.status.is_none() {
+                                                view.agent.expanded_tool_limit = None;
+                                            }
+                                            cx.notify();
+                                        }))
+                                })),
+                        );
+                }
+            }
             for (index, rule) in agent_approval::rules(&settings.policy).enumerate() {
                 let operation = rule.operation;
                 if let Some(name) = operation.strip_prefix("edit_project.") {
@@ -2668,6 +2751,7 @@ impl PianoRoll {
                                 view.agent.choosing_mode = false;
                                 view.agent.choosing_provider = false;
                                 view.agent.choosing_effort = false;
+                                view.agent.expanded_tool_limit = None;
                                 view.agent.showing_rules = true;
                                 cx.notify();
                             }
