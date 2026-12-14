@@ -13,6 +13,22 @@ pub struct SongPlanner {
     deadline: Instant,
 }
 
+// The planner cannot use tools. Advertising the editing schemas still consumes
+// most of a native model's 32K window before the first brief reaches the model.
+fn isolate_planner(prefs: &mut AgentPreferences) {
+    prefs.policy = Policy {
+        mode: Mode::Plan,
+        allow: vec![],
+        deny: vec!["*".into()],
+    };
+    if matches!(prefs.backend.as_str(), "" | "rig") {
+        prefs.withheld_tools = crate::host::ToolHost::catalog_for(true)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+    }
+}
+
 impl SongPlanner {
     pub(crate) fn conversation(prefs: AgentPreferences, prompt: String) -> Result<Self, String> {
         Self::conversation_with_attachments(prefs, prompt, &[], &crate::workshop::Route::Configured)
@@ -26,11 +42,7 @@ impl SongPlanner {
     ) -> Result<Self, String> {
         crate::validate_attachments(&prefs, attachments)?;
         let mut prefs = prefs;
-        prefs.policy = Policy {
-            mode: Mode::Plan,
-            allow: vec![],
-            deny: vec!["*".into()],
-        };
+        isolate_planner(&mut prefs);
         prefs.system_prompt = format!(
             "{}\n{}",
             crate::MUSICAL_DESIGN_INSTRUCTIONS,
@@ -53,11 +65,7 @@ impl SongPlanner {
         if brief.trim().is_empty() || brief.chars().count() > 12000 {
             return Err("Describe the song in 1..12000 characters".into());
         }
-        prefs.policy = Policy {
-            mode: Mode::Plan,
-            allow: vec![],
-            deny: vec!["*".into()],
-        };
+        isolate_planner(&mut prefs);
         prefs.system_prompt = format!(
             "You are a music director planning three song candidates.\n{}\n\
              This task selects directions, not authored notes. Apply the musical principles through \
@@ -194,9 +202,40 @@ mod tests {
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 1);
         let body: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
         let system = body["messages"][0]["content"][0]["text"].as_str().unwrap();
         assert!(system.contains(crate::MUSICAL_DESIGN_INSTRUCTIONS));
         assert!(system.contains("This task selects directions, not authored notes"));
+    }
+
+    #[test]
+    fn workshop_planner_omits_editing_schemas_from_the_first_request() {
+        let (url, seen) = crate::tests::mock_server(vec![crate::tests::completion(
+            r#"{"role":"assistant","content":"Which tempo?"}"#,
+            "stop",
+        )]);
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            backend: "rig".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let mut planner = SongPlanner::conversation(prefs, "Piano theme".into()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(answer) = planner.poll_text() {
+                assert!(answer.unwrap().contains("Which tempo?"));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+        assert!(requests[0].contains("Piano theme"));
     }
 
     #[test]
