@@ -282,8 +282,11 @@ impl AurisApp {
     }
     pub(super) fn motion_plots(&self, id: &str, frame: &MotionFrame, theme: &Theme) -> AnyElement {
         let color = |pitch| {
-            if id == "auris.physical.piano" {
-                super::physical_model::grand::color(theme, pitch)
+            if matches!(
+                id,
+                "auris.physical.piano" | "auris.physical.guitar" | "auris.physical.electric_guitar"
+            ) {
+                super::physical_model::surface::color(theme, pitch)
             } else {
                 voice_color(theme, pitch)
             }

@@ -213,8 +213,6 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
     // have the picture that suits them instead.
     for (id, analysis) in [
         ("auris.physical.clarinet", false),
-        ("auris.physical.guitar", false),
-        ("auris.physical.electric_guitar", false),
         ("auris.physical.bass", false),
         ("auris.physical.violin", false),
         ("auris.physical.bell", false),
@@ -291,9 +289,47 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn guitars_fret_and_strum_without_editing_the_track(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    for id in ["auris.physical.guitar", "auris.physical.electric_guitar"] {
+        let (_, mut utility) = open_model(&app, cx, id);
+        let before = app.read_with(&utility, |app, _| app.project().clone());
+        let b = utility.debug_bounds("guitar").unwrap();
+        assert!(utility.debug_bounds("physical-audition").is_none());
+        assert!(utility.debug_bounds("physical-body-0").is_none());
+        let at = |x: f32, y: f32| {
+            point(
+                b.left() + b.size.width * (x / 1000.),
+                b.top() + b.size.height * (y / 380.),
+            )
+        };
+        harness::press(&mut utility, at(490., 242.));
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            assert_eq!(app.physical_view.touch.unwrap().pitch, 52)
+        });
+        harness::release(&mut utility, at(490., 242.));
+        harness::paint(&app, &mut utility);
+        harness::press(&mut utility, at(745., 242.));
+        harness::paint(&app, &mut utility);
+        harness::drag_to(&mut utility, at(745., 138.));
+        harness::paint(&app, &mut utility);
+        harness::release(&mut utility, at(745., 138.));
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            assert_eq!(
+                app.physical_view.guitar.ringing,
+                [40, 45, 50, 55, 59, 64].map(Some)
+            );
+            assert_eq!(app.project(), &before);
+        });
+    }
+}
+
+#[gpui::test]
 fn a_string_is_pulled_aside_and_plucked_where_it_is_let_go(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
-    let (_, mut utility) = open_model(&app, cx, "auris.physical.guitar");
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.harp");
     let before = app.read_with(&utility, |app, _| app.project().clone());
     let lane = utility.debug_bounds("physical-body-0").unwrap();
     let grab = point(lane.left() + lane.size.width * 0.3, lane.center().y);

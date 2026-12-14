@@ -871,11 +871,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn piano_tile_uses_the_grand_without_capturing_keyboard_gestures(cx: &mut TestAppContext) {
+    fn instrument_tiles_use_the_read_only_grand_and_guitar(cx: &mut TestAppContext) {
         let (app, cx) = harness::open(cx);
         app.update(cx, |app, _| {
             app.session
                 .add_instrument_track("Piano", "auris.physical.piano")
+                .unwrap();
+            app.session
+                .add_instrument_track("Guitar", "auris.physical.guitar")
                 .unwrap();
         });
         toggle_grid_from_palette(cx);
@@ -883,6 +886,8 @@ mod tests {
         let tile = cx.debug_bounds("grand-thumbnail").unwrap();
         assert!(tile.size.width > px(0.) && tile.size.height > px(0.));
         assert!(cx.debug_bounds("grand-piano").is_none());
+        assert!(cx.debug_bounds("guitar-thumbnail").is_some());
+        assert!(cx.debug_bounds("guitar").is_none());
     }
 
     #[gpui::test]

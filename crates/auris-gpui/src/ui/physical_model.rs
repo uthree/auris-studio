@@ -14,7 +14,9 @@
 
 use std::{cell::Cell, rc::Rc};
 
-pub(super) mod grand;
+mod grand;
+mod guitar;
+pub(super) mod surface;
 use super::physical_bodies::{BodyPlot, BoreEnd, LANE_INSET, Shape, ring_fraction};
 use super::physical_stage::{DECAY_FRAMES, Resonance};
 use super::plugin_window::PluginSubject;
@@ -32,6 +34,7 @@ use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, canvas, div, prelude::*, px,
 };
+use surface::Surface;
 
 /// Lanes on screen, which is every voice a motion frame carries.
 const LANES: usize = auris_session::MOTION_VOICES;
@@ -54,6 +57,7 @@ pub(crate) struct PhysicalView {
     pub(crate) ringing: Option<u8>,
     /// Where each body was laid out on the last frame, to turn a pointer into a place on it.
     surfaces: Rc<[Cell<Option<Bounds<Pixels>>>; LANES]>,
+    guitar: guitar::Playing,
     grand_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Which picture of the instrument's inside is turning, and the angle it is seen from:
     /// azimuth and elevation, in degrees.
@@ -75,6 +79,7 @@ impl Default for PhysicalView {
             touch: None,
             ringing: None,
             surfaces: Rc::default(),
+            guitar: guitar::Playing::default(),
             grand_bounds: Rc::default(),
             resonance: Resonance::default(),
             // From above the near corner, low enough that a surface's height reads as height.
@@ -268,6 +273,15 @@ impl AurisApp {
             self.physical_view.ringing = None;
             return;
         };
+        for pitch in self
+            .physical_view
+            .guitar
+            .ringing
+            .iter_mut()
+            .filter_map(Option::take)
+        {
+            self.session.note_off(track, pitch);
+        }
         if self.physical_view.playing {
             self.session.note_off(track, self.physical_view.pitch);
             self.physical_view.playing = false;
@@ -436,6 +450,12 @@ impl AurisApp {
     /// The pointer moving with the press held: a pulled string follows it.
     pub(crate) fn drag_physical_body(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some((track, id)) = &self.physical_view.source
+            && guitar::matches(id)
+        {
+            guitar::drag(self, *track, position, cx);
+            return;
+        }
+        if let Some((track, id)) = &self.physical_view.source
             && id == "auris.physical.piano"
         {
             grand::drag(self, *track, position, cx);
@@ -469,6 +489,7 @@ impl AurisApp {
             return;
         };
         match Gesture::of(&id) {
+            Gesture::Pluck if guitar::matches(&id) => guitar::pluck(self, track, touch),
             Gesture::Pluck => {
                 self.session.touch_instrument(
                     track,
@@ -492,6 +513,7 @@ impl AurisApp {
         self.poll_physical_view();
         let (track, id) = self.physical_view.source.clone()?;
         let piano = id == "auris.physical.piano";
+        let guitar = guitar::matches(&id);
         let drums = is_drum_model(&id);
         let pads = is_pad_kit(&id);
         let oscillator = is_oscillator_model(&id);
@@ -608,9 +630,24 @@ impl AurisApp {
                     Key::VisualizerWaiting
                 }))),
             )
-            .child(toolbar.when(piano, |bar| bar.child(self.resonance_control(cx))));
-        if piano {
-            let surface = grand::Surface::new(&self.physical_view, &frame);
+            .child(toolbar.when(piano || id == "auris.physical.guitar", |bar| {
+                bar.child(self.resonance_control(cx))
+            }));
+        if piano || guitar {
+            let aspect = super::physical_stage::body_plate(&id);
+            let surface = Surface::new(&self.physical_view, &frame, aspect);
+            let picture = if piano {
+                grand::view(frame, &self.physical_view, surface, &theme, cx)
+            } else {
+                guitar::view(
+                    frame,
+                    &self.physical_view,
+                    surface,
+                    &theme,
+                    aspect.is_none(),
+                    cx,
+                )
+            };
             return Some(
                 div()
                     .id("physical-view")
@@ -618,12 +655,24 @@ impl AurisApp {
                     .child(
                         motion_card
                             .child(self.touch_tracker(cx))
-                            .child(grand::view(frame, &self.physical_view, surface, &theme, cx))
+                            .child(picture)
+                            .children(guitar.then(|| {
+                                Label::new(self.t(Key::PhysicalTouchPluck))
+                                    .size(TextSize::XSmall)
+                                    .color(TextColor::Faint)
+                            }))
                             .child(
-                                Label::new(self.t(match self.physical_view.resonance {
-                                    Resonance::Body => Key::PhysicalBodyCaption,
-                                    Resonance::Decay => Key::PhysicalDecayCaption,
-                                }))
+                                Label::new(
+                                    self.t(
+                                        match aspect
+                                            .map(|_| self.physical_view.resonance)
+                                            .unwrap_or(Resonance::Decay)
+                                        {
+                                            Resonance::Body => Key::PhysicalBodyCaption,
+                                            Resonance::Decay => Key::PhysicalDecayCaption,
+                                        },
+                                    ),
+                                )
                                 .size(TextSize::XSmall)
                                 .color(TextColor::Muted),
                             )
@@ -1290,7 +1339,7 @@ fn resting_geometry(id: &str, observed: MotionGeometry) -> MotionGeometry {
     }
 }
 
-/// A read-only overview of the grand, or the loudest body of another model.
+/// A read-only instrument overview, or the loudest body for lane-based models.
 pub(crate) fn model_thumbnail(
     id: String,
     frame: Option<MotionFrame>,
@@ -1300,6 +1349,9 @@ pub(crate) fn model_thumbnail(
     let frame = frame.unwrap_or_default();
     if id == "auris.physical.piano" {
         return grand::thumbnail(frame, theme);
+    }
+    if guitar::matches(&id) {
+        return guitar::thumbnail(frame, theme, id == "auris.physical.electric_guitar");
     }
     let loudest = (0..LANES)
         .filter(|index| active(&frame.voices[*index]))
