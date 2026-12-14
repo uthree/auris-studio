@@ -29,6 +29,8 @@
 
 use std::f32::consts::TAU;
 
+use auris_dsp::{Biquad, BiquadCoefficients};
+
 use super::calibration::dial;
 use super::dials;
 use super::rotors::{LANES, pole};
@@ -59,6 +61,9 @@ pub(crate) struct Crowd {
     pub lean: f32,
     /// Chooses this body's own layout.
     pub seed: u32,
+    /// Spread of individual mode radiation gains around the local mean, in octaves of amplitude
+    /// (zero keeps the default gentle 0.8..1.2 spread).
+    pub variation: f32,
 }
 
 /// What a body is, from which its modes are laid out for a sample rate.
@@ -81,6 +86,10 @@ pub(crate) struct BodySpec {
     /// resonance a box moves air out of one opening and in at another, and the two cancel:
     /// its output falls away at twelve decibels an octave.
     pub floor_hz: f32,
+    /// Frequency above which the top plate and bridge stop radiating efficiently, before scaling
+    /// (zero disables the extra roll-off). Above the bridge hill a wooden plate's radiation drops
+    /// faster than the 6 dB/octave skirt of a mode bank alone.
+    pub ceiling_hz: f32,
     /// Band over which the body's average level is brought to unity.
     pub reference: (f32, f32),
 }
@@ -210,7 +219,11 @@ impl BodySpec {
             let inside = direct_re * direct_re + spread * short.max(0.0);
             let mean = ((inside.sqrt() - direct_re) / spread).max(0.05 * wanted);
             let level = (mean / (std::f64::consts::FRAC_PI_2 * overlap)) as f32;
-            let size = 0.8 + 0.4 * seeded(crowd.seed, index * 4 + 2);
+            let size = if crowd.variation > 0.0 {
+                2.0_f32.powf(crowd.variation * (seeded(crowd.seed, index * 4 + 2) - 0.5))
+            } else {
+                0.8 + 0.4 * seeded(crowd.seed, index * 4 + 2)
+            };
             let reach = ((centre / span.0).ln() / (span.1 / span.0).ln()).clamp(0.0, 1.0);
             let lean = crowd.lean * reach.sqrt() * (2.0 * seeded(crowd.seed, index * 4 + 3) - 1.0);
             if centre < limit {
@@ -437,6 +450,11 @@ pub(crate) struct Radiator {
     /// Two one-pole high-pass stages on each output: the floor of what the body radiates.
     floor_state: [[f32; 2]; 2],
     floor_pole: f32,
+    /// Second-order Butterworth low-pass on each output (mid, side): the high-frequency radiation
+    /// roll-off of a wooden plate and bridge above the bridge hill.
+    ceiling: [Biquad; 2],
+    ceiling_coeff: BiquadCoefficients,
+    has_ceiling: bool,
     /// Gain of the unprocessed signal when the body control is turned down.
     dry_gain: f32,
     /// Control ticks since each signal last had anything in it.
@@ -545,6 +563,19 @@ impl Radiator {
         self.laid = modes;
         self.laid_scale = scale;
         self.floor_pole = (-TAU * (spec.floor_hz * scale).min(rate * 0.2) / rate).exp();
+        self.has_ceiling = spec.ceiling_hz > 0.0;
+        self.ceiling_coeff = if self.has_ceiling {
+            BiquadCoefficients::lowpass(
+                f64::from(rate),
+                (spec.ceiling_hz * scale).min(rate * 0.45),
+                std::f32::consts::FRAC_1_SQRT_2,
+            )
+        } else {
+            BiquadCoefficients::identity()
+        };
+        for filter in &mut self.ceiling {
+            filter.set_coefficients(self.ceiling_coeff);
+        }
         self.dry_gain = 1.0;
         self.conductance = conductance_grid(&self.laid, limit);
         self.reset();
@@ -627,6 +658,19 @@ impl Radiator {
         self.direct = direct;
         self.scale = scale;
         self.floor_pole = (-TAU * (spec.floor_hz * scale).min(rate * 0.2) / rate).exp();
+        self.has_ceiling = spec.ceiling_hz > 0.0;
+        self.ceiling_coeff = if self.has_ceiling {
+            BiquadCoefficients::lowpass(
+                f64::from(rate),
+                (spec.ceiling_hz * scale).min(rate * 0.45),
+                std::f32::consts::FRAC_1_SQRT_2,
+            )
+        } else {
+            BiquadCoefficients::identity()
+        };
+        for filter in &mut self.ceiling {
+            filter.set_coefficients(self.ceiling_coeff);
+        }
     }
 
     /// Centre frequency of mode `index` as the body now stands, or zero past the last.
@@ -654,7 +698,12 @@ impl Radiator {
         let (low_re, low_im) = ((1.0 - pole) * den_re / norm, -(1.0 - pole) * den_im / norm);
         let floor = (1.0 - low_re).powi(2) + low_im * low_im;
         let power = self.power_at(hz) * floor * floor;
-        (10.0 * power.max(1.0e-12).log10()) as f32
+        let ceiling_db = if self.has_ceiling {
+            self.ceiling_coeff.magnitude_db(hz, f64::from(self.rate))
+        } else {
+            0.0
+        };
+        (10.0 * power.max(1.0e-12).log10()) as f32 + ceiling_db
     }
 
     /// How much louder than the notes beside it this body makes a note at `hz`: the level of
@@ -724,6 +773,9 @@ impl Radiator {
         }
         self.direct_state = [[0.0; 2]; 2];
         self.floor_state = [[0.0; 2]; 2];
+        for filter in &mut self.ceiling {
+            filter.reset();
+        }
         self.idle = [0; 2];
         self.heard = [false; 2];
         self.asleep = [true; 2];
@@ -822,6 +874,11 @@ impl Radiator {
                     *signal -= *low;
                 }
             }
+            if self.has_ceiling {
+                for (signal, filter) in body.iter_mut().zip(self.ceiling.iter_mut()) {
+                    *signal = filter.process_sample(*signal);
+                }
+            }
             mid[frame] = dry * push_mid + amount * body[0];
             side[frame] = dry * push_side + amount * body[1];
         }
@@ -860,6 +917,7 @@ impl Radiator {
         if !ringing {
             self.direct_state[usize::from(side)] = [0.0; 2];
             self.floor_state[usize::from(side)] = [0.0; 2];
+            self.ceiling[usize::from(side)].reset();
         }
         ringing
     }
@@ -888,6 +946,7 @@ pub(crate) const SOUNDBOARD: BodySpec = BodySpec {
         // A piano's width is its keyboard's; the board adds only a little of its own.
         lean: 0.3,
         seed: 0x0050_1A40,
+        variation: 0.0,
     },
     // A board radiates less efficiently at its lowest fundamentals than around a kilohertz,
     // yet a concert grand still carries real bass weight down to C1 — especially at soft
@@ -908,6 +967,7 @@ pub(crate) const SOUNDBOARD: BodySpec = BodySpec {
     direct_db: -4.8,
     direct_span: (110.0, 5_000.0),
     floor_hz: 38.0,
+    ceiling_hz: 0.0,
     reference: (150.0, 2_500.0),
 };
 
@@ -978,6 +1038,7 @@ pub(crate) const GUITAR: BodySpec = BodySpec {
         q: (38.0, 60.0),
         lean: 0.7,
         seed: 0x6017_A200,
+        variation: 0.0,
     },
     tilt: &[
         (70.0, -14.0),
@@ -992,180 +1053,271 @@ pub(crate) const GUITAR: BodySpec = BodySpec {
     direct_db: -5.0,
     direct_span: (170.0, 500.0),
     floor_hz: 100.0,
+    ceiling_hz: 0.0,
     reference: (100.0, 3_000.0),
 };
 
-/// A violin, and with its frequencies scaled down the viola, cello and bass built like it.
+/// A violin body: its air mode (A0), the two main wood modes (B1- and B1+), the recessed
+/// transition band around 600–1400 Hz, the broad bridge hill from 2 to 5 kHz, and the
+/// high-frequency radiation roll-off above it.
 ///
-/// The air resonance, the two corpus modes either side of 500 Hz and the broad rise near
-/// 2.5 kHz, where the bridge itself rocks, are what every instrument of the family shares.
+/// Calibrated against the University of Iowa anechoic violin recordings (training split):
+/// radiation drops sharply below A0 so the G string's fundamental does not boom, 550–1300 Hz
+/// stays recessed rather than nasal, the bridge hill carries upper presence up to 5 kHz for
+/// the E string's upper partials, and modes above 1 kHz vary widely in radiation gain so
+/// adjacent partials show realistic corpus peaks and troughs.
 pub(crate) const VIOLIN: BodySpec = BodySpec {
     signature: &[
         Signature {
-            hz: 275.0,
+            hz: 278.0,
             q: 16.0,
-            db: 5.0,
+            db: 5.5,
             lean: 0.0,
         },
         Signature {
-            hz: 405.0,
-            q: 30.0,
-            db: -6.0,
-            lean: 0.3,
-        },
-        Signature {
-            hz: 465.0,
-            q: 32.0,
-            db: 5.0,
-            lean: -0.2,
-        },
-        Signature {
-            hz: 548.0,
-            q: 30.0,
-            db: 6.0,
+            hz: 360.0,
+            q: 18.0,
+            db: 1.5,
             lean: 0.25,
         },
         Signature {
-            hz: 690.0,
-            q: 30.0,
-            db: 1.0,
+            hz: 456.0,
+            q: 22.0,
+            db: 7.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 536.0,
+            q: 28.0,
+            db: 2.0,
+            lean: 0.25,
+        },
+        Signature {
+            hz: 710.0,
+            q: 28.0,
+            db: -5.5,
             lean: -0.4,
         },
         Signature {
-            hz: 790.0,
-            q: 32.0,
-            db: 2.0,
-            lean: 0.5,
+            hz: 845.0,
+            q: 28.0,
+            db: -2.0,
+            lean: 0.45,
         },
         Signature {
-            hz: 880.0,
-            q: 32.0,
-            db: 0.0,
-            lean: -0.5,
-        },
-        Signature {
-            hz: 990.0,
-            q: 34.0,
-            db: 1.0,
-            lean: 0.4,
+            hz: 980.0,
+            q: 26.0,
+            db: -3.0,
+            lean: -0.45,
         },
     ],
     crowd: Crowd {
-        span: (1_080.0, 7_500.0),
-        spacing: (60.0, 112.0),
-        q: (34.0, 45.0),
+        span: (1_070.0, 7_800.0),
+        spacing: (68.0, 132.0),
+        q: (30.0, 44.0),
         lean: 0.75,
         seed: 0x0710_1140,
+        variation: 2.0,
     },
     tilt: &[
-        (190.0, -15.0),
-        (260.0, -3.0),
-        (450.0, 0.0),
-        (1_100.0, -3.0),
-        (1_600.0, -3.5),
-        (2_300.0, 3.0),
-        (3_000.0, 3.0),
-        (4_200.0, -4.0),
-        (6_000.0, -14.0),
-        (8_000.0, -22.0),
+        (185.0, -11.5),
+        (235.0, -4.5),
+        (278.0, 2.5),
+        (455.0, 2.5),
+        (560.0, -4.5),
+        (720.0, -3.5),
+        (1_050.0, -3.0),
+        (1_450.0, -4.0),
+        (1_950.0, 0.0),
+        (2_500.0, 1.0),
+        (3_200.0, 0.5),
+        (4_150.0, 2.0),
+        (5_400.0, -2.5),
+        (7_500.0, -9.0),
+        (10_000.0, -16.0),
     ],
-    direct_db: -8.0,
-    direct_span: (280.0, 1_800.0),
-    floor_hz: 235.0,
+    direct_db: -12.5,
+    direct_span: (270.0, 2_000.0),
+    floor_hz: 205.0,
+    ceiling_hz: 6_400.0,
     reference: (250.0, 4_000.0),
 };
 
-/// A cello body: deeper air and plate resonances than a scaled-down violin, broader wooden
-/// damping, and a gentler bridge hill near 1 kHz so low notes sound warm rather than reedy.
-pub(crate) const CELLO: BodySpec = BodySpec {
+/// A viola body: a deeper, darker alto corpus than a scaled-down violin, with strong low-mid
+/// warmth from 160 to 450 Hz and a gentler, lower bridge hill.
+///
+/// Calibrated against the University of Iowa anechoic viola recordings: scaling the violin
+/// down by 0.84 left the viola's C and G strings 15–20 dB weak below 300 Hz while boosting
+/// 2–4 kHz far past the real instrument.
+pub(crate) const VIOLA: BodySpec = BodySpec {
     signature: &[
         Signature {
-            hz: 98.0,
-            q: 11.0,
-            db: 5.0,
+            hz: 158.0,
+            q: 9.0,
+            db: 4.5,
             lean: 0.0,
         },
         Signature {
-            hz: 132.0,
-            q: 16.0,
-            db: 2.0,
-            lean: 0.2,
+            hz: 232.0,
+            q: 11.0,
+            db: 5.5,
+            lean: 0.15,
         },
         Signature {
-            hz: 175.0,
-            q: 18.0,
-            db: 5.5,
+            hz: 312.0,
+            q: 12.0,
+            db: 4.5,
             lean: -0.2,
         },
         Signature {
-            hz: 230.0,
-            q: 20.0,
-            db: 3.0,
+            hz: 412.0,
+            q: 13.0,
+            db: 4.5,
             lean: 0.25,
         },
         Signature {
-            hz: 310.0,
-            q: 22.0,
-            db: 1.0,
+            hz: 525.0,
+            q: 16.0,
+            db: 1.5,
             lean: -0.35,
         },
         Signature {
-            hz: 410.0,
+            hz: 660.0,
+            q: 20.0,
+            db: -1.0,
+            lean: 0.4,
+        },
+        Signature {
+            hz: 840.0,
+            q: 22.0,
+            db: 0.0,
+            lean: -0.4,
+        },
+    ],
+    crowd: Crowd {
+        span: (940.0, 5_600.0),
+        spacing: (48.0, 96.0),
+        q: (20.0, 32.0),
+        lean: 0.7,
+        seed: 0x0710_A410,
+        variation: 1.6,
+    },
+    tilt: &[
+        (110.0, -5.0),
+        (150.0, 2.5),
+        (250.0, 4.0),
+        (400.0, 2.5),
+        (600.0, -1.0),
+        (1_000.0, 0.5),
+        (1_550.0, -4.5),
+        (2_200.0, -8.5),
+        (3_500.0, -10.5),
+        (5_500.0, -14.0),
+        (8_000.0, -20.0),
+    ],
+    direct_db: -9.5,
+    direct_span: (160.0, 1_500.0),
+    floor_hz: 115.0,
+    ceiling_hz: 3_600.0,
+    reference: (140.0, 950.0),
+};
+
+/// A cello body: deep air and plate warmth around 100–200 Hz, recessed 900–1800 Hz midrange so
+/// low notes sound woody rather than reedy, and a restrained bridge hill near 2.2 kHz.
+pub(crate) const CELLO: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 96.0,
+            q: 11.0,
+            db: 4.5,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 136.0,
+            q: 16.0,
+            db: 6.5,
+            lean: 0.2,
+        },
+        Signature {
+            hz: 178.0,
+            q: 18.0,
+            db: 8.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 245.0,
+            q: 20.0,
+            db: 2.5,
+            lean: 0.25,
+        },
+        Signature {
+            hz: 345.0,
+            q: 22.0,
+            db: 5.5,
+            lean: -0.35,
+        },
+        Signature {
+            hz: 470.0,
             q: 24.0,
             db: 0.5,
             lean: 0.4,
         },
     ],
     crowd: Crowd {
-        span: (460.0, 4_200.0),
-        spacing: (28.0, 72.0),
+        span: (540.0, 4_600.0),
+        spacing: (30.0, 76.0),
         q: (20.0, 30.0),
         lean: 0.65,
         seed: 0xCE11_0B0D,
+        variation: 1.6,
     },
     tilt: &[
         (65.0, -14.0),
-        (95.0, -1.5),
-        (175.0, 1.0),
-        (450.0, -1.5),
-        (950.0, 1.5),
-        (1_450.0, 1.0),
-        (2_400.0, -5.0),
-        (4_000.0, -14.0),
-        (6_000.0, -22.0),
+        (95.0, 1.5),
+        (165.0, 5.5),
+        (250.0, 1.0),
+        (360.0, 3.5),
+        (650.0, 0.5),
+        (1_100.0, -2.5),
+        (1_650.0, -3.5),
+        (2_200.0, 0.5),
+        (3_200.0, -7.0),
+        (5_000.0, -14.0),
+        (7_000.0, -20.0),
     ],
-    direct_db: -7.0,
-    direct_span: (110.0, 1_100.0),
-    floor_hz: 75.0,
+    direct_db: -12.0,
+    direct_span: (100.0, 900.0),
+    floor_hz: 66.0,
+    ceiling_hz: 3_800.0,
     reference: (95.0, 1_800.0),
 };
 
-/// A contrabass / upright bass body: broad low-Q Helmholtz and top-plate warmth with smooth
-/// high-frequency roll-off, avoiding the nasal midrange crowding of a scaled violin.
+/// A contrabass / upright bass body: broad low-Q Helmholtz and top-plate warmth from 85 to
+/// 200 Hz, a recessed 700–900 Hz region, and smooth high-frequency roll-off.
 pub(crate) const CONTRABASS: BodySpec = BodySpec {
     signature: &[
         Signature {
-            hz: 62.0,
-            q: 8.5,
-            db: 5.5,
+            hz: 60.0,
+            q: 9.0,
+            db: 4.5,
             lean: 0.0,
         },
         Signature {
-            hz: 95.0,
+            hz: 92.0,
             q: 12.0,
-            db: 3.5,
+            db: 9.0,
             lean: 0.15,
         },
         Signature {
-            hz: 126.0,
+            hz: 128.0,
             q: 14.0,
-            db: 4.0,
+            db: 7.0,
             lean: -0.2,
         },
         Signature {
-            hz: 185.0,
+            hz: 180.0,
             q: 16.0,
-            db: 1.5,
+            db: 6.5,
             lean: 0.25,
         },
         Signature {
@@ -1176,26 +1328,30 @@ pub(crate) const CONTRABASS: BodySpec = BodySpec {
         },
     ],
     crowd: Crowd {
-        span: (310.0, 2_400.0),
-        spacing: (22.0, 58.0),
-        q: (14.0, 22.0),
+        span: (310.0, 2_800.0),
+        spacing: (22.0, 60.0),
+        q: (15.0, 24.0),
         lean: 0.55,
         seed: 0xBA55_B0D7,
+        variation: 1.4,
     },
     tilt: &[
-        (40.0, -12.0),
-        (60.0, -1.0),
-        (120.0, 1.5),
+        (42.0, -14.0),
+        (58.0, 0.0),
+        (95.0, 8.0),
+        (175.0, 6.0),
         (300.0, -1.0),
-        (650.0, 0.0),
-        (1_200.0, -4.5),
-        (2_200.0, -12.0),
-        (4_000.0, -22.0),
-        (6_000.0, -28.0),
+        (520.0, 0.5),
+        (780.0, -5.0),
+        (1_150.0, 1.0),
+        (2_200.0, -7.0),
+        (4_000.0, -16.0),
+        (6_000.0, -24.0),
     ],
-    direct_db: -6.0,
-    direct_span: (65.0, 650.0),
-    floor_hz: 48.0,
+    direct_db: -11.0,
+    direct_span: (65.0, 600.0),
+    floor_hz: 45.0,
+    ceiling_hz: 2_600.0,
     reference: (60.0, 1_000.0),
 };
 
@@ -1227,6 +1383,7 @@ pub(crate) const DULCIMER: BodySpec = BodySpec {
         q: (30.0, 50.0),
         lean: 0.7,
         seed: 0x0D01_C1AE,
+        variation: 0.0,
     },
     tilt: &[
         (100.0, -12.0),
@@ -1238,6 +1395,7 @@ pub(crate) const DULCIMER: BodySpec = BodySpec {
     direct_db: -3.0,
     direct_span: (160.0, 5_000.0),
     floor_hz: 130.0,
+    ceiling_hz: 0.0,
     reference: (150.0, 4_000.0),
 };
 
@@ -1293,6 +1451,7 @@ pub(crate) const CABINET: BodySpec = BodySpec {
         q: (10.0, 16.0),
         lean: 0.5,
         seed: 0x0CAB_1E7A,
+        variation: 0.0,
     },
     tilt: &[
         (60.0, -18.0),
@@ -1309,6 +1468,7 @@ pub(crate) const CABINET: BodySpec = BodySpec {
     direct_db: -20.0,
     direct_span: (120.0, 1_200.0),
     floor_hz: 75.0,
+    ceiling_hz: 0.0,
     reference: (100.0, 4_000.0),
 };
 
@@ -1365,7 +1525,16 @@ mod tests {
 
     #[test]
     fn every_body_is_stable_and_dies_away_at_every_rate() {
-        for spec in [&SOUNDBOARD, &GUITAR, &VIOLIN, &DULCIMER, &CABINET] {
+        for spec in [
+            &SOUNDBOARD,
+            &GUITAR,
+            &VIOLIN,
+            &VIOLA,
+            &CELLO,
+            &CONTRABASS,
+            &DULCIMER,
+            &CABINET,
+        ] {
             for rate in [8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
                 for scale in [1.0, 0.23] {
                     let mut body = prepared(spec, scale, rate);
@@ -1552,6 +1721,6 @@ mod tests {
         assert!(GUITAR.conductance(150.0, 1.0) < 0.2);
         assert!(GUITAR.conductance(1_500.0, 1.0) < 0.1);
         // Scaling the body moves its resonances with it.
-        assert!(VIOLIN.conductance(548.0 * 0.375, 0.375) > 0.9);
+        assert!(VIOLIN.conductance(456.0 * 0.375, 0.375) > 0.9);
     }
 }

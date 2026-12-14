@@ -119,8 +119,10 @@ Some of what these do is worth knowing before you hear it.
   dozen or two periods anyway. How strongly it rolls is an effective damping, about six times a
   real string's torsion, chosen because it brings low notes right; see below.
 - **A section is several players**, each a string of their own, a few cents and a few
-  milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
-  played on a cello or a bass and sounds through that body.
+  milliseconds from the next and a seat apart, with subtle per-desk body-colour differences and
+  staggered vibrato bloom so a section sounds like distinct wooden instruments rather than copies
+  of one. With **Instrument** on Section, a low note is played on a cello or a bass and sounds
+  through that body.
 - **The bow does not stay where it is put.** Where the hair meets the string decides which
   partials it drives: a string bowed at an eleventh of its length from the bridge is barely
   driven at its eleventh and twenty-second partials, so a bow held still carves the same notches
@@ -439,7 +441,7 @@ closer.
 | Piano, partial decay and envelope | Steinway B, C1–C8 | 6.1 dB, 1.8 dB | 5.4 dB, 2.0 dB |
 | Piano, partial balance, register level, knock | the same | 4.4 dB, 2.0 dB, 5.1 dB | 4.2 dB, 1.7 dB, 3.4 dB |
 | Guitar, mel distance | classical guitar, 44 held-out notes | 0.160, and 0.154 as Nylon guitar | 0.144 |
-| Strings, mel distance | solo violin, 39 held-out notes | 0.111 | 0.080 |
+| Strings, mel distance | solo violin, 39 held-out notes | 0.094 (0.097 as section) | 0.080 |
 | Reeds, mel distance | B♭ clarinet, held-out pitches | 0.041 | 0.054 |
 | Whistles, mel distance of the settled tone | tin whistle scale | 0.017 | 0.018 |
 | Hammered Strings, mel distance | hammered dulcimer | 0.234 | 0.241 |
@@ -682,6 +684,39 @@ bow's roughness, hardly moved the bands where the model is louder than the recor
 to 1.5 kHz by about 5 dB and 6 to 10 kHz by about 7; the tilt moved the mel distance both ways
 and the smoother bow made it worse, 0.1190 on the fitted notes. How quickly a note's level
 rises was found to vary from note to note about as much as the recording's, and left.
+
+On 2026-12-15 the bowed-string bodies, dynamics, rosin noise, attack shaping and section desks
+were reworked together against the Iowa MIS violin, viola, cello and contrabass recordings and
+VSCO-2 CE solo and ensemble captures. Five things changed:
+
+- **Bodies.** The violin body was re-voiced against the Iowa training notes with stronger A0/B1-
+  warmth, a recessed 600–1500 Hz midrange, a broad bridge hill up to 5 kHz, wider mode-to-mode
+  radiation spread (`variation`) and a second-order high-frequency radiation roll-off
+  (`ceiling_hz`). Viola, cello and contrabass now carry dedicated body tables calibrated to their
+  own recordings rather than a scaled violin (the viola had been a 0.84-scaled violin).
+- **Dynamics.** Bow speed, bow-to-bridge distance and bridge loss cutoff now track velocity
+  together: *fortissimo* draws faster and nearer the bridge with sharper upper harmonics, while
+  *pianissimo* draws slower and further toward the fingerboard with a softer tone. On matched
+  Iowa training pitches, the *ff*–*mf* level spread rose from +2.2 dB to +5.1 dB (recorded
+  +7.7 dB), and brightness no longer inverts on louder notes.
+- **Rosin roughness.** White friction noise at `0.12` had left 2–10 kHz inter-harmonic noise 5 to
+  7 dB above the anechoic recordings. Passing the friction noise through a per-instrument one-pole
+  low-pass (`750`–`1750 Hz`), halving its steady level and adding a brief 45 ms onset bite keeps
+  natural woody rosin while removing metallic high-frequency fizz.
+- **Attack shaping.** Note starts follow a smooth S-shaped bow acceleration scaled by instrument
+  size and velocity, with softer initial catch pressure on quiet strokes so soft entries bloom
+  gently while *fortissimo* notes remain crisp.
+- **Ensemble individuality.** When **Players** is above one, each desk passes through two
+  complementary lightweight peaking filters representing distinct wooden instruments, alongside
+  staggered entry delays, acceleration rates and vibrato bloom (bypassed for solo playing).
+
+On the Iowa violin benchmark, factory mel distance fell from 0.1124 to 0.0957 on the 30 training
+notes and from 0.1150 to 0.0966 on the 39 held-out validation notes; solo violin mel distance fell
+from 0.1123 to 0.0909 (train) and 0.1132 to 0.0940 (validation). On `bow_profile.py`, partial
+envelope error fell from 8.09 to 7.16 dB, corpus unevenness (`notches`) rose from 2.00 to 2.58 dB
+(recorded 4.80), partial wander moved from 2.24 to 2.36 dB (recorded 2.65), and centroid wander
+moved from 5.59 to 6.06 per cent (recorded 6.71). Piano and guitar benchmarks were unchanged to
+six decimal places.
 
 A recorded classical guitar's first string was found then to have about 17 dB less between two
 and four kilohertz than at its fundamental in a note's first half second, where these had

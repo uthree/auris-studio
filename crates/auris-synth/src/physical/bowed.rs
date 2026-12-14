@@ -54,7 +54,7 @@ use std::f32::consts::{PI, TAU};
 
 use auris_core::motion::{MOTION_BODY, MOTION_POINTS, MOTION_SCOPE, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
-use auris_dsp::DcBlocker;
+use auris_dsp::{Biquad, BiquadCoefficients, DcBlocker};
 
 use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
@@ -92,6 +92,17 @@ const FINGER_SPREAD: f32 = 0.008;
 
 /// Most players on one note.
 const PLAYERS: usize = 4;
+/// Per-desk complementary body-colour offsets (low corpus peak, upper bridge-hill peak) at
+/// violin scale: `(hz, gain_db)` pairs that give each player in a section a distinct wooden
+/// instrument without shifting the ensemble's average spectral balance.
+const DESK_FORMANTS: [((f32, f32), (f32, f32)); PLAYERS] = [
+    ((460.0, 2.0), (2_750.0, 1.8)),
+    ((540.0, -2.5), (3_400.0, -2.2)),
+    ((390.0, 2.4), (2_150.0, -2.0)),
+    ((630.0, -2.0), (3_900.0, 2.2)),
+];
+/// Frequency scaling of [`DESK_FORMANTS`] for violin, viola, cello and contrabass.
+const DESK_SCALE: [f32; 4] = [1.0, 0.72, 0.42, 0.24];
 /// Friction of rosin at rest and in a fast slide, and the sliding speed at which it has fallen
 /// half-way from one to the other.
 const GRIP: f32 = 0.8;
@@ -113,8 +124,17 @@ const NEAREST_HELD: f32 = 0.09;
 /// How much of the way a bow could not go becomes weight: the power of how many times nearer
 /// the bridge it was asked to be that the force is multiplied by.
 const LEAN: f32 = 0.5;
-/// The share a note is caught at, however lightly it is then played.
+/// The share a note is caught at on a full-velocity stroke, eased downward for softer dynamics.
 const CATCH: f32 = 0.55;
+/// Softest initial catch share for pianissimo strokes, keeping Helmholtz motion reliable without
+/// a hard bite on gentle entries.
+const CATCH_SOFT: f32 = 0.34;
+/// Relative bow-response scaling by instrument size: heavier strings accelerate more slowly.
+const BODY_RESPONSE: [f32; 4] = [1.05, 1.05, 1.10, 1.25];
+/// One-pole corner frequency of rosin friction roughness by instrument, in hertz.
+/// Finite bow-hair width and rosin grain contact naturally roll off friction noise above a few
+/// kilohertz; shaping it removes excessive 3–10 kHz hiss while keeping woody 0.5–2 kHz rosin.
+const ROSIN_HZ: [f32; 4] = [1_750.0, 1_350.0, 1_050.0, 750.0];
 /// Periods over which that first firmness eases to the pressure asked for.
 const EASE_PERIODS: f32 = 16.0;
 /// Periods a bowed string takes to lose sixty decibels of what it has: its own damping and a
@@ -248,7 +268,7 @@ const STEER: f32 = 0.45;
 /// How far the arm trembles the contact about that, as a share of where it is, and how quickly
 /// a tremble comes and goes, in seconds.
 const TREMOR: f32 = 0.04;
-const TREMOR_SECONDS: f32 = 0.2;
+const TREMOR_SECONDS: f32 = 0.25;
 /// How much the weight of the hand on the bow wavers with it, as a share of the weight: the arm
 /// that moves the contact presses unevenly as it does. Never past the lightest and the heaviest
 /// bow the pressure control asks for: a player hears the string go and does not.
@@ -269,8 +289,8 @@ const WANDER_OVER: f32 = 0.35;
 /// half a decibel; eight per cent takes that to two thirds of one. Half as much again went only
 /// to three quarters, and larger sways began to blur what the bow's place and weight are heard
 /// to do, so the rest of what a player's level does is not this.
-const SWAY: f32 = 0.08;
-const SWAY_SECONDS: f32 = 0.5;
+const SWAY: f32 = 0.075;
+const SWAY_SECONDS: f32 = 0.55;
 /// How much of a sway in speed the hand's weight goes with, as the power of the speed's
 /// factor. At one it goes all the way, and the bow stays where it was between the least and the
 /// most the string takes: a player drawing faster leans in to keep the tone, and the level is
@@ -317,7 +337,7 @@ const INSTRUMENTS: &[Cow<'static, str>] = &[
 /// Body spec and frequency scale for violin, viola, cello and contrabass.
 const BODIES: [(&body::BodySpec, f32); 4] = [
     (&body::VIOLIN, 1.0),
-    (&body::VIOLIN, 0.84),
+    (&body::VIOLA, 1.0),
     (&body::CELLO, 1.0),
     (&body::CONTRABASS, 1.0),
 ];
@@ -468,6 +488,8 @@ struct Player {
     nut: Line,
     /// State of the bridge's loss filter.
     low: f32,
+    /// One-pole low-pass state for band-shaped rosin friction roughness.
+    rough_low: f32,
     stuck: bool,
     /// How fast the string's surface is rolling under the hair, and the friction that rolled
     /// it a sample ago; whether the hair has gripped the string yet, and let it go since. A
@@ -503,10 +525,18 @@ struct Player {
     patience: u8,
     /// How fast this player's bow is moving now.
     speed: f32,
-    /// Vibrato phase in turns, its rate in hertz and its depth relative to the section's.
+    /// Vibrato phase in turns, its rate in hertz, its depth relative to the section's, and
+    /// seconds into a note before this player's vibrato blooms.
     vibrato: f32,
     rate: f32,
     depth: f32,
+    vib_delay: f32,
+    /// Relative bow-acceleration speed for this player in a section.
+    ramp_scale: f32,
+    /// Two lightweight peaking filters giving each desk of a section its own subtle body
+    /// individuality (bypassed for solo playing).
+    desk_body: [Biquad; 2],
+    has_desk_body: bool,
     /// How far this player sits from the section's pitch, in cents, and wanders from it.
     detune: f32,
     drift: f32,
@@ -575,6 +605,7 @@ impl Player {
         self.bridge.clear();
         self.nut.clear();
         self.low = 0.0;
+        self.rough_low = 0.0;
         self.stuck = false;
         self.rolling = 0.0;
         self.rubbed = 0.0;
@@ -610,6 +641,12 @@ impl Player {
         self.finger_wait = 0;
         self.finger_at = 0;
         self.finger_length = 0;
+        self.vib_delay = 0.18;
+        self.ramp_scale = 1.0;
+        self.has_desk_body = false;
+        for filter in &mut self.desk_body {
+            filter.reset();
+        }
     }
 
     /// What the finger is pushing the string with this internal sample: half a sine, from
@@ -686,11 +723,13 @@ impl Player {
             let moving = (self.speed.abs() / target.abs().max(1.0e-4)).min(1.0);
             (bow.turn, force * moving)
         } else {
-            (bow.ramp, force)
+            ((bow.ramp * self.ramp_scale).min(0.95), force)
         };
         self.speed += (target - self.speed) * ramp;
         let wanted = self.speed - (from_bridge + from_nut);
-        let rough = bow.rough * self.noise.next();
+        let white = self.noise.next();
+        self.rough_low += (1.0 - bow.rough_pole) * (white - self.rough_low);
+        let rough = bow.rough * self.rough_low;
         let weight = force * self.press * self.heft;
         // What the string is still rolling with is taken off what the hair asks of it, and the
         // rest is shared between carrying the string and twisting it.
@@ -747,7 +786,12 @@ impl Player {
         // is going.
         let finger = self.finger_push();
         self.nut.write(-bow.nut * to_nut + finger);
-        to_bridge
+        if self.has_desk_body {
+            let coloured = self.desk_body[0].process_sample(to_bridge);
+            self.desk_body[1].process_sample(coloured)
+        } else {
+            to_bridge
+        }
     }
 }
 
@@ -802,6 +846,8 @@ struct Bow {
     /// The ramp a bow being turned round follows instead.
     turn: f32,
     rough: f32,
+    /// One-pole low-pass pole for rosin friction roughness.
+    rough_pole: f32,
     /// How readily the string rolls under the hair, and the pole of the high-pass that keeps
     /// it from rolling at the note's own pace.
     roll: f32,
@@ -1027,18 +1073,18 @@ impl Bowed {
         }
         let seconds = voice.age as f32 / ticks_per_second;
         let since_pitch = voice.slur_age as f32 / ticks_per_second;
-        // Vibrato comes in once a note (or a newly slurred pitch) has settled, never on its attack.
-        let settled = ((since_pitch - 0.18) / 0.3).clamp(0.0, 1.0);
-        let settled = settled * settled * (3.0 - 2.0 * settled);
-        let depth = (settings.vibrato * 32.0 + performance.modulation * 45.0) * settled;
+        let vib_base = settings.vibrato * 28.0 + performance.modulation * 45.0;
         let fundamental = hertz(voice.pitch).max(LOWEST_HZ);
-        // A thin string keeps its top longer than a thick one: the upper strings are brighter
-        // than the pitch alone would make them.
-        // This rounds the kink each time it meets the bridge, and the bow sharpens it again
-        // each time it passes, the more the harder it presses: which is why pressing harder
-        // is brighter.
+        // A thin string keeps its top longer than a thick one, and harder strokes excite sharper
+        // Helmholtz corners with brighter upper partials than pianissimo strokes.
         let register = (fundamental / 440.0).powf(if fundamental > 440.0 { 0.45 } else { 0.25 });
-        let corner = 4_500.0 * 0.5_f32.powf(settings.damping) * register;
+        let vel_bright = 2.0_f32.powf(1.05 * (voice.velocity - 0.76).min(0.24));
+        let ponticello = ((performance.brightness - 0.5) * 2.0).clamp(0.0, 1.0);
+        let corner = 5_100.0
+            * 0.5_f32.powf(settings.damping)
+            * register
+            * vel_bright
+            * (1.0 + 0.30 * ponticello);
         let pole = lowpass_pole(corner.clamp(800.0, 16_000.0), internal);
         let (plucked, tremolo) = (
             voice.technique == Technique::Pizzicato,
@@ -1047,20 +1093,39 @@ impl Bowed {
         let (position, lean, free) = if plucked {
             (voice.position, 1.0, 0.0)
         } else {
-            let asked = (voice.position * stopped(voice.body, fundamental)).min(0.3);
+            // Players draw closer to the bridge for fortissimo and further toward the fingerboard
+            // for softer dynamics, widening both dynamic range and brightness contrast.
+            let dyn_pos = 1.0 + 0.42 * (0.90 - voice.velocity).clamp(0.0, 0.75);
+            let asked = (voice.position * dyn_pos * stopped(voice.body, fundamental)).min(0.3);
             let held = asked.max(dial(dials::BOW_NEAREST, NEAREST_HELD));
             // A player asked to go nearer the bridge than the string holds keeps the bow pressed
             // to that edge and lets it wander the less, the harder they are pushing for it.
             let free = 1.0 - ((held / asked).ln() / TOWARD_BRIDGE.ln()).clamp(0.0, 1.0);
             (held, (held / asked).powf(dial(dials::BOW_LEAN, LEAN)), free)
         };
+        let body_index = voice.body.min(3);
+        let vel_attack = (1.60 - 1.05 * voice.velocity).clamp(0.55, 1.45);
+        let response = if tremolo {
+            settings.response.min(TREMOLO_TURN)
+        } else {
+            settings.response * BODY_RESPONSE[body_index] * vel_attack
+        };
+        // Smooth S-shaped acceleration at note start avoids the abrupt initial slope of a single
+        // first-order lag while keeping enough initial velocity to establish Helmholtz motion.
+        let attack_shape = if plucked || tremolo {
+            1.0
+        } else {
+            let onset = (1.25 * response).max(0.004);
+            let u = (seconds / onset).clamp(0.0, 1.0);
+            let smooth = u * u * (3.0 - 2.0 * u);
+            let floor = 0.14 + 0.18 * voice.velocity;
+            floor + (1.0 - floor) * smooth
+        };
         // The bow comes round to what evens the note out over a few hundredths of a second.
         voice.evening += 0.2 * (voice.evened - voice.evening);
+        let vel_speed = 0.18 + 0.87 * voice.velocity.powf(1.65);
         let speed = if voice.held && !plucked {
-            (0.05 + 0.55 * settings.speed)
-                * (0.3 + 0.7 * voice.velocity)
-                * expression
-                * voice.evening
+            (0.05 + 0.55 * settings.speed) * vel_speed * attack_shape * expression * voice.evening
         } else {
             0.0
         };
@@ -1069,17 +1134,18 @@ impl Bowed {
         // slope so fortissimo stays bright instead of crushing, while upper positions keep full
         // grip on the string.
         let limit = speed.max(0.02) / (position * (GRIP - SLIDE));
-        let vel_press = 0.12 + 0.08 * ((fundamental - 250.0) / 350.0).clamp(0.0, 1.0);
+        let vel_press = 0.10 + 0.06 * ((fundamental - 250.0) / 350.0).clamp(0.0, 1.0);
         let pressure =
             (settings.pressure + vel_press * (voice.velocity - 0.5) - lightened).clamp(0.0, 1.0);
         let asked = (LIGHTEST * (HEAVIEST / LIGHTEST).powf(pressure) * lean).min(HEAVIEST);
         let ease = (EASE_PERIODS / fundamental).clamp(0.05, 0.4);
+        let catch = (CATCH_SOFT + (CATCH - CATCH_SOFT) * voice.velocity).max(asked);
         // A tremolo's strokes are too short to ease into: each is played at the pressure asked
         // for from its start.
         let share = if tremolo {
             asked
         } else {
-            asked + (CATCH - asked).max(0.0) * (-seconds / ease).exp()
+            asked + (catch - asked).max(0.0) * (-seconds / ease).exp()
         };
         // Bowed, a string loses the same part of itself each period wherever it is stopped;
         // let go, it rings for as long as the release says.
@@ -1088,16 +1154,18 @@ impl Bowed {
         } else {
             settings.release.max(0.01) * fundamental
         };
-        let response = if tremolo {
-            settings.response.min(TREMOLO_TURN)
-        } else {
-            settings.response
-        };
         // A string nobody is bowing turns freely, and each of its partials feels the whole of
         // the filter's delay at its own frequency.
         let filter_share = if plucked { 1.0 } else { FILTER_SHARE };
         let lean = 1.0 + TAKE_UP * ((fundamental - FREE_HZ) / TAKEN_UP_HZ).clamp(0.0, 1.0);
         let turn = (TURN_PERIODS / fundamental).max(TURN);
+        // A brief rosin bite as stationary hair first grips the string, settling into clean sustain.
+        let bite = if plucked || tremolo {
+            1.0
+        } else {
+            1.0 + 1.45 * (-seconds / 0.045).exp()
+        };
+        let ramp_time = if tremolo { response } else { 0.70 * response };
         voice.bow = Bow {
             speed,
             force: if voice.held && !plucked {
@@ -1105,9 +1173,10 @@ impl Bowed {
             } else {
                 0.0
             },
-            ramp: 1.0 - (-1.0 / (response.max(0.001) * internal)).exp(),
+            ramp: 1.0 - (-1.0 / (ramp_time.max(0.001) * internal)).exp(),
             turn: 1.0 - (-1.0 / (turn * internal)).exp(),
-            rough: 0.12,
+            rough: 0.065 * bite,
+            rough_pole: lowpass_pole(ROSIN_HZ[body_index], internal),
             roll: if plucked {
                 0.0
             } else {
@@ -1189,9 +1258,13 @@ impl Bowed {
             let rate_sway = 1.0 + (0.04 * player.drift).clamp(-0.08, 0.08);
             let depth_sway = 1.0 + (0.08 * player.drift).clamp(-0.15, 0.15);
             player.vibrato = (player.vibrato + player.rate * rate_sway / ticks_per_second).fract();
-            let cents = player.detune
-                + player.drift
-                + depth * player.depth * depth_sway * (TAU * player.vibrato).sin();
+            // Vibrato comes in once each player has settled on the note, staggered across a section.
+            let settled = ((since_pitch - player.vib_delay) / 0.32).clamp(0.0, 1.0);
+            let settled = settled * settled * (3.0 - 2.0 * settled);
+            let depth = vib_base * settled;
+            let phase = TAU * player.vibrato;
+            let wave = phase.sin() - 0.07 * (2.0 * phase).sin();
+            let cents = player.detune + player.drift + depth * player.depth * depth_sway * wave;
             let hz = hertz(voice.pitch + cents / 100.0).max(LOWEST_HZ);
             let period = internal / hz - lowpass_delay(pole, TAU * hz / internal) * filter_share;
             // A plucked string was plucked where it was; a bow meets it where it now is.
@@ -1470,16 +1543,49 @@ impl Engine for Bowed {
             // The first desk plays the note; the others are near it.
             let spread = if count > 1 { 1.0 } else { 0.0 };
             let near = |salt: u32| 2.0 * seeded(note.seed, seat + salt) - 1.0;
-            player.detune = if number == 0 { 0.0 } else { 7.0 * near(0) };
-            player.rate = 5.6 * (1.0 + 0.12 * near(1));
+            player.detune = if number == 0 { 0.0 } else { 8.5 * near(0) };
+            player.rate = 5.4 * (1.0 + 0.14 * near(1));
             player.depth = 1.0 + 0.25 * near(2);
             player.vibrato = seeded(note.seed, seat + 3);
+            player.vib_delay = if count > 1 {
+                0.14 + 0.20 * seeded(note.seed, seat + 11)
+            } else {
+                0.18
+            };
+            player.ramp_scale = if count > 1 {
+                1.0 + 0.18 * near(12)
+            } else {
+                1.0
+            };
+            if count > 1 {
+                let (low, high) = DESK_FORMANTS[number % PLAYERS];
+                let scale = DESK_SCALE[body.min(3)];
+                let low_hz = (low.0 * scale * (1.0 + 0.08 * near(13))).clamp(60.0, internal * 0.4);
+                let high_hz =
+                    (high.0 * scale * (1.0 + 0.08 * near(14))).clamp(180.0, internal * 0.4);
+                player.desk_body = [
+                    Biquad::new(BiquadCoefficients::peaking(
+                        f64::from(internal),
+                        low_hz,
+                        2.4,
+                        low.1,
+                    )),
+                    Biquad::new(BiquadCoefficients::peaking(
+                        f64::from(internal),
+                        high_hz,
+                        2.4,
+                        high.1,
+                    )),
+                ];
+                player.has_desk_body = true;
+            }
             player.drive = 1.0 + 0.1 * near(4) * spread;
             player.seat = spread * 0.3 * (2.0 * number as f32 / (count - 1).max(1) as f32 - 1.0);
+            let max_wait = if plucked { 0.018 } else { 0.036 };
             player.wait = if number == 0 {
                 0
             } else {
-                (0.022 * seeded(note.seed, seat + 5) * internal) as usize
+                (max_wait * seeded(note.seed, seat + 5) * internal) as usize
             };
             player.tremolo = seeded(note.seed, seat + 6);
             // Each player's bow is off square their own way, and each desk but the first draws a
@@ -1929,5 +2035,92 @@ mod tests {
         assert_eq!(register(50.0), 1);
         assert_eq!(register(40.0), 2);
         assert_eq!(register(30.0), 3);
+    }
+
+    #[test]
+    fn fortissimo_is_louder_and_brighter_than_pianissimo() {
+        let render = |velocity: f32| {
+            let mut bowed = Bowed::new();
+            bowed.prepare(48_000.0, 1);
+            bowed.settings.players = 1;
+            bowed.settings.instrument = 1;
+            bowed.settings.body = 1.0;
+            bowed.settings.position = 0.09;
+            bowed.settings.damping = 0.3;
+            bowed.settings.pressure = 0.3;
+            bowed.settings.speed = 0.6;
+            bowed.settings.response = 0.08;
+            bowed.settings.vibrato = 0.0;
+            bowed.settings.changes = false;
+            let mut note = a_note(velocity);
+            note.key = 62;
+            note.pitch = 62.0;
+            bowed.start(0, &note, Quality::Standard);
+            let mut out = Vec::with_capacity(48_000);
+            for _ in 0..(48_000 / TICK) {
+                let (mut mid, mut side) = ([0.0; TICK], [0.0; TICK]);
+                bowed.render(&mut mid, &mut side, true);
+                out.extend_from_slice(&mid);
+            }
+            out
+        };
+        let (pp, ff) = (render(0.25), render(0.92));
+        let rms = |slice: &[f32]| {
+            (slice
+                .iter()
+                .map(|s| f64::from(*s) * f64::from(*s))
+                .sum::<f64>()
+                / slice.len() as f64)
+                .sqrt()
+        };
+        let (pp_sustain, ff_sustain) = (&pp[24_000..], &ff[24_000..]);
+        let level_diff_db = 20.0 * (rms(ff_sustain) / rms(pp_sustain).max(1.0e-12)).log10();
+        assert!(
+            level_diff_db > 7.0,
+            "expected ff to be well louder than pp, got {level_diff_db:+.2} dB"
+        );
+        // High-frequency share via first-difference RMS divided by signal RMS.
+        let bright = |slice: &[f32]| {
+            let diff = (slice
+                .windows(2)
+                .map(|w| {
+                    let d = f64::from(w[1] - w[0]);
+                    d * d
+                })
+                .sum::<f64>()
+                / (slice.len() - 1) as f64)
+                .sqrt();
+            diff / rms(slice).max(1.0e-12)
+        };
+        assert!(
+            bright(ff_sustain) > bright(pp_sustain) * 1.05,
+            "expected ff ({:.4}) to be brighter than pp ({:.4})",
+            bright(ff_sustain),
+            bright(pp_sustain)
+        );
+    }
+
+    #[test]
+    fn each_desk_in_a_section_has_its_own_body_colour_and_solo_bypasses_it() {
+        let mut bowed = Bowed::new();
+        bowed.prepare(48_000.0, 2);
+        bowed.settings.speed = 0.6;
+        bowed.settings.response = 0.08;
+        bowed.settings.players = 1;
+        bowed.start(0, &a_note(0.7), Quality::Standard);
+        assert!(!bowed.voices[0].players[0].has_desk_body);
+        assert_eq!(bowed.voices[0].players[0].ramp_scale, 1.0);
+
+        bowed.settings.players = PLAYERS;
+        bowed.start(1, &a_note(0.7), Quality::Standard);
+        let players = &bowed.voices[1].players;
+        assert!(players.iter().all(|p| p.has_desk_body));
+        let delays: Vec<f32> = players.iter().map(|p| p.vib_delay).collect();
+        let spread = delays.iter().copied().fold(f32::MIN, f32::max)
+            - delays.iter().copied().fold(f32::MAX, f32::min);
+        assert!(
+            spread > 0.02,
+            "expected staggered vibrato bloom: {delays:?}"
+        );
     }
 }
