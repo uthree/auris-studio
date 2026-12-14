@@ -1582,6 +1582,64 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn nudge_selected_clips(&mut self, id: ClipId, right: bool) -> Result<()> {
+        let step = self.session.grid_step();
+        self.shift_selected_clips(id, |_| if right { step } else { Ticks::ZERO - step })
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn align_selected_clips(&mut self, id: ClipId, at: Ticks) -> Result<()> {
+        self.shift_selected_clips(id, |first| at.max_zero() - first)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn shift_selected_clips(
+        &mut self,
+        id: ClipId,
+        delta: impl FnOnce(Ticks) -> Ticks,
+    ) -> Result<()> {
+        let Some(ids) = self.clip_selection(id) else {
+            return Ok(());
+        };
+        let origins: Vec<_> = ids
+            .iter()
+            .filter_map(|&clip| self.session.clip_start(clip).map(|start| (clip, start)))
+            .collect();
+        let Some(first) = origins.iter().map(|&(_, at)| at).min() else {
+            return Ok(());
+        };
+        let shift = delta(first);
+        if shift == Ticks::ZERO || (first == Ticks::ZERO && shift < Ticks::ZERO) {
+            return Ok(());
+        }
+        for &(clip, start) in &origins {
+            let length = self
+                .session
+                .clip_sounding_length(clip)
+                .ok_or("The clip is no longer present")?;
+            if start
+                .raw()
+                .checked_add(shift.raw())
+                .and_then(|at| at.checked_add(length.raw()))
+                .is_none()
+            {
+                return Err("Choose a clip position inside the timeline".into());
+            }
+        }
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::MoveClip);
+        if let Err(error) = self.session.move_clips(&origins, shift) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.finish_timeline_edit(follow);
+        if let Some(draft) = &mut self.clip_draft {
+            draft.revision = self.session.revision();
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn duplicate_selected_clips(&mut self, id: ClipId) -> Result<()> {
         let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
             return Ok(());
@@ -3658,6 +3716,39 @@ mod tests {
         reopened.select_clip(moved).unwrap();
         assert!(reopened.notes().eq([(0, 65)]));
         assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn shifting_a_clip_selection_preserves_spacing_and_clamps_the_group_at_zero() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let track = editor.track();
+        editor.add_clip(track, BAR, BAR + BAR).unwrap();
+        let second = editor.clip().unwrap().id;
+        editor.set_project_grid(Ticks(1));
+        assert_eq!(editor.session.grid_step(), Ticks(TICKS_PER_QUARTER));
+        let step = Ticks(TICKS_PER_QUARTER / 2);
+        editor.set_project_grid(step);
+        editor.begin_clip_selection(second).unwrap();
+        editor.toggle_clip_target(second, first).unwrap();
+        let starts = |editor: &Editor| {
+            (
+                editor.session.clip_start(first).unwrap(),
+                editor.session.clip_start(second).unwrap(),
+            )
+        };
+        editor.nudge_selected_clips(second, true).unwrap();
+        assert_eq!(starts(&editor), (step, BAR + step));
+        editor.align_selected_clips(second, Ticks(3)).unwrap();
+        assert_eq!(starts(&editor), (Ticks(3), BAR + Ticks(3)));
+        editor.nudge_selected_clips(second, false).unwrap();
+        assert_eq!(starts(&editor), (Ticks::ZERO, BAR));
+        editor.nudge_selected_clips(second, false).unwrap();
+        assert_eq!(editor.clip_selection(second).unwrap(), &[second, first]);
+        editor.undo();
+        assert_eq!(starts(&editor), (Ticks(3), BAR + Ticks(3)));
     }
 
     #[test]

@@ -1084,6 +1084,29 @@ pub(super) fn clip_actions(
                                     view.edit(|editor| editor.select_all_clips(id), cx)
                                 })),
                         )
+                        .children(
+                            [
+                                ("multi-left", Key::CmdNudgeClipsLeft, false),
+                                ("multi-right", Key::CmdNudgeClipsRight, true),
+                            ]
+                            .into_iter()
+                            .map(|(key, label, right)| {
+                                button(key, label.get(ui_language())).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.edit(
+                                            |editor| editor.nudge_selected_clips(id, right),
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            }),
+                        )
+                        .children(playhead.map(|at| {
+                            button("multi-align", Key::MobileAlignClips.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.align_selected_clips(id, at), cx)
+                                }))
+                        }))
                         .child(
                             button("multi-duplicate", Key::MenuDuplicate.get(ui_language()))
                                 .on_click(cx.listener(move |view, _, _, cx| {

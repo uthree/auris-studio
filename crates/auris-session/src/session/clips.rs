@@ -525,6 +525,14 @@ impl Session {
         Ok(())
     }
 
+    /// One keyboard or touch step, using a quarter note when the grid is free.
+    pub fn grid_step(&self) -> Ticks {
+        match self.project.grid {
+            grid if grid.raw() > 1 => grid,
+            _ => Ticks(auris_core::time::TICKS_PER_QUARTER),
+        }
+    }
+
     /// Moves several clips by one delta, from positions captured before the gesture began.
     ///
     /// The delta is clamped so that the earliest clip lands on zero rather than each clip being

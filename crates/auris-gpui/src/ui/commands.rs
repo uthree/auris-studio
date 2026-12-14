@@ -265,10 +265,7 @@ impl AurisApp {
     /// for a bar and a half to cross a beat. Nothing about switching snapping off says the
     /// keyboard should stop being useful, so off means a beat here.
     pub(crate) fn step_ticks(&self) -> Ticks {
-        match self.project().grid {
-            grid if grid.raw() > 1 => grid,
-            _ => Ticks(TICKS_PER_QUARTER),
-        }
+        self.session.grid_step()
     }
 
     /// Walks the playhead one division along the grid.
