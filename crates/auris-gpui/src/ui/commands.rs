@@ -1509,28 +1509,14 @@ impl AurisApp {
             self.set_failed_status(self.t(Key::ErrorNoSingerTrack).to_string());
             return;
         };
-        let speakers = match self.session.singer_speakers(track) {
-            Ok(speakers) => speakers,
+        match self.session.next_singer_speaker(track) {
+            Ok(Some(name)) => self.set_singer_speaker_for(track, name),
+            Ok(None) => self.set_failed_status(self.t(Key::ErrorOneSpeaker).to_string()),
             Err(error) => {
                 let line = self.failure(Key::CmdNextSpeaker, &error);
                 self.set_failed_status(line);
-                return;
             }
-        };
-        if speakers.len() < 2 {
-            self.set_failed_status(self.t(Key::ErrorOneSpeaker).to_string());
-            return;
         }
-        let current = self
-            .session
-            .singer_voice(track)
-            .ok()
-            .flatten()
-            .and_then(|voice| voice.speaker.clone())
-            .and_then(|name| speakers.iter().position(|known| *known == name))
-            .unwrap_or(0);
-        let next = (current + 1) % speakers.len();
-        self.set_singer_speaker_for(track, speakers[next].clone());
     }
 
     /// Chooses a named speaker for an explicit track from the inspector or the next-speaker action.

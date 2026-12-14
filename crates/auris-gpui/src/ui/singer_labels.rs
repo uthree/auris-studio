@@ -16,3 +16,8 @@ pub(crate) fn take_key(state: SingerTakeState) -> Key {
         SingerTakeState::Behind => Key::SingerTakeBehind,
     }
 }
+
+pub(crate) fn phoneme_hint(capabilities: &auris_session::VoiceCapabilities) -> Option<Key> {
+    (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
+        .then_some(Key::VoicevoxPhonemesHint)
+}

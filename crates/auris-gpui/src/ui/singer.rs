@@ -114,14 +114,14 @@ impl AurisApp {
                 .tooltip(crate::ui::tooltip::text_tip(speaker))
                 .into_any_element(),
             );
-            if !info.capabilities.manual_phonemes || !info.capabilities.phoneme_timing {
+            if let Some(hint) = labels::phoneme_hint(&info.capabilities) {
                 rows.push(
                     div()
                         .debug_selector(|| "singer-phoneme-limits".into())
                         .w_full()
                         .text_xs()
                         .text_color(theme.text_muted)
-                        .child(self.t(Key::VoicevoxPhonemesHint))
+                        .child(self.t(hint))
                         .into_any_element(),
                 );
             }

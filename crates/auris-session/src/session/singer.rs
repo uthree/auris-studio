@@ -1450,6 +1450,16 @@ impl Session {
         Ok(self.singer_metadata(track)?.speakers())
     }
 
+    /// Returns the next name in model order, wrapping at the end. The default
+    /// speaker is the first entry. A voice with no alternative returns None.
+    pub fn next_singer_speaker(&mut self, track: TrackId) -> Result<Option<String>, SessionError> {
+        let names = self.singer_speakers(track)?;
+        let selected = self
+            .singer_voice(track)?
+            .and_then(|voice| voice.speaker.as_deref());
+        Ok(next_speaker_name(&names, selected).cloned())
+    }
+
     /// The id the track's chosen speaker has in its voice model, for a caller's own render.
     ///
     /// The audition half of the speaker rule, the way [`Session::singer_voice_model`] is of
@@ -2606,6 +2616,16 @@ fn voice_name(info: &VoiceInfo, file: &Path) -> String {
             .unwrap_or_else(|| "Voice".to_string()),
         false => card.to_string(),
     }
+}
+
+fn next_speaker_name<'a>(names: &'a [String], selected: Option<&str>) -> Option<&'a String> {
+    if names.len() < 2 {
+        return None;
+    }
+    let current = selected
+        .and_then(|name| names.iter().position(|item| item == name))
+        .unwrap_or(0);
+    names.get((current + 1) % names.len())
 }
 
 /// The id a speaker's name has in a model, `None` being the first speaker.
@@ -4093,6 +4113,17 @@ mod tests {
             Some(crate::history::Edit::AddNote),
             "the refusal must cost no undo step"
         );
+    }
+
+    #[test]
+    fn next_speaker_cycles_in_model_order_and_keeps_the_default_fallback() {
+        let names = ["Tenor", "Alto", "Bass"].map(String::from);
+        assert_eq!(next_speaker_name(&[], None), None);
+        assert_eq!(next_speaker_name(&names[..1], None), None);
+        assert_eq!(next_speaker_name(&names, None), Some(&names[1]));
+        assert_eq!(next_speaker_name(&names, Some("stale")), Some(&names[1]));
+        assert_eq!(next_speaker_name(&names, Some("Alto")), Some(&names[2]));
+        assert_eq!(next_speaker_name(&names, Some("Bass")), Some(&names[0]));
     }
 
     #[test]

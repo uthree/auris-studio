@@ -260,14 +260,37 @@ impl SingerPanel {
         self.badge = Some((track, revision, badge));
         let speaker = info
             .speaker
+            .clone()
             .unwrap_or_else(|| Key::SingerDefaultSpeaker.get(ui_language()).to_string());
-        let content =
-            content
-                .child(singer_labels::backend_key(info.backend).get(ui_language()))
-                .child(Key::SingerSpeakerLabel.get(ui_language()))
-                .child(button("singer-speaker", speaker).on_click(
-                    cx.listener(move |view, _, _, cx| view.show_singer_speakers(track, cx)),
-                ));
+        let content = content
+            .child(singer_labels::backend_key(info.backend).get(ui_language()))
+            .child(Key::SingerSpeakerLabel.get(ui_language()))
+            .child(
+                button("singer-speaker", speaker)
+                    .h_auto()
+                    .min_h(px(44.))
+                    .py_2()
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.show_singer_speakers(track, cx)),
+                    ),
+            )
+            .children((info.speakers.len() > 1).then(|| {
+                button("singer-next-speaker", Key::CmdNextSpeaker.get(lang))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(
+                            |editor| {
+                                let session = editor.singer_session();
+                                let next = session
+                                    .next_singer_speaker(track)?
+                                    .ok_or(Key::ErrorOneSpeaker.get(ui_language()))?;
+                                session.set_singer_speaker(track, Some(&next))?;
+                                Ok(())
+                            },
+                            cx,
+                        );
+                    }))
+            }));
         if matches!(self.menu, Menu::Speakers) {
             return content
                 .children((info.backend == BackendKind::Voicevox).then(|| {
@@ -285,6 +308,11 @@ impl SingerPanel {
                         .enumerate()
                         .map(|(index, speaker)| {
                             button(("singer-speaker-choice", index), speaker.clone())
+                                .when(info.speaker.as_ref() == Some(&speaker), |row| {
+                                    row.bg(gpui::rgb(0x246562))
+                                })
+                                .h_auto()
+                                .py_2()
                                 .min_h(px(44.))
                                 .flex_shrink_0()
                                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -304,6 +332,12 @@ impl SingerPanel {
         let failure = self.failures.get(&track);
         let is_voicevox = info.backend == BackendKind::Voicevox;
         content
+            .children(singer_labels::phoneme_hint(&info.capabilities).map(|hint| {
+                div()
+                    .text_sm()
+                    .text_color(gpui::rgb(0xb7c7dd))
+                    .child(hint.get(lang))
+            }))
             .children(is_voicevox.then(|| {
                 button(
                     "voicevox-edit-connection",
