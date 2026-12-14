@@ -27,6 +27,10 @@ enum Work {
         speakers: Option<Vec<String>>,
     },
     MeasureRange(crate::voice_ranges::VoiceRangeJob),
+    SearchVoices {
+        job: Box<crate::voice_timbres::VoiceMapJob>,
+        request: Box<VoiceRequest>,
+    },
     Load {
         job: SingerVoiceLoadJob,
         track: TrackId,
@@ -53,6 +57,10 @@ enum Outcome {
         speakers: Option<Vec<String>>,
     },
     Measured(Vec<crate::voice_ranges::VoiceRangeEntry>),
+    Searched {
+        result: Box<crate::voice_timbres::VoiceMapResult>,
+        request: Box<VoiceRequest>,
+    },
     Loaded {
         voice: SingerVoiceLoadResult,
         track: TrackId,
@@ -110,6 +118,16 @@ impl VocalJob {
                     .map_err(|e| e.to_string())?
                     .ok_or("Vocal operation cancelled")?;
                 Outcome::LoadedForRange { voice, speakers }
+            }
+            Work::SearchVoices { job, request } => {
+                let control = crate::voice_timbres::VoiceMapControl::default();
+                let result = job
+                    .run_until(cancelled, &control)
+                    .map_err(|e| e.to_string())?;
+                Outcome::Searched {
+                    result: Box::new(result),
+                    request,
+                }
             }
             Work::MeasureRange(job) => Outcome::Measured(
                 job.run(cancelled)
@@ -193,6 +211,37 @@ impl Session {
                     speakers,
                 }
             }
+            Command::SearchVoices {
+                name,
+                targets,
+                like,
+                melody,
+                limit,
+                refresh,
+            } => {
+                if let Some(like) = &like
+                    && (like.voice.len() > 4096 || !Path::new(&like.voice).is_absolute())
+                {
+                    return Err(
+                        "like.voice must be an absolute local entry path, within 4096 bytes".into(),
+                    );
+                }
+                if let Some(span) = melody
+                    && span.low > span.high
+                {
+                    return Err("melody.low must not be above melody.high".into());
+                }
+                Work::SearchVoices {
+                    job: Box::new(self.voice_map_job_for_automatic_access(&settings, refresh)),
+                    request: Box::new(VoiceRequest {
+                        name,
+                        targets: targets.unwrap_or_default(),
+                        like,
+                        melody,
+                        limit: limit.unwrap_or(8).clamp(1, 32),
+                    }),
+                }
+            }
             Command::SetSingerVoice {
                 track,
                 voice,
@@ -255,7 +304,7 @@ impl Session {
             }
             _ => {
                 return Err(
-                    "Expected list_voices, measure_voice_range, set_singer_voice or sing".into(),
+                    "Expected list_voices, measure_voice_range, search_voices, set_singer_voice or sing".into(),
                 );
             }
         };
@@ -277,6 +326,11 @@ impl Session {
                 return Ok(VocalStep::Work(Box::new(VocalJob {
                     work: Work::MeasureRange(job),
                 })));
+            }
+            Outcome::Searched { result, request } => {
+                let sung = result.measured_count();
+                let map = self.finish_voice_map(*result);
+                self.describe_voice_search(&map, &request, sung)?
             }
             Outcome::Measured(entries) => {
                 let voice = entries.first().map(|entry| entry.voice.clone());
@@ -371,6 +425,139 @@ impl Session {
                 crate::SingerTakeState::Current => "current",
                 crate::SingerTakeState::Behind => "stale",
             },"unsaved":self.is_dirty()})
+        .to_string())
+    }
+}
+
+/// What a `search_voices` call asked for, carried past the worker.
+pub(crate) struct VoiceRequest {
+    name: Option<String>,
+    targets: VoiceSearchTargets,
+    like: Option<VoiceSpeaker>,
+    melody: Option<MelodySpan>,
+    limit: usize,
+}
+
+impl Session {
+    /// Ranks a finished voice map for a `search_voices` request and describes the result.
+    fn describe_voice_search(
+        &self,
+        map: &crate::voice_timbres::VoiceMap,
+        request: &VoiceRequest,
+        sung: usize,
+    ) -> Result<String, String> {
+        let points = map.points();
+        let words: Vec<String> = request
+            .name
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        let like =
+            match &request.like {
+                Some(like) => Some(map.find(Path::new(&like.voice), &like.speaker).ok_or(
+                    "like names no measured speaker; copy voice and speaker from a result",
+                )?),
+                None => None,
+            };
+        let targets = crate::voice_timbres::VoiceTargets {
+            brightness: request.targets.brightness,
+            breathiness: request.targets.breathiness,
+            depth: request.targets.depth,
+        };
+        let ranked: Vec<(usize, Option<f64>)> = match like {
+            Some(index) => map
+                .nearest(index, points.len())
+                .into_iter()
+                .map(|(i, d)| (i, Some(d)))
+                .collect(),
+            None if !targets.is_empty() => map
+                .search(&targets)
+                .into_iter()
+                .map(|(i, d)| (i, Some(d)))
+                .collect(),
+            None => (0..points.len()).map(|i| (i, None)).collect(),
+        };
+        let ranges = self.voice_ranges();
+        let fits = |index: usize| {
+            let point = &points[index];
+            let Some(span) = request.melody else {
+                return true;
+            };
+            match ranges
+                .get(&point.entry.voice, Some(&point.entry.speaker))
+                .and_then(|entry| entry.range.comfortable)
+            {
+                Some((low, high)) => low <= span.low && span.high <= high,
+                None => true,
+            }
+        };
+        let named = |index: usize| {
+            let point = &points[index];
+            let haystack =
+                format!("{} {}", point.entry.speaker, point.entry.voice_name).to_lowercase();
+            words.iter().all(|word| haystack.contains(word.as_str()))
+        };
+        let matching: Vec<_> = ranked
+            .into_iter()
+            .filter(|(index, _)| named(*index) && fits(*index))
+            .collect();
+        let groups = map.cluster_summaries();
+        let round = |value: f64| (value * 100.0).round() / 100.0;
+        let results: Vec<_> = matching
+            .iter()
+            .take(request.limit)
+            .map(|&(index, distance)| {
+                let point = &points[index];
+                let group = map.clusters()[index];
+                let named_after = groups
+                    .iter()
+                    .find(|summary| summary.id == group)
+                    .map(|summary| points[summary.representative()].name());
+                let similar: Vec<_> = map
+                    .nearest(index, 2)
+                    .into_iter()
+                    .map(|(other, _)| points[other].name())
+                    .collect();
+                let range = match ranges.get(&point.entry.voice, Some(&point.entry.speaker)) {
+                    Some(entry) => crate::voice_ranges::describe(entry),
+                    None => serde_json::json!("not measured; measure_voice_range"),
+                };
+                serde_json::json!({
+                    "voice": point.entry.voice,
+                    "voice_name": point.entry.voice_name,
+                    "speaker": point.entry.speaker,
+                    "axes": {
+                        "brightness": round(point.axes.brightness),
+                        "breathiness": round(point.axes.breathiness),
+                        "depth": round(point.axes.depth),
+                    },
+                    "group": group,
+                    "group_named_after": named_after,
+                    "similar": similar,
+                    "distance": distance.map(round),
+                    "range": range,
+                })
+            })
+            .collect();
+        let failures: Vec<_> = map
+            .failures()
+            .iter()
+            .take(8)
+            .map(|failure| {
+                serde_json::json!({"voice":failure.voice,"speaker":failure.speaker,"reason":failure.reason})
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "voices": results,
+            "matching": matching.len(),
+            "mapped": points.len(),
+            "sung_now": sung,
+            "failures": failures,
+            "limited": map.limited(),
+            "usage": "Axes run −1..1: brightness dark→bright, breathiness clean→breathy, depth light→deep. Pass voice and speaker to set_singer_voice; like ranks by resemblance to a result. Hear a candidate in its phrase before adopting it."
+        })
         .to_string())
     }
 }

@@ -16,6 +16,15 @@ impl Session {
         &self.voice_timbres.book
     }
 
+    /// Keeps measured voice timbres, replacing earlier measurements of the same voices and
+    /// speakers.
+    pub fn keep_voice_timbres(
+        &mut self,
+        entries: Vec<crate::voice_timbres::VoiceTimbreEntry>,
+    ) -> Result<(), SessionError> {
+        self.voice_timbres.keep(entries)
+    }
+
     /// Captures a scan of every installed voice — the standard voice folders and those in
     /// `settings` — to measure on a worker. `refresh` sings every speaker again rather than
     /// reading the book.

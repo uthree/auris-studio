@@ -304,6 +304,43 @@ pub struct BatchLyricWrite {
     pub from: Option<usize>,
 }
 
+/// Targets on the voice map's axes in [`Command::SearchVoices`], each 0..1.
+#[derive(
+    Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceSearchTargets {
+    /// 0 dark, 1 bright.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub brightness: Option<f64>,
+    /// 0 clean, 1 breathy or husky.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub breathiness: Option<f64>,
+    /// 0 light (a short vocal tract, as a child's), 1 deep (a long one, as a grown man's).
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub depth: Option<f64>,
+}
+
+/// One speaker of one voice, as a [`Command::SearchVoices`] result names it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceSpeaker {
+    /// Absolute voice entry path from a result.
+    pub voice: String,
+    /// Exact speaker name from that result.
+    pub speaker: String,
+}
+
+/// A melody's compass in [`Command::SearchVoices`], as MIDI notes.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MelodySpan {
+    /// The lowest sung note.
+    pub low: u8,
+    /// The highest sung note.
+    pub high: u8,
+}
+
 /// A validated session operation; the frontend owns project selection and persistence.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -722,6 +759,23 @@ pub enum Command {
         voice: String,
         /// Exact speaker names to measure; omit for every speaker of the voice (at most 64).
         speakers: Option<Vec<String>>,
+    },
+    /// Find installed singing voices by how they sound, or by resemblance to a speaker. Every speaker sings one short probe once per installation, and three axes are measured from it: brightness (spectral tilt), breathiness (aperiodicity) and depth (vocal-tract length read from the vowels' formants). The first search sings every speaker not yet measured, about 2 s each on VOICEVOX and more on CPU models, and keeps the result for later searches and the window's voice map. Translate impressions yourself: husky or whispery is high breathiness, a child's voice low depth, a mature man's high depth, bright and clear high brightness with low breathiness. Results give each speaker's axes (each −1..1), its acoustic group, the speakers nearest it, and its measured range where known. Pass a result's voice and speaker to set_singer_voice. Does not edit the project.
+    SearchVoices {
+        /// Words that must all occur in the speaker or voice name.
+        name: Option<String>,
+        /// Targets on the axes, 0..1; ranks by distance to them.
+        targets: Option<VoiceSearchTargets>,
+        /// A speaker from an earlier result; ranks by resemblance in every measured feature.
+        like: Option<VoiceSpeaker>,
+        /// The melody's lowest and highest notes: keeps speakers whose measured comfortable range holds it, and those not measured yet, marked so.
+        melody: Option<MelodySpan>,
+        /// At most this many results, 1..32 (default 8).
+        #[schemars(range(min = 1, max = 32))]
+        limit: Option<usize>,
+        /// Sing every speaker again instead of reading earlier measurements.
+        #[serde(default)]
+        refresh: bool,
     },
     /// Read voice, speakers, take state and section_coverage of note/lyric onsets. Follow next_section_offset and compare later sung sections with the plan. Read-only; no model loading.
     InspectSinger {
@@ -1179,6 +1233,7 @@ impl Command {
             | Self::InspectPerformance { .. }
             | Self::ListVoices { .. }
             | Self::MeasureVoiceRange { .. }
+            | Self::SearchVoices { .. }
             | Self::InspectSinger { .. }
             | Self::InspectAudio { .. }
             | Self::MixBalance { .. }
@@ -1259,6 +1314,7 @@ impl Command {
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
                 | Self::MeasureVoiceRange { .. }
+                | Self::SearchVoices { .. }
                 | Self::SetSingerVoice { .. }
                 | Self::Sing { .. }
                 | Self::Render { .. }
@@ -1806,6 +1862,7 @@ impl Session {
             | Command::Accompaniment { .. }
             | Command::ListVoices { .. }
             | Command::MeasureVoiceRange { .. }
+            | Command::SearchVoices { .. }
             | Command::SetSingerVoice { .. }
             | Command::Sing { .. }
             | Command::Render { .. }

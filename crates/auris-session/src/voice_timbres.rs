@@ -368,10 +368,6 @@ impl VoiceMapControl {
     pub fn singing(&self) -> usize {
         self.singing.load(Ordering::Relaxed)
     }
-
-    fn flag(&self) -> &AtomicBool {
-        &self.cancelled
-    }
 }
 
 /// One installed voice, as the map job found it.
@@ -455,6 +451,18 @@ pub struct VoiceMapResult {
     pub(crate) loaded: Vec<SingerVoiceLoadResult>,
 }
 
+impl VoiceMapResult {
+    /// How many speakers this scan sang rather than read from the book.
+    pub fn measured_count(&self) -> usize {
+        self.measured.len()
+    }
+
+    /// The map, for a caller that keeps nothing: a test, or a one-off listing.
+    pub fn map(&self) -> &VoiceMap {
+        &self.map
+    }
+}
+
 impl VoiceMapJob {
     /// How many voices the job will open or read.
     pub fn voices(&self) -> usize {
@@ -463,13 +471,23 @@ impl VoiceMapJob {
 
     /// Measures every speaker the book does not already hold, and builds the map.
     pub fn run(self, control: &VoiceMapControl) -> Result<VoiceMapResult, SessionError> {
+        self.run_until(&control.cancelled, control)
+    }
+
+    /// [`Self::run`], also stopping when `stop` is raised: for a caller with a cancellation
+    /// flag of its own. `control` still counts progress.
+    pub fn run_until(
+        self,
+        stop: &AtomicBool,
+        control: &VoiceMapControl,
+    ) -> Result<VoiceMapResult, SessionError> {
         let mut points = Vec::new();
         let mut measured = Vec::new();
         let mut loaded = Vec::new();
         let mut failures = Vec::new();
         let mut limited = false;
         let cancelled = || -> Result<(), SessionError> {
-            if control.is_cancelled() {
+            if stop.load(Ordering::Relaxed) || control.is_cancelled() {
                 Err(auris_singer::SingError::Cancelled.into())
             } else {
                 Ok(())
@@ -505,7 +523,7 @@ impl VoiceMapJob {
                 speaker: None,
                 reason,
             };
-            let result = match source.load.run(control.flag()) {
+            let result = match source.load.run(stop) {
                 Ok(Some(result)) => result,
                 Ok(None) => return Err(auris_singer::SingError::Cancelled.into()),
                 Err(error) => {
@@ -522,7 +540,7 @@ impl VoiceMapJob {
             };
             control.total.fetch_add(job.speakers(), Ordering::Relaxed);
             let voice_name = result.voice_name();
-            let finished = job.sing_each(control.flag(), |probe| {
+            let finished = job.sing_each(stop, |probe| {
                 control.completed.fetch_add(1, Ordering::Relaxed);
                 control.singing.fetch_add(1, Ordering::Relaxed);
                 let probe = match probe {
