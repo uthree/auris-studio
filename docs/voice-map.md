@@ -57,6 +57,31 @@ selected singer track (or the only one) at that voice and speaker, through the s
 the library's rows use. It is one undoable step, and the window stays open for further
 comparison.
 
+## Searching by melody range
+
+Voices differ in where they sing comfortably, so the list can also be narrowed by the melody a
+voice has to sing. Under **Melody range**, choose **Track's melody** to take the lowest and
+highest note of the selected singer track's unmuted clips, or **Set by hand** to step a lowest
+and highest note by semitones. Each row then shows where the speaker is comfortable and how it
+holds the melody:
+
+* **Fits** — every note lies inside the comfortable span, where the voice stays clean.
+* **At the edge** — every note is sung in tune, but some lie outside the comfortable span,
+  where the voice turns rough or breathy.
+* **Not measured** — nothing is known yet.
+* **Out of range** — some note lies outside the usable span and is not sung as written.
+
+The list is ordered in that sequence. Inside a group, voices are ordered by the axis targets
+when any are set, and otherwise by how close the melody's middle lies to the middle of the
+comfortable span. The ranges are the ones described under
+[Measured range](singing-backends.md#measured-range).
+
+A voice whose range has not been measured cannot be judged. **Measure N Ranges** measures
+every unmeasured speaker on the map, one at a time on a worker. Each speaker takes tens of
+seconds, the window says so while it runs, and Cancel stops it; the
+speakers already measured are kept. Measurements go into `voice_ranges.json` and are not
+repeated.
+
 ## The agent's `search_voices`
 
 The agent reads the same book through `search_voices`: targets on the three axes, a voice to

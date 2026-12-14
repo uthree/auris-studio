@@ -104,9 +104,9 @@ impl auris_singer::SingingBackend for Runaway {
     }
 }
 
-fn runaway(session: &crate::Session, path: &Path) -> crate::voice_ranges::VoiceRangeJob {
+fn runaway(path: &Path) -> crate::voice_ranges::VoiceRangeJob {
     let loaded = loaded_voice(VoiceModel::from_backend(Runaway::new(path)), None);
-    session.voice_range_job(path, &loaded, None).unwrap()
+    range_job(path, &loaded, None).unwrap()
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn a_probe_finds_where_the_pitch_holds_and_where_the_voice_stays_clean() {
     } else {
         "/voices/runaway/dsconfig.yaml"
     });
-    let job = runaway(&session, &path);
+    let job = runaway(&path);
     assert_eq!(job.speakers(), 2);
     let entries = job.run(&AtomicBool::new(false)).unwrap().unwrap();
     let clear = &entries[0];
@@ -177,26 +177,116 @@ fn a_probe_finds_where_the_pitch_holds_and_where_the_voice_stays_clean() {
 
 #[test]
 fn a_cancelled_probe_keeps_nothing() {
-    let session = session();
-    let job = runaway(&session, Path::new("/voices/runaway/dsconfig.yaml"));
+    let job = runaway(Path::new("/voices/runaway/dsconfig.yaml"));
     assert!(job.run(&AtomicBool::new(true)).unwrap().is_none());
 }
 
 #[test]
 fn a_probe_names_its_speakers_or_refuses() {
-    let session = session();
     let path = Path::new("/voices/runaway/dsconfig.yaml");
     let loaded = loaded_voice(VoiceModel::from_backend(Runaway::new(path)), None);
-    let job = session
-        .voice_range_job(path, &loaded, Some(&["Rough".to_string()]))
-        .unwrap();
+    let job = range_job(path, &loaded, Some(&["Rough".to_string()])).unwrap();
     assert_eq!(job.speakers(), 1);
     assert!(matches!(
-        session.voice_range_job(path, &loaded, Some(&["Nobody".to_string()])),
+        range_job(path, &loaded, Some(&["Nobody".to_string()])),
         Err(SessionError::NoSuchSpeaker { .. })
     ));
     assert!(matches!(
-        session.voice_range_job(path, &loaded, Some(&[])),
+        range_job(path, &loaded, Some(&[])),
         Err(SessionError::TooManyRangeSpeakers { .. })
     ));
+}
+
+#[test]
+fn a_melody_fits_where_the_voice_is_comfortable_before_where_it_is_usable() {
+    use crate::voice_ranges::{RangeFit, range_fit, range_offset};
+    let range = auris_analysis::voice_range::VoiceRange {
+        usable: Some((52, 79)),
+        comfortable: Some((59, 72)),
+    };
+    assert_eq!(range_fit(Some(&range), (60, 72)), RangeFit::Comfortable);
+    assert_eq!(range_fit(Some(&range), (55, 72)), RangeFit::Usable);
+    assert_eq!(range_fit(Some(&range), (50, 72)), RangeFit::Outside);
+    assert_eq!(range_fit(None, (60, 72)), RangeFit::Unmeasured);
+    assert!(RangeFit::Comfortable < RangeFit::Usable);
+    assert!(RangeFit::Unmeasured < RangeFit::Outside);
+    // The middle of C4–C5 sits half a semitone above the middle of B3–C5.
+    assert_eq!(range_offset(Some(&range), (60, 72)), Some(0.5));
+    assert_eq!(range_offset(None, (60, 72)), None);
+}
+
+#[test]
+fn a_melody_span_reads_the_unmuted_notes_of_a_singer_track() {
+    let mut session = session();
+    let track = session.add_singer_track("Singer");
+    assert_eq!(session.singer_melody_span(track), None);
+    let sung = session
+        .add_midi_clip(track, "Verse", Ticks::ZERO, Ticks::from_beats(4.0))
+        .unwrap();
+    for pitch in [64, 59, 71] {
+        session
+            .add_note(
+                sung,
+                auris_core::project::Note::new(pitch, Ticks::ZERO, Ticks::QUARTER),
+            )
+            .unwrap();
+    }
+    let muted = session
+        .add_midi_clip(
+            track,
+            "Muted",
+            Ticks::from_beats(4.0),
+            Ticks::from_beats(4.0),
+        )
+        .unwrap();
+    session
+        .add_note(
+            muted,
+            auris_core::project::Note::new(40, Ticks::ZERO, Ticks::QUARTER),
+        )
+        .unwrap();
+    session.set_clip_muted(muted, true).unwrap();
+    assert_eq!(session.singer_melody_span(track), Some((59, 71)));
+}
+
+#[test]
+fn a_range_scan_measures_only_the_mapped_speakers_not_yet_measured() {
+    use crate::voice_timbres::{
+        ALGORITHM, StoredDescriptors, VoiceMap, VoicePoint, VoiceTimbreEntry,
+    };
+    let mut session = session();
+    let voice = PathBuf::from("/voices/a.voicevox.json");
+    let point = |speaker: &str, index: u32| {
+        VoicePoint::from_entry(VoiceTimbreEntry {
+            voice: voice.clone(),
+            voice_name: "A".into(),
+            speaker: speaker.into(),
+            speaker_index: index,
+            file_stamp: "1:2".into(),
+            identity: "x".into(),
+            algorithm: ALGORITHM,
+            descriptors: StoredDescriptors {
+                features: vec![f64::from(index), 0.0],
+                tilt_db: -9.0,
+                aperiodicity: 0.05,
+                tract_scale: 1.0,
+            },
+        })
+    };
+    let map = VoiceMap::new(vec![point("Alto", 0), point("Bass", 1)], Vec::new(), false).unwrap();
+    assert_eq!(session.voice_range_scan_job(&map).speakers(), 2);
+    session
+        .keep_voice_ranges(vec![crate::voice_ranges::VoiceRangeEntry {
+            voice: voice.clone(),
+            speaker: "Alto".into(),
+            speaker_index: 0,
+            identity: String::new(),
+            algorithm: crate::voice_ranges::ALGORITHM,
+            range: auris_analysis::voice_range::VoiceRange {
+                usable: Some((52, 79)),
+                comfortable: Some((57, 74)),
+            },
+        }])
+        .unwrap();
+    assert_eq!(session.voice_range_scan_job(&map).speakers(), 1);
 }

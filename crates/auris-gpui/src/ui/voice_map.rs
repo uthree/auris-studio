@@ -17,6 +17,7 @@ use atelier::{
     Segment, SegmentedControl, StatusBar, TextColor, TextSize,
 };
 use auris_i18n::Key;
+use auris_session::voice_ranges::{RangeFit, RangeScanReport, range_fit, range_offset};
 use auris_session::voice_timbres::{PREVIEW_PITCH, VoiceMap, VoiceMapControl, VoiceTargets};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 
@@ -117,6 +118,53 @@ pub(crate) fn voice_rows(
         .collect()
 }
 
+/// How each mapped voice holds the melody the list is narrowed to: its fit and how far the
+/// melody's middle sits from the middle of where the voice is comfortable.
+pub(crate) type RangeFits = [(RangeFit, Option<f64>)];
+
+/// Orders `rows` by how each voice holds a melody: comfortable first, then usable, then not
+/// measured, and out of range last. Rows something already ranked keep that order within a
+/// tier; otherwise a tier is ordered by how centred the melody sits in the voice.
+pub(crate) fn rank_by_range(rows: &mut [(usize, Option<f64>)], fits: &RangeFits) {
+    let ranked = rows.iter().any(|(_, distance)| distance.is_some());
+    rows.sort_by(|a, b| {
+        let (fit_a, offset_a) = fits[a.0];
+        let (fit_b, offset_b) = fits[b.0];
+        let tier = fit_a.cmp(&fit_b);
+        if ranked {
+            return tier;
+        }
+        let offset = |offset: Option<f64>| offset.unwrap_or(f64::INFINITY);
+        tier.then(offset(offset_a).total_cmp(&offset(offset_b)))
+    });
+}
+
+/// The lowest and highest note the manual range may name: the span ranges are measured over.
+const RANGE_LIMITS: (u8, u8) = (36, 96);
+
+/// The manual range after one step of its low (`low`) or high end by `delta` semitones, kept
+/// inside [`RANGE_LIMITS`] and never crossing the other end.
+pub(crate) fn step_range(span: (u8, u8), low: bool, delta: i8) -> (u8, u8) {
+    let moved = |pitch: u8| {
+        (i16::from(pitch) + i16::from(delta))
+            .clamp(i16::from(RANGE_LIMITS.0), i16::from(RANGE_LIMITS.1)) as u8
+    };
+    if low {
+        (moved(span.0).min(span.1), span.1)
+    } else {
+        (span.0, moved(span.1).max(span.0))
+    }
+}
+
+fn fit_label(fit: RangeFit) -> Key {
+    match fit {
+        RangeFit::Comfortable => Key::VoiceRangeFits,
+        RangeFit::Usable => Key::VoiceRangeEdge,
+        RangeFit::Unmeasured => Key::VoiceRangeUnmeasured,
+        RangeFit::Outside => Key::VoiceRangeOutside,
+    }
+}
+
 /// An axis value, −1..1, as the percentage the window shows (0 % the low end).
 pub(crate) fn axis_percent(value: f64) -> f64 {
     ((value + 1.0) / 2.0 * 100.0).clamp(0.0, 100.0)
@@ -136,6 +184,14 @@ pub(crate) struct VoiceMapState {
     similar_to: Option<usize>,
     /// One choice per axis: 0 any, 1 low, 2 middle, 3 high.
     targets: [usize; 3],
+    /// Where the melody comes from: 0 none, 1 the singer track's notes, 2 [`Self::manual`].
+    range_source: usize,
+    /// The melody span typed in by hand.
+    manual: (u8, u8),
+    /// The range measurement in progress, if one is.
+    range_scan: Option<Arc<VoiceMapControl>>,
+    /// What the last range measurement left behind.
+    range_report: Option<RangeScanReport>,
     pub(crate) map: Option<Arc<VoiceMap>>,
     pub(crate) control: Option<Arc<VoiceMapControl>>,
     generation: u64,
@@ -178,6 +234,15 @@ impl VoiceMapState {
             control.cancel();
         }
         self.generation = self.generation.wrapping_add(1);
+        self.cancel_range_scan();
+    }
+
+    /// Asks the range measurement in progress to stop at its next speaker. The speakers it has
+    /// already measured are kept when it hands its result back.
+    pub(crate) fn cancel_range_scan(&mut self) {
+        if let Some(control) = &self.range_scan {
+            control.cancel();
+        }
     }
 }
 
@@ -700,13 +765,290 @@ impl AurisApp {
             .into_any_element()
     }
 
+    /// The melody the list is narrowed to: the singer track's notes, the span typed in, or
+    /// nothing.
+    fn voice_range_span(&self) -> Option<(u8, u8)> {
+        match self.voice_map.range_source {
+            1 => self
+                .singer_target()
+                .and_then(|track| self.session.singer_melody_span(track)),
+            2 => Some(self.voice_map.manual),
+            _ => None,
+        }
+    }
+
+    /// How each mapped voice holds `span`, read from the installation's range book.
+    fn voice_range_fits(&self, map: &VoiceMap, span: (u8, u8)) -> Vec<(RangeFit, Option<f64>)> {
+        map.points()
+            .iter()
+            .map(|point| {
+                let range = self
+                    .session
+                    .voice_range(&point.entry.voice, Some(&point.entry.speaker))
+                    .map(|entry| &entry.range);
+                (range_fit(range, span), range_offset(range, span))
+            })
+            .collect()
+    }
+
+    /// Where a speaker is comfortable, as a row or the inspector says it.
+    fn voice_range_text(&self, voice: &std::path::Path, speaker: &str) -> String {
+        let range = self
+            .session
+            .voice_range(voice, Some(speaker))
+            .and_then(|entry| entry.range.comfortable.or(entry.range.usable));
+        match range {
+            Some((low, high)) => format!(
+                "{} {}–{}",
+                self.t(Key::VoiceMapRange),
+                pitch_name(low),
+                pitch_name(high)
+            ),
+            None => self.t(Key::VoiceMapNoRange).to_owned(),
+        }
+    }
+
+    /// Measures the range of every mapped speaker not yet measured, on a worker.
+    fn measure_voice_ranges(&mut self, cx: &mut Context<Self>) {
+        let Some(map) = self.voice_map.map.clone() else {
+            return;
+        };
+        if self.voice_map.range_scan.is_some() {
+            return;
+        }
+        let job = self.session.voice_range_scan_job(&map);
+        if job.speakers() == 0 {
+            return;
+        }
+        self.voice_map.range_report = None;
+        let control = Arc::new(VoiceMapControl::default());
+        self.voice_map.range_scan = Some(control.clone());
+        let worker = control.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { job.run(&worker) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.voice_map.range_scan = None;
+                let report = this.session.finish_voice_range_scan(result);
+                this.voice_map.range_report = Some(report);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let active = this
+                    .update(cx, |this, cx| {
+                        let active = this.voice_map.range_scan.is_some();
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The range condition: where the melody comes from, its span, and the measurement the
+    /// voices not yet measured need before the list can say whether they sing it.
+    fn render_voice_range(
+        &self,
+        map: &VoiceMap,
+        fits: Option<&RangeFits>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let spacing = self.theme.atelier.spacing;
+        let muted = |text: String| {
+            Label::new(text)
+                .size(TextSize::XSmall)
+                .color(TextColor::Muted)
+        };
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(spacing.xs)
+            .child(muted(self.t(Key::VoiceRangeLabel).to_owned()))
+            .child(
+                SegmentedControl::new(
+                    "voice-range-source",
+                    [
+                        Segment::label(self.t(Key::EnvelopeAny)),
+                        Segment::label(self.t(Key::VoiceRangeFromTrack)),
+                        Segment::label(self.t(Key::VoiceRangeManual)),
+                    ],
+                    self.voice_map.range_source,
+                )
+                .size(ControlSize::Small)
+                .on_select(cx.listener(|this, choice: &usize, _, cx| {
+                    if *choice == 2 && this.voice_map.manual == (0, 0) {
+                        this.voice_map.manual = this
+                            .singer_target()
+                            .and_then(|track| this.session.singer_melody_span(track))
+                            .unwrap_or((60, 72));
+                    }
+                    this.voice_map.range_source = *choice;
+                    cx.notify();
+                })),
+            );
+        match self.voice_map.range_source {
+            1 => {
+                let target = self.singer_target();
+                let line = match (target, self.voice_range_span()) {
+                    (Some(track), Some((low, high))) => format!(
+                        "{} {}–{}",
+                        self.project()
+                            .track(track)
+                            .map(|track| track.name.as_str())
+                            .unwrap_or_default(),
+                        pitch_name(low),
+                        pitch_name(high)
+                    ),
+                    (Some(_), None) => self.t(Key::VoiceRangeNoNotes).to_owned(),
+                    (None, _) => self.t(Key::SingerSelectTrack).to_owned(),
+                };
+                column = column.child(muted(line));
+            }
+            2 => {
+                let (low, high) = self.voice_map.manual;
+                let mut row = div().flex().flex_wrap().items_center().gap(spacing.xs);
+                for (is_low, label, pitch) in [
+                    (true, Key::VoiceRangeLowest, low),
+                    (false, Key::VoiceRangeHighest, high),
+                ] {
+                    let side = if is_low { "low" } else { "high" };
+                    row = row
+                        .child(muted(self.t(label).to_owned()))
+                        .child(
+                            Button::icon_only(
+                                SharedString::from(format!("voice-range-{side}-down")),
+                                IconName::ChevronDown,
+                            )
+                            .ghost()
+                            .size(ControlSize::Small)
+                            .tooltip(self.t(Key::VoiceRangeDown))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.voice_map.manual =
+                                        step_range(this.voice_map.manual, is_low, -1);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(Label::new(pitch_name(pitch)).mono().size(TextSize::Small))
+                        .child(
+                            Button::icon_only(
+                                SharedString::from(format!("voice-range-{side}-up")),
+                                IconName::ChevronUp,
+                            )
+                            .ghost()
+                            .size(ControlSize::Small)
+                            .tooltip(self.t(Key::VoiceRangeUp))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.voice_map.manual =
+                                        step_range(this.voice_map.manual, is_low, 1);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                }
+                column = column.child(row);
+            }
+            _ => {}
+        }
+        if let Some(control) = &self.voice_map.range_scan {
+            column = column
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(spacing.sm)
+                        .child(div().w(gpui::rems(6.)).child(ProgressBar::new(
+                            control.completed() as f32 / control.total().max(1) as f32,
+                        )))
+                        .child(muted(format!(
+                            "{} {}/{}",
+                            self.t(Key::VoiceRangeMeasuring),
+                            control.completed(),
+                            control.total()
+                        )))
+                        .child(
+                            Button::new("voice-range-cancel", self.t(Key::Cancel))
+                                .ghost()
+                                .size(ControlSize::Small)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.voice_map.cancel_range_scan();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                // Measuring costs tens of seconds a speaker; say so for as long as it runs.
+                .child(muted(self.t(Key::VoiceRangeSlow).to_owned()));
+        } else if let Some(fits) = fits {
+            let unmeasured = fits
+                .iter()
+                .filter(|(fit, _)| *fit == RangeFit::Unmeasured)
+                .count()
+                .min(map.points().len());
+            if unmeasured > 0 {
+                column = column
+                    .child(muted(
+                        self.t(Key::VoiceRangeUnmeasuredCount)
+                            .replace("{count}", &unmeasured.to_string()),
+                    ))
+                    .child(
+                        Button::new(
+                            "voice-range-measure",
+                            self.t(Key::VoiceRangeMeasure)
+                                .replace("{count}", &unmeasured.to_string()),
+                        )
+                        .size(ControlSize::Small)
+                        .tooltip(self.t(Key::VoiceRangeSlow))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.measure_voice_ranges(cx);
+                            cx.notify();
+                        })),
+                    );
+            }
+        }
+        if let Some(report) = &self.voice_map.range_report {
+            if let Some(error) = &report.unsaved {
+                column = column.child(
+                    Label::new(format!("! {error}"))
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Danger),
+                );
+            }
+            for failure in report.failures.iter().take(3) {
+                let who = match &failure.speaker {
+                    Some(speaker) => format!("{} / {speaker}", failure.voice),
+                    None => failure.voice.clone(),
+                };
+                column = column.child(muted(format!("{who}: {}", failure.reason)));
+            }
+        }
+        column.into_any_element()
+    }
+
     fn render_voice_finder(
         &self,
         map: &VoiceMap,
         rows: Vec<(usize, Option<f64>)>,
+        fits: Option<&RangeFits>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let spacing = self.theme.atelier.spacing;
+        let range_section = self.render_voice_range(map, fits, cx);
         let mut chips = div().flex().flex_wrap().gap(spacing.xs);
         if let Some(anchor) = self.voice_map.similar_to.and_then(|i| map.points().get(i)) {
             chips = chips.child(
@@ -738,6 +1080,7 @@ impl AurisApp {
             .min_h_0()
             .child(SectionHeader::new(self.t(Key::VoiceMapVoices)))
             .child(self.render_voice_targets(cx))
+            .child(range_section)
             .child(chips)
             .child(
                 div()
@@ -757,12 +1100,28 @@ impl AurisApp {
                         .selected(self.voice_map.selected == Some(i))
                         .icon(IconName::Mic)
                         .icon_color(self.theme.atelier.categorical(group))
-                        .description(point.entry.voice_name.clone())
+                        .description(match fits {
+                            Some(_) => format!(
+                                "{} · {}",
+                                point.entry.voice_name,
+                                self.voice_range_text(&point.entry.voice, &point.entry.speaker)
+                            ),
+                            None => point.entry.voice_name.clone(),
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_voice(i, cx);
                             cx.notify();
                         }));
-                        if let Some(distance) = distance {
+                        if let Some((fit, _)) = fits.and_then(|fits| fits.get(i)) {
+                            row = row.trailing(
+                                Label::new(self.t(fit_label(*fit)))
+                                    .size(TextSize::XSmall)
+                                    .color(match fit {
+                                        RangeFit::Outside => TextColor::Danger,
+                                        _ => TextColor::Muted,
+                                    }),
+                            );
+                        } else if let Some(distance) = distance {
                             row = row.trailing(
                                 Label::new(format!("{distance:.2}"))
                                     .mono()
@@ -900,9 +1259,15 @@ impl AurisApp {
                 content = content.child(EmptyState::new(IconName::Mic, self.t(Key::VoiceMapEmpty)));
             } else {
                 let targets = voice_targets(self.voice_map.targets);
-                let rows = voice_rows(map, self.voice_map.similar_to, &targets);
-                let figure = self.render_voice_figure(map, &rows, !targets.is_empty(), cx);
-                let finder = self.render_voice_finder(map, rows, cx);
+                let mut rows = voice_rows(map, self.voice_map.similar_to, &targets);
+                let span = self.voice_range_span();
+                let fits = span.map(|span| self.voice_range_fits(map, span));
+                if let Some(fits) = &fits {
+                    rank_by_range(&mut rows, fits);
+                }
+                let ranked = !targets.is_empty() || fits.is_some();
+                let figure = self.render_voice_figure(map, &rows, ranked, cx);
+                let finder = self.render_voice_finder(map, rows, fits.as_deref(), cx);
                 let inspector = self.render_voice_inspector(map, cx);
                 let width = window.viewport_size().width;
                 let body = div()

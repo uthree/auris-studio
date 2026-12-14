@@ -485,13 +485,15 @@ impl Session {
             let Some(span) = request.melody else {
                 return true;
             };
-            match ranges
-                .get(&point.entry.voice, Some(&point.entry.speaker))
-                .and_then(|entry| entry.range.comfortable)
-            {
-                Some((low, high)) => low <= span.low && span.high <= high,
-                None => true,
-            }
+            let entry = ranges.get(&point.entry.voice, Some(&point.entry.speaker));
+            matches!(
+                crate::voice_ranges::range_fit(
+                    entry.map(|entry| &entry.range),
+                    (span.low, span.high)
+                ),
+                crate::voice_ranges::RangeFit::Comfortable
+                    | crate::voice_ranges::RangeFit::Unmeasured
+            )
         };
         let named = |index: usize| {
             let point = &points[index];

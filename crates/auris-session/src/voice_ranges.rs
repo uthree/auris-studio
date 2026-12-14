@@ -270,6 +270,169 @@ pub fn describe(entry: &VoiceRangeEntry) -> serde_json::Value {
     })
 }
 
+/// How a voice's measured range holds a melody, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RangeFit {
+    /// Every note lies inside the comfortable span: sung cleanly.
+    Comfortable,
+    /// Every note lies inside the usable span, some outside the comfortable one: sung in
+    /// tune, but rough or breathy at the edge.
+    Usable,
+    /// The voice has not been measured, so nothing is known either way.
+    Unmeasured,
+    /// Some note lies outside the usable span: not sung as written.
+    Outside,
+}
+
+/// How `range` holds a melody spanning `span` (lowest and highest MIDI note, inclusive).
+/// `None` is a voice not measured.
+pub fn range_fit(range: Option<&VoiceRange>, span: (u8, u8)) -> RangeFit {
+    let Some(range) = range else {
+        return RangeFit::Unmeasured;
+    };
+    let holds =
+        |edges: Option<(u8, u8)>| edges.is_some_and(|(low, high)| low <= span.0 && span.1 <= high);
+    if holds(range.comfortable) {
+        RangeFit::Comfortable
+    } else if holds(range.usable) {
+        RangeFit::Usable
+    } else {
+        RangeFit::Outside
+    }
+}
+
+/// How far, in semitones, the middle of a melody lies from the middle of where a voice is
+/// comfortable (its usable span when no comfortable one was found): smaller means the melody
+/// sits where the voice is happiest. `None` when nothing was measured.
+pub fn range_offset(range: Option<&VoiceRange>, span: (u8, u8)) -> Option<f64> {
+    let (low, high) = range.and_then(|range| range.comfortable.or(range.usable))?;
+    let middle = |(low, high): (u8, u8)| (f64::from(low) + f64::from(high)) / 2.0;
+    Some((middle((low, high)) - middle(span)).abs())
+}
+
+/// A failure in a range scan: the voice, the speaker when only one failed, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangeScanFailure {
+    /// The voice's display name.
+    pub voice: String,
+    /// The speaker, when one speaker failed rather than the whole voice.
+    pub speaker: Option<String>,
+    /// What went wrong.
+    pub reason: String,
+}
+
+/// One voice a range scan measures, and the speakers it measures there.
+pub(crate) struct RangeScanVoice {
+    pub(crate) name: String,
+    pub(crate) load: crate::SingerVoiceLoadJob,
+    pub(crate) speakers: Vec<String>,
+}
+
+/// Every speaker a range scan measures, captured on the session thread for a worker.
+pub struct VoiceRangeScanJob {
+    pub(crate) voices: Vec<RangeScanVoice>,
+}
+
+/// What a finished range scan left behind, once the session has kept it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RangeScanReport {
+    /// How many speakers were measured and kept.
+    pub measured: usize,
+    /// The speakers that could not be measured.
+    pub failures: Vec<RangeScanFailure>,
+    /// Whether the scan was cancelled before it measured everyone.
+    pub cancelled: bool,
+    /// Why the measurements could not be written down, if they could not; those speakers are
+    /// measured again next time.
+    pub unsaved: Option<String>,
+}
+
+/// What a range scan hands back to the session.
+pub struct VoiceRangeScanResult {
+    pub(crate) entries: Vec<VoiceRangeEntry>,
+    pub(crate) loaded: Vec<crate::SingerVoiceLoadResult>,
+    /// The speakers that could not be measured.
+    pub failures: Vec<RangeScanFailure>,
+    /// Whether the scan stopped because it was cancelled.
+    pub cancelled: bool,
+}
+
+impl VoiceRangeScanResult {
+    /// How many speakers were measured.
+    pub fn measured(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl VoiceRangeScanJob {
+    /// How many speakers the scan will measure.
+    pub fn speakers(&self) -> usize {
+        self.voices.iter().map(|voice| voice.speakers.len()).sum()
+    }
+
+    /// Loads each voice and measures its speakers one at a time, so progress and
+    /// cancellation move speaker by speaker. Touches no document. What was measured before a
+    /// cancellation is kept.
+    pub fn run(self, control: &crate::voice_timbres::VoiceMapControl) -> VoiceRangeScanResult {
+        control.found(self.speakers());
+        let cancelled = control.cancelled();
+        let mut result = VoiceRangeScanResult {
+            entries: Vec::new(),
+            loaded: Vec::new(),
+            failures: Vec::new(),
+            cancelled: false,
+        };
+        for voice in self.voices {
+            if cancelled.load(Ordering::Relaxed) {
+                result.cancelled = true;
+                break;
+            }
+            let count = voice.speakers.len();
+            let loaded = match voice.load.run(cancelled) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => {
+                    result.cancelled = true;
+                    break;
+                }
+                Err(error) => {
+                    result.failures.push(RangeScanFailure {
+                        voice: voice.name,
+                        speaker: None,
+                        reason: error.to_string(),
+                    });
+                    (0..count).for_each(|_| control.finished());
+                    continue;
+                }
+            };
+            for speaker in voice.speakers {
+                if cancelled.load(Ordering::Relaxed) {
+                    result.cancelled = true;
+                    break;
+                }
+                control.sang();
+                let measured = loaded
+                    .range_job(Some(std::slice::from_ref(&speaker)))
+                    .and_then(|job| job.run(cancelled));
+                control.finished();
+                match measured {
+                    Ok(Some(entries)) => result.entries.extend(entries),
+                    Ok(None) => result.cancelled = true,
+                    Err(error) => result.failures.push(RangeScanFailure {
+                        voice: voice.name.clone(),
+                        speaker: Some(speaker),
+                        reason: error.to_string(),
+                    }),
+                }
+            }
+            result.loaded.push(loaded);
+            if result.cancelled {
+                break;
+            }
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

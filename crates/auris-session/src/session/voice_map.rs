@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use super::Session;
 use crate::SessionError;
+use crate::voice_ranges::{
+    RangeScanReport, RangeScanVoice, VoiceRangeScanJob, VoiceRangeScanResult,
+};
 use crate::voice_timbres::{
     PREVIEW_PITCH, VoiceMap, VoiceMapJob, VoiceMapResult, VoiceMapSource, VoicePreview,
     VoicePreviewJob, VoiceTimbreBook,
@@ -127,6 +130,57 @@ impl Session {
         let point = map.points().get(index)?;
         let samples = point.preview.as_ref().filter(|_| pitch == PREVIEW_PITCH)?;
         Some(self.matched_voice_buffer(samples, point.preview_rate))
+    }
+
+    /// Captures a range scan of every speaker on `map` whose range has not been measured, to
+    /// run on a worker. Each speaker costs a few minutes of synthesised audio, so this is only
+    /// ever started on request.
+    pub fn voice_range_scan_job(&mut self, map: &VoiceMap) -> VoiceRangeScanJob {
+        let mut voices: Vec<(std::path::PathBuf, String, Vec<String>)> = Vec::new();
+        for point in map.points() {
+            let entry = &point.entry;
+            if self
+                .voice_range(&entry.voice, Some(&entry.speaker))
+                .is_some()
+            {
+                continue;
+            }
+            match voices.iter_mut().find(|(path, _, _)| *path == entry.voice) {
+                Some((_, _, speakers)) => speakers.push(entry.speaker.clone()),
+                None => voices.push((
+                    entry.voice.clone(),
+                    entry.voice_name.clone(),
+                    vec![entry.speaker.clone()],
+                )),
+            }
+        }
+        let voices = voices
+            .into_iter()
+            .map(|(path, name, speakers)| RangeScanVoice {
+                load: self.begin_singer_voice_load(&path),
+                name,
+                speakers,
+            })
+            .collect();
+        VoiceRangeScanJob { voices }
+    }
+
+    /// Keeps what a finished range scan measured, and the voices it opened.
+    pub fn finish_voice_range_scan(&mut self, result: VoiceRangeScanResult) -> RangeScanReport {
+        for loaded in result.loaded {
+            let _ = self.continue_singer_voice_load(loaded);
+        }
+        let measured = result.entries.len();
+        let unsaved = self
+            .keep_voice_ranges(result.entries)
+            .err()
+            .map(|error| error.to_string());
+        RangeScanReport {
+            measured,
+            failures: result.failures,
+            cancelled: result.cancelled,
+            unsaved,
+        }
     }
 
     fn matched_voice_buffer(&self, samples: &[f32], rate: u32) -> Arc<auris_core::AudioBuffer> {

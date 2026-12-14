@@ -368,6 +368,26 @@ impl VoiceMapControl {
     pub fn singing(&self) -> usize {
         self.singing.load(Ordering::Relaxed)
     }
+
+    /// Counts `count` more speakers found.
+    pub(crate) fn found(&self, count: usize) {
+        self.total.fetch_add(count, Ordering::Relaxed);
+    }
+
+    /// Counts one speaker sung now rather than read from a book.
+    pub(crate) fn sang(&self) {
+        self.singing.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one speaker finished, measured or failed.
+    pub(crate) fn finished(&self) {
+        self.completed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The flag [`Self::cancel`] sets, for a job that takes one.
+    pub(crate) fn cancelled(&self) -> &AtomicBool {
+        &self.cancelled
+    }
 }
 
 /// One installed voice, as the map job found it.

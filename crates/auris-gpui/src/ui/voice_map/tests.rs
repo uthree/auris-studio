@@ -204,3 +204,127 @@ fn browsing_edits_nothing_and_using_a_voice_is_one_undo(cx: &mut TestAppContext)
     utility.dispatch_action(crate::actions::Undo);
     app.read_with(&utility, |this, _| assert_eq!(this.project(), &before));
 }
+
+#[test]
+fn a_manual_range_steps_by_semitones_inside_the_measured_span_and_never_crosses() {
+    assert_eq!(step_range((60, 72), true, 1), (61, 72));
+    assert_eq!(step_range((60, 72), false, -1), (60, 71));
+    assert_eq!(step_range((60, 60), true, 1), (60, 60));
+    assert_eq!(step_range((60, 60), false, -1), (60, 60));
+    assert_eq!(step_range(RANGE_LIMITS, true, -1), RANGE_LIMITS);
+    assert_eq!(step_range(RANGE_LIMITS, false, 1), RANGE_LIMITS);
+}
+
+#[test]
+fn a_melody_ranks_comfortable_voices_first_and_centred_ones_before_edge_ones() {
+    let fits = [
+        (RangeFit::Outside, Some(0.0)),
+        (RangeFit::Comfortable, Some(3.0)),
+        (RangeFit::Unmeasured, None),
+        (RangeFit::Comfortable, Some(0.5)),
+        (RangeFit::Usable, Some(0.0)),
+    ];
+    let mut rows: Vec<_> = (0..5).map(|i| (i, None)).collect();
+    rank_by_range(&mut rows, &fits);
+    assert_eq!(
+        rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        [3, 1, 4, 2, 0]
+    );
+    // Rows the targets ranked keep that order inside a tier.
+    let mut ranked = vec![(1, Some(0.1)), (3, Some(0.2)), (0, Some(0.3))];
+    rank_by_range(&mut ranked, &fits);
+    assert_eq!(
+        ranked.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        [1, 3, 0]
+    );
+}
+
+/// A kept range, as the range book would read it.
+fn range(
+    voice: &Path,
+    speaker: &str,
+    index: u32,
+    comfortable: (u8, u8),
+) -> auris_session::voice_ranges::VoiceRangeEntry {
+    serde_json::from_value(serde_json::json!({
+        "voice": voice,
+        "speaker": speaker,
+        "speaker_index": index,
+        "identity": "",
+        "algorithm": auris_session::voice_ranges::ALGORITHM,
+        "usable": [40, 84],
+        "comfortable": [comfortable.0, comfortable.1],
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn the_track_melody_orders_voices_by_whether_they_sing_it_and_edits_nothing(
+    cx: &mut TestAppContext,
+) {
+    let voice = PathBuf::from("/v/a.voicevox.json");
+    let (app, cx) = open(cx);
+    let before = app.update(cx, |this, _| {
+        let track = this.session.add_singer_track("Singer");
+        let clip = this
+            .session
+            .add_midi_clip(
+                track,
+                "Verse",
+                auris_session::prelude::Ticks::ZERO,
+                auris_session::prelude::Ticks::from_beats(4.0),
+            )
+            .unwrap();
+        for pitch in [67, 79] {
+            this.session
+                .add_note(
+                    clip,
+                    auris_session::prelude::Note::new(
+                        pitch,
+                        auris_session::prelude::Ticks::ZERO,
+                        auris_session::prelude::Ticks::QUARTER,
+                    ),
+                )
+                .unwrap();
+        }
+        this.select_track(track);
+        // Deep is comfortable low, Bright high; Breathy has not been measured.
+        this.session
+            .keep_voice_ranges(vec![
+                range(&voice, "Deep", 0, (48, 64)),
+                range(&voice, "Bright", 1, (60, 81)),
+            ])
+            .unwrap();
+        this.voice_map.map = Some(Arc::new(map(&voice)));
+        this.voice_map.open = true;
+        this.project().clone()
+    });
+    paint(&app, cx);
+    let mut utility = map_window(&app, cx);
+    click("voice-range-source-1", &mut utility);
+    paint(&app, &mut utility);
+    app.read_with(&utility, |this, _| {
+        assert_eq!(this.voice_range_span(), Some((67, 79)));
+        let map = this.voice_map.map.as_ref().unwrap();
+        let fits = this.voice_range_fits(map, (67, 79));
+        let mut rows = voice_rows(map, None, &VoiceTargets::default());
+        rank_by_range(&mut rows, &fits);
+        let names: Vec<_> = rows.iter().map(|(i, _)| map.points()[*i].name()).collect();
+        assert_eq!(names, ["Bright", "Deep", "Breathy"]);
+        assert_eq!(fits[1].0, RangeFit::Comfortable);
+        assert_eq!(fits[0].0, RangeFit::Usable);
+        assert_eq!(fits[2].0, RangeFit::Unmeasured);
+        assert_eq!(this.project(), &before);
+    });
+    // One voice is unmeasured, so the window offers to measure it rather than guessing.
+    assert!(utility.debug_bounds("voice-range-measure").is_some());
+    // By hand, starting from the track's melody.
+    click("voice-range-source-2", &mut utility);
+    paint(&app, &mut utility);
+    click("voice-range-high-down", &mut utility);
+    paint(&app, &mut utility);
+    app.read_with(&utility, |this, _| {
+        assert_eq!(this.voice_map.manual, (67, 78));
+        assert_eq!(this.project(), &before);
+    });
+}
