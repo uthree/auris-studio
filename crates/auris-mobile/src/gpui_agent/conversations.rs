@@ -65,6 +65,10 @@ pub(super) enum Operation {
     Archive(bool),
     Delete,
     Enqueue(Submission),
+    SetQueuedSelection {
+        index: usize,
+        selection: Option<serde_json::Value>,
+    },
     EditQueued {
         index: usize,
         text: String,
@@ -337,14 +341,13 @@ fn enqueue(
             };
             authorized.extend(attachments.iter().cloned());
             active.transcript.draft.clear();
-            active.transcript.queued.push(QueuedMessage {
+            let mut item = QueuedMessage {
                 text,
-                selection_context: selection
-                    .map(|value| serde_json::json!({"window":value}).to_string())
-                    .unwrap_or_default(),
                 attachments,
                 ..Default::default()
-            });
+            };
+            crate::queued_selection::attach(&mut item, selection);
+            active.transcript.queued.push(item);
             Ok(HistoryUpdate::Enqueued {
                 wake,
                 clear_draft: true,
@@ -484,16 +487,23 @@ fn run(
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
+            Operation::SetQueuedSelection { index, selection } => {
+                let item = active
+                    .transcript
+                    .queued
+                    .get_mut(index)
+                    .ok_or("That message is no longer queued")?;
+                crate::queued_selection::attach(item, selection);
+                update = HistoryUpdate::KeepScroll;
+                store.save(&id, &active.transcript)?
+            }
             Operation::EditQueued { index, text } => {
                 let item = active
                     .transcript
                     .queued
                     .get_mut(index)
                     .ok_or("That message is no longer queued")?;
-                if item.text != text {
-                    item.text = text;
-                    item.selection_context.clear();
-                }
+                crate::queued_selection::edit(item, text);
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
@@ -543,12 +553,12 @@ fn run(
                     .recv()
                     .map_err(|error| error.to_string())??;
                 let queued = active.transcript.queued.remove(0);
+                let crate::queued_selection::Context {
+                    window: selection,
+                    choice_question,
+                } = crate::queued_selection::Context::read(&queued);
                 let prompt = queued.text;
                 let attachments = queued.attachments;
-                let context = serde_json::from_str::<serde_json::Value>(&queued.selection_context)
-                    .unwrap_or_default();
-                let choice_question = context["choice_question"].as_str().map(str::to_owned);
-                let selection = context.get("window").filter(|v| v.is_object()).cloned();
                 let mut interrupted_request = None;
                 if active.transcript.interrupted {
                     interrupted_request =

@@ -23,6 +23,8 @@ mod agent_modes;
 mod agent_selection;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod auto_sing;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod queued_selection;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_markdown;

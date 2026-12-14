@@ -53,6 +53,7 @@ impl PianoRoll {
                 revision: active.transcript.revision,
                 index,
             };
+            let selection = crate::queued_selection::Context::read(message).window;
             let mut actions = div().flex().flex_wrap().gap(px(4.));
             if enabled
                 && message
@@ -74,6 +75,49 @@ impl PianoRoll {
                 );
             }
             if enabled {
+                let attach = target.clone();
+                let label = if selection.is_some() {
+                    Key::AgentReplaceSelection
+                } else {
+                    Key::AgentAttachSelection
+                };
+                actions = actions.child(
+                    button(("agent-queued-selection", index), label.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            if attach.matches(view)
+                                && let Some(snapshot) = view.capture_agent_selection()
+                            {
+                                view.agent_queue_operation(
+                                    Operation::SetQueuedSelection {
+                                        index: attach.index,
+                                        selection: Some(snapshot),
+                                    },
+                                    cx,
+                                );
+                            }
+                        }),
+                    ),
+                );
+                if selection.is_some() {
+                    let detach = target.clone();
+                    actions = actions.child(
+                        button(
+                            ("agent-queued-detach", index),
+                            Key::AgentRemoveSelection.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if detach.matches(view) {
+                                view.agent_queue_operation(
+                                    Operation::SetQueuedSelection {
+                                        index: detach.index,
+                                        selection: None,
+                                    },
+                                    cx,
+                                );
+                            }
+                        })),
+                    );
+                }
                 let edit = target.clone();
                 actions = actions
                     .child(
@@ -152,11 +196,7 @@ impl PianoRoll {
                 .p(px(6.))
                 .bg(rgb(0x292e39))
                 .child(div().text_ellipsis().child(SharedString::from(preview)))
-                .children(
-                    serde_json::from_str::<serde_json::Value>(&message.selection_context)
-                        .ok()
-                        .and_then(|context| context.get("window").map(super::selection_label)),
-                )
+                .children(selection.as_ref().map(super::selection_label))
                 .children((attachments > 0).then(|| {
                     Key::AgentQueuedAttachments
                         .get(ui_language())
