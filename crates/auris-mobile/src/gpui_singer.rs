@@ -31,6 +31,7 @@ use super::{PianoRoll, button, singer_labels};
 mod voicevox;
 
 const MODEL_LOADING: u32 = u32::MAX;
+const CHECKING_SYNTHESIS: u32 = u32::MAX - 1;
 
 #[derive(Default)]
 enum Menu {
@@ -117,6 +118,8 @@ impl SingerPanel {
             let progress = work.progress.load(Ordering::Relaxed);
             let status = if cancelled {
                 Key::SingerCancelling.get(ui_language()).to_string()
+            } else if progress == CHECKING_SYNTHESIS {
+                Key::VoiceSetupTestingSynthesis.get(lang).to_string()
             } else if progress == MODEL_LOADING {
                 Key::SingerLoadingModel.get(ui_language()).to_string()
             } else {
@@ -337,6 +340,15 @@ impl SingerPanel {
                     .text_sm()
                     .text_color(gpui::rgb(0xb7c7dd))
                     .child(hint.get(lang))
+            }))
+            .children((info.backend == BackendKind::LeapSinger).then(|| {
+                button("leap-check", Key::VoiceSetupTestSynthesis.get(lang))
+                    .h_auto()
+                    .min_h(px(44.))
+                    .py_2()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.run_singer_action(track, Action::CheckLeapSinger, cx);
+                    }))
             }))
             .children(is_voicevox.then(|| {
                 button(
@@ -589,6 +601,7 @@ enum Action {
     Choose(PathBuf, Option<String>),
     ChooseProject(StagedVoiceBank),
     Speakers,
+    CheckLeapSinger,
     Sing(Option<Box<VoicevoxConnection>>),
     Auto,
 }
@@ -931,7 +944,7 @@ impl PianoRoll {
                 session.preflight_singer_plan(track)?;
                 info.path
             }
-            Action::Speakers => {
+            Action::Speakers | Action::CheckLeapSinger => {
                 session
                     .singer_voice_info(track)?
                     .ok_or(Key::SingerNoVoice.get(ui_language()))?
@@ -944,7 +957,9 @@ impl PianoRoll {
             Action::Choose(..) | Action::ChooseProject(_) => {
                 session.begin_local_singer_voice_load(&path)
             }
-            Action::Speakers | Action::Sing(_) => session.begin_singer_track_voice_load(track)?,
+            Action::Speakers | Action::CheckLeapSinger | Action::Sing(_) => {
+                session.begin_singer_track_voice_load(track)?
+            }
         };
         let work = Arc::new(Work {
             track,
@@ -960,16 +975,24 @@ impl PianoRoll {
         let update = Arc::clone(&work);
         cx.spawn(async move |view, cx| {
             let loader = Arc::clone(&work);
-            let loaded = cx
+            let testing = matches!(action, Action::CheckLeapSinger);
+            let (loaded, check) = cx
                 .background_executor()
                 .spawn(async move {
                     drop(release);
-                    job.run(&loader.cancelled)
+                    let loaded = job.run(&loader.cancelled);
+                    let check = if testing && let Ok(Some(load)) = &loaded {
+                        loader.progress.store(CHECKING_SYNTHESIS, Ordering::Relaxed);
+                        Some(load.check_leapsinger())
+                    } else {
+                        None
+                    };
+                    (loaded, check)
                 })
                 .await;
             let submission = view
                 .update(cx, |view, cx| {
-                    view.singer_model_loaded(track, action, loaded, &work, cx)
+                    view.singer_model_loaded(track, action, loaded, check, &work, cx)
                 })
                 .ok()
                 .flatten();
@@ -1052,6 +1075,9 @@ impl PianoRoll {
         track: TrackId,
         action: Action,
         loaded: std::result::Result<Option<SingerVoiceLoadResult>, SessionError>,
+        check: Option<
+            std::result::Result<auris_session::LeapSingerCheck, auris_session::VoiceSetupError>,
+        >,
         work: &Arc<Work>,
         cx: &mut Context<Self>,
     ) -> Option<(SingerVoiceLoadResult, SingPlan, SingerLandingJob, String)> {
@@ -1091,6 +1117,17 @@ impl PianoRoll {
                     bank.publish();
                 }
                 Action::Speakers => self.singer.menu = Menu::Speakers,
+                Action::CheckLeapSinger => {
+                    let result = check.ok_or(Key::SingCancelled.get(ui_language()))??;
+                    self.message = Some(
+                        messages::leapsinger_voice_checked(
+                            ui_language(),
+                            result.speakers.len(),
+                            result.sample_rate,
+                        )
+                        .into(),
+                    );
+                }
                 Action::Auto | Action::Sing(_) => {
                     if work.automatic {
                         let model = load.model();

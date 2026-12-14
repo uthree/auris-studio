@@ -342,7 +342,15 @@ fn leapsinger_model(setup: &LeapSingerSetup) -> Result<auris_singer::VoiceModel,
 ///
 /// This performs inference and belongs on a worker thread. It does not modify the entry or song.
 pub fn check_leapsinger_setup(setup: &LeapSingerSetup) -> Result<LeapSingerCheck, VoiceSetupError> {
-    let mut voice = leapsinger_model(setup)?;
+    check_leapsinger_model(&mut leapsinger_model(setup)?)
+}
+
+pub(crate) fn check_leapsinger_model(
+    voice: &mut auris_singer::VoiceModel,
+) -> Result<LeapSingerCheck, VoiceSetupError> {
+    if voice.backend_kind() != auris_singer::BackendKind::LeapSinger {
+        return Err(VoiceSetupError::Invalid("Choose a LeapSinger voice".into()));
+    }
     let hop = voice.info().hop_seconds();
     let pad = (0.1 / hop).ceil() as usize;
     let vowel = (0.5 / hop).ceil() as usize;
@@ -1332,6 +1340,30 @@ mod tests {
         let saved = read_leapsinger_setup(&path).unwrap();
         assert_eq!(saved.manifest.name, "Renamed voice");
         assert_eq!(saved.manifest.speakers, setup.manifest.speakers);
+    }
+
+    #[test]
+    fn loaded_leapsinger_probe_uses_the_same_audio_check_without_editing_the_song() {
+        let (_folder, setup) = leap_bank();
+        let path = write_leapsinger_manifest(&setup).unwrap();
+        let mut session = crate::Session::new(crate::SessionOptions::headless()).unwrap();
+        let revision = session.revision();
+        let load = session
+            .begin_local_singer_voice_load(&path)
+            .run(&std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let checked = load.check_leapsinger().unwrap();
+        assert_eq!(checked.speakers, ["First", "Second"]);
+        assert_eq!(checked.sample_count, 123 * 256);
+        assert_eq!(checked.sample_rate, 44_100);
+        assert!(checked.rms > 0.001);
+        let model = load.model();
+        let guard = model.lock().unwrap();
+        assert!(load.check_leapsinger().is_err());
+        drop(guard);
+        assert!(session.continue_singer_voice_load(load).is_some());
+        assert_eq!(session.revision(), revision);
     }
 
     #[test]

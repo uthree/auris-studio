@@ -2232,6 +2232,15 @@ impl SingerVoiceLoadJob {
 }
 
 impl SingerVoiceLoadResult {
+    /// Checks the loaded LeapSinger acoustic model and vocoder on a worker thread.
+    /// A busy model is left alone. No take is created and no song audio is used.
+    pub fn check_leapsinger(&self) -> Result<crate::LeapSingerCheck, crate::VoiceSetupError> {
+        let mut model = self.loaded.model.try_lock().map_err(|_| {
+            crate::VoiceSetupError::Invalid("The singer model is unavailable or busy".into())
+        })?;
+        crate::voice_setup::check_leapsinger_model(&mut model)
+    }
+
     /// Resolved voice path this lease loaded and validated.
     pub fn path(&self) -> &Path {
         &self.path
