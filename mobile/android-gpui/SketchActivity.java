@@ -780,7 +780,7 @@ public final class SketchActivity extends NativeActivity {
     // separate input connection so Japanese composition and selection stay native.
     private android.widget.PopupWindow composer;
 
-    public void focusComposer(String hint, String current, String action) {
+    public void focusComposer(String hint, String current, String action, String commands) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || composer != null) {
                 finishTextInput(false, "");
@@ -812,7 +812,64 @@ public final class SketchActivity extends NativeActivity {
             background.setCornerRadius(24 * density);
             send.setBackground(background);
             row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, Math.round(48 * density)));
-            android.widget.PopupWindow bar = new android.widget.PopupWindow(row, -1, -2, true);
+            android.widget.LinearLayout panel = new android.widget.LinearLayout(this);
+            panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+            android.widget.HorizontalScrollView suggestions = new android.widget.HorizontalScrollView(this);
+            android.widget.LinearLayout options = new android.widget.LinearLayout(this);
+            suggestions.addView(options);
+            panel.addView(suggestions, -1, -2);
+            panel.addView(row, -1, -2);
+            android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
+            try {
+                org.json.JSONArray entries = new org.json.JSONArray(commands);
+                for (int i = 0; i < entries.length(); i++) {
+                    org.json.JSONArray entry = entries.getJSONArray(i);
+                    String label = entry.getString(0);
+                    String fill = entry.getString(1);
+                    android.widget.TextView option = new android.widget.TextView(this);
+                    option.setTag(label);
+                    option.setText(label + "\n" + entry.getString(2));
+                    option.setTextColor(0xffe0e8f5);
+                    option.setTextSize(14);
+                    option.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                    option.setMinHeight(Math.round(48 * density));
+                    option.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.8));
+                    option.setPadding(pad, pad, pad, pad);
+                    android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+                    pill.setColor(0xff252e40);
+                    pill.setCornerRadius(14 * density);
+                    option.setBackground(pill);
+                    option.setOnClickListener(v -> {
+                        input.setText(fill);
+                        input.setSelection(input.length());
+                    });
+                    android.widget.LinearLayout.LayoutParams layout = new android.widget.LinearLayout.LayoutParams(-2, -2);
+                    layout.setMargins(pad, pad, 0, 0);
+                    options.addView(option, layout);
+                }
+            } catch (org.json.JSONException invalid) {
+                options.removeAllViews();
+            }
+            android.text.TextWatcher filter = new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                public void afterTextChanged(android.text.Editable s) {
+                    String prefix = s.toString();
+                    boolean any = false;
+                    for (int i = 0; i < options.getChildCount(); i++) {
+                        android.view.View option = options.getChildAt(i);
+                        String name = (String)option.getTag();
+                        boolean match = prefix.startsWith("/") && name.startsWith(prefix) && !name.equals(prefix);
+                        option.setVisibility(match ? android.view.View.VISIBLE : android.view.View.GONE);
+                        any |= match;
+                    }
+                    suggestions.setVisibility(any ? android.view.View.VISIBLE : android.view.View.GONE);
+                    suggestions.scrollTo(0, 0);
+                    if (bar.isShowing()) bar.update();
+                }
+            };
+            input.addTextChangedListener(filter);
+            filter.afterTextChanged(input.getText());
             composer = bar;
             bar.setOutsideTouchable(true);
             bar.setTouchModal(false);

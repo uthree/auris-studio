@@ -49,8 +49,9 @@ pub(super) fn focus_composer(
     hint: &str,
     current: &str,
     action: &str,
+    commands: &str,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, true, false, Some(action))
+    request(hint, current, true, false, Some((action, commands)))
 }
 
 fn request(
@@ -58,7 +59,7 @@ fn request(
     value: &str,
     multiline: bool,
     secret: bool,
-    composer_action: Option<&str>,
+    composer_action: Option<(&str, &str)>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let (sender, receiver) = mpsc::channel();
     {
@@ -75,16 +76,18 @@ fn request(
         let request = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
-            if let Some(action) = composer_action {
+            if let Some((action, commands)) = composer_action {
+                let commands = env.new_string(commands)?;
                 let action = env.new_string(action)?;
                 env.call_method(
                     &activity,
                     jni_str!("focusComposer"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
                     &[
                         JValue::Object(&title),
                         JValue::Object(&value),
                         JValue::Object(&action),
+                        JValue::Object(&commands),
                     ],
                 )?;
                 return Ok(());

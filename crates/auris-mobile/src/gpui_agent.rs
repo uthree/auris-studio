@@ -1,6 +1,10 @@
 use crate::agent_modes::phase_turn;
 use crate::gpui_roll::ui_language;
 
+use auris_toolbox::phase_commands::PhaseCommand;
+#[path = "../../auris-gpui/src/ui/phase_menu.rs"]
+mod phase_menu;
+
 fn validate_brief(text: &str) -> Result<(), String> {
     if matches!(text.trim(), "/" | "/help") {
         return Err(auris_toolbox::phase_commands::PhaseCommand::ALL
@@ -1156,6 +1160,17 @@ impl AgentPanel {
                     Key::WorkshopMessage.get(ui_language()),
                     self.composer_text(),
                     self.send_label(),
+                    &json!(
+                        phase_menu::catalogue()
+                            .map(phase_menu::completion)
+                            .map(|item| json!([
+                                item.label,
+                                item.fill,
+                                item.description.get(ui_language())
+                            ]))
+                            .collect::<Vec<_>>()
+                    )
+                    .to_string(),
                 )?;
                 self.input = Some((input, receiver));
                 self.status = None;
