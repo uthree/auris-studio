@@ -16,6 +16,7 @@ use std::{cell::Cell, rc::Rc};
 
 mod grand;
 mod guitar;
+mod instrument;
 pub(super) mod surface;
 use super::physical_bodies::{BodyPlot, BoreEnd, LANE_INSET, Shape, ring_fraction};
 use super::physical_stage::{DECAY_FRAMES, Resonance};
@@ -57,6 +58,10 @@ pub(crate) struct PhysicalView {
     pub(crate) ringing: Option<u8>,
     /// Where each body was laid out on the last frame, to turn a pointer into a place on it.
     surfaces: Rc<[Cell<Option<Bounds<Pixels>>>; LANES]>,
+    swept: std::collections::BTreeSet<u8>,
+    key_pointer: Option<(f32, f32)>,
+    key_shift: i8,
+    instrument_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     guitar: guitar::Playing,
     grand_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Which picture of the instrument's inside is turning, and the angle it is seen from:
@@ -79,6 +84,10 @@ impl Default for PhysicalView {
             touch: None,
             ringing: None,
             surfaces: Rc::default(),
+            swept: Default::default(),
+            key_pointer: None,
+            key_shift: 0,
+            instrument_bounds: Rc::default(),
             guitar: guitar::Playing::default(),
             grand_bounds: Rc::default(),
             resonance: Resonance::default(),
@@ -248,8 +257,7 @@ fn is_surface(geometry: MotionGeometry) -> bool {
 
 /// The colour of a voice in every plot it appears in, from the pitch it plays.
 pub(crate) fn voice_color(theme: &Theme, pitch: f32) -> Hsla {
-    let series = &theme.atelier.colors.series;
-    series[pitch.round().clamp(0., 127.) as usize % series.len()]
+    surface::color(theme, pitch)
 }
 
 impl AurisApp {
@@ -267,12 +275,16 @@ impl AurisApp {
         };
     }
     pub(crate) fn release_physical_preview(&mut self) {
+        self.physical_view.key_pointer = None;
         let Some((track, _)) = self.physical_view.source.as_ref().map(|(t, id)| (*t, id)) else {
             self.physical_view.playing = false;
             self.physical_view.touch = None;
             self.physical_view.ringing = None;
             return;
         };
+        for pitch in std::mem::take(&mut self.physical_view.swept) {
+            self.session.note_off(track, pitch);
+        }
         for pitch in self
             .physical_view
             .guitar
@@ -461,6 +473,12 @@ impl AurisApp {
             grand::drag(self, *track, position, cx);
             return;
         }
+        if let Some((track, id)) = &self.physical_view.source
+            && let Some(kind) = instrument::Kind::of(id)
+        {
+            instrument::drag(self, *track, kind, position, cx);
+            return;
+        }
         let Some(touch) = self.physical_view.touch.as_mut() else {
             return;
         };
@@ -482,6 +500,7 @@ impl AurisApp {
     /// The press let go: a pulled string is released into its note, a key is damped, a bow
     /// lifts, and a struck body rings on until the next touch.
     pub(crate) fn release_physical_body(&mut self, cx: &mut Context<Self>) {
+        self.physical_view.key_pointer = None;
         let Some(touch) = self.physical_view.touch.take() else {
             return;
         };
@@ -514,6 +533,7 @@ impl AurisApp {
         let (track, id) = self.physical_view.source.clone()?;
         let piano = id == "auris.physical.piano";
         let guitar = guitar::matches(&id);
+        let instrument = instrument::Kind::of(&id);
         let drums = is_drum_model(&id);
         let pads = is_pad_kit(&id);
         let oscillator = is_oscillator_model(&id);
@@ -630,9 +650,11 @@ impl AurisApp {
                     Key::VisualizerWaiting
                 }))),
             )
-            .child(toolbar.when(piano || id == "auris.physical.guitar", |bar| {
-                bar.child(self.resonance_control(cx))
-            }));
+            .child(
+                toolbar.when(super::physical_stage::body_plate(&id).is_some(), |bar| {
+                    bar.child(self.resonance_control(cx))
+                }),
+            );
         if piano || guitar {
             let aspect = super::physical_stage::body_plate(&id);
             let surface = Surface::new(&self.physical_view, &frame, aspect);
@@ -705,7 +727,7 @@ impl AurisApp {
                     descriptor,
                 )
             });
-        let hint = self.t(if drums {
+        let hint = self.t(if drums || id == "auris.physical.timpani" {
             Key::PhysicalTouchHead
         } else if pads {
             Key::SynthTouchPad
@@ -723,6 +745,98 @@ impl AurisApp {
                 _ => Key::PhysicalTouchStrike,
             }
         });
+        if let Some(kind) = instrument {
+            let cycle = if oscillator {
+                self.oscillator_resting_cycle(track, &id)
+            } else {
+                Vec::new()
+            };
+            let picture = instrument::view(
+                kind,
+                frame,
+                &self.physical_view,
+                &theme,
+                cycle,
+                language,
+                cx,
+            );
+            let analysis = if oscillator {
+                Some(self.oscillator_analysis(track, &id, &frame, &theme, cx))
+            } else {
+                self.physical_analysis(&id, &frame, &theme)
+            };
+            let card = motion_card
+                .children(kind.has_keys().then(|| {
+                    let shift = self.physical_view.key_shift;
+                    let key = |delta: i8| {
+                        if delta < 0 {
+                            Key::PhysicalLower
+                        } else {
+                            Key::PhysicalHigher
+                        }
+                    };
+                    let mut controls = div().flex().items_center().gap(spacing.sm);
+                    for delta in [-12i8, 12] {
+                        let next = shift + delta;
+                        let center = i16::from(kind.low()) + i16::from(next);
+                        controls = controls.child(
+                            Button::new(
+                                if delta < 0 {
+                                    "physical-octave-down"
+                                } else {
+                                    "physical-octave-up"
+                                },
+                                self.t(key(delta)),
+                            )
+                            .ghost()
+                            .size(ControlSize::Small)
+                            .disabled(!(12..=96).contains(&center))
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| {
+                                    app.release_physical_preview();
+                                    app.physical_view.key_shift = next;
+                                    app.physical_view.pitch = (i16::from(app.physical_view.pitch)
+                                        + i16::from(delta))
+                                    .clamp(0, 127)
+                                        as u8;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    controls.child(
+                        Label::new(note)
+                            .size(TextSize::Small)
+                            .color(TextColor::Muted),
+                    )
+                }))
+                .child(self.touch_tracker(cx))
+                .child(picture)
+                .child(
+                    Label::new(hint)
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Faint),
+                )
+                .when(analysis.is_none(), |card| {
+                    card.child(self.motion_plots(&id, &frame, &theme))
+                })
+                .child(
+                    Label::new(caption)
+                        .size(TextSize::Small)
+                        .color(TextColor::Muted),
+                );
+            return Some(
+                div()
+                    .id("physical-view")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(spacing.lg)
+                    .child(card)
+                    .children(analysis)
+                    .into_any_element(),
+            );
+        }
         let bodies = Bodies {
             frame,
             history: if effects_disabled {
@@ -1352,6 +1466,9 @@ pub(crate) fn model_thumbnail(
     }
     if guitar::matches(&id) {
         return guitar::thumbnail(frame, theme, id == "auris.physical.electric_guitar");
+    }
+    if let Some(kind) = instrument::Kind::of(&id) {
+        return instrument::thumbnail(kind, frame, theme, _language);
     }
     let loudest = (0..LANES)
         .filter(|index| active(&frame.voices[*index]))

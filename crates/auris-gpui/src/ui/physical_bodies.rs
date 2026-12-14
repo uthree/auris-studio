@@ -77,6 +77,15 @@ struct Ink {
 }
 
 impl BodyPlot {
+    pub(super) fn paint(&self, window: &mut Window, bounds: Bounds<Pixels>) {
+        paint::clipped(window, bounds, |window| match self.shape {
+            Shape::Bar { mallet } => paint_bar(window, bounds, self, mallet),
+            Shape::Ring { contact } => paint_ring(window, bounds, self, contact),
+            Shape::Bore(end) => paint_bore(window, bounds, self, end),
+            Shape::Tract(areas) => paint_tract(window, bounds, self, &areas),
+        });
+    }
+
     /// `shape` displaced by `points`, each from -1 to 1, in the voice colour `color`.
     pub(crate) fn new(shape: Shape, points: Vec<f32>, color: Hsla, theme: &Theme) -> Self {
         let colors = &theme.atelier.colors;
@@ -112,12 +121,7 @@ impl RenderOnce for BodyPlot {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                paint::clipped(window, bounds, |window| match self.shape {
-                    Shape::Bar { mallet } => paint_bar(window, bounds, &self, mallet),
-                    Shape::Ring { contact } => paint_ring(window, bounds, &self, contact),
-                    Shape::Bore(end) => paint_bore(window, bounds, &self, end),
-                    Shape::Tract(areas) => paint_tract(window, bounds, &self, &areas),
-                });
+                self.paint(window, bounds);
             },
         )
         .size_full()
