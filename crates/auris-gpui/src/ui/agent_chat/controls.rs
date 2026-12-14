@@ -787,10 +787,10 @@ impl AurisApp {
                 pending.operation.name
             ))
             .children(
-                super::super::agent_approval::vocal_details(
+                super::super::agent_approval::edit_details(
                     &self.session,
                     &pending.args["command"],
-                    |key| self.t(key),
+                    self.language(),
                 )
                 .map(|summary| {
                     div()

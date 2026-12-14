@@ -33,36 +33,6 @@ pub(super) fn accompaniment(operation: &Value) -> Option<String> {
     }
 }
 
-pub(super) fn performance(settings: &Value) -> Option<String> {
-    // The worker serializes a typed patch, including every absent option and an
-    // empty reset list. Keep explicit zeroes and the names of stages being reset.
-    let mut values = settings.clone();
-    let fields = values.as_object_mut()?;
-    if fields
-        .get("reset")
-        .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
-    {
-        fields.remove("reset");
-    }
-    fn prune(value: &mut Value) {
-        if let Some(object) = value.as_object_mut() {
-            object.retain(|_, field| !field.is_null());
-            for field in object.values_mut() {
-                prune(field);
-            }
-        }
-    }
-    prune(&mut values);
-    Some(
-        values
-            .as_object()?
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
 pub(super) fn mixer(operation: &Value) -> Option<String> {
     let fields = operation.as_object()?;
     let mut parts = vec![operation["action"].as_str()?.to_owned()];
@@ -126,25 +96,6 @@ mod tests {
         );
     }
     use serde_json::json;
-
-    #[test]
-    fn approval_shows_actual_changes_from_the_serialized_command() {
-        let patch: auris_session::live_agent::performance::PerformancePatch =
-            serde_json::from_value(json!({"swing_percent":60})).unwrap();
-        let values = serde_json::to_value(patch).unwrap();
-        assert_eq!(performance(&values).unwrap(), "swing_percent=60");
-        assert!(values.get("humanize").is_some());
-        let summary = performance(
-            &json!({"humanize":0,"reset":["swing"],"pitch":{"glide_ms":0,"unused":null}}),
-        )
-        .unwrap();
-        assert!(
-            summary.contains("humanize=0")
-                && summary.contains("swing")
-                && summary.contains("glide_ms")
-                && !summary.contains("unused")
-        );
-    }
 
     #[test]
     fn arrangement_approval_preserves_clears_and_bounds_long_paths() {

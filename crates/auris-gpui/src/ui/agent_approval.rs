@@ -1,8 +1,11 @@
 //! Shared live operation warning for desktop and Android approval cards.
 #[cfg(not(target_os = "android"))]
-use super::singer_labels;
+use super::{history_ui, singer_labels};
 #[cfg(target_os = "android")]
-use crate::{gpui, gpui_roll::singer_labels};
+use crate::{
+    gpui,
+    gpui_roll::{history_ui, singer_labels},
+};
 use auris_i18n::Key;
 use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
@@ -160,6 +163,10 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.diagnose_song" => Some(Key::AgentComparePhrases),
         "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
+        "edit_project.set_instrument_params" => Some(Key::AgentApprovalParams),
+        "edit_project.inspect_performance" => Some(Key::AgentApprovalInspectPerformance),
+        "edit_project.set_performance" => Some(Key::AgentApprovalPerformance),
+        "edit_project.set_loop" => Some(Key::AgentApprovalLoop),
         "edit_project.inspect_instrument" => Some(Key::AgentApprovalReadPatch),
         "edit_project.set_instrument" => Some(Key::AgentApprovalInstrumentChange),
         "cli_command" => Some(Key::AgentApprovalRunCommand),
@@ -297,6 +304,89 @@ fn phrase_details(
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!("{line} · {} {slots}", t(Key::AgentVocalNote)))
+}
+
+fn performance(settings: &serde_json::Value) -> Option<String> {
+    // The worker serializes a typed patch, including every absent option and an
+    // empty reset list. Keep explicit zeroes and the names of stages being reset.
+    let mut values = settings.clone();
+    let fields = values.as_object_mut()?;
+    if fields
+        .get("reset")
+        .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+    {
+        fields.remove("reset");
+    }
+    fn prune(value: &mut serde_json::Value) {
+        if let Some(object) = value.as_object_mut() {
+            object.retain(|_, field| !field.is_null());
+            for field in object.values_mut() {
+                prune(field);
+            }
+        }
+    }
+    prune(&mut values);
+    Some(
+        values
+            .as_object()?
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+/// Show all affected targets without changing the command submitted for approval.
+pub(crate) fn edit_details(
+    session: &auris_session::Session,
+    command: &serde_json::Value,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    let t = |key: Key| key.get(language);
+    match command["action"].as_str()? {
+        "set_instrument_params" => {
+            let edits = command["edits"].as_array()?;
+            if !(1..=256).contains(&edits.len()) {
+                return None;
+            }
+            edits
+                .iter()
+                .map(|edit| {
+                    let id = edit["track"].as_u64()?;
+                    let name = session
+                        .project()
+                        .track(auris_session::prelude::TrackId(id))
+                        .map_or_else(String::new, |track| format!("“{}” ", track.name));
+                    Some(format!(
+                        "{name}#{id} · {} → {}",
+                        edit["param"].as_str()?,
+                        edit["value"].as_number()?
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|items| items.join("\n"))
+        }
+        action @ ("inspect_performance" | "set_performance") => {
+            let mut text = format!("{} #{}", t(Key::InspectorClip), command["clip"].as_u64()?);
+            if let Some(voice) = command["drum_voice"].as_str() {
+                text.push_str(&format!(" · {voice}"));
+            }
+            if action == "set_performance" {
+                text.push_str(&format!(": {}", performance(&command["settings"])?));
+            }
+            Some(text)
+        }
+        "set_loop" => {
+            let first = u32::try_from(command["start_bar"].as_u64()?).ok()?;
+            let count = u32::try_from(command["bars"].as_u64()?).ok()?;
+            let last = first.checked_add(count.checked_sub(1)?)?;
+            Some(history_ui::bars(
+                auris_session::diff::Bars { first, last },
+                language,
+            ))
+        }
+        _ => vocal_details(session, command, t),
+    }
 }
 
 /// Describe the actual singer and take without loading a voice or contacting its engine.
@@ -561,6 +651,50 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn approval_shows_actual_changes_from_the_serialized_command() {
+        let patch: auris_session::live_agent::performance::PerformancePatch =
+            serde_json::from_value(json!({"swing_percent":60})).unwrap();
+        let values = serde_json::to_value(patch).unwrap();
+        assert_eq!(performance(&values).unwrap(), "swing_percent=60");
+        assert!(values.get("humanize").is_some());
+        let summary = performance(
+            &json!({"humanize":0,"reset":["swing"],"pitch":{"glide_ms":0,"unused":null}}),
+        )
+        .unwrap();
+        assert!(
+            summary.contains("humanize=0")
+                && summary.contains("swing")
+                && summary.contains("glide_ms")
+                && !summary.contains("unused")
+        );
+    }
+
+    #[test]
+    fn edit_cards_show_each_parameter_performance_scope_and_loop_end() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let card =
+            |command| edit_details(&session, &command, auris_i18n::Language::English).unwrap();
+        let batch = card(
+            json!({"action":"set_instrument_params","edits":[{"track":20,"param":"level","value":0},{"track":21,"param":"cutoff","value":300}]}),
+        );
+        assert!(batch.contains("#20 · level → 0") && batch.contains("#21 · cutoff → 300"));
+        let scope = card(json!({"action":"inspect_performance","clip":7,"drum_voice":"kick"}));
+        assert!(scope.contains("#7 · kick"));
+        let patch = card(
+            json!({"action":"set_performance","clip":7,"drum_voice":"kick","settings":{"humanize":0,"reset":[]}}),
+        );
+        assert_eq!(patch, format!("{scope}: humanize=0"));
+        assert_eq!(
+            card(json!({"action":"set_loop","start_bar":3,"bars":4})),
+            history_ui::bars(
+                auris_session::diff::Bars { first: 3, last: 6 },
+                auris_i18n::Language::English
+            )
+        );
+    }
 
     #[test]
     fn caption_cards_show_fractional_beats_and_inclusive_clear_range() {

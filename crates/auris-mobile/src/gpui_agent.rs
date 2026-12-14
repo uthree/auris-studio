@@ -472,27 +472,10 @@ impl Approval {
                     format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
                 )
             }
-            Command::SetInstrumentParams { edits, .. } => {
-                let first = edits.first()?;
-                let mut summary = format!(
-                    "{}: {} → {}",
-                    track_name(first.track),
-                    first.param,
-                    first.value
-                );
-                if edits.len() > 1 {
-                    let tracks = edits
-                        .iter()
-                        .map(|e| e.track)
-                        .collect::<std::collections::BTreeSet<_>>();
-                    summary.push_str(&format!(
-                        " ({} changes across {} track(s), see details)",
-                        edits.len(),
-                        tracks.len()
-                    ));
-                }
-                ("changing instrument controls", summary)
-            }
+            Command::SetInstrumentParams { .. } => (
+                "changing instrument controls",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::PerformancePresets { operation } => {
                 use auris_session::live_agent::performance::presets::PresetOperation;
                 let lang = ui_language();
@@ -563,27 +546,14 @@ impl Approval {
                     ),
                 }
             }
-            Command::InspectPerformance { clip, drum_voice } => (
+            Command::InspectPerformance { .. } => (
                 "reading performance settings",
-                format!(
-                    "Inspect clip #{clip}{}.",
-                    drum_voice
-                        .as_deref()
-                        .map_or_else(String::new, |name| format!(" · {name}"))
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::SetPerformance {
-                clip, drum_voice, ..
-            } => {
-                let fields = crate::agent_arguments::performance(&command["settings"])?;
-                let target = drum_voice
-                    .as_deref()
-                    .map_or_else(String::new, |name| format!(" · {name}"));
-                (
-                    "changing performance settings",
-                    format!("Clip #{clip}{target}: {fields}"),
-                )
-            }
+            Command::SetPerformance { .. } => (
+                "changing performance settings",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::ListVoices { .. } | Command::SetSingerVoice { .. } | Command::Sing { .. } => (
                 match &parsed {
                     Command::ListVoices { .. } => "listing installed voices",
@@ -789,9 +759,9 @@ impl Approval {
                     crate::agent_arguments::mixer(&command["operation"])?
                 ),
             ),
-            Command::SetLoop { start_bar, bars } => (
+            Command::SetLoop { .. } => (
                 "setting the playback loop",
-                format!("Enable looping over {}.", bar_range(*start_bar, *bars)),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::DesignSfx { track, design } => {
                 let name = track_name(*track);
