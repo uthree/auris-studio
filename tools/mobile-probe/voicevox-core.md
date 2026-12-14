@@ -40,3 +40,29 @@ For device verification disable networking, import and synthesize a short
 Japanese phrase, save and reopen the project, then play the take. Check
 cancellation between prediction and decoding, and measure peak memory.
 Native inference calls themselves cannot be interrupted mid-call.
+
+## Android offline smoke test
+
+Build `cargo build -p auris-singer --example voicevox_probe --target x86_64-linux-android`
+with the same target-specific linker variables as the app. On a disposable
+Android emulator copy the probe, matching CORE and runtime libraries, and
+the NDK shared C++ runtime into a private test directory under /data/local/tmp.
+Use a separate models directory containing the unpacked Open JTalk 1.11
+dictionary as `open_jtalk_dic` and a VVM. The upstream CORE 0.16.4 test
+fixture is the files inside `model/sample.vvm` zipped at the archive root.
+It uses teacher 6000 and decoder 3000. Keep fixtures outside the APK.
+
+With airplane mode enabled, run from the test directory in the device shell:
+
+```sh
+LD_LIBRARY_PATH="$PWD" AURIS_VOICEVOX_CORE_DIR="$PWD/models" ./probe offline 3000 240
+LD_LIBRARY_PATH="$PWD" AURIS_VOICEVOX_CORE_DIR="$PWD/models" AURIS_CORE_TEST_INSTALL=1 ./probe lifecycle 3000 240
+```
+
+The first command times synthesis including lazy model loading. The second
+stages disposable model copies under the output directory, loads before
+timing, rejects an empty replacement, exchanges sets, renders again, removes
+the installed copy and checks that the saved WAV survives and cached audio
+cannot serve a later render. VmHWM covers the whole probe process, including
+both sets during replacement. This exercises the singer backend independently
+of the Android picker, UI and session save/reopen workflow.
