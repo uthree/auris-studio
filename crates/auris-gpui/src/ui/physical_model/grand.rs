@@ -129,16 +129,71 @@ fn hit(x: f32, y: f32) -> Option<u8> {
         .map(|k| k.pitch)
 }
 
+fn hue(pitch: f32) -> f32 {
+    pitch.round().rem_euclid(12.) / 12.
+}
+
+pub(in crate::ui) fn color(theme: &Theme, pitch: f32) -> Hsla {
+    let light = theme.atelier.colors.sunken.l > 0.5;
+    gpui::hsla(hue(pitch), 0.88, if light { 0.36 } else { 0.68 }, 1.)
+}
+
+// A mouse event can span several keys. Sample more finely than the narrowest
+// exposed white key so the path also respects the shorter black keys.
+fn crossings(from: (f32, f32), to: (f32, f32)) -> impl Iterator<Item = Option<u8>> {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let steps = (dx.abs().max(dy.abs()) / 4.).ceil().max(1.) as usize;
+    (1..=steps).map(move |i| {
+        let t = i as f32 / steps as f32;
+        hit(from.0 + dx * t, from.1 + dy * t)
+    })
+}
+
+pub(super) fn drag(
+    app: &mut AurisApp,
+    track: TrackId,
+    position: Point<Pixels>,
+    cx: &mut Context<AurisApp>,
+) {
+    let view = &mut app.physical_view;
+    let (Some(touch), Some(bounds)) = (view.touch.as_mut(), view.grand_bounds.get()) else {
+        return;
+    };
+    let (x, y) = paint::unit_of(bounds, position);
+    let to = (x * 1000., (1. - y) * 500.);
+    let from = (touch.at, touch.pull);
+    (touch.at, touch.pull) = to;
+    let mut current = touch.sounding.then_some(touch.pitch);
+    for next in crossings(from, to) {
+        if current == next {
+            continue;
+        }
+        if let Some(pitch) = current {
+            app.session.note_off(track, pitch);
+        }
+        if let Some(pitch) = next {
+            app.session.note_on(track, pitch, 0.75);
+            touch.pitch = pitch;
+            view.pitch = pitch;
+        }
+        current = next;
+        touch.sounding = next.is_some();
+        cx.notify();
+    }
+}
+
 pub(super) fn view(
     frame: MotionFrame,
-    gain: f32,
+    view: &PhysicalView,
     surface: Surface,
     theme: &Theme,
-    effects: bool,
     cx: &mut Context<AurisApp>,
 ) -> AnyElement {
+    let gain = view.gain;
+    let effects = !view.effects_disabled;
     let theme = theme.clone();
-    let area = Rc::new(Cell::new(None));
+    let area = view.grand_bounds.clone();
     let layout = area.clone();
     let mut panel = div()
         .id("grand-piano")
@@ -177,8 +232,8 @@ pub(super) fn view(
                 app.physical_view.touch = Some(Touch {
                     lane: LANES,
                     pitch,
-                    at: 0.,
-                    pull: 0.,
+                    at: x * 1000.,
+                    pull: (1. - y) * 500.,
                     sounding: true,
                 });
                 cx.stop_propagation();
@@ -355,7 +410,7 @@ fn draw(
         let Some(k) = keys().find(|k| f32::from(k.pitch) == voice.pitch.round()) else {
             continue;
         };
-        let ink = voice_color(theme, voice.pitch);
+        let ink = color(theme, voice.pitch);
         let (x, y) = k.pin();
         let points = body_points(voice, MotionGeometry::String, gain);
         let path: Vec<_> = points
@@ -401,6 +456,29 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semitones_divide_the_hue_circle_evenly() {
+        for pitch in 21..=96 {
+            let p = pitch as f32;
+            assert_eq!(hue(p), hue(p + 12.));
+            assert!(((hue(p + 1.) - hue(p)).rem_euclid(1.) - 1. / 12.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn fast_glissando_follows_the_key_tops_in_both_directions() {
+        let sweep = |x, end, y| {
+            let mut notes: Vec<_> = hit(x, y)
+                .into_iter()
+                .chain(crossings((x, y), (end, y)).flatten())
+                .collect();
+            notes.dedup();
+            notes
+        };
+        assert_eq!(sweep(41., 95., 380.), [21, 22, 23, 24, 25, 26]);
+        assert_eq!(sweep(95., 41., 430.), [26, 24, 23, 21]);
+    }
 
     #[test]
     fn grand_uses_the_observed_board_and_newest_notes_partial_history() {

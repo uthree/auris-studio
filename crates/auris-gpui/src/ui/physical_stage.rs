@@ -281,6 +281,13 @@ impl AurisApp {
         }))
     }
     pub(super) fn motion_plots(&self, id: &str, frame: &MotionFrame, theme: &Theme) -> AnyElement {
+        let color = |pitch| {
+            if id == "auris.physical.piano" {
+                super::physical_model::grand::color(theme, pitch)
+            } else {
+                voice_color(theme, pitch)
+            }
+        };
         let tokens = &theme.atelier;
         let spacing = tokens.spacing;
         let newest = newest_voice(frame);
@@ -290,9 +297,8 @@ impl AurisApp {
             .y_range(0., 1.);
         for index in lane_voices(frame).into_iter().flatten() {
             let voice = &frame.voices[index];
-            spectrum = spectrum.series(
-                Series::stems(partial_stems(voice, loudest)).color(voice_color(theme, voice.pitch)),
-            );
+            spectrum = spectrum
+                .series(Series::stems(partial_stems(voice, loudest)).color(color(voice.pitch)));
         }
         let well = |height: f32, plot: AnyElement| {
             div()
@@ -333,9 +339,7 @@ impl AurisApp {
                 );
             }
             if let Some(voice) = newest {
-                trace = trace.series(
-                    Series::line(scope_points(&scope)).color(voice_color(theme, voice.pitch)),
-                );
+                trace = trace.series(Series::line(scope_points(&scope)).color(color(voice.pitch)));
             }
             plots = plots.child(
                 div()

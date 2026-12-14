@@ -389,6 +389,18 @@ fn grand_black_key_releases_outside_the_keyboard(cx: &mut gpui::TestAppContext) 
     app.read_with(&utility, |app, _| {
         assert_eq!(app.physical_view.touch.unwrap().pitch, 22);
     });
+    let front = point(
+        grand.left() + grand.size.width * 0.095,
+        grand.top() + grand.size.height * 0.86,
+    );
+    for (position, expected) in [(front, Some(26)), (grand.center(), None), (at, Some(22))] {
+        harness::drag_to(&mut utility, position);
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            let touch = app.physical_view.touch.unwrap();
+            assert_eq!(touch.sounding.then_some(touch.pitch), expected);
+        });
+    }
     harness::release(&mut utility, grand.origin - point(px(2.), px(2.)));
     harness::paint(&app, &mut utility);
     app.read_with(&utility, |app, _| {

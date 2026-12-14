@@ -14,7 +14,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-mod grand;
+pub(super) mod grand;
 use super::physical_bodies::{BodyPlot, BoreEnd, LANE_INSET, Shape, ring_fraction};
 use super::physical_stage::{DECAY_FRAMES, Resonance};
 use super::plugin_window::PluginSubject;
@@ -54,6 +54,7 @@ pub(crate) struct PhysicalView {
     pub(crate) ringing: Option<u8>,
     /// Where each body was laid out on the last frame, to turn a pointer into a place on it.
     surfaces: Rc<[Cell<Option<Bounds<Pixels>>>; LANES]>,
+    grand_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Which picture of the instrument's inside is turning, and the angle it is seen from:
     /// azimuth and elevation, in degrees.
     pub(crate) resonance: Resonance,
@@ -74,6 +75,7 @@ impl Default for PhysicalView {
             touch: None,
             ringing: None,
             surfaces: Rc::default(),
+            grand_bounds: Rc::default(),
             resonance: Resonance::default(),
             // From above the near corner, low enough that a surface's height reads as height.
             orbit: (-32., 34.),
@@ -140,9 +142,9 @@ impl Gesture {
 pub(crate) struct Touch {
     lane: usize,
     pitch: u8,
-    /// Where along the body, from zero to one; on a head, from the centre to the rim.
+    /// Normalized position along the body, or the last x in grand coordinates.
     at: f32,
-    /// How far from the body at rest, from zero on it to one at the edge of its lane.
+    /// Normalized distance from the body, or the last y in grand coordinates.
     pull: f32,
     /// Whether the note has started, which a pluck's has not until it is let go.
     sounding: bool,
@@ -433,6 +435,12 @@ impl AurisApp {
 
     /// The pointer moving with the press held: a pulled string follows it.
     pub(crate) fn drag_physical_body(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((track, id)) = &self.physical_view.source
+            && id == "auris.physical.piano"
+        {
+            grand::drag(self, *track, position, cx);
+            return;
+        }
         let Some(touch) = self.physical_view.touch.as_mut() else {
             return;
         };
@@ -471,7 +479,11 @@ impl AurisApp {
                 self.physical_view.ringing = Some(touch.pitch);
             }
             Gesture::Strike => self.physical_view.ringing = Some(touch.pitch),
-            Gesture::Key | Gesture::Sustain => self.session.note_off(track, touch.pitch),
+            Gesture::Key | Gesture::Sustain => {
+                if touch.sounding {
+                    self.session.note_off(track, touch.pitch);
+                }
+            }
         }
         cx.notify();
     }
@@ -606,14 +618,7 @@ impl AurisApp {
                     .child(
                         motion_card
                             .child(self.touch_tracker(cx))
-                            .child(grand::view(
-                                frame,
-                                gain,
-                                surface,
-                                &theme,
-                                !effects_disabled,
-                                cx,
-                            ))
+                            .child(grand::view(frame, &self.physical_view, surface, &theme, cx))
                             .child(
                                 Label::new(self.t(match self.physical_view.resonance {
                                     Resonance::Body => Key::PhysicalBodyCaption,
@@ -910,7 +915,9 @@ impl AurisApp {
                 }
                 let moved = entity.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && event.pressed_button.is_some() {
+                    if phase == DispatchPhase::Bubble
+                        && event.pressed_button == Some(MouseButton::Left)
+                    {
                         moved
                             .update(cx, |this, cx| this.drag_physical_body(event.position, cx))
                             .ok();
