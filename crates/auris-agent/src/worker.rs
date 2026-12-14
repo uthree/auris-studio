@@ -2069,6 +2069,101 @@ mod tests {
     }
 
     #[test]
+    fn voice_selection_stops_at_the_separate_singing_approval() {
+        use auris_session::live_agent::{VocalJob, VocalStep};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = if cfg!(target_os = "macos") {
+            dir.path().canonicalize().unwrap()
+        } else {
+            dir.path().to_owned()
+        };
+        let path = folder.join("lead.voicevox.json");
+        let styles=(0..10).map(|i|json!({"name":format!("Style {i}"),"query_style_id":6000,"decode_style_id":3000+i})).collect::<Vec<_>>();
+        let engine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", engine.local_addr().unwrap());
+        std::fs::write(
+            &path,
+            json!({"format_version":1,"name":"Lead","url":endpoint,"styles":styles}).to_string(),
+        )
+        .unwrap();
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead").0;
+        let call = |name: &str, args: serde_json::Value| {
+            completion(&json!({"role":"assistant","tool_calls":[{"id":name,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}).to_string(),"tool_calls")
+        };
+        let (url, requests) = mock_server(vec![
+            call("list_voices", json!({"speaker_offset":8})),
+            call(
+                "set_singer_voice",
+                json!({"track":track,"voice":path,"speaker":"Style 9"}),
+            ),
+            call("sing", json!({"track":track,"seed":17})),
+        ]);
+        let mut worker = Worker::spawn(prefs(url), None, false, None).unwrap();
+        worker
+            .send(r#"{"say":"Use Style 9 to sing the lead"}"#)
+            .unwrap();
+        for action in ["list_voices", "set_singer_voice", "sing"] {
+            let permission = until(&worker, "permission");
+            assert_eq!(permission["tool"], "edit_project");
+            let command = &permission["args"]["command"];
+            assert_eq!(command["action"], action);
+            if action == "sing" {
+                assert_eq!(command["track"], track);
+                worker.cancel();
+                assert_eq!(
+                    worker.events.recv_timeout(HANG_GUARD).unwrap()["event"],
+                    "ended"
+                );
+                break;
+            }
+            worker
+                .send(
+                    &json!({"event":"permission_result","id":permission["id"],"ok":true})
+                        .to_string(),
+                )
+                .unwrap();
+            let edit = until(&worker, "edit");
+            assert_eq!(&edit["command"], command);
+            let job = match serde_json::from_value(command.clone()).unwrap() {
+                auris_session::live_agent::Command::ListVoices {
+                    offset,
+                    speaker_offset,
+                } => {
+                    assert_eq!(speaker_offset, 8);
+                    VocalJob::from_catalog(
+                        vec![("Lead".into(), path.clone())],
+                        offset,
+                        speaker_offset,
+                    )
+                }
+                other => session
+                    .begin_agent_vocal(other, Default::default())
+                    .unwrap(),
+            };
+            let result = job.run(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+            let VocalStep::Done(text) = session.continue_agent_vocal(result).unwrap() else {
+                panic!("unexpected synthesis")
+            };
+            assert!(text.contains("Style 9"));
+            worker
+                .send(&json!({"event":"edit_result","ok":true,"text":text}).to_string())
+                .unwrap();
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1].contains("Style 9"));
+        assert!(requests.iter().all(|request| !request.contains(&endpoint)));
+        engine.set_nonblocking(true).unwrap();
+        assert_eq!(
+            engine.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn instrument_search_uses_the_permission_checked_live_session() {
         let call = completion(
             r#"{"role":"assistant","tool_calls":[{"id":"sounds","type":"function","function":{"name":"search_instruments","arguments":"{\"request\":{\"name\":\"strings\"}}"}}]}"#,
