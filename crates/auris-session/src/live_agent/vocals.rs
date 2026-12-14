@@ -11,6 +11,20 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+// Keep provider-facing diagnostics independent of URLs, local paths and parser input.
+fn access_problem(error: &auris_singer::SingError) -> &'static str {
+    match error {
+        auris_singer::SingError::UnsafeAutomaticAccess { .. } => {
+            "Automatic access refused. Ask the user to review the voice path or use the Sound panel to confirm a remote VOICEVOX Engine."
+        }
+        _ => "Cannot read this voice. Ask the user to check the voice files and settings.",
+    }
+}
+
+#[cfg(target_os = "android")]
+const MISSING_CORE: &str =
+    "Import the VOICEVOX CORE model folder before selecting or singing with this voice.";
+
 /// Owned vocal work safe to move off the document/UI thread.
 pub struct VocalJob {
     work: Work,
@@ -131,6 +145,9 @@ impl VocalJob {
                             auris_singer::Acceleration::Cpu,
                         );
                         entry["automatic_access"] = model.is_ok().into();
+                        if let Err(error) = &model {
+                            entry["access_problem"] = access_problem(error).into();
+                        }
                         if let Ok(model) = model {
                             entry["runtime"] = if model.uses_voicevox_core() {
                                 "voicevox_core"
@@ -144,6 +161,7 @@ impl VocalJob {
                             {
                                 entry["automatic_access"] = false.into();
                                 entry["missing_models"] = true.into();
+                                entry["access_problem"] = MISSING_CORE.into();
                                 page.push(entry);
                                 continue;
                             }
@@ -159,7 +177,7 @@ impl VocalJob {
                     page.push(entry);
                 }
                 let next = offset + page.len();
-                Outcome::Discovery(serde_json::json!({"voices":page,"offset":offset,"speaker_offset":speaker_offset,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries. For missing_models ask the user to import the CORE model folder. A saved connection does not prove the style is installed. Use set_singer_voice with a returned voice path and optional exact speaker name. For more VOICEVOX styles call list_voices at the same offset with speaker_offset set to that voice’s next_speaker_offset. Reset speaker_offset to zero when advancing to next_offset. For other models use inspect_singer after selection."}).to_string())
+                Outcome::Discovery(serde_json::json!({"voices":page,"offset":offset,"speaker_offset":speaker_offset,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries and explain access_problem for a requested voice. A saved connection does not prove the style is installed. Use set_singer_voice with a returned voice path and optional exact speaker name. For more VOICEVOX styles call list_voices at the same offset with speaker_offset set to that voice’s next_speaker_offset. Reset speaker_offset to zero when advancing to next_offset. For other models use inspect_singer after selection."}).to_string())
             }
             Work::Load {
                 job,
@@ -172,8 +190,25 @@ impl VocalJob {
                 check()?;
                 let voice = job
                     .run(cancelled)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| match e {
+                        crate::SessionError::Sing(
+                            error @ (auris_singer::SingError::UnsafeAutomaticAccess { .. }
+                            | auris_singer::SingError::Metadata(_)),
+                        ) => access_problem(&error).to_owned(),
+                        other => other.to_string(),
+                    })?
                     .ok_or("Vocal operation cancelled")?;
+                #[cfg(target_os = "android")]
+                if voice
+                    .model()
+                    .lock()
+                    .map_err(|_| "Singer worker stopped unexpectedly")?
+                    .uses_voicevox_core()
+                    && !auris_singer::voicevox_core_installed()
+                {
+                    return Err(MISSING_CORE.into());
+                }
+                check()?;
                 Outcome::Loaded {
                     voice,
                     track,

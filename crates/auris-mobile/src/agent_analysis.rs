@@ -447,6 +447,28 @@ mod tests {
         let unavailable = list(&mut reopened);
         assert_eq!(unavailable["missing_models"], true);
         assert_eq!(unavailable["automatic_access"], false);
+        let before = reopened.session.project().clone();
+        for command in [
+            Command::SetSingerVoice {
+                track,
+                voice: path.display().to_string(),
+                speaker: Some(decode.label()),
+            },
+            Command::Sing {
+                track,
+                seed: Some(18),
+            },
+        ] {
+            let job = Job::begin_with_shelf(&mut reopened, command, Some(&shelf)).unwrap();
+            let problem = job
+                .run(&active)
+                .err()
+                .expect("missing models must block direct commands");
+            assert_eq!(unavailable["access_problem"], problem);
+            assert!(problem.contains("CORE model folder"));
+            assert_eq!(reopened.session.project(), &before);
+        }
+        assert_saved_take(&mut reopened, track);
     }
 
     #[test]
@@ -633,6 +655,8 @@ mod tests {
         assert_eq!(editor.session.project(), &selected);
         editor.undo();
         assert_eq!(editor.session.project(), &original);
+        let invalid = shelf.join("invalid.voicevox.json");
+        std::fs::write(&invalid, r#"{"format_version":"private-invalid-value"}"#).unwrap();
         let remote = shelf.join("remote.voicevox.json");
         std::fs::write(&remote, manifest("http://192.0.2.1:50021")).unwrap();
         let list = begin(
@@ -649,6 +673,7 @@ mod tests {
             panic!()
         };
         assert!(!text.contains("192.0.2.1"));
+        assert!(!text.contains("private-invalid-value"));
         let catalog: Value = serde_json::from_str(&text).unwrap();
         let blocked = catalog["voices"]
             .as_array()
@@ -658,12 +683,21 @@ mod tests {
             .unwrap();
         assert_eq!(blocked["automatic_access"], false);
         assert!(blocked.get("speakers").is_none());
-        assert!(
-            begin(&mut editor, choose(&remote))
+        for (file, hint) in [(&remote, "Sound panel"), (&invalid, "voice files")] {
+            let entry = catalog["voices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["voice"] == file.to_str().unwrap())
+                .unwrap();
+            let problem = begin(&mut editor, choose(file))
                 .unwrap()
                 .run(&active)
-                .is_err()
-        );
+                .err()
+                .unwrap();
+            assert!(problem.contains(hint), "{problem}");
+            assert_eq!(entry["access_problem"], problem);
+        }
         assert_eq!(editor.session.project(), &original);
         let document = editor.document.clone();
         drop(editor);
