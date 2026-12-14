@@ -955,7 +955,30 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
         ));
     }
 
-    let singers = engine_singers(&agent, root)?;
+    singing_catalog(version, engine_singers(&agent, root)?)
+}
+
+impl VoicevoxCatalog {
+    /// Read the combined character metadata returned by a local CORE synthesizer.
+    /// Load all user-selected models first, since teachers and decoders may live
+    /// in different models. No Engine request or model file access is performed.
+    pub fn from_core_metas(version: &str, metas: &[u8]) -> Result<Self, VoiceSetupError> {
+        if !label_is_valid(version) || metas.len() > MAX_SINGER_CATALOG_BYTES {
+            return Err(VoiceSetupError::Invalid(
+                "Invalid CORE version or oversized metadata".into(),
+            ));
+        }
+        let singers = serde_json::from_slice(metas)
+            .map_err(|e| VoiceSetupError::Invalid(format!("VOICEVOX CORE metadata: {e}")))?;
+        singing_catalog(version.to_owned(), singers)
+    }
+}
+
+fn singing_catalog(
+    version: String,
+    singers: Vec<EngineSinger>,
+) -> Result<VoicevoxCatalog, VoiceSetupError> {
+    let mut combined = Vec::new();
     let mut catalog = VoicevoxCatalog {
         version,
         query: Vec::new(),
@@ -983,13 +1006,19 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
             } else {
                 &mut catalog.decode
             };
-            destination.push(VoicevoxStyle {
+            let entry = VoicevoxStyle {
                 id: style.id,
                 singer: singer.name.clone(),
                 name: style.name,
-            });
+            };
+            if style.kind == "sing" {
+                combined.push(entry.clone());
+            }
+            destination.push(entry);
         }
     }
+    // Keep dedicated decoders first to preserve existing default selections.
+    catalog.decode.extend(combined);
     if catalog.query.is_empty() || catalog.decode.is_empty() {
         return Err(VoiceSetupError::Connection(
             "VOICEVOX did not advertise both melody and singing styles".into(),
@@ -1445,7 +1474,7 @@ mod tests {
                 .iter()
                 .map(|style| style.id)
                 .collect::<Vec<_>>(),
-            [81, 82]
+            [81, 82, 71]
         );
         assert_eq!(catalog.decode[0].label(), "波音リツ / 通常");
         assert_eq!(catalog.decode[1].label(), "別の歌手 / 通常");
@@ -1464,10 +1493,27 @@ mod tests {
     }
 
     #[test]
+    fn combined_styles_can_sing_without_a_separate_decoder() {
+        let body = r#"[{"name":"Singer","styles":[{"id":71,"name":"Normal","type":"sing"}]}]"#;
+        let (url, server) = catalog_server(body);
+        let engine = fetch_voicevox_catalog(&url).unwrap();
+        server.join().unwrap();
+        let local = VoicevoxCatalog::from_core_metas("0.16.4", body.as_bytes()).unwrap();
+        for catalog in [engine, local] {
+            let (teacher, decoder) = catalog.initial_style_pair().unwrap();
+            assert_eq!((teacher.id, decoder.id), (71, 71));
+        }
+        assert!(
+            VoicevoxCatalog::from_core_metas("0.16.4", &vec![b' '; MAX_SINGER_CATALOG_BYTES + 1])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn malformed_or_incomplete_singer_catalogs_are_reported() {
         for body in [
             r#"{"styles":[]}"#,
-            r#"[{"name":"Singer","styles":[{"id":71,"name":"Normal","type":"sing"}]}]"#,
+            r#"[{"name":"Singer","styles":[{"id":71,"name":"Normal","type":"singing_teacher"}]}]"#,
             r#"[{"name":"Singer","styles":[{"id":71,"name":"","type":"sing"},{"id":81,"name":"Normal","type":"frame_decode"}]}]"#,
         ] {
             let (url, server) = catalog_server(body);
