@@ -93,10 +93,14 @@ impl Job {
         shelf: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         match &command {
-            Command::ListVoices { offset } => {
+            Command::ListVoices {
+                offset,
+                speaker_offset,
+            } => {
                 let job = auris_session::live_agent::VocalJob::from_catalog(
                     editor.available_voices(shelf),
                     *offset,
+                    *speaker_offset,
                 );
                 return Ok(Self::Edit(AgentJob::Vocal(Box::new(job))));
             }
@@ -402,8 +406,14 @@ mod tests {
             panic!("job did not finish")
         };
         let list = |editor: &mut Editor| {
-            serde_json::from_str::<Value>(&run(editor, Command::ListVoices { offset: 0 })).unwrap()
-                ["voices"][0]
+            serde_json::from_str::<Value>(&run(
+                editor,
+                Command::ListVoices {
+                    offset: 0,
+                    speaker_offset: 0,
+                },
+            ))
+            .unwrap()["voices"][0]
                 .clone()
         };
         let voice = list(&mut editor);
@@ -440,6 +450,45 @@ mod tests {
     }
 
     #[test]
+    fn agent_pages_voicevox_styles_before_selecting_a_voice() {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = root.path().join("Voices");
+        std::fs::create_dir(&shelf).unwrap();
+        let styles=(0..10).map(|i|json!({"name":format!("Style {i}"),"query_style_id":6000,"decode_style_id":3000+i})).collect::<Vec<_>>();
+        std::fs::write(shelf.join("lead.voicevox.json"),json!({"format_version":1,"name":"Lead","url":"http://127.0.0.1:50021","styles":styles}).to_string()).unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let before = editor.session.project().clone();
+        let active = AtomicBool::new(false);
+        let mut list = |request: Value| {
+            let job = Job::begin_with_shelf(
+                &mut editor,
+                serde_json::from_value(request).unwrap(),
+                Some(&shelf),
+            )
+            .unwrap();
+            let Reply::Text(text) = job
+                .run(&active)
+                .unwrap()
+                .finish(&mut editor, None, &active)
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(!text.contains("127.0.0.1"));
+            serde_json::from_str::<Value>(&text).unwrap()["voices"][0].clone()
+        };
+        let first = list(json!({"action":"list_voices"}));
+        assert_eq!(first["speaker_count"], 10);
+        assert_eq!(first["speakers"].as_array().unwrap().len(), 8);
+        assert_eq!(first["next_speaker_offset"], 8);
+        let last =
+            list(json!({"action":"list_voices","speaker_offset":first["next_speaker_offset"]}));
+        assert_eq!(last["speakers"], json!(["Style 8", "Style 9"]));
+        assert!(last["next_speaker_offset"].is_null());
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
     fn agent_voice_catalog_and_selection_are_scoped_cancellable_and_undoable() {
         let root = tempfile::tempdir().unwrap();
         let folder = if cfg!(target_os = "macos") {
@@ -461,10 +510,16 @@ mod tests {
         let active = AtomicBool::new(false);
         let begin =
             |editor: &mut Editor, command| Job::begin_with_shelf(editor, command, Some(&shelf));
-        let list = begin(&mut editor, Command::ListVoices { offset: 0 })
-            .unwrap()
-            .run(&active)
-            .unwrap();
+        let list = begin(
+            &mut editor,
+            Command::ListVoices {
+                offset: 0,
+                speaker_offset: 0,
+            },
+        )
+        .unwrap()
+        .run(&active)
+        .unwrap();
         let Reply::Text(text) = list.finish(&mut editor, None, &active).unwrap() else {
             panic!()
         };
@@ -580,10 +635,16 @@ mod tests {
         assert_eq!(editor.session.project(), &original);
         let remote = shelf.join("remote.voicevox.json");
         std::fs::write(&remote, manifest("http://192.0.2.1:50021")).unwrap();
-        let list = begin(&mut editor, Command::ListVoices { offset: 0 })
-            .unwrap()
-            .run(&active)
-            .unwrap();
+        let list = begin(
+            &mut editor,
+            Command::ListVoices {
+                offset: 0,
+                speaker_offset: 0,
+            },
+        )
+        .unwrap()
+        .run(&active)
+        .unwrap();
         let Reply::Text(text) = list.finish(&mut editor, None, &active).unwrap() else {
             panic!()
         };

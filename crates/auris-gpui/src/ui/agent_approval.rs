@@ -179,11 +179,18 @@ pub(crate) fn vocal_details(
     let action = command["action"].as_str()?;
     if action == "list_voices" {
         let offset = command["offset"].as_u64().unwrap_or(0);
-        return Some(format!(
+        let speaker = command["speaker_offset"].as_u64().unwrap_or(0);
+        let voices = format!(
             "{} · {}-{}",
             t(Key::SingerVoiceLabel),
             offset.saturating_add(1),
             offset.saturating_add(16)
+        );
+        return Some(format!(
+            "{voices}\nVOICEVOX · {} · {}-{}",
+            t(Key::SingerSpeakerLabel),
+            speaker.saturating_add(1),
+            speaker.saturating_add(8)
         ));
     }
     if !matches!(action, "sing" | "set_singer_voice") {
@@ -284,6 +291,13 @@ mod tests {
         let revision = session.revision();
         let choose =
             json!({"action":"set_singer_voice","track":track.0,"voice":path,"speaker":"Strong"});
+        let page = vocal_details(
+            &session,
+            &json!({"action":"list_voices","offset":16,"speaker_offset":8}),
+            t,
+        )
+        .unwrap();
+        assert!(page.contains("17-32") && page.ends_with("9-16"));
         let requested = vocal_details(&session, &choose, t).unwrap();
         assert!(requested.contains("lead.voicevox.json") && requested.contains("Strong"));
         let active = vocal_details(

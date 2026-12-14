@@ -556,6 +556,9 @@ pub enum Command {
     },
     /// Discover installed singing voices in pages of 16 without loading their models. Copy a returned voice path into set_singer_voice. Discovery is not validation; no models are downloaded.
     ListVoices {
+        /// VOICEVOX speaker offset within each voice on this page. Follow next_speaker_offset at the same voice offset before selecting a style.
+        #[serde(default)]
+        speaker_offset: usize,
         /// Zero-based page offset; follow next_offset.
         #[serde(default)]
         offset: usize,

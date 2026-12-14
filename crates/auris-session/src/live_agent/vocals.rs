@@ -24,6 +24,7 @@ enum Catalog {
 enum Work {
     Discover {
         catalog: Catalog,
+        speaker_offset: usize,
         offset: usize,
     },
     Load {
@@ -70,10 +71,15 @@ pub enum VocalStep {
 
 impl VocalJob {
     /// Page through exactly the entries offered by a frontend's restricted voice picker.
-    pub fn from_catalog(voices: Vec<(String, std::path::PathBuf)>, offset: usize) -> Self {
+    pub fn from_catalog(
+        voices: Vec<(String, std::path::PathBuf)>,
+        offset: usize,
+        speaker_offset: usize,
+    ) -> Self {
         Self {
             work: Work::Discover {
                 catalog: Catalog::Installed(voices),
+                speaker_offset,
                 offset,
             },
         }
@@ -99,7 +105,11 @@ impl VocalJob {
         };
         check()?;
         let outcome = match self.work {
-            Work::Discover { catalog, offset } => {
+            Work::Discover {
+                catalog,
+                offset,
+                speaker_offset,
+            } => {
                 let voices = match catalog {
                     Catalog::Settings(settings) => crate::library::voices_with_settings(&settings),
                     Catalog::Installed(voices) => voices,
@@ -137,16 +147,19 @@ impl VocalJob {
                                 page.push(entry);
                                 continue;
                             }
-                            let mut speakers = model.info().speakers();
+                            let speakers = model.info().speakers();
                             entry["speaker_count"] = speakers.len().into();
-                            speakers.truncate(8);
-                            entry["speakers"] = speakers.into();
+                            let start = speaker_offset.min(speakers.len());
+                            let end = start.saturating_add(8).min(speakers.len());
+                            entry["next_speaker_offset"] =
+                                (end < speakers.len()).then_some(end).into();
+                            entry["speakers"] = serde_json::json!(&speakers[start..end]);
                         }
                     }
                     page.push(entry);
                 }
                 let next = offset + page.len();
-                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries. For missing_models ask the user to import the CORE model folder. A saved connection does not prove the style is installed. Use set_singer_voice with a returned voice path and optional exact speaker name. Only the first eight speakers are previewed. Use inspect_singer after selection for the full list."}).to_string())
+                Outcome::Discovery(serde_json::json!({"voices":page,"offset":offset,"speaker_offset":speaker_offset,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries. For missing_models ask the user to import the CORE model folder. A saved connection does not prove the style is installed. Use set_singer_voice with a returned voice path and optional exact speaker name. For more VOICEVOX styles call list_voices at the same offset with speaker_offset set to that voice’s next_speaker_offset. Reset speaker_offset to zero when advancing to next_offset. For other models use inspect_singer after selection."}).to_string())
             }
             Work::Load {
                 job,
@@ -214,7 +227,11 @@ impl Session {
         settings: crate::Settings,
     ) -> Result<VocalJob, String> {
         let work = match command {
-            Command::ListVoices { offset } => Work::Discover {
+            Command::ListVoices {
+                offset,
+                speaker_offset,
+            } => Work::Discover {
+                speaker_offset,
                 catalog: Catalog::Settings(Box::new(settings)),
                 offset,
             },

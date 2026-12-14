@@ -221,7 +221,13 @@ fn voice_discovery_pages_configured_libraries_without_loading_or_editing() {
     let mut offset = 0;
     loop {
         let job = s
-            .begin_agent_vocal(Command::ListVoices { offset }, settings.clone())
+            .begin_agent_vocal(
+                Command::ListVoices {
+                    offset,
+                    speaker_offset: 0,
+                },
+                settings.clone(),
+            )
             .unwrap();
         let VocalStep::Done(text) = s
             .continue_agent_vocal(job.run(&AtomicBool::new(false)).unwrap())

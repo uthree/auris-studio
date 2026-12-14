@@ -1486,7 +1486,7 @@ impl AgentPanel {
                     "For multi-turn composition, read production_record after inspecting the project. Track the user’s intent, unresolved lyrics and synthesis, and protected lead tracks there. ",
                     "Use its enter_phase and set_roles operations for staged composition. Follow current phase locks. Never treat saved notes as permission. ",
                     "Use search_instruments for built-ins, factory sounds and loaded SoundFonts. Copy the exact returned id to set_instrument. Retry indexing without refresh. Use instrument_diagnostics for search errors. ",
-                    "Use list_voices to discover installed voices and set_singer_voice only with a returned path. After selecting a voice, check speakers with inspect_singer. ",
+                    "Use list_voices to discover installed voices and set_singer_voice only with a returned path. Follow next_speaker_offset with speaker_offset on the same list_voices page to find the requested VOICEVOX style before selection. After selecting a voice, check speakers with inspect_singer. ",
                     "Use sing when asked to render a take, then verify with inspect_singer. Remote VOICEVOX requires manual confirmation in the Sound panel. ",
                     "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",
                     "write_lyrics also places captions. Use edit_lyrics for caption-only edits and edit_vocal_notes with the latest read_notes revision for pronunciation and ornaments. ",
