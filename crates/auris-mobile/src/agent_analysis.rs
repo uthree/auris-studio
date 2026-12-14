@@ -237,7 +237,7 @@ mod tests {
         let track = editor.session.add_singer_track("Lead").0;
         let path = shelf.join("test.voicevox.json");
         let manifest = |url: &str| {
-            json!({"format_version":1,"name":"Singer","url":url,"styles":[{"name":"First","query_style_id":6000,"decode_style_id":3001}]}).to_string()
+            json!({"format_version":1,"name":"Singer","url":url,"styles":[{"name":"Default","query_style_id":6001,"decode_style_id":3002},{"name":"First","query_style_id":6000,"decode_style_id":3001}]}).to_string()
         };
         let (url, server) = test_engine::engine();
         std::fs::write(&path, manifest(&url)).unwrap();
@@ -267,11 +267,17 @@ mod tests {
         };
         let catalog: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(catalog["total"], 1);
+        assert_eq!(
+            catalog["voices"][0]["speakers"],
+            json!(["Default", "First"])
+        );
+        assert_eq!(catalog["voices"][0]["automatic_access"], true);
+        assert!(!text.contains(&url));
         assert_eq!(catalog["voices"][0]["voice"], path.to_str().unwrap());
         let choose = |file: &std::path::Path| Command::SetSingerVoice {
             track,
             voice: file.display().to_string(),
-            speaker: Some("First".into()),
+            speaker: Some(catalog["voices"][0]["speakers"][1].as_str().unwrap().into()),
         };
         let outside = folder.join("outside.voicevox.json");
         std::fs::copy(&path, &outside).unwrap();
@@ -334,6 +340,23 @@ mod tests {
         assert_eq!(editor.session.project(), &original);
         let remote = shelf.join("remote.voicevox.json");
         std::fs::write(&remote, manifest("http://192.0.2.1:50021")).unwrap();
+        let list = begin(&mut editor, Command::ListVoices { offset: 0 })
+            .unwrap()
+            .run(&active)
+            .unwrap();
+        let Reply::Text(text) = list.finish(&mut editor, None, &active).unwrap() else {
+            panic!()
+        };
+        assert!(!text.contains("192.0.2.1"));
+        let catalog: Value = serde_json::from_str(&text).unwrap();
+        let blocked = catalog["voices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["voice"] == remote.to_str().unwrap())
+            .unwrap();
+        assert_eq!(blocked["automatic_access"], false);
+        assert!(blocked.get("speakers").is_none());
         assert!(
             begin(&mut editor, choose(&remote))
                 .unwrap()

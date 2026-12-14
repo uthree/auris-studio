@@ -99,11 +99,31 @@ impl VocalJob {
                 if offset > voices.len() {
                     return Err("offset exceeds voice count".into());
                 }
-                let page: Vec<_> = voices.iter().skip(offset).take(16).map(|(name,path)|
-                    serde_json::json!({"name":name,"voice":path,"validated":false})
-                ).collect();
+                let mut page = Vec::new();
+                for (name, path) in voices.iter().skip(offset).take(16) {
+                    check()?;
+                    let mut entry = serde_json::json!({"name":name,"voice":path,"validated":false});
+                    // Only VOICEVOX loads metadata without opening a neural model or
+                    // contacting the Engine. Never expose its URL or a raw load error.
+                    if auris_singer::BackendKind::from_path(path)
+                        == Some(auris_singer::BackendKind::Voicevox)
+                    {
+                        let model = auris_singer::VoiceModel::load_for_automatic_access(
+                            path,
+                            auris_singer::Acceleration::Cpu,
+                        );
+                        entry["automatic_access"] = model.is_ok().into();
+                        if let Ok(model) = model {
+                            let mut speakers = model.info().speakers();
+                            entry["speaker_count"] = speakers.len().into();
+                            speakers.truncate(8);
+                            entry["speakers"] = speakers.into();
+                        }
+                    }
+                    page.push(entry);
+                }
                 let next = offset + page.len();
-                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Choose a returned voice path with set_singer_voice; inspect_singer returns speakers after validation."}).to_string())
+                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries. Use set_singer_voice with a returned voice path and optional exact speaker name. Only the first eight speakers are previewed. Use inspect_singer after selection for the full list."}).to_string())
             }
             Work::Load {
                 job,
