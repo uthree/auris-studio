@@ -1439,17 +1439,7 @@ impl AurisApp {
                 self.split_clips_for_command(clip, at);
             }
             MenuCommand::JoinClips(clip) => self.join_clips_for_command(clip),
-            MenuCommand::LoopOverClip(clip) => {
-                // The *sounding* extent, repeats included: cycling over a looped clip and
-                // hearing only its first bar would be a cycle region nobody could explain.
-                if let (Some(start), Some(length)) = (
-                    self.session.clip_start(clip),
-                    self.session.clip_sounding_length(clip),
-                ) {
-                    self.session.set_loop_region(start, start + length);
-                    self.session.set_loop_enabled(true);
-                }
-            }
+            MenuCommand::LoopOverClip(clip) => self.session.cycle_over_clip(clip),
             MenuCommand::ToggleClipLoop(clip) => self.toggle_clip_loop(clip),
             MenuCommand::NextTake(clip) => match self.session.next_take(clip) {
                 Ok(take) => {

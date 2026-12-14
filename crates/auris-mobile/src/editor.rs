@@ -1522,6 +1522,18 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn cycle_over_clip(&mut self, id: ClipId) -> Result<()> {
+        self.session.cycle_over_clip(id);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn next_recorded_take(&mut self, id: ClipId) -> Result<()> {
+        let next = self.session.next_take(id)?;
+        self.select_clip(next)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn toggle_clip_loop(&mut self, id: ClipId) -> Result<()> {
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::LoopClip);
@@ -3501,6 +3513,36 @@ mod tests {
         reopened.select_clip(moved).unwrap();
         assert!(reopened.notes().eq([(0, 65)]));
         assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn cycle_uses_the_entire_repeated_clip_and_next_take_selects_the_audible_clip() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.clip().unwrap().id;
+        editor.duplicate_clip(first).unwrap();
+        let second = editor.clip().unwrap().id;
+        let start = editor.session.clip_start(second).unwrap();
+        assert!(start > Ticks::ZERO);
+        let original = editor.session.clip_sounding_length(second).unwrap();
+        editor.toggle_clip_loop(second).unwrap();
+        let length = editor.session.clip_sounding_length(second).unwrap();
+        assert!(length > original);
+        editor.session.set_loop_enabled(false);
+        editor.cycle_over_clip(second).unwrap();
+        assert_eq!(editor.loop_region(), Some((start, start + length)));
+        assert!(editor.session.project().loop_enabled);
+
+        editor.copy_clip(first).unwrap();
+        editor.paste_clip(Ticks::ZERO).unwrap();
+        let other = editor.clip().unwrap().id;
+        editor.session.choose_take(first).unwrap();
+        editor.next_recorded_take(first).unwrap();
+        assert_eq!(editor.selected_clip, Some(other));
+        assert!(editor.session.project().midi_clip(first).unwrap().1.muted);
+        assert!(!editor.session.project().midi_clip(other).unwrap().1.muted);
+        editor.next_recorded_take(other).unwrap();
+        assert_eq!(editor.selected_clip, Some(first));
     }
 
     #[test]

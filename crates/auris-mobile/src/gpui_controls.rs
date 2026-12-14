@@ -1081,6 +1081,25 @@ pub(super) fn clip_actions(
                     view.edit(|editor| editor.set_clip_muted(id, !muted), cx);
                 })),
         )
+        .when(
+            clip.audio.is_none() && !editor.session().takes_over(id).is_empty(),
+            |actions| {
+                actions.child(
+                    button("clip-next-take", Key::MenuNextTake.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.next_recorded_take(id), cx);
+                        }),
+                    ),
+                )
+            },
+        )
+        .child(
+            button("clip-cycle", Key::MenuCycleOverClip.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.edit(|editor| editor.cycle_over_clip(id), cx);
+                },
+            )),
+        )
         .child(
             button("clip-loop", Key::MenuLoopClip.get(ui_language()))
                 .when(looped, |button| button.bg(rgb(0x26635f)))

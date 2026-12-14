@@ -1228,6 +1228,17 @@ impl Session {
         Some(self.project.audio_clip_length_ticks(audio))
     }
 
+    /// Enables transport cycling over the whole clip, including repeats.
+    /// A clip removed since the menu opened leaves the transport unchanged.
+    pub fn cycle_over_clip(&mut self, clip: ClipId) {
+        if let (Some(start), Some(length)) =
+            (self.clip_start(clip), self.clip_sounding_length(clip))
+        {
+            self.set_loop_region(start, start + length);
+            self.set_loop_enabled(true);
+        }
+    }
+
     /// How far a clip of either kind reaches on the timeline, repeats included.
     pub fn clip_sounding_length(&self, clip: ClipId) -> Option<Ticks> {
         if let Some((_, midi)) = self.project.midi_clip(clip) {
