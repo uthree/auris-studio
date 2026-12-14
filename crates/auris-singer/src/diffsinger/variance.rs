@@ -229,6 +229,7 @@ pub(super) struct Predictor {
     linguistic: Session,
     predictor: Session,
     symbols: Vec<String>,
+    token_ids: Vec<i64>,
     resources: Resources,
     continuous: bool,
     on_gpu: bool,
@@ -288,7 +289,7 @@ impl Predictor {
             Role::Variance => (&config.variance, "variance", "linguistic"),
         };
         let predictor_path = resource_path(root, owner, model, automatic, &mut safe)?;
-        let symbols = read_lines(&phonemes)?;
+        let (symbols, token_ids) = read_lines(&phonemes)?;
         if !symbols.iter().any(|symbol| symbol == "SP") {
             return Err(SingError::Metadata(
                 "DiffSinger predictor vocabulary has no SP token".into(),
@@ -296,7 +297,20 @@ impl Predictor {
         }
         let resources = Resources::load(root, owner, &config, automatic)?;
         safe &= resources.safe;
-        let vowels = if owner.join("dsdict.yaml").is_file() {
+        let mut model_components = BTreeMap::from([
+            (
+                encoder_key.into(),
+                crate::backend::model_component(&linguistic_path),
+            ),
+            (key.into(), crate::backend::model_component(&predictor_path)),
+        ]);
+        let (linguistic, linguistic_gpu) = open_session(&linguistic_path, acceleration)?;
+        // Duration gets explicit groups from the score. Frame-based encoders
+        // also need no lexicon. Some banks ship tens of MB of word entries.
+        let vowels = if role != Role::Duration
+            && linguistic.inputs().iter().any(|i| i.name() == "word_div")
+            && owner.join("dsdict.yaml").is_file()
+        {
             let dictionary_path = resource_path(root, owner, "dsdict.yaml", automatic, &mut safe)?;
             let dictionary: Dictionary = serde_yaml_ng::from_str(&read_text_file(
                 &dictionary_path,
@@ -324,14 +338,6 @@ impl Predictor {
         } else {
             None
         };
-        let mut model_components = BTreeMap::from([
-            (
-                encoder_key.into(),
-                crate::backend::model_component(&linguistic_path),
-            ),
-            (key.into(), crate::backend::model_component(&predictor_path)),
-        ]);
-        let (linguistic, linguistic_gpu) = open_session(&linguistic_path, acceleration)?;
         let (predictor, predictor_gpu) = open_session(&predictor_path, acceleration)?;
         crate::backend::observe_model_metadata(
             model_components
@@ -398,6 +404,7 @@ impl Predictor {
             model_components,
             predictor,
             symbols,
+            token_ids,
             resources,
             continuous: config.use_continuous_acceleration,
             on_gpu: linguistic_gpu || predictor_gpu,
@@ -422,7 +429,7 @@ impl Predictor {
         let groups_needed = groups.is_some();
         let n = score.tokens.len();
 
-        let mut inputs = ort::inputs!["tokens" => Tensor::from_array(([1, n], score.tokens.clone())).map_err(inference)?];
+        let mut inputs = ort::inputs!["tokens" => Tensor::from_array(([1, n], score.model_tokens(&self.token_ids))).map_err(inference)?];
         if self
             .linguistic
             .inputs()

@@ -33,7 +33,9 @@ vocoder sample rate, hop size, and mel-bin count must match. Base-10 and natural
 converted when necessary.
 
 Phoneme dictionaries can be line-based text or JSON token-to-ID maps. JSON IDs are preserved,
-including the reserved padding ID and sparse tables. Japanese IPA is mapped to the voicebank's
+including the reserved padding ID and sparse tables. Multiple spellings can share one
+embedding ID. Auris keeps the spelling for language and vowel lookup in each model.
+Japanese IPA is mapped to the voicebank's
 Japanese tokens, including `ja/` language prefixes. With `use_lang_id`, the `languages` JSON file
 supplies each token's language ID. `speakers` names little-endian float32 `.emb` files of
 `hidden_size` values; their order becomes Auris' speaker selection order.
@@ -43,7 +45,9 @@ and variance predictor before the acoustic model. These are named by `linguistic
 in `dsvariance/dsconfig.yaml`, or in the main configuration when no separate variance configuration
 exists. The predictor has its own phoneme dictionary and speaker embeddings. Both phoneme-duration
 and word-duration linguistic encoders are supported, on the acoustic model's frame grid.
-Word grouping uses `dsdict.yaml` vowel types when supplied, and Japanese vowel aliases otherwise. Auxiliary
+Word grouping uses `dsdict.yaml` vowel types when supplied, and Japanese vowel aliases otherwise.
+The duration predictor uses the score's groups directly. It skips the pronunciation
+dictionary, as do encoders that take phoneme durations only. Auxiliary
 paths such as `../shared/model.onnx` are resolved relative to their configuration; background
 loading requires their canonical targets to remain inside the selected voicebank folder.
 

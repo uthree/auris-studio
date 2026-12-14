@@ -316,6 +316,11 @@ fn duration_predictor_moves_only_unpinned_score_phonemes() {
         "phonemes: ../phonemes.json\nlinguistic: ../duration_encoder.onnx\ndur: ../duration.onnx\n",
     )
     .unwrap();
+    // A large pronunciation lexicon is irrelevant to explicit score groups.
+    std::fs::File::create(dir.join("dsdict.yaml"))
+        .unwrap()
+        .set_len(27_603_157)
+        .unwrap();
     let mut voice =
         VoiceModel::load_for_automatic_access(&bank.entry(), Acceleration::Cpu).unwrap();
     let mut frames = phrase();

@@ -189,6 +189,7 @@ pub(crate) struct DiffSingerBackend {
     vocoder: Session,
     config: DsConfig,
     info: VoiceInfo,
+    token_ids: Vec<i64>,
     path: PathBuf,
     acceleration: Acceleration,
     on_gpu: bool,
@@ -237,7 +238,7 @@ impl DiffSingerBackend {
         } else {
             root.join(&config.acoustic)
         };
-        let symbols = read_lines(&phonemes_path)?;
+        let (symbols, token_ids) = read_lines(&phonemes_path)?;
         if !symbols.iter().any(|symbol| symbol == "SP") {
             return Err(SingError::Metadata(
                 "DiffSinger phonemes.txt has no SP silence token".into(),
@@ -388,6 +389,7 @@ impl DiffSingerBackend {
             vocoder,
             config,
             info,
+            token_ids,
             path: path.to_path_buf(),
             acceleration,
             on_gpu: acoustic_gpu
@@ -418,7 +420,7 @@ impl DiffSingerBackend {
         let frame_count = score.f0.len();
         let refused = |error: ort::Error| SingError::Inference(error.to_string());
         let mut inputs = ort::inputs![
-            "tokens" => Tensor::from_array(([1, token_count], score.tokens.clone())).map_err(refused)?,
+            "tokens" => Tensor::from_array(([1, token_count], score.model_tokens(&self.token_ids))).map_err(refused)?,
             "durations" => Tensor::from_array(([1, token_count], score.durations.clone())).map_err(refused)?,
             "f0" => Tensor::from_array(([1, frame_count], score.f0.clone())).map_err(refused)?,
         ];
@@ -882,6 +884,14 @@ struct DiffScore {
     f0: Vec<f32>,
 }
 
+impl DiffScore {
+    // Keep symbol slots until inference. Shared embeddings still need
+    // distinct language IDs, silence handling and vowel classifications.
+    fn model_tokens(&self, ids: &[i64]) -> Vec<i64> {
+        self.tokens.iter().map(|slot| ids[*slot as usize]).collect()
+    }
+}
+
 fn inventory_tokens(frames: &SingerFrames, symbols: &[String]) -> Vec<Option<i64>> {
     let silence = symbols
         .iter()
@@ -1000,7 +1010,8 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         })
 }
 
-fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
+fn read_lines(path: &Path) -> Result<(Vec<String>, Vec<i64>), SingError> {
+    let mut aliases = Vec::new();
     let text = read_text_file(path, "DiffSinger phoneme dictionary")?;
     let lines: Vec<String> = if path
         .extension()
@@ -1010,7 +1021,10 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
             SingError::Metadata(format!("invalid DiffSinger phoneme JSON: {error}"))
         })?;
         let maximum = tokens.values().copied().max().unwrap_or(0);
-        if tokens.is_empty() || maximum >= MAX_COLLECTION_ITEMS {
+        if tokens.is_empty()
+            || tokens.len() > MAX_COLLECTION_ITEMS
+            || maximum >= MAX_COLLECTION_ITEMS
+        {
             return Err(SingError::Metadata(
                 "DiffSinger phoneme IDs must be in 0..4096".into(),
             ));
@@ -1018,12 +1032,17 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
         // Zero is reserved padding in modern exports. Sparse IDs must never be renumbered.
         let mut symbols = vec![String::new(); maximum + 1];
         for (symbol, id) in tokens {
-            if symbol.is_empty() || !symbols[id].is_empty() {
+            if symbol.is_empty() {
                 return Err(SingError::Metadata(
-                    "DiffSinger phoneme IDs must be unique and tokens nonempty".into(),
+                    "DiffSinger phoneme tokens must be nonempty".into(),
                 ));
             }
-            symbols[id] = symbol;
+            if symbols[id].is_empty() {
+                symbols[id] = symbol;
+            } else {
+                aliases.push(id as i64);
+                symbols.push(symbol);
+            }
         }
         symbols
     } else {
@@ -1045,7 +1064,9 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
                 .into(),
         ))
     } else {
-        Ok(lines)
+        let mut ids: Vec<_> = (0..(lines.len() - aliases.len()) as i64).collect();
+        ids.extend(aliases);
+        Ok((lines, ids))
     }
 }
 
@@ -1197,10 +1218,32 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let path = root.join("phonemes.json");
         std::fs::write(&path, r#"{"a":5,"SP":4,"k":35}"#).unwrap();
-        let symbols = read_lines(&path).unwrap();
+        let (symbols, token_ids) = read_lines(&path).unwrap();
+        assert_eq!(token_ids[35], 35);
         assert_eq!(symbols[4], "SP");
         assert_eq!(symbols[5], "a");
         assert_eq!(symbols[35], "k");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_embeddings_keep_distinct_language_and_closure_slots() {
+        let root = temp_root();
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("phonemes.json");
+        std::fs::write(&path, r#"{"SP":2,"ja/cl":2,"en/k":9,"ja/k":9}"#).unwrap();
+        let (symbols, ids) = read_lines(&path).unwrap();
+        let slots = ["SP", "ʔ", "en/k", "k"].map(|s| diffsinger_symbol(s, &symbols).unwrap());
+        assert_eq!(
+            slots.map(|i| symbols[i].as_str()),
+            ["SP", "ja/cl", "en/k", "ja/k"]
+        );
+        let score = DiffScore {
+            tokens: slots.map(|i| i as i64).to_vec(),
+            durations: vec![1; 4],
+            f0: vec![0.; 4],
+        };
+        assert_eq!(score.model_tokens(&ids), [2, 2, 9, 9]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1292,7 +1335,7 @@ mod tests {
         let root = temp_root();
         std::fs::create_dir(&root).unwrap();
         let path = root.join("phonemes.json");
-        for text in [r#"{"a":4096}"#, r#"{"SP":4,"a":4}"#, r#"{"a":-1}"#, r#"{}"#] {
+        for text in [r#"{"a":4096}"#, r#"{"":4}"#, r#"{"a":-1}"#, r#"{}"#] {
             std::fs::write(&path, text).unwrap();
             assert!(read_lines(&path).is_err(), "{text}");
         }
