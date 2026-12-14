@@ -1,6 +1,31 @@
 //! Agent modes supported by the Android permission dialog.
 use auris_session::agent_policy::{Decision, Mode, Operation, Policy};
 
+/// One edit event may redeem a permission, against the original document only.
+pub(crate) struct EditGrant {
+    pub(crate) command: serde_json::Value,
+    pub(crate) document: auris_session::session::AgentDocument,
+    pub(crate) operation: Operation,
+}
+
+pub(crate) fn consume_edit(
+    grant: &mut Option<EditGrant>,
+    command: &serde_json::Value,
+    session: &auris_session::Session,
+    policy: &Policy,
+) -> Result<(), String> {
+    let Some(grant) = grant.take().filter(|grant| grant.command == *command) else {
+        return Err("This operation has no matching approval.".into());
+    };
+    if !grant.document.matches(session) {
+        return Err("The project changed while this operation was awaiting approval. Inspect it again before editing.".into());
+    }
+    if let Decision::Deny(reason) = policy.decide(&grant.operation) {
+        return Err(reason);
+    }
+    Ok(())
+}
+
 const REFERENCES: &[&str] = &[
     "read_report",
     "search_documentation",
@@ -167,6 +192,55 @@ pub(crate) fn production_permission(args: &serde_json::Value) -> Option<Operatio
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn edit_permissions_are_single_use_and_recheck_revocation_and_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = crate::editor::Editor::open(
+            root.path(),
+            auris_session::prelude::SessionOptions::headless(),
+        )
+        .unwrap();
+        for command in [
+            json!({"action":"set_instrument_params","edits":[{"track":1,"param":"cutoff","value":500.0}]}),
+            json!({"action":"inspect_performance","clip":1}),
+            json!({"action":"set_performance","clip":1,"settings":{"swing_percent":60}}),
+            json!({"action":"set_loop","start_bar":1,"bars":4}),
+        ] {
+            let operation = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            let mut policy = Policy::default();
+            let grant = || {
+                Some(EditGrant {
+                    command: command.clone(),
+                    document: editor.session().agent_document(),
+                    operation: operation.clone(),
+                })
+            };
+            let mut allowed = grant();
+            consume_edit(&mut allowed, &command, editor.session(), &policy).unwrap();
+            assert!(consume_edit(&mut allowed, &command, editor.session(), &policy).is_err());
+            let mut changed = grant();
+            assert!(consume_edit(&mut changed, &json!({}), editor.session(), &policy).is_err());
+            assert!(changed.is_none());
+            let mut revoked = grant();
+            policy.set_rule(&operation.name, Some(false)).unwrap();
+            assert!(matches!(
+                decision(&policy, &operation, false),
+                Decision::Deny(_)
+            ));
+            assert!(consume_edit(&mut revoked, &command, editor.session(), &policy).is_err());
+            assert!(revoked.is_none());
+            policy.set_rule(&operation.name, None).unwrap();
+            let mut stale = grant();
+            editor.add_track(false).unwrap();
+            assert!(
+                consume_edit(&mut stale, &command, editor.session(), &policy)
+                    .unwrap_err()
+                    .contains("project changed")
+            );
+            assert!(stale.is_none());
+        }
+    }
 
     #[test]
     fn chat_prompt_keeps_device_guidance_outside_the_editable_text() {

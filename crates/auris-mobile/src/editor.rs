@@ -3197,7 +3197,7 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn session(&self) -> &Session {
         &self.session
     }

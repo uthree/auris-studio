@@ -933,7 +933,7 @@ pub(super) struct AgentPanel {
     pending: Option<Approval>,
     review: Option<(u64, auris_agent::approval_review::ReviewJob)>,
     review_request: Option<String>,
-    approved: Option<(Value, auris_session::session::AgentDocument)>,
+    approved: Option<agent_modes::EditGrant>,
     busy: bool,
     tokens_in: u64,
     tokens_out: u64,
@@ -1554,7 +1554,11 @@ impl AgentPanel {
         // update must never grant permission to execute a document command.
         self.approved = (approval.operation.name != "production_record"
             && !agent_modes::reference(&approval.operation.name))
-        .then_some((approval.command, approval.document));
+        .then_some(agent_modes::EditGrant {
+            command: approval.command,
+            document: approval.document,
+            operation: approval.operation,
+        });
         Ok(())
     }
 
@@ -1817,6 +1821,8 @@ impl AgentPanel {
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
+                // A new request supersedes any unredeemed permission, even if denied.
+                self.approved = None;
                 if let Some(approval) = Approval::from_event(&event, editor) {
                     use auris_session::agent_policy::Decision;
                     let decision = agent_modes::decision(
@@ -1860,26 +1866,47 @@ impl AgentPanel {
                 let command = event["command"].clone();
                 let mut suggestion = None;
                 let mut offered_choice = None;
-                let result = match self.approved.take() {
-                    Some((approved, _)) if approved != command => {
-                        Err("This operation has no matching approval.".into())
-                    }
-                    Some((_, document)) if !document.matches(editor.session()) => {
-                        Err("The project changed while this operation was awaiting approval. Inspect it again before editing.".into())
-                    }
-                    Some(_) => {
+                let result = match agent_modes::consume_edit(
+                    &mut self.approved,
+                    &command,
+                    editor.session(),
+                    &self.settings.policy,
+                ) {
+                    Err(reason) => Err(reason),
+                    Ok(()) => {
                         let command: Result<Command, _> = serde_json::from_value(command);
-                        let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
+                        let lock = event
+                            .get("lock")
+                            .cloned()
+                            .map(serde_json::from_value)
+                            .transpose();
                         match (command, lock) {
-                            (Ok(command),Ok(lock)) if command.needs_worker() || matches!(&command, Command::InspectAudio { .. } | Command::Listen { .. } | Command::SearchInstruments {..} | Command::InstrumentDiagnostics {..}) =>{
-                                match self.start_agent_job(editor,command,event["command"].clone(),lock){
-                                    Ok(())=>return Ok(()),
-                                    Err(error)=>Err(error),
+                            (Ok(command), Ok(lock))
+                                if command.needs_worker()
+                                    || matches!(
+                                        &command,
+                                        Command::InspectAudio { .. }
+                                            | Command::Listen { .. }
+                                            | Command::SearchInstruments { .. }
+                                            | Command::InstrumentDiagnostics { .. }
+                                    ) =>
+                            {
+                                match self.start_agent_job(
+                                    editor,
+                                    command,
+                                    event["command"].clone(),
+                                    lock,
+                                ) {
+                                    Ok(()) => return Ok(()),
+                                    Err(error) => Err(error),
                                 }
                             }
                             (Ok(command), Ok(lock)) => {
-                                if let Command::SuggestIssueReport{suggestion:proposal}=&command{
-                                    suggestion=Some(proposal.clone());
+                                if let Command::SuggestIssueReport {
+                                    suggestion: proposal,
+                                } = &command
+                                {
+                                    suggestion = Some(proposal.clone());
                                 }
                                 if let Command::OfferChoices { card } = &command {
                                     offered_choice = Some(card.clone());
@@ -1889,7 +1916,6 @@ impl AgentPanel {
                             (Err(error), _) | (_, Err(error)) => Err(error.to_string()),
                         }
                     }
-                    None => Err("This operation has no matching approval.".into()),
                 };
                 if result.is_ok()
                     && let Some(proposal) = suggestion
