@@ -1,5 +1,11 @@
 # Android local singing (experimental)
 
+Run `prepare-voicevox-arm64.ps1 -Destination <sdk>` with PowerShell on Windows
+to fetch the pinned ARM64 releases and verify their SHA-256 hashes. Choose a
+new directory outside the checkout. For an offline build, use
+`-ArchiveDirectory <folder>` with both original release archives.
+The script preserves the runtime terms and third-party notices.
+
 Build with `build-gpui-android.ps1 -Abi arm64-v8a -VoicevoxCoreRoot <sdk>`.
 Use the official VOICEVOX CORE 0.16.4 C library and compatible VOICEVOX
 ONNX Runtime for that ABI. The optional SDK directory must contain:

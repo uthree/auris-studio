@@ -115,8 +115,8 @@ $nativeNames = @($libraryName) + @(Copy-PackagedVst3 $Vst3Plugin)
 if ($VoicevoxCoreRoot) {
     if (!$Gpui) { throw 'VOICEVOX CORE requires -Gpui.' }
     foreach ($name in 'libvoicevox_core.so','libvoicevox_onnxruntime.so') {
-        $source = Join-Path $VoicevoxCoreRoot "$Abi/$name"
-        Copy-Item -LiteralPath $source -Destination $lib
+        $voicevoxLibrary = Join-Path $VoicevoxCoreRoot "$Abi/$name"
+        Copy-Item -LiteralPath $voicevoxLibrary -Destination $lib
         $nativeNames += $name
     }
 }
