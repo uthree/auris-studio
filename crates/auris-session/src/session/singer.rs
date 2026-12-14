@@ -292,6 +292,22 @@ impl Session {
         self.japanese.as_ref().map(JapaneseDictionary::path)
     }
 
+    /// The note sung after `index`, in the order the words go by: start, then pitch.
+    ///
+    /// What Return advances along, so a verse can be typed word after word without touching
+    /// the mouse. Indices break ties so two notes struck together are each visited once.
+    pub fn next_sung_note(&self, clip: ClipId, index: usize) -> Option<usize> {
+        let notes = &self.midi_clip(clip)?.notes;
+        let current = notes.get(index)?;
+        let key = (current.start, current.pitch, index);
+        notes
+            .iter()
+            .enumerate()
+            .filter(|(at, note)| (note.start, note.pitch, *at) > key)
+            .min_by_key(|(at, note)| (note.start, note.pitch, *at))
+            .map(|(at, _)| at)
+    }
+
     /// Writes one note's lyric, and the phonemes it will be sung as.
     ///
     /// Both fields in one command, because that is what typing a word *means*: the phonemes are
@@ -4324,6 +4340,21 @@ mod tests {
         assert_eq!(notes[1].phonemes, ["o"], "こー stretches o");
         assert_eq!(notes[3].lyric, "ー");
         assert_eq!(notes[3].phonemes, ["i"], "ひー stretches i");
+    }
+
+    #[test]
+    fn lyric_entry_visits_simultaneous_notes_once_then_stops() {
+        let (mut session, _, clip) = sung(4);
+        let notes = &mut session.project.midi_clip_mut(clip).unwrap().notes;
+        for (note, (start, pitch)) in notes.iter_mut().zip([(0, 66), (0, 60), (0, 60), (960, 55)]) {
+            note.start = Ticks(start);
+            note.pitch = pitch;
+        }
+        assert_eq!(session.next_sung_note(clip, 1), Some(2));
+        assert_eq!(session.next_sung_note(clip, 2), Some(0));
+        assert_eq!(session.next_sung_note(clip, 0), Some(3));
+        assert_eq!(session.next_sung_note(clip, 3), None);
+        assert_eq!(session.next_sung_note(clip, 4), None);
     }
 
     #[test]

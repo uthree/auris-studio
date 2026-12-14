@@ -911,11 +911,47 @@ impl PianoRoll {
         };
         let document = editor.document().to_owned();
         let revision = editor.session().revision();
+        if single && !phonemes {
+            self.request_text(
+                Key::MenuEditLyric.get(ui_language()),
+                &initial,
+                move |view, text, cx| {
+                    let mut next = None;
+                    view.edit(
+                        |editor| {
+                            if editor.document() != document
+                                || editor.session().revision() != revision
+                                || editor.roll_notes().nth(first.index) != Some(first)
+                            {
+                                return Err(Key::MobileLyricsChanged.get(ui_language()).into());
+                            }
+                            let session = editor.singer_session();
+                            session.set_note_lyric(first.clip, first.index, text)?;
+                            next = session.next_sung_note(first.clip, first.index);
+                            Ok(())
+                        },
+                        cx,
+                    );
+                    let (Some(index), Ok(editor)) = (next, &view.editor) else {
+                        return;
+                    };
+                    let Some(note) = editor.roll_notes().nth(index) else {
+                        return;
+                    };
+                    view.grid.reveal_notes(
+                        editor,
+                        &std::collections::BTreeSet::from([index]),
+                        index,
+                    );
+                    view.edit_singer_lyrics(vec![note], false, cx);
+                },
+                cx,
+            );
+            return;
+        }
         let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
         let title = if phonemes {
             Key::MenuEditPhonemes
-        } else if single {
-            Key::MenuEditLyric
         } else {
             Key::MenuWriteLyrics
         };
@@ -933,8 +969,6 @@ impl PianoRoll {
                         first.index,
                         text.split_whitespace().map(str::to_owned).collect(),
                     )?;
-                } else if single {
-                    session.set_note_lyric(first.clip, first.index, text)?;
                 } else {
                     session.write_lyrics(first.clip, &indices, text)?;
                 }

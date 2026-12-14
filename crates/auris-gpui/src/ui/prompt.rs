@@ -1141,7 +1141,7 @@ impl AurisApp {
                         // Walk on to the next note in sung order, carrying the sheet along, so
                         // Return after Return lays a whole line in. The walk ends where the
                         // words do: on the last note the sheet simply closes.
-                        if let Some(next) = self.next_sung_note(clip, index) {
+                        if let Some(next) = self.session.next_sung_note(clip, index) {
                             self.open_lyric_prompt(clip, next);
                         }
                         return;

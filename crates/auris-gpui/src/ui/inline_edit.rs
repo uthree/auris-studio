@@ -533,7 +533,7 @@ impl AurisApp {
         self.cancel_prompt();
         match target {
             PromptTarget::Lyric { clip, index } => {
-                if let Some(next) = self.next_sung_note(clip, index) {
+                if let Some(next) = self.session.next_sung_note(clip, index) {
                     self.open_lyric_prompt(clip, next);
                 }
             }

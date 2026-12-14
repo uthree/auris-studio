@@ -2161,22 +2161,6 @@ impl AurisApp {
         ));
     }
 
-    /// The note sung after `index`, in the order the words go by: start, then pitch.
-    ///
-    /// What Return advances along, so a verse can be typed word after word without touching
-    /// the mouse. Indices break ties so two notes struck together are each visited once.
-    pub(crate) fn next_sung_note(&self, clip: ClipId, index: usize) -> Option<usize> {
-        let notes = &self.session.midi_clip(clip)?.notes;
-        let current = notes.get(index)?;
-        let key = (current.start, current.pitch, index);
-        notes
-            .iter()
-            .enumerate()
-            .filter(|(at, note)| (note.start, note.pitch, *at) > key)
-            .min_by_key(|(at, note)| (note.start, note.pitch, *at))
-            .map(|(at, _)| at)
-    }
-
     /// Index of the note at a clip-relative position.
     fn note_at(&self, clip: ClipId, tick: Ticks, pitch: u8) -> Option<usize> {
         let clip = self.session.midi_clip(clip)?;
