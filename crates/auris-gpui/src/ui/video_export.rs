@@ -448,6 +448,7 @@ impl AurisApp {
             .flex_none()
             .gap_3()
             .child(self.video_format_section(&style, &theme, cx))
+            .children(self.export_voice_credits(super::audio_export_ui::AudioExportTarget::Mix))
             .child(self.video_color_section(&style, &theme, cx))
             .child(self.video_background_section(&style, &theme, cx))
             .child(self.video_motion_section(&style, &theme, cx))

@@ -138,6 +138,7 @@ impl PianoRoll {
                     .max_zero(),
             )
             .0;
+        self.audio_export.credit_status = None;
         self.video_export.dialog = Some(VideoDialog {
             score: editor.session().note_score(),
             seconds,
@@ -204,25 +205,31 @@ impl PianoRoll {
     pub(super) fn render_video_dialog(&self, cx: &Context<Self>) -> Option<Div> {
         let dialog = self.video_export.dialog.as_ref()?;
         let empty = dialog.score.notes.is_empty();
-        let (title, confirm, contents) = if let Some(silent) = &dialog.silent {
-            (
-                Key::SilentExportTitle,
-                Key::SilentExportConfirm,
-                div().child(silence_body(ui_language(), silent)),
-            )
-        } else if empty {
-            (
-                Key::VideoExportTitle,
-                Key::VideoExportButton,
-                div().child(Key::VideoNoNotes.get(ui_language())),
-            )
-        } else {
-            (
-                Key::VideoExportTitle,
-                Key::VideoExportButton,
-                self.video_options(cx),
-            )
-        };
+        let (title, confirm, contents) =
+            if let Some(silent) = &dialog.silent {
+                (
+                    Key::SilentExportTitle,
+                    Key::SilentExportConfirm,
+                    div().child(silence_body(ui_language(), silent)),
+                )
+            } else if empty {
+                (
+                    Key::VideoExportTitle,
+                    Key::VideoExportButton,
+                    div().child(Key::VideoNoNotes.get(ui_language())),
+                )
+            } else {
+                (
+                    Key::VideoExportTitle,
+                    Key::VideoExportButton,
+                    self.video_options(cx)
+                        .children(self.export_voice_credits(
+                            super::audio_export_ui::AudioExportTarget::Mix,
+                            cx,
+                        ))
+                        .children(self.audio_export.credit_status.clone()),
+                )
+            };
         Some(
             div()
                 .w_full()

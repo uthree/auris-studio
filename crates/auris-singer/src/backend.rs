@@ -201,6 +201,12 @@ impl VoiceModel {
             output.update(sample.to_le_bytes());
         }
         let mut settings = self.backend.synthesis_settings(speaker);
+        if matches!(
+            self.backend.kind(),
+            BackendKind::DiffSinger | BackendKind::LeapSinger
+        ) {
+            record_voice_labels(&mut settings, self.backend.info(), speaker);
+        }
         settings.extend(std::collections::BTreeMap::from([
             (
                 "acceleration".into(),
@@ -498,6 +504,30 @@ pub(crate) fn local_identity(
     }
 }
 
+// Capture the names from the model that actually rendered this take.
+fn record_voice_labels(
+    settings: &mut std::collections::BTreeMap<String, String>,
+    info: &VoiceInfo,
+    speaker: u32,
+) {
+    let selected = info
+        .speaker_to_id
+        .iter()
+        .find(|(_, id)| **id == speaker)
+        .map(|(name, _)| name.as_str());
+    for (key, label) in [
+        ("voice_display_name", Some(info.display_name())),
+        ("voice_speaker_name", selected),
+    ] {
+        if let Some(name) = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(char::is_control))
+        {
+            settings.insert(key.into(), name.into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -575,6 +605,21 @@ mod tests {
         ) -> Result<Vec<f32>, SingError> {
             panic!("reading capabilities must not run inference")
         }
+    }
+
+    #[test]
+    fn rendered_labels_follow_the_speaker_id_and_skip_missing_names() {
+        let info=serde_json::from_value(serde_json::json!({
+            "sample_rate":24000,"hop_length":256,"n_speakers":2,"speaker_to_id":{"Soft":1,"Bright":0},
+            "voice":{"name":"Lead"},"symbols":["a"]
+        })).unwrap();
+        let mut settings = Default::default();
+        super::record_voice_labels(&mut settings, &info, 1);
+        assert_eq!(settings["voice_display_name"], "Lead");
+        assert_eq!(settings["voice_speaker_name"], "Soft");
+        settings.clear();
+        super::record_voice_labels(&mut settings, &info, 7);
+        assert!(!settings.contains_key("voice_speaker_name"));
     }
 
     #[test]

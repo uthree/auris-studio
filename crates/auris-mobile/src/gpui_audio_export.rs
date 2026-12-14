@@ -37,7 +37,7 @@ enum ExportPrompt {
 pub(super) struct AudioExportState {
     preferences: ExportPreferences,
     prompt: Option<ExportPrompt>,
-    credit_status: Option<String>,
+    pub(super) credit_status: Option<String>,
 }
 
 impl AudioExportState {
@@ -63,6 +63,36 @@ impl AudioExportState {
 }
 
 impl PianoRoll {
+    pub(super) fn export_voice_credits(
+        &self,
+        target: AudioExportTarget,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        audio_export_ui::voice_credits(
+            self.editor.as_ref().ok()?.session(),
+            target,
+            ui_language(),
+            |text| {
+                button(
+                    "copy-voice-credits",
+                    Key::ExportVoiceCredits.get(ui_language()),
+                )
+                .min_h(px(44.))
+                .h_auto()
+                .block()
+                .py_2()
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.audio_export.credit_status =
+                        Some(match crate::gpui_android::copy_private_text(&text) {
+                            Ok(()) => Key::CopiedToClipboard.get(ui_language()).into(),
+                            Err(err) => err,
+                        });
+                    cx.notify();
+                }))
+            },
+        )
+    }
+
     pub(super) fn show_audio_export(
         &mut self,
         target: AudioExportTarget,
@@ -289,34 +319,7 @@ impl PianoRoll {
                     title,
                     confirm,
                     self.render_export_options(*request, project, cx)
-                        .children(audio_export_ui::voice_credits(
-                            self.editor.as_ref().ok()?.session(),
-                            request.target,
-                            ui_language(),
-                            |text| {
-                                button(
-                                    "copy-voice-credits",
-                                    Key::ExportVoiceCredits.get(ui_language()),
-                                )
-                                .min_h(px(44.))
-                                .h_auto()
-                                .block()
-                                .py_2()
-                                .on_click(cx.listener(
-                                    move |v, _, _, cx| {
-                                        v.audio_export.credit_status = Some(
-                                            match crate::gpui_android::copy_private_text(&text) {
-                                                Ok(()) => {
-                                                    Key::CopiedToClipboard.get(ui_language()).into()
-                                                }
-                                                Err(err) => err,
-                                            },
-                                        );
-                                        cx.notify();
-                                    },
-                                ))
-                            },
-                        ))
+                        .children(self.export_voice_credits(request.target, cx))
                         .children(self.audio_export.credit_status.clone()),
                 )
             }

@@ -371,6 +371,14 @@ impl Render for AurisApp {
 }
 
 impl AurisApp {
+    pub(super) fn export_voice_credits(&self, target: AudioExportTarget) -> Option<gpui::Div> {
+        audio_export_ui::voice_credits(&self.session, target, self.language(), |text| {
+            atelier::CopyButton::new("copy-voice-credits", text)
+                .tooltip(self.t(Key::ExportVoiceCredits))
+                .copied_label(self.t(Key::CopiedToClipboard))
+        })
+    }
+
     pub(crate) fn modal_blocks_document_actions(&self) -> bool {
         self.reference_score_claims_keys()
             || self.export_dialog.is_some()
@@ -1458,16 +1466,7 @@ impl AurisApp {
                                     ),
                             )
                         })
-                        .children(audio_export_ui::voice_credits(
-                            &self.session,
-                            dialog.target,
-                            self.language(),
-                            |text| {
-                                atelier::CopyButton::new("copy-voice-credits", text)
-                                    .tooltip(self.t(Key::ExportVoiceCredits))
-                                    .copied_label(self.t(Key::CopiedToClipboard))
-                            },
-                        ))
+                        .children(self.export_voice_credits(dialog.target))
                         .child(
                             div()
                                 .flex()

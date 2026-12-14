@@ -212,8 +212,8 @@ pub(crate) fn voice_credits<E: IntoElement>(
     let mut lines = Vec::new();
     for track in credit_tracks(session.project(), target) {
         // A stale take still plays the original voice, even with no model installed.
-        if let Some(label) = track.kind.as_singer().and_then(rendered_voicevox_credit) {
-            let line = format!("{}:{}", Key::VoiceBackendVoicevox.get(language), label);
+        if let Some((backend, label)) = track.kind.as_singer().and_then(rendered_credit) {
+            let line = format!("{}:{}", backend.get(language), label);
             if !lines.contains(&line) {
                 lines.push(line);
             }
@@ -262,6 +262,34 @@ pub(crate) fn voice_credits<E: IntoElement>(
             .child(div().child(text.clone()))
             .child(copy(text)),
     )
+}
+
+fn rendered_credit(singer: &auris_session::prelude::SingerTrack) -> Option<(Key, String)> {
+    let evidence = singer.take.as_ref()?.provenance.as_deref()?;
+    let backend = match evidence.identity.backend.as_str() {
+        "voicevox" => {
+            return Some((
+                Key::VoiceBackendVoicevox,
+                rendered_voicevox_credit(singer)?.to_owned(),
+            ));
+        }
+        "diffsinger" => Key::VoiceBackendDiffSinger,
+        "leapsinger" => Key::VoiceBackendLeapSinger,
+        _ => return None,
+    };
+    let read = |key: &str| {
+        evidence
+            .settings
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(char::is_control))
+    };
+    let label = match (read("voice_display_name"), read("voice_speaker_name")) {
+        (Some(name), Some(speaker)) if name != speaker => format!("{name} ({speaker})"),
+        (Some(name), _) | (_, Some(name)) => name.to_owned(),
+        _ => return None,
+    };
+    Some((backend, label))
 }
 
 fn rendered_voicevox_credit(singer: &auris_session::prelude::SingerTrack) -> Option<&str> {
@@ -341,6 +369,42 @@ mod tests {
             .settings
             .insert("voicevox_style_name".into(), "四国めたん / ノーマル".into());
         assert_eq!(rendered_voicevox_credit(&singer), Some("四国めたん"));
+    }
+
+    #[test]
+    fn export_credits_use_frozen_local_names_without_a_voice_library() {
+        let mut singer: auris_session::prelude::SingerTrack =
+            serde_json::from_value(serde_json::json!({
+                "instrument_id":"preview","clips":[],"take":{"source":11,"fingerprint":1,"seed":2}
+            }))
+            .unwrap();
+        for (backend, key) in [
+            ("diffsinger", auris_i18n::Key::VoiceBackendDiffSinger),
+            ("leapsinger", auris_i18n::Key::VoiceBackendLeapSinger),
+        ] {
+            let evidence = singer
+                .take
+                .as_mut()
+                .unwrap()
+                .provenance
+                .insert(Default::default());
+            evidence.identity.backend = backend.into();
+            evidence
+                .settings
+                .insert("voice_display_name".into(), "Lead".into());
+            evidence
+                .settings
+                .insert("voice_speaker_name".into(), "Soft".into());
+            assert_eq!(
+                super::rendered_credit(&singer),
+                Some((key, "Lead (Soft)".into()))
+            );
+            let evidence = singer.take.as_mut().unwrap().provenance.as_mut().unwrap();
+            evidence
+                .settings
+                .insert("voice_speaker_name".into(), "bad\nlabel".into());
+            assert_eq!(super::rendered_credit(&singer), Some((key, "Lead".into())));
+        }
     }
 
     #[test]
