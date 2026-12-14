@@ -398,6 +398,16 @@ pub struct VoicePoint {
 }
 
 impl VoicePoint {
+    /// A speaker placed from a kept measurement, with no audition of its own.
+    pub fn from_entry(entry: VoiceTimbreEntry) -> Self {
+        Self {
+            axes: entry.axes(),
+            entry,
+            preview: None,
+            preview_rate: 0,
+        }
+    }
+
     /// The name a list shows: the speaker, which for a single-speaker voice is the voice.
     pub fn name(&self) -> &str {
         &self.entry.speaker
@@ -510,12 +520,7 @@ impl VoiceMapJob {
             if !self.refresh && !kept.is_empty() {
                 control.total.fetch_add(kept.len(), Ordering::Relaxed);
                 control.completed.fetch_add(kept.len(), Ordering::Relaxed);
-                points.extend(kept.into_iter().map(|entry| VoicePoint {
-                    axes: entry.axes(),
-                    entry,
-                    preview: None,
-                    preview_rate: 0,
-                }));
+                points.extend(kept.into_iter().map(VoicePoint::from_entry));
                 continue;
             }
             let fail = |reason: String| VoiceMapFailure {
@@ -830,12 +835,7 @@ mod tests {
     }
 
     fn point(entry: VoiceTimbreEntry) -> VoicePoint {
-        VoicePoint {
-            axes: entry.axes(),
-            entry,
-            preview: None,
-            preview_rate: 0,
-        }
+        VoicePoint::from_entry(entry)
     }
 
     #[test]

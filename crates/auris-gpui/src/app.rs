@@ -1674,6 +1674,7 @@ pub struct AurisApp {
     pub(crate) resonance_view: crate::ui::resonance_view::ResonanceView,
     pub(crate) track_grid: crate::ui::track_grid::TrackGrid,
     pub(crate) timbre_map: crate::ui::timbre_map::TimbreMapState,
+    pub(crate) voice_map: crate::ui::voice_map::VoiceMapState,
     /// Invalidates results started before a voice or its connection settings changed.
     pub(crate) sung_preview_generation: u64,
     /// Drum maps remembered per sound source and copied into each project that uses them.
@@ -1995,6 +1996,7 @@ impl Drop for AurisApp {
         self.drum_analysis.reset();
         self.music_analysis.cancel();
         self.timbre_map.cancel();
+        self.voice_map.cancel();
         self.session.stop_output_preview();
     }
 }
@@ -2296,6 +2298,7 @@ impl AurisApp {
             resonance_view: Default::default(),
             track_grid: Default::default(),
             timbre_map: Default::default(),
+            voice_map: Default::default(),
             sung_preview_generation: 0,
             sung_geometry: std::collections::HashMap::new(),
             sung_geometry_revision: 0,

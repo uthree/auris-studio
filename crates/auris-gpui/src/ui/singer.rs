@@ -225,10 +225,12 @@ impl AurisApp {
                 selected,
             );
         }
-        menu.separator().item(
-            self.t(Key::CmdChooseVoice),
-            MenuCommand::ChooseSingerVoice(track),
-        )
+        menu.separator()
+            .item(self.t(Key::CmdFindVoices), MenuCommand::FindVoices(track))
+            .item(
+                self.t(Key::CmdChooseVoice),
+                MenuCommand::ChooseSingerVoice(track),
+            )
     }
 
     /// A named list of speakers/styles, with the current one marked. Cold metadata is loaded

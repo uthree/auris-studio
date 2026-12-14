@@ -500,6 +500,11 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                 "track.choose_voice",
             ),
             command(
+                t(Key::CmdFindVoices),
+                actions::FindVoices,
+                "track.find_voices",
+            ),
+            command(
                 t(Key::CmdNextSpeaker),
                 actions::NextSingerSpeaker,
                 "track.next_speaker",

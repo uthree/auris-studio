@@ -14,7 +14,7 @@ use auris_session::{
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use std::sync::Arc;
 #[path = "timbre_plot.rs"]
-mod plot;
+pub(crate) mod plot;
 use plot::{TimbreView, plot_data};
 #[path = "timbre_envelope.rs"]
 mod envelope;
