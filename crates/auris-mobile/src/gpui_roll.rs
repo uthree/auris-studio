@@ -721,6 +721,10 @@ impl Render for PianoRoll {
         };
         #[cfg(not(target_os = "android"))]
         let (top, bottom, left, right) = (px(0.), px(0.), px(0.), px(0.));
+        // Allow one queued message and both action rows to fit on taller phones.
+        #[cfg(target_os = "android")]
+        let queue_height =
+            (window.viewport_size().height - top - bottom - px(640.)).clamp(px(112.), px(202.));
         let panel = div()
             .size_full()
             .relative()
@@ -857,7 +861,7 @@ impl Render for PianoRoll {
         }));
         #[cfg(target_os = "android")]
         if self.startup_open && self.workshop.open {
-            return panel.child(self.render_workshop(cx));
+            return panel.child(self.render_workshop(queue_height, cx));
         }
         #[cfg(target_os = "android")]
         if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
@@ -1069,9 +1073,9 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
             if self.workshop.open {
-                return panel.child(self.render_workshop(cx));
+                return panel.child(self.render_workshop(queue_height, cx));
             }
-            return panel.child(self.render_agent(cx));
+            return panel.child(self.render_agent(queue_height, cx));
         }
         #[cfg(target_os = "android")]
         if self.panel == Panel::Analysis {

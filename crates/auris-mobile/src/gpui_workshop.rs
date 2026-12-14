@@ -756,7 +756,11 @@ impl PianoRoll {
         ))
     }
 
-    pub(super) fn render_workshop(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_workshop(
+        &self,
+        queue_height: crate::gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
         let state = &self.workshop;
         let row = || div().flex().flex_wrap().gap(px(6.)).flex_shrink_0();
         let mut header = row()
@@ -773,7 +777,9 @@ impl PianoRoll {
             .child(t(Key::WorkshopTitle));
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
         if state.show_connection {
-            return frame.child(header).child(self.render_agent(cx));
+            return frame
+                .child(header)
+                .child(self.render_agent(queue_height, cx));
         }
         if self.startup_open && !state.pending() {
             header = header.child(button("workshop-connection", t(Key::Settings)).on_click(

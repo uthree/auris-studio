@@ -26,7 +26,11 @@ impl QueueTarget {
 }
 
 impl PianoRoll {
-    pub(super) fn render_agent_queue(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn render_agent_queue(
+        &self,
+        queue_height: crate::gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let active = self.agent.history.active.as_ref()?;
         let messages = &active.transcript.queued;
         if messages.is_empty() {
@@ -236,7 +240,7 @@ impl PianoRoll {
                         .id("agent-queue-list")
                         .flex()
                         .flex_col()
-                        .max_h(px(112.))
+                        .max_h(queue_height)
                         .overflow_y_scroll()
                         .gap(px(4.))
                         .children(rows),

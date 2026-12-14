@@ -2411,7 +2411,11 @@ impl PianoRoll {
         })
     }
 
-    pub(super) fn render_agent(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn render_agent(
+        &self,
+        queue_height: crate::gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let header = self.render_conversation_header(cx);
         let frame = div()
             .flex()
@@ -3048,7 +3052,7 @@ impl PianoRoll {
                         }),
                 )
                 .when(awaiting, |body| {
-                    body.children(self.render_agent_queue(cx))
+                    body.children(self.render_agent_queue(queue_height, cx))
                         .children(self.render_draft_attachments(cx))
                 })
                 .children(
@@ -3252,7 +3256,7 @@ impl PianoRoll {
             )
             .when(!awaiting, |frame| {
                 frame
-                    .children(self.render_agent_queue(cx))
+                    .children(self.render_agent_queue(queue_height, cx))
                     .children(self.render_draft_attachments(cx))
             })
             .child(if self.agent.busy {
