@@ -12,7 +12,19 @@ pub(super) fn install<R: io::Read>(
     };
     let dict = auris_session::library::JAPANESE_DICTIONARY;
     let dest = root.join(dict.folder);
-    if dest.join("metadata.json").is_file() {
+    let matches = |name: &str, size: usize| {
+        size > 0
+            && dest
+                .join(name)
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() == size as u64)
+    };
+    // Opening an asset for its length does not require decoding the dictionary.
+    if matches("License.md", size)
+        && FILES.lines().all(|name| {
+            asset(&format!("{}-{name}", dict.folder)).is_some_and(|(_, len)| matches(name, len))
+        })
+    {
         return Ok(true);
     }
     fs::create_dir_all(root)?;
@@ -33,7 +45,20 @@ pub(super) fn install<R: io::Read>(
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?;
         copy(name, reader, len)?;
     }
-    fs::rename(staging.path(), dest)?;
+    // Keep the previous copy until every replacement file has arrived.
+    if dest.try_exists()? {
+        let backup = tempfile::tempdir_in(root)?;
+        let old = backup.path().join(dict.folder);
+        fs::rename(&dest, &old)?;
+        if let Err(error) = fs::rename(staging.path(), &dest) {
+            if fs::rename(&old, &dest).is_err() {
+                let _ = backup.keep();
+            }
+            return Err(error);
+        }
+    } else {
+        fs::rename(staging.path(), dest)?;
+    }
     Ok(true)
 }
 
@@ -59,12 +84,24 @@ mod tests {
         let installed =
             auris_session::library::installed_dictionary_in(&[root.to_owned()]).unwrap();
         assert!(installed.join("License.md").is_file());
+        let words = installed.join("dict.words");
+        fs::write(&words, b"xyz").unwrap();
+        assert!(install(root, |_| fixture()).unwrap());
+        assert_eq!(fs::read(&words).unwrap(), b"xyz");
+        fs::write(&words, b"x").unwrap();
         assert!(
-            install(root, |name| {
-                assert_eq!(name, "naist-jdic_License.md");
+            install(root, |name| if name.ends_with("dict.da") {
+                None
+            } else {
                 fixture()
             })
-            .unwrap()
+            .is_err()
         );
+        assert_eq!(fs::read(&words).unwrap(), b"x");
+        assert!(install(root, |_| fixture()).unwrap());
+        assert_eq!(fs::read(&words).unwrap(), b"abc");
+        fs::remove_file(&words).unwrap();
+        assert!(install(root, |_| fixture()).unwrap());
+        assert_eq!(fs::read(&words).unwrap(), b"abc");
     }
 }

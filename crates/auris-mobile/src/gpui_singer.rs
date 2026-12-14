@@ -82,7 +82,19 @@ impl SingerPanel {
             || Key::CmdChooseVoice.get(ui_language()).to_string(),
             |info| info.name.clone(),
         );
-        let content = content.child(Key::SingerVoiceLabel.get(ui_language()));
+        let lang = ui_language();
+        let dictionary = if session.japanese_dictionary().is_some() {
+            Key::ValueShippedDictionary
+        } else {
+            Key::ValueNotSet
+        };
+        let content = content
+            .child(format!(
+                "{} · {}",
+                Key::JapaneseDictionaryHeading.get(lang),
+                dictionary.get(lang)
+            ))
+            .child(Key::SingerVoiceLabel.get(lang));
         if let Some(work) = &self.work {
             let cancelled = work.cancelled.load(Ordering::Relaxed);
             let progress = work.progress.load(Ordering::Relaxed);
