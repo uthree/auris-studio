@@ -188,9 +188,9 @@ impl Output {
                     .continue_listening(*result)
                     .map(Reply::Audition)
             }
-            Self::Edit(result @ AgentResult::Vocal(_)) => {
+            Self::Edit(result @ (AgentResult::Vocal(_) | AgentResult::Normalize(_))) => {
                 if editor.session.is_recording() {
-                    return Err("Vocal operation interrupted by recording.".into());
+                    return Err("Agent operation interrupted by recording.".into());
                 }
                 let before = editor.session.revision();
                 let step = editor
@@ -529,6 +529,62 @@ mod tests {
         heard.bind(&mut editor, "other");
         assert!(heard.clips("one", 3).is_empty());
         assert!(Job::begin(&mut editor, command(Some(id))).is_err());
+    }
+
+    #[test]
+    fn normalization_is_verified_before_commit_and_undoes_as_one_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let original = editor.session.project().clone();
+        let command = |target| Command::NormalizeMix {
+            target_lufs: Some(target),
+            ceiling_db: Some(-2.5),
+        };
+        assert!(command(-20.).needs_worker());
+        assert!(Job::begin(&mut editor, command(-1.)).is_err());
+        let running = AtomicBool::new(false);
+        let first = Job::begin(&mut editor, command(-20.))
+            .unwrap()
+            .run(&running)
+            .unwrap();
+        assert!(
+            first
+                .finish(&mut editor, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &original);
+        let mut job = Job::begin_with_shelf(&mut editor, command(-20.), None).unwrap();
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            assert!(passes <= 3);
+            let result = job.run(&running).unwrap();
+            assert_eq!(editor.session.project(), &original);
+            match result.finish(&mut editor, None, &running).unwrap() {
+                Reply::Continue(next) => job = next,
+                Reply::Text(text) => {
+                    assert!(
+                        text.contains("Target -20.0 LUFS, ceiling -2.5 dBTP"),
+                        "{text}"
+                    );
+                    break;
+                }
+                _ => panic!("expected a measurement or a normalization report"),
+            }
+        }
+        assert!(passes >= 2);
+        assert_ne!(editor.session.project(), &original);
+        editor.undo();
+        assert_eq!(editor.session.project(), &original);
+        let stale = Job::begin(&mut editor, command(-20.))
+            .unwrap()
+            .run(&running)
+            .unwrap();
+        editor.toggle(1, 64).unwrap();
+        let edited = editor.session.project().clone();
+        assert!(stale.finish(&mut editor, None, &running).is_err());
+        assert_eq!(editor.session.project(), &edited);
     }
 
     #[test]

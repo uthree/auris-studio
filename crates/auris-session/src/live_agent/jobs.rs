@@ -9,6 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 /// Owned work that can run without accessing the live document.
 pub enum AgentJob {
+    /// One detached normalization pass over the unchanged document.
+    Normalize(crate::session::NormalizeJob),
     /// Bounded audio discovery, import or source processing.
     AudioAssets(Box<crate::session::audio_assets::Job>),
     /// Sound design measurements on short, immutable sources.
@@ -27,6 +29,8 @@ pub enum AgentJob {
 
 /// A worker result returned to its originating owner for validation and publication.
 pub enum AgentResult {
+    /// A loudness measurement awaiting validation and the next pass or commit.
+    Normalize(crate::session::NormalizeMeasurement),
     /// Prepared audio material awaiting its originating document.
     AudioAssets(Box<crate::session::audio_assets::Prepared>),
     /// Sound design measurements awaiting their original document.
@@ -64,6 +68,10 @@ impl AgentJob {
         progress: impl FnMut(Option<(usize, usize)>),
     ) -> Result<AgentResult, String> {
         match self {
+            Self::Normalize(job) => job
+                .run(cancelled)
+                .map(AgentResult::Normalize)
+                .map_err(|e| e.to_string()),
             Self::AudioAssets(job) => job
                 .run(cancelled)
                 .map(|result| AgentResult::AudioAssets(Box::new(result))),
@@ -93,6 +101,19 @@ impl Session {
         settings: Settings,
     ) -> Result<AgentJob, String> {
         match command {
+            Command::NormalizeMix {
+                target_lufs,
+                ceiling_db,
+            } => {
+                let (target, ceiling) = self.lint_normalization_target();
+                self.begin_normalization_job(
+                    self.revision(),
+                    target_lufs.unwrap_or(target),
+                    ceiling_db.unwrap_or(ceiling),
+                )
+                .map(AgentJob::Normalize)
+                .map_err(|e| e.to_string())
+            }
             Command::AudioAssets { operation } => self
                 .begin_audio_assets(operation)
                 .map(|job| AgentJob::AudioAssets(Box::new(job))),
@@ -167,6 +188,15 @@ impl Session {
             return Err("Agent operation cancelled before publication".into());
         }
         match result {
+            AgentResult::Normalize(result) => match self
+                .continue_normalization_job(result, cancelled)
+                .map_err(|e| e.to_string())?
+            {
+                std::ops::ControlFlow::Continue(job) => {
+                    Ok(AgentStep::Work(AgentJob::Normalize(job)))
+                }
+                std::ops::ControlFlow::Break(reply) => Ok(AgentStep::Done(reply)),
+            },
             AgentResult::AudioAssets(result) => self
                 .continue_audio_assets(*result, cancelled)
                 .map(AgentStep::Done),

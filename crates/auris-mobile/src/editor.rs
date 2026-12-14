@@ -2320,6 +2320,7 @@ impl Editor {
         if !matches!(
             command,
             auris_session::live_agent::Command::LintProject { audio: true, .. }
+                | auris_session::live_agent::Command::NormalizeMix { .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
                 | auris_session::live_agent::Command::ModulationSpectrum { .. }
         ) {

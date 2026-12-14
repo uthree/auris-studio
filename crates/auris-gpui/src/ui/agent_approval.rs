@@ -148,6 +148,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         }
         "production_record" if operation.mutating => Some(Key::AgentApprovalProductionWrite),
         "production_record" => Some(Key::AgentApprovalProductionRead),
+        "edit_project.normalize_mix" => Some(Key::AgentApprovalNormalize),
         "edit_project.list_voices" => Some(Key::AgentApprovalListVoices),
         "edit_project.set_singer_voice" => Some(Key::AgentApprovalSetVoice),
         "edit_project.sing" => Some(Key::AgentApprovalSing),

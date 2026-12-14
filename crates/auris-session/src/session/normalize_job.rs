@@ -12,8 +12,14 @@ const CEILING: f32 = -1.0;
 
 enum Pass {
     Mix,
-    WithoutLimiter { lufs: Option<f32>, peak: f32 },
-    Verify(f32),
+    WithoutLimiter {
+        lufs: Option<f32>,
+        peak: f32,
+    },
+    Verify {
+        offset: f32,
+        before: (Option<f32>, f32),
+    },
 }
 
 struct Plan {
@@ -22,6 +28,7 @@ struct Plan {
     faders: Vec<(TrackId, f32)>,
     limiter: Option<MasterLimiter>,
     target: f32,
+    ceiling: f32,
     pass: Pass,
 }
 
@@ -49,7 +56,7 @@ impl NormalizeJob {
         if cancel.load(Ordering::Relaxed) {
             return Err(SessionError::LintStale);
         }
-        let lufs = if matches!(self.plan.pass, Pass::Mix) {
+        let lufs = if !matches!(self.plan.pass, Pass::WithoutLimiter { .. }) {
             integrated_lufs(&mix)
         } else {
             None
@@ -76,16 +83,27 @@ impl Session {
         &mut self,
         revision: u64,
     ) -> Result<NormalizeJob, SessionError> {
+        let (target, ceiling) = self.lint_normalization_target();
+        self.begin_normalization_job(revision, target, ceiling)
+    }
+
+    pub(crate) fn begin_normalization_job(
+        &mut self,
+        revision: u64,
+        target: f32,
+        ceiling: f32,
+    ) -> Result<NormalizeJob, SessionError> {
         if self.revision() != revision || self.transaction.is_some() {
             return Err(SessionError::LintStale);
         }
-        let (target, _) = self.lint_normalization_target();
+
         let plan = Box::new(Plan {
             owner: self.registry.clone(),
             revision,
-            faders: self.normalization_faders(target, CEILING)?,
+            faders: self.normalization_faders(target, ceiling)?,
             limiter: self.leaning_limiter(),
             target,
+            ceiling,
             pass: Pass::Mix,
         });
         Ok(NormalizeJob {
@@ -101,6 +119,16 @@ impl Session {
         result: NormalizeMeasurement,
         cancel: &AtomicBool,
     ) -> Result<Option<NormalizeJob>, SessionError> {
+        Ok(self
+            .continue_normalization_job(result, cancel)?
+            .continue_value())
+    }
+
+    pub(crate) fn continue_normalization_job(
+        &mut self,
+        result: NormalizeMeasurement,
+        cancel: &AtomicBool,
+    ) -> Result<std::ops::ControlFlow<String, NormalizeJob>, SessionError> {
         let NormalizeMeasurement {
             mut plan,
             lufs,
@@ -113,10 +141,23 @@ impl Session {
         {
             return Err(SessionError::LintStale);
         }
-        if let Pass::Verify(offset) = plan.pass {
-            self.begin_normalized_edit(plan.faders, plan.limiter.as_ref(), CEILING, offset);
+        if let Pass::Verify { offset, before } = plan.pass {
+            self.begin_normalized_edit(plan.faders, plan.limiter.as_ref(), plan.ceiling, offset);
             self.end_transaction();
-            return Ok(None);
+            let style = crate::session::style_checks::style_checks(self.project.style);
+            let warning = crate::live_agent::off_style_target(Some(plan.target), style.loudness)
+                .unwrap_or_default();
+            return Ok(std::ops::ControlFlow::Break(
+                crate::live_agent::normalization_reply(
+                    plan.target,
+                    plan.ceiling,
+                    offset,
+                    plan.limiter.is_some(),
+                    before,
+                    (lufs, peak),
+                    &warning,
+                ),
+            ));
         }
         let mut project = self.project.clone();
         let limiter = plan.limiter.as_ref();
@@ -144,7 +185,7 @@ impl Session {
                 &plan.faders,
                 limiter,
                 plan.target,
-                CEILING,
+                plan.ceiling,
                 loudness,
                 wet,
                 dry,
@@ -152,7 +193,7 @@ impl Session {
             if let Some(effect) = slot {
                 effect.state.params.insert(
                     LIMITER_CEILING.to_owned(),
-                    (CEILING - project.master.gain_db).clamp(-24., 0.),
+                    (plan.ceiling - project.master.gain_db).clamp(-24., 0.),
                 );
             }
             for (id, gain) in &plan.faders {
@@ -162,9 +203,12 @@ impl Session {
                     .mixer
                     .gain_db = *gain + offset;
             }
-            plan.pass = Pass::Verify(offset);
+            plan.pass = Pass::Verify {
+                offset,
+                before: (loudness, wet),
+            };
         }
-        Ok(Some(NormalizeJob {
+        Ok(std::ops::ControlFlow::Continue(NormalizeJob {
             plan,
             render: Box::new(self.job_for(project)),
             gpu: self.gpu.clone(),

@@ -42,6 +42,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "performance_presets",
     "set_loop",
     "mixer_graph",
+    "normalize_mix",
     "automation",
     "inspect_singer",
     "list_voices",

@@ -131,6 +131,20 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::NormalizeMix {
+                target_lufs,
+                ceiling_db,
+            } => (
+                "normalizing the whole mix",
+                format!(
+                    "{} · {:.1} dBTP",
+                    target_lufs.map_or_else(
+                        || Key::AgentNormalizeStyle.get(ui_language()).to_owned(),
+                        |value| format!("{value:.1} LUFS")
+                    ),
+                    ceiling_db.unwrap_or(-1.0)
+                ),
+            ),
             Command::Listen {
                 start_bar,
                 bars,
@@ -1465,6 +1479,7 @@ impl AgentPanel {
                     "Read edit_timeline before tempo or meter changes. Use edit_clip with stable clip IDs and absolute ticks. ",
                     "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
                     "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
+                    "Use normalize_mix to finish the mix after the last fader or sound change. Omit target_lufs unless the user specifies it. Report measured values and any shortfall. ",
                     "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
                     "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
                     "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
