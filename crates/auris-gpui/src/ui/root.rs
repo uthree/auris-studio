@@ -3606,24 +3606,7 @@ impl AurisApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clips: std::collections::BTreeSet<ClipId> = self
-            .project()
-            .tracks
-            .iter()
-            .flat_map(|track| {
-                let midi = track
-                    .kind
-                    .note_clips()
-                    .into_iter()
-                    .flat_map(|clips| clips.iter().map(|clip| clip.id));
-                let audio = track
-                    .kind
-                    .as_audio()
-                    .into_iter()
-                    .flat_map(|audio| audio.clips.iter().map(|clip| clip.id));
-                midi.chain(audio)
-            })
-            .collect();
+        let clips: std::collections::BTreeSet<ClipId> = self.session.all_clip_ids().collect();
         // The editors keep pointing at the clip they were on, so selecting everything does not
         // swap the piano roll out from under the user.
         let primary = self.selected_clip.filter(|id| clips.contains(id));

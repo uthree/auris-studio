@@ -1341,30 +1341,13 @@ impl AurisApp {
             }
 
             MenuCommand::DuplicateClip(clip) => {
-                let mut copies = std::collections::BTreeSet::new();
-                let mut failure = None;
-                // One click, one step. `duplicate_clip` records a step per call, so duplicating a
-                // selection of three left three of them: one Undo took back the last copy and left
-                // the other two sitting there, which is a document the user never asked for. The
-                // copies that succeeded stay copied even when a later one fails — same as every
-                // other command here that works through a selection — and now one Undo reverses
-                // the whole click rather than the tail of it.
-                self.session.begin_transaction(Edit::DuplicateClip);
-                for source in self.clips_for_command(clip) {
-                    match self.session.duplicate_clip(source) {
-                        Ok(copy) => {
-                            copies.insert(copy);
-                        }
-                        Err(error) => failure = Some(error),
-                    }
-                }
-                self.session.end_transaction();
-                match failure {
-                    Some(error) => self.set_failed_status(self.failure(Key::MenuDuplicate, &error)),
-                    None => {
+                let sources = self.clips_for_command(clip);
+                match self.session.duplicate_clips(&sources) {
+                    Err(error) => self.set_failed_status(self.failure(Key::MenuDuplicate, &error)),
+                    Ok(copies) => {
                         // The copies become the selection, so dragging straight afterwards moves
                         // the new material rather than the original.
-                        self.select_clips(copies, None);
+                        self.select_clips(copies.into_iter().collect(), None);
                         self.selected_notes.clear();
                         self.set_status(self.t(Key::DuplicatedClip));
                     }

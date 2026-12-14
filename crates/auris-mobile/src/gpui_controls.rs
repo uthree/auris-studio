@@ -1078,6 +1078,18 @@ pub(super) fn clip_actions(
                             Key::MobileSelectClips.get(ui_language()),
                             selected.len()
                         ))
+                        .child(
+                            button("multi-all", Key::CmdSelectAllClips.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.select_all_clips(id), cx)
+                                })),
+                        )
+                        .child(
+                            button("multi-duplicate", Key::MenuDuplicate.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.duplicate_selected_clips(id), cx)
+                                })),
+                        )
                         .children(
                             [
                                 ("multi-copy", Key::MenuCopy, ClipAction::Copy),

@@ -1567,6 +1567,42 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn select_all_clips(&mut self, id: ClipId) -> Result<()> {
+        if self.clip_selection(id).is_some() && !self.joining_clips() {
+            let ids = std::iter::once(id)
+                .chain(self.session.all_clip_ids().filter(|&other| other != id))
+                .collect();
+            self.clip_draft = Some(ClipDraft {
+                revision: self.session.revision(),
+                ids,
+                joining: false,
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn duplicate_selected_clips(&mut self, id: ClipId) -> Result<()> {
+        let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
+            return Ok(());
+        };
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::DuplicateClip);
+        let result = self.session.duplicate_clips(&ids);
+        self.finish_timeline_edit(follow);
+        let copies = result?;
+        if let Some(&primary) = copies.first() {
+            self.select_clip(primary)?;
+            self.clip_draft = Some(ClipDraft {
+                revision: self.session.revision(),
+                ids: copies,
+                joining: false,
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn apply_clip_selection(&mut self, id: ClipId, action: ClipAction) -> Result<()> {
         let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
             return Ok(());
@@ -3622,6 +3658,40 @@ mod tests {
         reopened.select_clip(moved).unwrap();
         assert!(reopened.notes().eq([(0, 65)]));
         assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn select_all_keeps_primary_and_one_undo_removes_all_duplicates() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let primary = editor.clip().unwrap().id;
+        let originals: Vec<_> = editor.session.all_clip_ids().collect();
+        assert!(originals.len() > 1);
+        editor.begin_clip_selection(primary).unwrap();
+        editor.select_all_clips(primary).unwrap();
+        let sources = editor.clip_selection(primary).unwrap().to_vec();
+        assert_eq!(sources[0], primary);
+        assert_eq!(sources.len(), originals.len());
+        editor.duplicate_selected_clips(primary).unwrap();
+        let copies = editor
+            .clip_selection(editor.selected_clip.unwrap())
+            .unwrap();
+        assert_eq!(copies.len(), sources.len());
+        for (&source, &copy) in sources.iter().zip(copies) {
+            assert!(!originals.contains(&copy));
+            assert_eq!(
+                editor.session.project().track_of_clip(source),
+                editor.session.project().track_of_clip(copy)
+            );
+            assert_eq!(
+                editor.session.clip_start(copy).unwrap(),
+                editor.session.clip_start(source).unwrap()
+                    + editor.session.clip_sounding_length(source).unwrap()
+            );
+        }
+        editor.undo();
+        assert!(editor.session.all_clip_ids().eq(originals));
     }
 
     #[test]

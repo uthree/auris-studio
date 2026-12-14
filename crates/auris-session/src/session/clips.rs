@@ -277,6 +277,48 @@ impl Session {
         Ok(())
     }
 
+    /// All note and audio clip ids in track order.
+    pub fn all_clip_ids(&self) -> impl Iterator<Item = ClipId> + '_ {
+        self.project().tracks.iter().flat_map(|track| {
+            let midi = track
+                .kind
+                .note_clips()
+                .into_iter()
+                .flat_map(|clips| clips.iter().map(|clip| clip.id));
+            let audio = track
+                .kind
+                .as_audio()
+                .into_iter()
+                .flat_map(|audio| audio.clips.iter().map(|clip| clip.id));
+            midi.chain(audio)
+        })
+    }
+
+    /// Copies each selected clip immediately after itself, in selection order.
+    /// Successful copies survive a partial failure and undo together. The last
+    /// failure is returned after every source has been tried.
+    pub fn duplicate_clips(&mut self, sources: &[ClipId]) -> Result<Vec<ClipId>, SessionError> {
+        let own_transaction = self.transaction.is_none();
+        if own_transaction {
+            self.begin_transaction(Edit::DuplicateClip);
+        }
+        let mut copies = Vec::with_capacity(sources.len());
+        let mut failure = None;
+        for &source in sources {
+            match self.duplicate_clip(source) {
+                Ok(copy) => copies.push(copy),
+                Err(error) => failure = Some(error),
+            }
+        }
+        if own_transaction {
+            self.end_transaction();
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(copies),
+        }
+    }
+
     /// Copies a clip onto its own track, immediately after the original.
     pub fn duplicate_clip(&mut self, clip: ClipId) -> Result<ClipId, SessionError> {
         self.require_clip(clip)?;
@@ -2504,6 +2546,23 @@ mod tests {
             .add_midi_clip(track, "Riff", Ticks::ZERO, Ticks::QUARTER)
             .unwrap_err();
         assert!(matches!(error, SessionError::WrongTrackKind { .. }));
+    }
+
+    #[test]
+    fn duplicating_a_selection_keeps_valid_copies_on_either_side_of_a_missing_clip() {
+        let (mut session, _, first) = session_with_clip();
+        let second = session.duplicate_clip(first).unwrap();
+        session.forget_history();
+        let before: Vec<_> = session.all_clip_ids().collect();
+        assert!(
+            session
+                .duplicate_clips(&[first, ClipId(9999), second])
+                .is_err()
+        );
+        assert_eq!(session.all_clip_ids().count(), before.len() + 2);
+        assert_eq!(session.undo(), Some(Edit::DuplicateClip));
+        assert!(session.all_clip_ids().eq(before));
+        assert_eq!(session.undo(), None);
     }
 
     #[test]
