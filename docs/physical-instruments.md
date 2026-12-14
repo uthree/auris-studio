@@ -718,6 +718,18 @@ envelope error fell from 8.09 to 7.16 dB, corpus unevenness (`notches`) rose fro
 moved from 5.59 to 6.06 per cent (recorded 6.71). Piano and guitar benchmarks were unchanged to
 six decimal places.
 
+Fast passages (*détaché*, *spiccato*, rapid slurs and cello arpeggios) were tuned on the same day
+against VSCO-2 CE spiccato captures (solo violin, violin/viola/cello sections and solo contrabass)
+and a chamber-orchestra recording of Vivaldi's *Summer* Presto. Each desk now tracks its recent
+note cadence: entries from rest keep the unhurried sustained onset (leaving the Iowa single-note
+benchmarks unchanged to six decimal places), while rapid successive notes or short **Bow response**
+settings tighten the effective bow response, focus the initial rosin bite and brightness into the
+first ~25 ms, narrow section entry spread from 36 ms down toward 10 ms, damp the same desk's
+previous ringing tail so fast runs stay distinct, and shorten non-portamento slur pitch settling
+from 30 ms to 7 ms so sixteenth-note slurs land cleanly on pitch without sliding. Across four
+sixteenth-note test passages (132–150 BPM), solo *détaché*, section *spiccato* and solo cello
+arpeggio effective levels rose by +5.0 to +6.3 dB to match sustained legato level without harshness.
+
 A recorded classical guitar's first string was found then to have about 17 dB less between two
 and four kilohertz than at its fundamental in a note's first half second, where these had
 35 dB less, and letting the plain strings go more quickly made the mel distance of the table

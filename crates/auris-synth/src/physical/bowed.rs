@@ -131,6 +131,9 @@ const CATCH: f32 = 0.55;
 const CATCH_SOFT: f32 = 0.34;
 /// Relative bow-response scaling by instrument size: heavier strings accelerate more slowly.
 const BODY_RESPONSE: [f32; 4] = [1.05, 1.05, 1.10, 1.25];
+/// Per-instrument scaling of rapid-articulation bite so heavier cello/bass strings keep a
+/// clean, woody attack without excess click or scrape on rapid passages.
+const BODY_BITE: [f32; 4] = [1.0, 0.9, 0.65, 0.55];
 /// One-pole corner frequency of rosin friction roughness by instrument, in hertz.
 /// Finite bow-hair width and rosin grain contact naturally roll off friction noise above a few
 /// kilohertz; shaping it removes excessive 3–10 kHz hiss while keeping woody 0.5–2 kHz rosin.
@@ -892,6 +895,10 @@ struct Voice {
     age: usize,
     /// Control ticks since the note began or slurred to a new pitch, for vibrato bloom.
     slur_age: usize,
+    /// How briskly this note is articulated (0 = stationary sustained entry, 1 = rapid passage).
+    agility: f32,
+    /// Shortened release time applied when the same desk starts its next note while this tail rings.
+    damped_release: Option<f32>,
     level: f32,
 }
 
@@ -922,6 +929,8 @@ impl Default for Voice {
             bow: Bow::default(),
             age: 0,
             slur_age: 0,
+            agility: 0.0,
+            damped_release: None,
             level: 0.0,
         }
     }
@@ -963,6 +972,18 @@ impl Arm {
     }
 }
 
+/// Recent phrasing pace of one desk, used to tighten articulation and damp stale tails
+/// automatically during rapid detached passages while keeping sustained entries unhurried.
+#[derive(Clone, Copy, Debug, Default)]
+struct Cadence {
+    /// Voice index most recently started by this desk.
+    last_voice: Option<usize>,
+    /// Seconds the desk's previous note was held before release.
+    last_hold: f32,
+    /// Running agility in `[0, 1]`: 0 from rest, approaching 1 in fast passages.
+    agility: f32,
+}
+
 /// The bowed strings.
 pub(super) struct Bowed {
     rate: f32,
@@ -976,6 +997,7 @@ pub(super) struct Bowed {
     /// Who is playing, and where each desk's bows are.
     desks: Players,
     arms: Vec<[Arm; PLAYERS]>,
+    cadences: Vec<Cadence>,
 }
 
 impl Bowed {
@@ -990,19 +1012,27 @@ impl Bowed {
             expression: 1.0,
             desks: Players::default(),
             arms: Vec::new(),
+            cadences: Vec::new(),
         }
     }
 
     /// The desk that was playing voice `index` lets its note go, with its bows where they are.
     fn leave(&mut self, index: usize) {
+        let tick = TICK as f32 / self.rate.max(1.0);
         if let Some(desk) = self.desks.on(index)
-            && let (Some(arms), Some(voice)) = (self.arms.get_mut(desk), self.voices.get(index))
+            && let Some(voice) = self.voices.get(index)
         {
-            for (arm, player) in arms.iter_mut().zip(&voice.players) {
-                *arm = Arm {
-                    along: player.along,
-                    stroke: player.stroke,
-                };
+            if let Some(arms) = self.arms.get_mut(desk) {
+                for (arm, player) in arms.iter_mut().zip(&voice.players) {
+                    *arm = Arm {
+                        along: player.along,
+                        stroke: player.stroke,
+                    };
+                }
+            }
+            if let Some(cadence) = self.cadences.get_mut(desk) {
+                cadence.last_hold = voice.age as f32 * tick;
+                cadence.last_voice = Some(index);
             }
         }
         self.desks.release(index);
@@ -1057,8 +1087,8 @@ impl Bowed {
         };
         let internal = rate * voice.oversampling as f32;
         let ticks_per_second = rate / TICK as f32;
-        // A slur moves the finger, not the bow: the pitch arrives over a few hundredths of a
-        // second.
+        // A slur moves the finger, not the bow: portamento is handled by `super::slide`, while
+        // ordinary finger changes settle within ~7 ms so rapid slurred runs stay crisp and in tune.
         if start {
             voice.slid = voice.key;
         } else {
@@ -1069,22 +1099,29 @@ impl Bowed {
             voice.pitch = target;
         } else {
             voice.pitch +=
-                (target - voice.pitch) * (1.0 - (-1.0 / (0.03 * ticks_per_second)).exp());
+                (target - voice.pitch) * (1.0 - (-1.0 / (0.007 * ticks_per_second)).exp());
         }
         let seconds = voice.age as f32 / ticks_per_second;
         let since_pitch = voice.slur_age as f32 / ticks_per_second;
+        let agility = voice.agility;
+        let body_index = voice.body.min(3);
+        let body_bite = BODY_BITE[body_index];
+        let transient = (-seconds / 0.022).exp();
         let vib_base = settings.vibrato * 28.0 + performance.modulation * 45.0;
         let fundamental = hertz(voice.pitch).max(LOWEST_HZ);
         // A thin string keeps its top longer than a thick one, and harder strokes excite sharper
-        // Helmholtz corners with brighter upper partials than pianissimo strokes.
+        // Helmholtz corners with brighter upper partials than pianissimo strokes. Fast detached
+        // strokes open the corner slightly brighter during the first ~22 ms of articulation bite.
         let register = (fundamental / 440.0).powf(if fundamental > 440.0 { 0.45 } else { 0.25 });
         let vel_bright = 2.0_f32.powf(1.05 * (voice.velocity - 0.76).min(0.24));
         let ponticello = ((performance.brightness - 0.5) * 2.0).clamp(0.0, 1.0);
+        let attack_bright = 1.0 + 0.22 * agility * body_bite * transient;
         let corner = 5_100.0
             * 0.5_f32.powf(settings.damping)
             * register
             * vel_bright
-            * (1.0 + 0.30 * ponticello);
+            * (1.0 + 0.30 * ponticello)
+            * attack_bright;
         let pole = lowpass_pole(corner.clamp(800.0, 16_000.0), internal);
         let (plucked, tremolo) = (
             voice.technique == Technique::Pizzicato,
@@ -1103,23 +1140,28 @@ impl Bowed {
             let free = 1.0 - ((held / asked).ln() / TOWARD_BRIDGE.ln()).clamp(0.0, 1.0);
             (held, (held / asked).powf(dial(dials::BOW_LEAN, LEAN)), free)
         };
-        let body_index = voice.body.min(3);
         let vel_attack = (1.60 - 1.05 * voice.velocity).clamp(0.55, 1.45);
+        let body_response = 1.0 + (BODY_RESPONSE[body_index] - 1.0) * (1.0 - 0.70 * agility);
+        let agility_scale = 1.0 - 0.66 * agility;
         let response = if tremolo {
             settings.response.min(TREMOLO_TURN)
         } else {
-            settings.response * BODY_RESPONSE[body_index] * vel_attack
+            (settings.response * body_response * vel_attack * agility_scale).max(0.005)
         };
         // Smooth S-shaped acceleration at note start avoids the abrupt initial slope of a single
         // first-order lag while keeping enough initial velocity to establish Helmholtz motion.
+        // In rapid passages the bow already carries momentum into the next stroke, so onset
+        // tightens and initial velocity starts higher with a subtle articulation edge.
         let attack_shape = if plucked || tremolo {
             1.0
         } else {
-            let onset = (1.25 * response).max(0.004);
+            let onset = ((1.25 - 0.45 * agility) * response).max(0.005);
             let u = (seconds / onset).clamp(0.0, 1.0);
             let smooth = u * u * (3.0 - 2.0 * u);
-            let floor = 0.14 + 0.18 * voice.velocity;
-            floor + (1.0 - floor) * smooth
+            let floor = ((0.14 + 0.18 * voice.velocity) + agility * (0.20 + 0.08 * voice.velocity))
+                .min(0.65);
+            let impulse = 1.0 + 0.08 * agility * body_bite * transient;
+            (floor + (1.0 - floor) * smooth) * impulse
         };
         // The bow comes round to what evens the note out over a few hundredths of a second.
         voice.evening += 0.2 * (voice.evened - voice.evening);
@@ -1138,34 +1180,47 @@ impl Bowed {
         let pressure =
             (settings.pressure + vel_press * (voice.velocity - 0.5) - lightened).clamp(0.0, 1.0);
         let asked = (LIGHTEST * (HEAVIEST / LIGHTEST).powf(pressure) * lean).min(HEAVIEST);
-        let ease = (EASE_PERIODS / fundamental).clamp(0.05, 0.4);
-        let catch = (CATCH_SOFT + (CATCH - CATCH_SOFT) * voice.velocity).max(asked);
+        let ease = (EASE_PERIODS / fundamental).clamp(0.05, 0.4) * (1.0 - 0.50 * agility);
+        let catch = (CATCH_SOFT + (CATCH - CATCH_SOFT) * voice.velocity + 0.04 * agility)
+            .min(HEAVIEST)
+            .max(asked);
         // A tremolo's strokes are too short to ease into: each is played at the pressure asked
         // for from its start.
         let share = if tremolo {
             asked
         } else {
-            asked + (catch - asked).max(0.0) * (-seconds / ease).exp()
+            asked + (catch - asked).max(0.0) * (-seconds / ease.max(0.015)).exp()
         };
         // Bowed, a string loses the same part of itself each period wherever it is stopped;
-        // let go, it rings for as long as the release says.
+        // let go, it rings for as long as the release says (shortened if the same desk moves
+        // immediately into another note).
+        let release = voice
+            .damped_release
+            .map_or(settings.release, |damped| settings.release.min(damped));
         let ring = if voice.held {
             RING_PERIODS
         } else {
-            settings.release.max(0.01) * fundamental
+            release.max(0.01) * fundamental
         };
         // A string nobody is bowing turns freely, and each of its partials feels the whole of
         // the filter's delay at its own frequency.
         let filter_share = if plucked { 1.0 } else { FILTER_SHARE };
         let lean = 1.0 + TAKE_UP * ((fundamental - FREE_HZ) / TAKEN_UP_HZ).clamp(0.0, 1.0);
         let turn = (TURN_PERIODS / fundamental).max(TURN);
-        // A brief rosin bite as stationary hair first grips the string, settling into clean sustain.
+        // A brief rosin bite as stationary hair first grips the string, settling into clean sustain;
+        // rapid detached strokes focus this bite into the first ~30 ms without sounding harsh.
         let bite = if plucked || tremolo {
             1.0
         } else {
-            1.0 + 1.45 * (-seconds / 0.045).exp()
+            let gain = 1.45 + 0.35 * agility * body_bite;
+            let tau = 0.045 - 0.015 * agility;
+            1.0 + gain * (-seconds / tau).exp()
         };
-        let ramp_time = if tremolo { response } else { 0.70 * response };
+        let ramp_time = if tremolo {
+            response
+        } else {
+            (0.70 - 0.18 * agility) * response
+        };
         voice.bow = Bow {
             speed,
             force: if voice.held && !plucked {
@@ -1409,6 +1464,7 @@ impl Engine for Bowed {
             .collect();
         self.desks.prepare(voices);
         self.arms = vec![[Arm::default(); PLAYERS]; voices];
+        self.cadences = vec![Cadence::default(); voices];
         for (body, (spec, scale)) in self.bodies.iter_mut().zip(BODIES) {
             body.prepare(spec, scale, rate);
         }
@@ -1424,9 +1480,12 @@ impl Engine for Bowed {
             voice.sounding = false;
             voice.held = false;
             voice.mute.open();
+            voice.agility = 0.0;
+            voice.damped_release = None;
             voice.level = 0.0;
         }
         self.desks.reset();
+        self.cadences.fill(Cadence::default());
         for body in &mut self.bodies {
             body.reset();
         }
@@ -1498,13 +1557,60 @@ impl Engine for Bowed {
             body.favour(sounding).powf(-EVENING).clamp(0.6, 1.5)
         });
         self.leave(index);
-        let desk = if settings.changes && technique == Technique::Arco {
+        let desk = if technique == Technique::Arco {
             let tick = TICK as f32 / rate;
             let desk = self.desks.take(index, key);
             desk.map(|(desk, rested)| (desk, rested.map(|ticks| ticks as f32 * tick)))
         } else {
             None
         };
+        let mut agility = 0.0_f32;
+        if let Some((desk, rested)) = desk
+            && let Some(cadence) = self.cadences.get_mut(desk)
+        {
+            if let Some(rest_sec) = rested
+                && rest_sec < RETAKE
+            {
+                let ioi = (cadence.last_hold + rest_sec).max(0.03);
+                // Rapid passages start below ~0.36 s IOI and reach full agility around 0.14 s
+                // (sixteenth notes at ~110 BPM or faster).
+                let pace = ((0.36 - ioi) / (0.36 - 0.14)).clamp(0.0, 1.0);
+                // Short detached strokes (spiccato / staccato) keep the arm agile even with
+                // slightly wider gaps between notes.
+                let detached = ((0.14 - cadence.last_hold) / (0.14 - 0.045)).clamp(0.0, 1.0)
+                    * ((0.35 - rest_sec) / 0.22).clamp(0.0, 1.0);
+                let instant = pace.max(detached * 0.9);
+                agility = if instant > cadence.agility {
+                    cadence.agility + (instant - cadence.agility) * 0.85
+                } else {
+                    cadence.agility + (instant - cadence.agility) * 0.45
+                };
+            }
+            // Damp the same desk's previous ringing voice when playing rapidly or re-bowing the
+            // same pitch, so fast runs stay crisp without smearing previous tails together.
+            if let Some(prev) = cadence.last_voice
+                && prev != index
+                && let Some(prev_voice) = self.voices.get_mut(prev)
+                && prev_voice.sounding
+                && !prev_voice.held
+            {
+                let same_pitch = (prev_voice.key - key).abs() < 0.5;
+                if same_pitch {
+                    prev_voice.damped_release = Some(0.022);
+                } else if agility > 0.12 {
+                    prev_voice.damped_release = Some(0.028 + 0.082 * (1.0 - agility));
+                }
+            }
+            cadence.agility = agility;
+            cadence.last_voice = Some(index);
+        }
+        // Explicitly short bow_response settings produce crisp articulation from the first note.
+        let crisp = if technique == Technique::Arco {
+            ((0.05 - settings.response) / 0.042).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let agility = agility.max(crisp * 0.85);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
@@ -1524,6 +1630,8 @@ impl Engine for Bowed {
         voice.mute.open();
         voice.age = 0;
         voice.slur_age = 0;
+        voice.agility = agility;
+        voice.damped_release = None;
         voice.level = 1.0;
         for decimator in voice.decimators.iter_mut().chain(&mut voice.halvers) {
             decimator.reset();
@@ -1553,7 +1661,7 @@ impl Engine for Bowed {
                 0.18
             };
             player.ramp_scale = if count > 1 {
-                1.0 + 0.18 * near(12)
+                1.0 + (0.18 - 0.10 * agility) * near(12)
             } else {
                 1.0
             };
@@ -1581,7 +1689,12 @@ impl Engine for Bowed {
             }
             player.drive = 1.0 + 0.1 * near(4) * spread;
             player.seat = spread * 0.3 * (2.0 * number as f32 / (count - 1).max(1) as f32 - 1.0);
-            let max_wait = if plucked { 0.018 } else { 0.036 };
+            let max_wait = if plucked {
+                0.018
+            } else {
+                let response_scale = (settings.response / 0.08).clamp(0.35, 1.2);
+                (0.036 * response_scale * (1.0 - 0.72 * agility)).max(0.008)
+            };
             player.wait = if number == 0 {
                 0
             } else {
@@ -1601,7 +1714,9 @@ impl Engine for Bowed {
                 1.0 + dial(dials::BOW_DESKS, DESKS) * near(9)
             };
             player.tremolo_rate = 0.5 * TREMOLO_HZ * (1.0 + TREMOLO_SPREAD * near(7));
-            if let Some((desk, rested)) = desk {
+            if settings.changes
+                && let Some((desk, rested)) = desk
+            {
                 let hair = HAIR[body.min(3)];
                 let from_frog = STAGGER * number as f32 / count as f32
                     + STAGGER_CHANCE * seeded(note.seed, seat + 4);
@@ -2121,6 +2236,145 @@ mod tests {
         assert!(
             spread > 0.02,
             "expected staggered vibrato bloom: {delays:?}"
+        );
+    }
+
+    #[test]
+    fn rapid_detached_passages_speak_promptly_and_tighten_section_timing() {
+        let mut bowed = Bowed::new();
+        bowed.prepare(48_000.0, 4);
+        bowed.settings.players = PLAYERS;
+        bowed.settings.instrument = 1;
+        bowed.settings.body = 1.0;
+        bowed.settings.position = 0.09;
+        bowed.settings.damping = 0.3;
+        bowed.settings.pressure = 0.3;
+        bowed.settings.speed = 0.6;
+        bowed.settings.response = 0.08;
+        bowed.settings.release = 0.35;
+        bowed.settings.vibrato = 0.0;
+        bowed.settings.changes = true;
+
+        let step_ticks = (0.10 * 48_000.0 / TICK as f32).round() as usize;
+        let hold_ticks = (0.08 * 48_000.0 / TICK as f32).round() as usize;
+        let pitches = [62.0_f32, 64.0, 65.0, 67.0, 69.0, 67.0];
+        let mut first_wait = 0usize;
+        let mut fast_wait = 0usize;
+        let mut note_rms = Vec::new();
+
+        for (i, &pitch) in pitches.iter().enumerate() {
+            let voice = i % 4;
+            let mut note = a_note(0.85);
+            note.key = pitch as u8;
+            note.pitch = pitch;
+            note.seed = 100 + i as u32;
+            bowed.start(voice, &note, Quality::Standard);
+            let max_wait = bowed.voices[voice]
+                .players
+                .iter()
+                .map(|p| p.wait)
+                .max()
+                .unwrap_or(0);
+            if i == 0 {
+                assert_eq!(bowed.voices[voice].agility, 0.0);
+                first_wait = max_wait;
+            } else if i == pitches.len() - 1 {
+                assert!(
+                    bowed.voices[voice].agility > 0.85,
+                    "expected high agility in 16th-note run, got {}",
+                    bowed.voices[voice].agility
+                );
+                fast_wait = max_wait;
+                // Previous ringing voice from the same desk should have a damped release.
+                let prev = (i - 1) % 4;
+                assert!(
+                    bowed.voices[prev].damped_release.is_some_and(|r| r < 0.05),
+                    "expected damped previous tail, got {:?}",
+                    bowed.voices[prev].damped_release
+                );
+            }
+            let mut samples = Vec::with_capacity(step_ticks * TICK);
+            for t in 0..step_ticks {
+                if t == hold_ticks {
+                    bowed.stop(voice);
+                }
+                let (mut mid, mut side) = ([0.0; TICK], [0.0; TICK]);
+                bowed.render(&mut mid, &mut side, true);
+                samples.extend_from_slice(&mid);
+            }
+            let rms = (samples
+                .iter()
+                .map(|s| f64::from(*s) * f64::from(*s))
+                .sum::<f64>()
+                / samples.len() as f64)
+                .sqrt();
+            note_rms.push(20.0 * rms.max(1.0e-12).log10());
+        }
+
+        let fast_avg = note_rms[2..].iter().sum::<f64>() / (note_rms.len() - 2) as f64;
+        assert!(
+            fast_avg > note_rms[0] + 2.5,
+            "expected rapid passage notes ({fast_avg:+.2} dB) to speak much fuller than stationary 100 ms entry ({:+.2} dB): {note_rms:.2?}",
+            note_rms[0]
+        );
+        // Rapid passages tighten section entry spread below ~14 ms (at 2x oversampling = 96 kHz).
+        let fast_wait_ms = fast_wait as f32 / (48_000.0 * 2.0) * 1000.0;
+        assert!(
+            fast_wait_ms < 14.0 && fast_wait <= first_wait,
+            "expected tightened section wait in fast run: first={first_wait}, fast={fast_wait} ({fast_wait_ms:.1} ms)"
+        );
+    }
+
+    #[test]
+    fn rapid_slurs_settle_on_each_target_pitch_quickly() {
+        let mut bowed = Bowed::new();
+        bowed.prepare(48_000.0, 1);
+        bowed.settings.players = 1;
+        bowed.settings.instrument = 1;
+        bowed.settings.body = 1.0;
+        bowed.settings.position = 0.09;
+        bowed.settings.damping = 0.3;
+        bowed.settings.pressure = 0.3;
+        bowed.settings.speed = 0.6;
+        bowed.settings.response = 0.08;
+        bowed.settings.vibrato = 0.0;
+
+        let mut note = a_note(0.8);
+        note.key = 69;
+        note.pitch = 69.0;
+        bowed.start(0, &note, Quality::Standard);
+        let (mut mid, mut side) = ([0.0; TICK], [0.0; TICK]);
+        for _ in 0..(48_000 / 4 / TICK) {
+            bowed.render(&mut mid, &mut side, true);
+        }
+        // Slur up a fifth (7 semitones) and check that pitch arrives within 30 ms.
+        note.key = 76;
+        note.pitch = 76.0;
+        assert!(bowed.glide(0, &note));
+        let settle_ticks = (0.030 * 48_000.0 / TICK as f32).round() as usize;
+        for _ in 0..settle_ticks {
+            bowed.render(&mut mid, &mut side, true);
+        }
+        let error_cents = (bowed.voices[0].pitch - 76.0).abs() * 100.0;
+        assert!(
+            error_cents < 12.0,
+            "expected slurred pitch within 12 cents after 30 ms, got {error_cents:.1} cents (pitch={:.3})",
+            bowed.voices[0].pitch
+        );
+    }
+
+    #[test]
+    fn short_bow_response_gives_crisp_articulation_from_the_first_note() {
+        let mut bowed = Bowed::new();
+        bowed.prepare(48_000.0, 1);
+        bowed.settings.players = 1;
+        bowed.settings.speed = 0.6;
+        bowed.settings.response = 0.012;
+        bowed.start(0, &a_note(0.85), Quality::Standard);
+        assert!(
+            bowed.voices[0].agility > 0.7,
+            "expected high first-note agility with 12 ms bow_response, got {}",
+            bowed.voices[0].agility
         );
     }
 }
