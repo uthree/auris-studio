@@ -540,6 +540,7 @@ impl PianoRoll {
                             editor.track_rows().len(),
                             cx,
                         ))
+                        .children(paste_clip_button(editor, self.playhead, cx))
                         .children(track_clips(editor, self.playhead, cx))
                     } else {
                         row
@@ -969,6 +970,27 @@ pub(super) fn track_clip_row(
         .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
 }
 
+pub(super) fn paste_clip_button(
+    editor: &Editor,
+    playhead: Option<Ticks>,
+    cx: &Context<PianoRoll>,
+) -> Option<Stateful<Div>> {
+    if !editor.session().can_paste_clips(editor.track()) {
+        return None;
+    }
+    let at = playhead.unwrap_or_else(|| editor.initial_cue());
+    let label = format!(
+        "{} · {}",
+        Key::CmdPasteClips.get(ui_language()),
+        editor.signatures().bar_of(at)
+    );
+    Some(
+        button("clip-paste", label).on_click(cx.listener(move |view, _, _, cx| {
+            view.edit(|editor| editor.paste_clip(at), cx);
+        })),
+    )
+}
+
 fn track_clips(editor: &Editor, playhead: Option<Ticks>, cx: &Context<PianoRoll>) -> Option<Div> {
     let track = editor.track_rows().find(|track| track.selected)?;
     let mut clips: Vec<_> = editor.clip_rows(track.id).collect();
@@ -1030,6 +1052,20 @@ pub(super) fn clip_actions(
         .flex()
         .flex_wrap()
         .gap(px(6.))
+        .child(
+            button("clip-copy", Key::MenuCopy.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.edit(|editor| editor.copy_clip(id), cx);
+                },
+            )),
+        )
+        .child(
+            button("clip-cut", Key::MenuCut.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.edit(|editor| editor.cut_clip(id), cx);
+                },
+            )),
+        )
         .child(
             button("clip-duplicate", Key::CmdDuplicateClip.get(ui_language())).on_click(
                 cx.listener(move |view, _, _, cx| {

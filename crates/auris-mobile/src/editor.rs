@@ -1451,6 +1451,46 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn copy_clip(&mut self, id: ClipId) -> Result<()> {
+        self.session.copy_clips(&[id]);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn cut_clip(&mut self, id: ClipId) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::CutClips);
+        if let Err(error) = self.session.cut_clips(&[id]) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.finish_timeline_edit(follow);
+        if self.selected_clip == Some(id) {
+            self.selected_clip = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn paste_clip(&mut self, at: Ticks) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::PasteClips);
+        match self.session.paste_clips(self.track(), at) {
+            Ok(ids) => {
+                self.finish_timeline_edit(follow);
+                if let Some(&id) = ids.first() {
+                    self.select_clip(id)?;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn duplicate_clip(&mut self, id: ClipId) -> Result<()> {
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::DuplicateClip);
@@ -3461,6 +3501,37 @@ mod tests {
         reopened.select_clip(moved).unwrap();
         assert!(reopened.notes().eq([(0, 65)]));
         assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn clip_clipboard_follows_track_kind_and_survives_empty_tracks() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let id = editor.clip().unwrap().id;
+        editor.cut_clip(id).unwrap();
+        assert_eq!(editor.clip_rows(track).count(), 0);
+        assert!(editor.session.can_paste_clips(track));
+        editor.paste_clip(Ticks::ZERO).unwrap();
+        let restored = editor.clip().unwrap().id;
+        assert_ne!(id, restored);
+        editor.copy_clip(restored).unwrap();
+        editor.add_track(true).unwrap();
+        assert!(!editor.session.can_paste_clips(editor.track()));
+        editor.add_track(false).unwrap();
+        let target = editor.track();
+        assert_ne!(target, track);
+        let at = BAR + Ticks(1);
+        let expected = BAR;
+        let count = editor.clip_rows(target).count();
+        editor.paste_clip(at).unwrap();
+        let row = editor.clip_rows(target).find(|c| c.selected).unwrap();
+        assert_ne!(row.id, restored);
+        assert_eq!(row.start, expected);
+        editor.undo();
+        assert_eq!(editor.clip_rows(target).count(), count);
+        editor.redo();
+        assert_eq!(editor.clip_rows(target).count(), count + 1);
     }
 
     #[test]

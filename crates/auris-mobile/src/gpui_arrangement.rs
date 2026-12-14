@@ -1027,6 +1027,11 @@ impl PianoRoll {
             .children(state.more_controls.then_some(extra))
             .children(comments)
             .children((!placing).then_some(clip_actions).flatten())
+            .children(
+                (!placing)
+                    .then(|| super::controls::paste_clip_button(editor, playhead, cx))
+                    .flatten(),
+            )
             .children(automation_actions)
             .child(
                 div()

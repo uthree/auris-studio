@@ -249,6 +249,35 @@ impl Session {
         Ok(count)
     }
 
+    /// Whether any clipboard clip has a compatible destination starting at this track.
+    pub fn can_paste_clips(&self, track: TrackId) -> bool {
+        let (Some(base), Clipboard::Clips(clips)) =
+            (self.project.track_index(track), &self.clipboard)
+        else {
+            return false;
+        };
+        clips
+            .iter()
+            .any(|clip| self.clip_landing_row(base, clip).is_some())
+    }
+
+    fn clip_landing_row(&self, base: usize, copied: &CopiedClip) -> Option<usize> {
+        let row = base.checked_add(copied.lane)?;
+        let kind = &self.project.tracks.get(row)?.kind;
+        let fits = match (&copied.content, kind) {
+            // "Holds notes" rather than "is an instrument track", the same test every
+            // other clip command asks: a melody pastes onto a singer track as freely as
+            // it moves there, lyrics and all.
+            (CopiedContent::Midi(_), kind) => kind.holds_notes() && !kind.is_drum(),
+            (CopiedContent::Drum(_), kind) => kind.is_drum(),
+            (CopiedContent::Audio(audio), TrackKind::Audio(_)) => {
+                self.project.audio_sources.contains_key(&audio.source)
+            }
+            _ => false,
+        };
+        fits.then_some(row)
+    }
+
     /// Lays the clipboard's clips down from `track` and `at`, and returns the new clips' ids.
     ///
     /// `track` is where the topmost copied clip lands; everything below it lands that many rows
@@ -273,20 +302,8 @@ impl Session {
         let landing: Vec<(usize, CopiedClip)> = clips
             .into_iter()
             .filter_map(|copied| {
-                let row = base + copied.lane;
-                let kind = &self.project.tracks.get(row)?.kind;
-                let fits = match (&copied.content, kind) {
-                    // "Holds notes" rather than "is an instrument track", the same test every
-                    // other clip command asks: a melody pastes onto a singer track as freely as
-                    // it moves there, lyrics and all.
-                    (CopiedContent::Midi(_), kind) => kind.holds_notes() && !kind.is_drum(),
-                    (CopiedContent::Drum(_), kind) => kind.is_drum(),
-                    (CopiedContent::Audio(audio), TrackKind::Audio(_)) => {
-                        self.project.audio_sources.contains_key(&audio.source)
-                    }
-                    _ => false,
-                };
-                fits.then_some((row, copied))
+                self.clip_landing_row(base, &copied)
+                    .map(|row| (row, copied))
             })
             .collect();
         if landing.is_empty() {
