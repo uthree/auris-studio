@@ -336,6 +336,20 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap()["voice"]["speaker"],
             "First"
         );
+        let inspect = |editor: &mut Editor| {
+            let result = editor
+                .agent_command(
+                    Command::InspectSinger {
+                        track,
+                        offset: 0,
+                        section_offset: 0,
+                    },
+                    None,
+                )
+                .unwrap();
+            serde_json::from_str::<Value>(&result).unwrap()["take_audio"].clone()
+        };
+        assert!(inspect(&mut editor).is_null());
         let selected = editor.session.project().clone();
         let sing = Command::Sing {
             track,
@@ -433,7 +447,10 @@ mod tests {
         assert_eq!(editor.session.project(), &original);
         let document = editor.document.clone();
         drop(editor);
-        let reopened = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        let mut reopened = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        let metadata = inspect(&mut reopened);
+        assert_eq!(metadata["loaded"], true);
+        assert!(metadata["seconds"].as_f64().unwrap() > 0.4);
         let project = reopened.session.project();
         let take = project
             .track(TrackId(track))
@@ -450,11 +467,15 @@ mod tests {
             .resolve(reopened.session.project_folder())
             .unwrap();
         assert!(
-            hound::WavReader::open(audio)
+            hound::WavReader::open(&audio)
                 .unwrap()
                 .samples::<i32>()
                 .any(|x| x.unwrap() != 0)
         );
+        drop(reopened);
+        std::fs::remove_file(audio).unwrap();
+        let mut missing = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        assert_eq!(inspect(&mut missing)["loaded"], false);
     }
 
     #[test]

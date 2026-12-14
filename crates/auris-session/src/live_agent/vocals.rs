@@ -322,8 +322,17 @@ impl Session {
             "speaker":info.speaker,"speakers":info.speakers.iter().skip(offset).take(128).collect::<Vec<_>>(),
             "speakers_total":info.speakers.len()
         }));
+        let audio = singer.take.as_ref().map(|take| {
+            let source = self.project().audio_sources.get(&take.source);
+            serde_json::json!({
+                "loaded": self.source_is_loaded(take.source),
+                "seconds": source.filter(|s| s.sample_rate > 0.0).map(|s| s.frame_count as f64 / s.sample_rate),
+                "sample_rate": source.map(|s| s.sample_rate),
+                "channels": source.map(|s| s.channel_count)
+            })
+        });
         let seed = singer.take.as_ref().map(|take| take.seed);
-        Ok(serde_json::json!({"track":track.0,"voice":voice,"take_seed":seed,"next_offset":(next < total).then_some(next),
+        Ok(serde_json::json!({"track":track.0,"voice":voice,"take_audio":audio,"take_seed":seed,"next_offset":(next < total).then_some(next),
             "section_coverage":section_coverage,"track_muted":owner.mixer.mute,
             "capabilities":{"manual_phonemes":capabilities.manual_phonemes,"phoneme_timing":capabilities.phoneme_timing,"frame_hop_seconds":frame_hop},
             "take_state":match self.singer_take_state(track).map_err(|e|e.to_string())? {

@@ -531,7 +531,7 @@ pub enum Command {
         #[serde(default)]
         offset: usize,
     },
-    /// Read voice, speakers, take state and section_coverage of note/lyric onsets. Follow next_section_offset and compare later sung sections with the plan. Read-only; no model loading.
+    /// Read voice, speakers, take state and section_coverage of note/lyric onsets. Follow next_section_offset and compare later sung sections with the plan. Check take_audio.loaded before reporting playback readiness even for a current take. Read-only; no model loading.
     InspectSinger {
         /// Stable singer track ID.
         track: u64,

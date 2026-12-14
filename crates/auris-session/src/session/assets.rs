@@ -198,6 +198,10 @@ pub(super) fn prepare_project_assets(
 }
 
 impl Session {
+    pub(crate) fn source_is_loaded(&self, source: SourceId) -> bool {
+        self.bank.get(source).is_some()
+    }
+
     /// Install a worker-prepared source using only short ownership handoffs.
     pub(super) fn install_prepared_audio(&mut self, id: SourceId, prepared: PreparedAudioSource) {
         self.waveforms.insert(id, prepared.waveform);
