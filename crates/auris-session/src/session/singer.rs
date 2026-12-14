@@ -314,6 +314,8 @@ impl Session {
     /// derived on the spot — kana through the built-in table, anything else through the
     /// dictionary — and a text that cannot be read fails the whole command, leaving the note
     /// exactly as it was. An empty lyric clears both, which is how a word is taken off a note.
+    /// A lone `+` continues the written word and keeps this note's stored pronunciation.
+    /// Like any lyric assignment it clears duration pins.
     pub fn set_note_lyric(
         &mut self,
         clip: ClipId,
@@ -321,7 +323,9 @@ impl Session {
         lyric: &str,
     ) -> Result<(), SessionError> {
         self.require_note(clip, index)?;
-        let phonemes = lyric_phonemes(lyric, self.japanese.as_ref())?;
+        let phonemes = (!super::lyric_lines::continues_word(lyric))
+            .then(|| lyric_phonemes(lyric, self.japanese.as_ref()))
+            .transpose()?;
         self.record(Edit::SetLyric);
         if let Some(note) = self
             .project
@@ -329,7 +333,9 @@ impl Session {
             .and_then(|target| target.notes.get_mut(index))
         {
             note.lyric = lyric.trim().to_string();
-            note.phonemes = phonemes;
+            if let Some(phonemes) = phonemes {
+                note.phonemes = phonemes;
+            }
             // A pin belongs to the phoneme it was placed on; the new word has new ones.
             note.phoneme_seconds.clear();
         }
@@ -4411,6 +4417,25 @@ mod tests {
         assert_eq!(session.next_sung_note(clip, 0), Some(3));
         assert_eq!(session.next_sung_note(clip, 3), None);
         assert_eq!(session.next_sung_note(clip, 4), None);
+    }
+
+    #[test]
+    fn continuation_keeps_the_notes_own_reading_without_a_dictionary() {
+        let (mut session, track, clip) = sung(2);
+        session.set_note_lyric(clip, 0, "ひ").unwrap();
+        session.set_note_lyric(clip, 1, "か").unwrap();
+        session
+            .set_phoneme_duration(clip, 1, 0, Some(0.08))
+            .unwrap();
+        let before = session.project().clone();
+        session.set_note_lyric(clip, 1, " + ").unwrap();
+        let note = &session.midi_clip(clip).unwrap().notes[1];
+        assert_eq!(note.lyric, "+");
+        assert_eq!(note.phonemes, ["k", "a"]);
+        assert!(note.phoneme_seconds.is_empty());
+        assert_eq!(session.sung_lyric_lines(Some(track))[0].text, "ひ");
+        session.undo();
+        assert_eq!(session.project(), &before);
     }
 
     #[test]
