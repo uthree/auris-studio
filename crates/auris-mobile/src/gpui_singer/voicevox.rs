@@ -422,6 +422,23 @@ impl PianoRoll {
         cx.notify();
     }
 
+    #[cfg(target_os = "android")]
+    pub(super) fn open_local_voicevox_setup(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        if self.singer.work.is_some() {
+            return;
+        }
+        self.open_voicevox_setup(track, cx);
+        if let Some(form) = self.voicevox_setup(track) {
+            form.selection_set = false;
+            form.draft = VoicevoxSetup {
+                url: "voicevox://local".into(),
+                ..Default::default()
+            }
+            .into();
+            self.check_voicevox(track, cx);
+        }
+    }
+
     fn voicevox_setup(&mut self, track: TrackId) -> Option<&mut Setup> {
         match &mut self.singer.menu {
             Menu::Voicevox(form) if form.track == track => Some(form),

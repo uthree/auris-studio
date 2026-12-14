@@ -304,6 +304,8 @@ enum Action {
 }
 
 enum ImportedVoice {
+    #[cfg(target_os = "android")]
+    Core,
     Library,
     Project(StagedVoiceBank),
 }
@@ -694,6 +696,14 @@ impl PianoRoll {
                                     .map_err(|error| error.to_string())?;
                                     Ok(bank.map(ImportedVoice::Project))
                                 } else {
+                                    #[cfg(target_os="android")]
+                                    {
+                                        let folder=picked_voice_folder(staging.path())?;
+                                        if folder.join("open_jtalk_dic").is_dir() {
+                                            auris_session::voice_setup::install_voicevox_core_models(&folder)?;
+                                            return Ok(Some(ImportedVoice::Core));
+                                        }
+                                    }
                                     install_voice_folder(staging.path(), &shelf)?;
                                     Ok(Some(ImportedVoice::Library))
                                 }
@@ -711,6 +721,12 @@ impl PianoRoll {
             let _ = view.update(cx, |view, cx| {
                 view.document_transfer = None;
                 match completion {
+                    #[cfg(target_os="android")]
+                    Ok(Some(ImportedVoice::Core)) => {
+                        if view.editor.as_ref().is_ok_and(|editor|editor.document()==document) {
+                            view.open_local_voicevox_setup(track,cx);
+                        }
+                    }
                     Ok(Some(ImportedVoice::Library)) => {
                         view.singer.menu = Menu::Voices(view.voice_choices())
                     }

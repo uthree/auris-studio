@@ -1,6 +1,8 @@
 //! VOICEVOX Engine's score-query and frame-synthesis HTTP pipeline.
 
 mod chunks;
+#[cfg(target_os = "android")]
+pub(crate) mod native;
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
@@ -646,6 +648,15 @@ impl VoicevoxBackend {
 
     /// Observe bounded optional server metadata after synthesis; unavailable fields stay unknown.
     fn provenance_metadata(&self, endpoint: &str) -> Value {
+        #[cfg(target_os = "android")]
+        if crate::is_voicevox_core(&self.config.url) {
+            return match endpoint {
+                "/version" => json!("0.16.4"),
+                "/engine_manifest" => json!({"name":"VOICEVOX CORE"}),
+                "/singers" => native::voicevox_core_metas().unwrap_or(Value::Null),
+                _ => Value::Null,
+            };
+        }
         let metadata = (|| -> Option<Value> {
             let response = self
                 .agent
@@ -699,7 +710,10 @@ impl VoicevoxBackend {
                 "VOICEVOX names, URL, or style list exceed their practical limits".into(),
             ));
         }
-        if !config.url.starts_with("http://") && !config.url.starts_with("https://") {
+        if !crate::is_voicevox_core(&config.url)
+            && !config.url.starts_with("http://")
+            && !config.url.starts_with("https://")
+        {
             return Err(SingError::Metadata(
                 "VOICEVOX url must begin with http:// or https://".into(),
             ));
@@ -711,7 +725,7 @@ impl VoicevoxBackend {
         }
         let hop_length = output_hop(config.sample_rate, config.frame_rate)?;
         validate_audio_dimensions(config.sample_rate, hop_length, NAME)?;
-        let automatic_access_safe = loopback_url(&config.url);
+        let automatic_access_safe = crate::automatic_voicevox_url_safe(&config.url);
         if automatic && !automatic_access_safe {
             return Err(SingError::UnsafeAutomaticAccess {
                 reason: "automatic VOICEVOX synthesis requires a numeric loopback URL".into(),
@@ -767,6 +781,10 @@ impl VoicevoxBackend {
     }
 
     fn post_json(&self, endpoint: &str, style: u32, body: Value) -> Result<Value, SingError> {
+        #[cfg(target_os = "android")]
+        if crate::is_voicevox_core(&self.config.url) {
+            return native::predict(endpoint, style, body);
+        }
         let url = format!("{}{endpoint}?speaker={style}", self.config.url);
         let response = self
             .agent
@@ -795,6 +813,19 @@ impl VoicevoxBackend {
         query: Value,
         expected_samples: usize,
     ) -> Result<Vec<u8>, SingError> {
+        let limit = expected_samples
+            .checked_mul(std::mem::size_of::<f32>())
+            .and_then(|bytes| bytes.checked_add(WAV_HEADER_ALLOWANCE))
+            .ok_or_else(|| SingError::TooLarge {
+                resource: "VOICEVOX WAV response",
+                observed: None,
+                limit: crate::limits::MAX_OUTPUT_SAMPLES * std::mem::size_of::<f32>()
+                    + WAV_HEADER_ALLOWANCE,
+            })?;
+        #[cfg(target_os = "android")]
+        if crate::is_voicevox_core(&self.config.url) {
+            return native::render(style, query, limit);
+        }
         let url = format!("{}/frame_synthesis?speaker={style}", self.config.url);
         let response = self
             .agent
@@ -808,15 +839,6 @@ impl VoicevoxBackend {
                 response.into_body().into_reader(),
             ));
         }
-        let limit = expected_samples
-            .checked_mul(std::mem::size_of::<f32>())
-            .and_then(|bytes| bytes.checked_add(WAV_HEADER_ALLOWANCE))
-            .ok_or_else(|| SingError::TooLarge {
-                resource: "VOICEVOX WAV response",
-                observed: None,
-                limit: crate::limits::MAX_OUTPUT_SAMPLES * std::mem::size_of::<f32>()
-                    + WAV_HEADER_ALLOWANCE,
-            })?;
         bounded_bytes(
             response.into_body().into_reader(),
             limit,
@@ -1228,7 +1250,7 @@ impl SingingBackend for VoicevoxBackend {
         }
         // Before the cache is checked: telling whether the Engine is still the one that filled
         // the cache asks the Engine itself. Only a loopback Engine is one Auris could start.
-        if self.automatic_access_safe {
+        if self.automatic_access_safe && !crate::is_voicevox_core(&self.config.url) {
             crate::wake_voicevox(&self.config.url)?;
         }
         let hop = self.info.hop_length as usize;

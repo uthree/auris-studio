@@ -1002,6 +1002,7 @@ dependencies = [
  "auris-vocal",
  "base64 0.23.1",
  "hound",
+ "libloading 0.8.9",
  "log",
  "ort",
  "serde",

@@ -55,6 +55,8 @@ pub(super) struct ProjectLibrary {
 
 impl ProjectLibrary {
     pub(super) fn new(root: PathBuf, options: SessionOptions) -> Self {
+        #[cfg(target_os = "android")]
+        auris_session::voice_setup::set_voicevox_core_directory(root.join("VoicevoxCore"));
         Self { root, options }
     }
 

@@ -45,5 +45,8 @@ ort = { workspace = true, features = ["directml"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { workspace = true, features = ["coreml"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+libloading = "0.8.9"
+
 [dev-dependencies]
 tempfile.workspace = true

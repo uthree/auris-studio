@@ -1,0 +1,29 @@
+# Android local singing (experimental)
+
+Build with `build-gpui-android.ps1 -Abi arm64-v8a -VoicevoxCoreRoot <sdk>`.
+Use the official VOICEVOX CORE 0.16.4 C library and compatible VOICEVOX
+ONNX Runtime for that ABI. The optional SDK directory must contain:
+
+- `arm64-v8a/libvoicevox_core.so`
+- `arm64-v8a/libvoicevox_onnxruntime.so`
+- `VOICEVOX-NOTICES.txt` with applicable library notices
+
+The default build ships neither library. Check distribution terms before
+sharing builds. Never package model files in the APK.
+
+Use the singer's library folder import (not project import) to select a folder
+containing the user's .vvm files directly and an `open_jtalk_dic` subdirectory
+with the unpacked dictionary. Include both melody and decoding styles, or
+one dual-role sing style. Import loads the models on a worker before moving
+the staged copy to private storage. Only one model set can be installed.
+The current implementation keeps it resident until the process exits.
+
+The normal VOICEVOX setup opens with `voicevox://local`. Select styles and
+save the connection. Use that address to select the installed set again.
+The address is Android-specific. Project transfers do not install the models.
+Consult each voice's terms and attribution requirements separately.
+
+For device verification disable networking, import and synthesize a short
+Japanese phrase, save and reopen the project, then play the take. Check
+cancellation between prediction and decoding, and measure peak memory.
+Native inference calls themselves cannot be interrupted mid-call.

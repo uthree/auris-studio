@@ -935,6 +935,12 @@ impl VoicevoxStyle {
 ///
 /// This is a blocking HTTP operation; a graphical frontend must run it on a worker thread.
 pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupError> {
+    #[cfg(target_os = "android")]
+    if auris_singer::is_voicevox_core(url.trim().trim_end_matches('/')) {
+        let metas = auris_singer::voicevox_core_metas()
+            .map_err(|e| VoiceSetupError::Connection(e.to_string()))?;
+        return VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes());
+    }
     let root = url.trim().trim_end_matches('/');
     validate_voicevox_url(root)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -1146,7 +1152,25 @@ fn validate_voicevox(setup: &VoicevoxSetup) -> Result<(), VoiceSetupError> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+pub use auris_singer::set_voicevox_core_directory;
+
+/// Install an app-private copy of a user-selected CORE model and dictionary folder.
+/// Run on a worker, as validation loads the dictionary and all models.
+#[cfg(target_os = "android")]
+pub fn install_voicevox_core_models(folder: &std::path::Path) -> Result<(), String> {
+    auris_singer::install_voicevox_core_models(folder, |metas| {
+        VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|e| e.to_string())
+}
+
 fn validate_voicevox_url(url: &str) -> Result<(), VoiceSetupError> {
+    if auris_singer::is_voicevox_core(url.trim_end_matches('/')) {
+        return Ok(());
+    }
     if url.is_empty() || url.len() > MAX_VOICE_URL_BYTES || url.chars().any(char::is_control) {
         return Err(VoiceSetupError::Invalid(
             "VOICEVOX URL must be a printable http:// or https:// URL no longer than 2048 bytes"

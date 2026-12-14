@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][ValidateSet('arm64-v8a', 'x86_64')][string] $Abi,
+    [string] $VoicevoxCoreRoot,
     [string] $DictionaryRoot
 )
 
@@ -33,13 +34,17 @@ try {
     if ($LASTEXITCODE) { throw "Cargo failed for $target." }
     $base = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
     $library = Join-Path $base "$target/debug/libauris_mobile.so"
-    & "$PSScriptRoot/package-android.ps1" -Gpui -Abi $Abi -NativeLibrary $library -DictionaryRoot $DictionaryRoot
+    & "$PSScriptRoot/package-android.ps1" -Gpui -Abi $Abi -NativeLibrary $library -DictionaryRoot $DictionaryRoot -VoicevoxCoreRoot $VoicevoxCoreRoot
     # A valid signature alone does not prove that the app can load its worker or notices.
     $apk = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "target/mobile-probe/apk/AurisGpui-$Abi.apk").Path)
     try {
         $expected = @('classes.dex', "lib/$Abi/libauris_mobile.so", "lib/$Abi/libauris_drum_probe.so",
             'resources.arsc', 'assets/auris-notices.json', 'assets/ogg-vorbis.txt')
         if ($Abi -eq 'arm64-v8a') { $expected += "lib/$Abi/libc++_shared.so" }
+        if ($VoicevoxCoreRoot) {
+            $expected += @("lib/$Abi/libvoicevox_core.so", "lib/$Abi/libvoicevox_onnxruntime.so", 'assets/VOICEVOX-NOTICES.txt')
+        }
+        if ($apk.Entries.FullName -match '(?i)[.]vvm$') { throw 'Unexpected bundled VOICEVOX model.' }
         foreach ($entry in $expected) {
             if (!$apk.GetEntry($entry).Length) { throw "Empty or missing APK entry $entry." }
         }

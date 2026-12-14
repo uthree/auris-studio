@@ -3,6 +3,7 @@ param(
     [ValidateSet('x86_64', 'arm64-v8a')][string] $Abi = 'x86_64',
     [switch] $Studio,
     [switch] $Gpui,
+    [string] $VoicevoxCoreRoot,
     [string] $DictionaryRoot,
     [string[]] $Vst3Plugin = @(),
     [string[]] $Vst3Notice = @(),
@@ -111,6 +112,14 @@ function Copy-PackagedVst3([string[]] $Plugins) {
     }
 }
 $nativeNames = @($libraryName) + @(Copy-PackagedVst3 $Vst3Plugin)
+if ($VoicevoxCoreRoot) {
+    if (!$Gpui) { throw 'VOICEVOX CORE requires -Gpui.' }
+    foreach ($name in 'libvoicevox_core.so','libvoicevox_onnxruntime.so') {
+        $source = Join-Path $VoicevoxCoreRoot "$Abi/$name"
+        Copy-Item -LiteralPath $source -Destination $lib
+        $nativeNames += $name
+    }
+}
 if ($Gpui) {
     # Android extracts lib*.so from the installed APK into its executable library directory.
     $workerName = 'libauris_drum_probe.so'
@@ -135,6 +144,9 @@ foreach ($oldNotice in Get-ChildItem -LiteralPath $assets -File) {
     Remove-Item -LiteralPath $oldNotice.FullName
 }
 Copy-Item -Path "$PSScriptRoot/../../licenses/*" -Destination $assets
+if ($VoicevoxCoreRoot) {
+    Copy-Item -LiteralPath (Join-Path $VoicevoxCoreRoot 'VOICEVOX-NOTICES.txt') -Destination $assets
+}
 $notices = @(Get-ChildItem -LiteralPath $assets -File | Sort-Object Name | ForEach-Object { $_.Name })
 # Stage only the compiled dictionary files. Keep the assets flat so the
 # existing notice cleanup also removes a previous build's dictionary.
