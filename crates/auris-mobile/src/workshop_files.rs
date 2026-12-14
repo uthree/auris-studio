@@ -27,12 +27,15 @@ impl From<&AgentPreferences> for Destination {
 #[derive(Default)]
 pub(super) struct HistoryAccess(std::collections::HashMap<String, Destination>);
 impl HistoryAccess {
+    pub(super) fn authorized(&self, thread: &str, target: &Destination) -> bool {
+        self.0.get(thread) == Some(target)
+    }
     pub(super) fn confirm(&self, doc: &Document, target: &Destination) -> bool {
         (!doc.messages.is_empty()
             || !doc.rounds.is_empty()
             || doc.selected.is_some()
             || !doc.digest.is_empty())
-            && self.0.get(&doc.thread_id) != Some(target)
+            && !self.authorized(&doc.thread_id, target)
     }
     pub(super) fn dispatched(&mut self, thread: String, target: Destination) {
         self.0.insert(thread, target);

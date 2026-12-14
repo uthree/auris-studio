@@ -103,6 +103,7 @@ impl Command {
             Self::Send(_, prefs, _)
             | Self::AnswerChoice(_, _, _, prefs)
             | Self::SendTo(_, _, prefs, _)
+            | Self::QueuedTo(_, _, prefs, _)
             | Self::Select(_, prefs, _)
             | Self::Recover(_, prefs)
             | Self::Retry(_, prefs) => prefs,
@@ -117,6 +118,26 @@ impl Command {
             command: Box::new(self),
             route,
         }))
+    }
+}
+
+/// A message waiting for the workshop to finish the current round.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedBrief {
+    /// The user's instruction, independent of any later draft.
+    pub text: String,
+    /// References chosen when the message was queued.
+    pub attachments: Vec<PathBuf>,
+}
+
+impl QueuedBrief {
+    /// Move an existing message to the front without disturbing the order of the others.
+    pub fn prioritize(queue: &mut std::collections::VecDeque<Self>, index: usize) -> bool {
+        let Some(message) = queue.remove(index) else {
+            return false;
+        };
+        queue.push_front(message);
+        true
     }
 }
 
@@ -141,6 +162,14 @@ pub enum Command {
     /// [`Command::Send`] aimed at an exact conversation, which need not be the open one: a
     /// message queued in a conversation the user has left goes out once that one is idle.
     SendTo(String, String, Box<AgentPreferences>, Vec<PathBuf>),
+    /// Deliver a waiting brief without replacing a newer draft. The receipt reports
+    /// whether the owner accepted the message into this conversation's history.
+    QueuedTo(
+        String,
+        QueuedBrief,
+        Box<AgentPreferences>,
+        mpsc::Sender<bool>,
+    ),
     /// Answer the latest director question without consuming the typed draft or its files.
     AnswerChoice(String, usize, Vec<usize>, Box<AgentPreferences>),
     /// Choose an exact completed candidate without closing the conversation.
@@ -1148,6 +1177,7 @@ impl Owner {
         match command {
             Command::ThreadDraft(thread, ..)
             | Command::Feedback(thread, ..)
+            | Command::QueuedTo(thread, ..)
             | Command::SendTo(thread, ..) => Some(thread),
             _ => None,
         }
@@ -1158,13 +1188,106 @@ impl Owner {
             other => self.dispatch(other, Route::Configured),
         }
     }
+    fn submit_brief(
+        &mut self,
+        text: String,
+        prefs: AgentPreferences,
+        attachments: Vec<PathBuf>,
+        route: Route,
+        preserve_draft: bool,
+    ) {
+        if text.trim().is_empty() || text.chars().count() > 16000 {
+            self.snapshot.error = Some("Enter 1..16000 characters".into());
+            return;
+        }
+        if !preserve_draft {
+            self.snapshot.document.draft = text.clone();
+            self.snapshot.document.draft_attachments = attachments.clone();
+        }
+        self.route = route;
+        self.prefs = prefs;
+        let attachments = match crate::validate_attachments(&self.prefs, &attachments)
+            .and_then(|()| self.store.capture_attachments(&attachments))
+        {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.snapshot.error = Some(error);
+                return;
+            }
+        };
+        let references = match capture_references(&attachments) {
+            Ok(references) => references,
+            Err(error) => {
+                self.snapshot.error = Some(error);
+                return;
+            }
+        };
+        self.selection_followup = false;
+        self.planned_parent = self
+            .snapshot
+            .document
+            .continuation_candidate()
+            .map(|c| c.id);
+        self.snapshot.error = None;
+        match auris_session::workshop::load_preferences() {
+            Ok(preferences) => self.snapshot.preferences = preferences,
+            Err(e) => {
+                self.snapshot.error = Some(e);
+                return;
+            }
+        }
+        if !preserve_draft {
+            self.snapshot.document.draft.clear();
+            self.snapshot.document.draft_attachments.clear();
+        }
+        self.snapshot.document.messages.push(Message {
+            choices: None,
+            user: true,
+            text,
+            references,
+            attachments,
+        });
+        let selected = self.snapshot.document.continuation_candidate();
+        let voices = auris_session::library::voices_with_settings(&self.settings);
+        let candidate_history: Vec<_> = self.snapshot.document.rounds.iter().enumerate().map(|(round_index, round)| {
+                    json!({"after_message": round.after_message, "candidates": round.candidates.iter().enumerate().map(|(position, candidate)| {
+                        json!({"id": candidate.id, "label": auris_session::workshop::candidate_label(round_index, position), "parent": candidate.parent,
+                            "title": candidate.direction.title, "description": candidate.direction.description,
+                            "feedback": candidate.feedback})
+                    }).collect::<Vec<_>>()})
+                }).collect();
+        let prompt = json!({"conversation_summary": conversation_summary(&self.snapshot.document),
+                    "conversation": self.snapshot.document.model_messages(), "selected": selected, "selected_score":self.planned_parent.and_then(|id| self.snapshot.candidates.get(&id)).map(|c| c.workshop_outline()),
+                    "candidate_history": candidate_history,
+                    "preference_evidence": self.snapshot.preferences.context(), "installed_voices": voices}).to_string();
+        let references = self
+            .snapshot
+            .document
+            .messages
+            .iter()
+            .rev()
+            .find(|message| !message.attachments.is_empty())
+            .map(|message| message.attachments.as_slice())
+            .unwrap_or_default();
+        let references = self.store.owned_attachments(references);
+        match crate::song_ideas::SongPlanner::conversation_with_attachments(
+            self.prefs.clone(),
+            prompt,
+            &references,
+            &self.route,
+        ) {
+            Ok(planner) => self.planner = Some(planner),
+            Err(e) => self.snapshot.error = Some(e),
+        }
+    }
+
     fn dispatch(&mut self, command: Command, route: Route) {
         if let Some(thread) = Self::addressee(&command)
             && thread != self.thread_id()
             && !self.is_parked
         {
             let thread = thread.to_owned();
-            if matches!(command, Command::SendTo(..))
+            if matches!(command, Command::SendTo(..) | Command::QueuedTo(..))
                 && !self.parked.contains_key(&thread)
                 && let Err(error) = self.park(&thread)
             {
@@ -1176,6 +1299,16 @@ impl Owner {
                 owner.publish(true);
                 return;
             }
+        }
+        if let Command::QueuedTo(thread, brief, prefs, receipt) = command {
+            if thread != self.thread_id() || self.busy() || self.snapshot.document.archived {
+                let _ = receipt.send(false);
+                return;
+            }
+            let before = self.snapshot.document.messages.len();
+            self.submit_brief(brief.text, *prefs, brief.attachments, route, true);
+            let _ = receipt.send(self.snapshot.document.messages.len() > before);
+            return;
         }
         let answering = matches!(command, Command::AnswerChoice(..));
         let command = match command {
@@ -1268,89 +1401,7 @@ impl Owner {
             Command::Send(text, prefs, attachments)
                 if self.planner.is_none() && self.jobs.is_empty() =>
             {
-                if text.trim().is_empty() || text.chars().count() > 16000 {
-                    self.snapshot.error = Some("Enter 1..16000 characters".into());
-                    return;
-                }
-                if !answering {
-                    self.snapshot.document.draft = text.clone();
-                    self.snapshot.document.draft_attachments = attachments.clone();
-                }
-                self.route = route;
-                self.prefs = *prefs;
-                let attachments = match crate::validate_attachments(&self.prefs, &attachments)
-                    .and_then(|()| self.store.capture_attachments(&attachments))
-                {
-                    Ok(paths) => paths,
-                    Err(error) => {
-                        self.snapshot.error = Some(error);
-                        return;
-                    }
-                };
-                let references = match capture_references(&attachments) {
-                    Ok(references) => references,
-                    Err(error) => {
-                        self.snapshot.error = Some(error);
-                        return;
-                    }
-                };
-                self.selection_followup = false;
-                self.planned_parent = self
-                    .snapshot
-                    .document
-                    .continuation_candidate()
-                    .map(|c| c.id);
-                self.snapshot.error = None;
-                match auris_session::workshop::load_preferences() {
-                    Ok(preferences) => self.snapshot.preferences = preferences,
-                    Err(e) => {
-                        self.snapshot.error = Some(e);
-                        return;
-                    }
-                }
-                if !answering {
-                    self.snapshot.document.draft.clear();
-                    self.snapshot.document.draft_attachments.clear();
-                }
-                self.snapshot.document.messages.push(Message {
-                    choices: None,
-                    user: true,
-                    text,
-                    references,
-                    attachments,
-                });
-                let selected = self.snapshot.document.continuation_candidate();
-                let voices = auris_session::library::voices_with_settings(&self.settings);
-                let candidate_history: Vec<_> = self.snapshot.document.rounds.iter().enumerate().map(|(round_index, round)| {
-                    json!({"after_message": round.after_message, "candidates": round.candidates.iter().enumerate().map(|(position, candidate)| {
-                        json!({"id": candidate.id, "label": auris_session::workshop::candidate_label(round_index, position), "parent": candidate.parent,
-                            "title": candidate.direction.title, "description": candidate.direction.description,
-                            "feedback": candidate.feedback})
-                    }).collect::<Vec<_>>()})
-                }).collect();
-                let prompt = json!({"conversation_summary": conversation_summary(&self.snapshot.document),
-                    "conversation": self.snapshot.document.model_messages(), "selected": selected, "selected_score":self.planned_parent.and_then(|id| self.snapshot.candidates.get(&id)).map(|c| c.workshop_outline()),
-                    "candidate_history": candidate_history,
-                    "preference_evidence": self.snapshot.preferences.context(), "installed_voices": voices}).to_string();
-                let references = self
-                    .snapshot
-                    .document
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|message| !message.attachments.is_empty())
-                    .map(|message| message.attachments.as_slice())
-                    .unwrap_or_default();
-                let references = self.store.owned_attachments(references);
-                match crate::song_ideas::SongPlanner::conversation_with_attachments(
-                    self.prefs.clone(),
-                    prompt,
-                    &references,
-                    &self.route,
-                ) {
-                    Ok(planner) => self.planner = Some(planner),
-                    Err(e) => self.snapshot.error = Some(e),
-                }
+                self.submit_brief(text, *prefs, attachments, route, answering);
             }
             Command::Select(id, prefs, message) if self.snapshot.candidates.contains_key(&id) => {
                 if self.selection_followup
@@ -3694,6 +3745,41 @@ mod tests {
             prompt["selected_score"]["tracks"][0]["name"],
             "Original drums"
         );
+    }
+
+    #[test]
+    fn workshop_queue_preserves_new_drafts_and_acknowledges_only_accepted_briefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _) = mpsc::channel();
+        let mut owner = Owner::new(Store::new(dir.path().into()), Settings::default(), events);
+        let thread = owner.thread_id().to_owned();
+        owner.snapshot.document.draft = "later".into();
+        let mut queue = ["first", "second", "third"]
+            .map(|text| QueuedBrief {
+                text: text.into(),
+                attachments: vec![],
+            })
+            .into_iter()
+            .collect();
+        assert!(!QueuedBrief::prioritize(&mut queue, 3));
+        assert!(QueuedBrief::prioritize(&mut queue, 1));
+        assert_eq!(queue[1].text, "first");
+        for (text, accepted) in [("", false), ("second", true)] {
+            let (tx, rx) = mpsc::channel();
+            owner.command(Command::QueuedTo(
+                thread.clone(),
+                QueuedBrief {
+                    text: text.into(),
+                    attachments: vec![],
+                },
+                Box::default(),
+                tx,
+            ));
+            assert_eq!(rx.recv().unwrap(), accepted);
+            assert_eq!(owner.snapshot.document.draft, "later");
+        }
+        assert_eq!(owner.snapshot.document.messages.len(), 1);
+        assert_eq!(owner.snapshot.document.messages[0].text, queue[0].text);
     }
 
     #[test]

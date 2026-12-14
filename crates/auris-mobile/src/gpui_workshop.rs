@@ -25,6 +25,9 @@ use std::{
 
 use crate::workshop_files::{Destination, HistoryAccess};
 
+#[path = "gpui_workshop/queue.rs"]
+mod queue;
+
 struct Transfer {
     thread: String,
     target: Destination,
@@ -78,6 +81,7 @@ impl Audition {
 pub(super) struct State {
     pub(super) open: bool,
     references: References,
+    queues: std::collections::BTreeMap<String, queue::Queue>,
     history: HistoryAccess,
     transfer: Option<Transfer>,
     saved: Option<String>,
@@ -250,6 +254,7 @@ impl PianoRoll {
                                 clock = std::time::Instant::now();
                                 cx.notify();
                             }
+                            view.poll_workshop_queue(cx);
                         })
                         .is_err()
                     {
@@ -539,7 +544,8 @@ impl PianoRoll {
             }
         };
         let prefs = match &command {
-            Command::AnswerChoice(_, _, _, p)
+            Command::QueuedTo(_, _, p, _)
+            | Command::AnswerChoice(_, _, _, p)
             | Command::SendTo(_, _, p, _)
             | Command::Select(_, p, _)
             | Command::Recover(_, p)
@@ -638,6 +644,9 @@ impl PianoRoll {
         self.workshop.menu = None;
         self.workshop.deleting = None;
         self.close_agent_file_preview();
+        for queue in self.workshop.queues.values_mut() {
+            queue.paused = true;
+        }
         self.workshop.references = Default::default();
         self.workshop.opening = None;
         self.workshop.correction = None;
@@ -892,11 +901,17 @@ impl PianoRoll {
             if s.planning || !s.progress.is_empty() {
                 header = header.child(button("workshop-stop", t(Key::WorkshopCancel)).on_click(
                     cx.listener(|v, _, _, cx| {
+                        if let Some(s) = &v.workshop.snapshot
+                            && let Some(queue) = v.workshop.queues.get_mut(&s.document.thread_id)
+                        {
+                            queue.paused = true;
+                        }
                         v.workshop.send(Ok(Command::Stop(None)));
                         cx.notify();
                     }),
                 ));
-            } else {
+            }
+            {
                 header = header.child(button("workshop-attach", t(Key::AttachFiles)).on_click(
                     cx.listener(|view, _, _, cx| {
                         view.workshop.error = view.pick_workshop_reference().err();
@@ -922,11 +937,7 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(7.))
-            .children(self.workshop_files(
-                doc,
-                pending || s.planning || !s.progress.is_empty(),
-                cx,
-            ));
+            .children(self.workshop_files(doc, pending, cx));
         let idle = !pending && !s.planning && s.progress.is_empty();
         if idle && !doc.rounds.is_empty() {
             let thread = doc.thread_id.clone();
@@ -1790,10 +1801,11 @@ impl PianoRoll {
         frame
             .child(header)
             .child(body)
-            .when(idle || state.composer.is_some(), |frame| {
+            .children(self.workshop_queue_view(queue_height, cx))
+            .when(!pending || state.composer.is_some(), |frame| {
                 frame.child(crate::gpui_agent::inline_composer(
                     &doc.draft,
-                    t(Key::WorkshopSend),
+                    state.submit_label(),
                     cx,
                     Self::focus_workshop_composer,
                     |view, cx| {
@@ -2052,13 +2064,13 @@ impl PianoRoll {
     fn focus_workshop_composer(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.workshop;
         let Some(s) = &state.snapshot else { return };
-        if state.pending() || s.planning || !s.progress.is_empty() {
+        if state.pending() {
             return;
         }
         match crate::gpui_text_input::focus_composer(
             t(Key::WorkshopMessage),
             &s.document.draft,
-            t(Key::WorkshopSend),
+            state.submit_label(),
             &self.agent.workshop_commands(),
         ) {
             Ok(receiver) => {
@@ -2091,12 +2103,7 @@ impl PianoRoll {
         cx.notify();
         let Some(value) = value else { return };
         let Some(s) = &state.snapshot else { return };
-        if !state.open
-            || s.document.thread_id != thread
-            || state.pending()
-            || s.planning
-            || !s.progress.is_empty()
-        {
+        if !state.open || s.document.thread_id != thread || state.pending() {
             return;
         }
         if let Some(text) = value.strip_prefix('S')
@@ -2113,14 +2120,19 @@ impl PianoRoll {
         let Some(s) = &self.workshop.snapshot else {
             return;
         };
-        if !self.workshop.open || self.workshop.pending() || s.planning || !s.progress.is_empty() {
+        if !self.workshop.open || self.workshop.pending() {
             return;
         }
         let thread = s.document.thread_id.clone();
         let files = s.document.draft_attachments.clone();
         self.workshop.help = None;
         if text.trim().starts_with('/') {
-            match self.agent.workshop_control(text.trim()) {
+            let result = if (s.planning || !s.progress.is_empty()) && text.trim() != "/help" {
+                Err(t(Key::AgentSlashBusy).to_owned())
+            } else {
+                self.agent.workshop_control(text.trim())
+            };
+            match result {
                 Ok(help) => {
                     self.workshop.help = help;
                     self.workshop.choosing_model = self.agent.workshop_models_open();
@@ -2135,6 +2147,12 @@ impl PianoRoll {
                         .send(Ok(Command::ThreadDraft(thread, text, files)));
                     self.workshop.error = Some(error);
                 }
+            }
+        } else if self.workshop.should_queue() {
+            if let Err(error) = self.queue_workshop_text(&thread, &text) {
+                self.workshop
+                    .send(Ok(Command::ThreadDraft(thread, text, files)));
+                self.workshop.error = Some(error);
             }
         } else {
             let command = self.workshop_submission(&thread).map(|(prefs, files)| {
@@ -2154,14 +2172,21 @@ impl PianoRoll {
         &self,
         thread: &str,
     ) -> Result<(auris_session::AgentPreferences, Vec<PathBuf>), String> {
-        let prefs = self.agent.workshop_preferences()?;
         let doc = &self
             .workshop
             .snapshot
             .as_ref()
             .ok_or(t(Key::WorkshopThreadUnavailable))?
             .document;
-        let files = &doc.draft_attachments;
+        self.check_workshop_files(thread, &doc.draft_attachments)
+    }
+
+    fn check_workshop_files(
+        &self,
+        thread: &str,
+        files: &[PathBuf],
+    ) -> Result<(auris_session::AgentPreferences, Vec<PathBuf>), String> {
+        let prefs = self.agent.workshop_preferences()?;
         if !files.is_empty() {
             let store = self.agent.workshop_store()?.thread(thread)?;
             self.workshop
@@ -2170,7 +2195,7 @@ impl PianoRoll {
                 .check(&store, thread, files)
                 .map_err(|file| attachment_label(file, true, t(Key::AgentReattachReference)))?;
         }
-        Ok((prefs, files.clone()))
+        Ok((prefs, files.to_vec()))
     }
 
     fn workshop_files(&self, doc: &Document, busy: bool, cx: &Context<Self>) -> Option<Div> {

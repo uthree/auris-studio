@@ -90,12 +90,7 @@ impl SongWorkshop {
     }
 }
 
-/// One message waiting for the workshop to be idle again.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct QueuedBrief {
-    pub(crate) text: String,
-    pub(crate) attachments: Vec<std::path::PathBuf>,
-}
+pub(crate) use auris_agent::workshop::QueuedBrief;
 
 impl AurisApp {
     /// Moves the composer's message into the queue, at the back or, to interrupt, the front.
@@ -179,10 +174,9 @@ impl AurisApp {
         let Some(s) = &mut self.song_workshop else {
             return;
         };
-        let Some(message) = s.queued.remove(index) else {
+        if !QueuedBrief::prioritize(&mut s.queued, index) {
             return;
-        };
-        s.queued.push_front(message);
+        }
         s.queue_paused = false;
         if s.busy() && !s.switching {
             s.stop();
