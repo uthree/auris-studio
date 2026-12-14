@@ -27,10 +27,49 @@ pub(crate) fn instruction(mode: Mode) -> &'static str {
     }
 }
 
+/// A production operation changes conversation metadata only. Its subsequent
+/// document inspection gets a separate permission and exact command permit.
+pub(crate) fn production_permission(args: &serde_json::Value) -> Option<Operation> {
+    let fields = args.as_object()?;
+    if fields.len() != 1 {
+        return None;
+    }
+    serde_json::from_value::<auris_session::production_record::Operation>(
+        fields.get("operation")?.clone(),
+    )
+    .ok()?;
+    Operation::parse("production_record", args).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn production_permissions_distinguish_notes_from_inspection() {
+        let read = production_permission(&json!({"operation":{"kind":"read"}})).unwrap();
+        let remove =
+            production_permission(&json!({"operation":{"kind":"remove","key":"verse"}})).unwrap();
+        assert!(!read.mutating && remove.mutating);
+        assert!(
+            production_permission(
+                &json!({"operation":{"kind":"read"},"command":{"action":"sing"}})
+            )
+            .is_none()
+        );
+        assert!(production_permission(&json!({"operation":{"kind":"enter_phase"}})).is_none());
+        let mut policy = Policy::default();
+        assert_eq!(decision(&policy, &remove, true), Decision::Ask);
+        for mode in [Mode::ReadOnly, Mode::Plan] {
+            policy.mode = mode;
+            assert_eq!(decision(&policy, &read, false), Decision::Allow);
+            assert!(matches!(
+                decision(&policy, &remove, true),
+                Decision::Deny(_)
+            ));
+        }
+    }
 
     #[test]
     fn restricted_modes_allow_voice_inspection_but_deny_render_and_selection() {

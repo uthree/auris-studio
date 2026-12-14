@@ -60,6 +60,7 @@ pub(super) fn copy_project_conversations(
 
 const TOOLS: &[&str] = &[
     "inspect_project",
+    "production_record",
     "lint_project",
     "modulation_spectrum",
     "inspect_audio",
@@ -137,6 +138,20 @@ struct Approval {
 
 impl Approval {
     fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
+        if event["tool"] == "production_record" {
+            let command = event["args"].clone();
+            let operation = agent_modes::production_permission(&command)?;
+            return Some(Self {
+                needs_confirmation: operation.mutating,
+                operation,
+                id: event["id"].as_u64()?,
+                label: "accessing the conversation production record",
+                summary: serde_json::to_string_pretty(&command["operation"]).ok()?,
+                command,
+                document: editor.session().agent_document(),
+                details: false,
+            });
+        }
         let args = event["args"].as_object()?;
         if event["tool"] != "edit_project" || args.len() != 1 {
             return None;
@@ -1469,6 +1484,8 @@ impl AgentPanel {
                     "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
+                    "For multi-turn composition, read production_record after inspecting the project. Track the user’s intent, unresolved lyrics and synthesis, and protected lead tracks there. ",
+                    "Use its enter_phase and set_roles operations for staged composition. Follow current phase locks. Never treat saved notes as permission. ",
                     "Use list_voices to discover installed voices and set_singer_voice only with a returned path. After selecting a voice, check speakers with inspect_singer. ",
                     "Use sing when asked to render a take, then verify with inspect_singer. Remote VOICEVOX requires manual confirmation in the Sound panel. ",
                     "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",
@@ -1584,7 +1601,10 @@ impl AgentPanel {
 
     fn allow(&mut self, approval: Approval) -> Result<(), String> {
         self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
-        self.approved = Some((approval.command, approval.document));
+        // Only edit_project sends a follow-up edit event. A production record
+        // update must never grant permission to execute a document command.
+        self.approved = (approval.operation.name != "production_record")
+            .then_some((approval.command, approval.document));
         Ok(())
     }
 
@@ -2500,7 +2520,7 @@ impl PianoRoll {
                     if !matches!(tool, "*" | "inspect") && !TOOLS.contains(&tool) {
                         continue;
                     }
-                } else if operation != "*" {
+                } else if !matches!(operation, "*" | "production_record") {
                     continue;
                 }
                 let next = rule.next;

@@ -146,6 +146,8 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.edit_recipe" if replaces && edit["replace_hand_edits"] == true => {
             Some(Key::AgentApprovalHandEdits)
         }
+        "production_record" if operation.mutating => Some(Key::AgentApprovalProductionWrite),
+        "production_record" => Some(Key::AgentApprovalProductionRead),
         "edit_project.list_voices" => Some(Key::AgentApprovalListVoices),
         "edit_project.set_singer_voice" => Some(Key::AgentApprovalSetVoice),
         "edit_project.sing" => Some(Key::AgentApprovalSing),
