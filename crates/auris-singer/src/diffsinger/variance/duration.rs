@@ -1,4 +1,5 @@
 //! Align DiffSinger duration predictions to vowel onsets on the score clock.
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use auris_vocal::{SingerFrames, SingerScore, is_syllabic};
@@ -78,7 +79,7 @@ impl Predictor {
         frames: &mut SingerFrames,
         notes: &SingerScore,
         speaker: Option<&str>,
-        strength: f32,
+        config: &crate::diffsinger::DsConfig,
     ) -> Result<Vec<ExpressionSpan>, SingError> {
         let (phones, groups) = layout(frames, notes);
         if groups
@@ -124,8 +125,38 @@ impl Predictor {
                 "DiffSinger duration output must contain one finite value per phoneme".into(),
             ));
         }
-        Ok(apply(frames, &phones, &groups, weights, strength))
+        Ok(apply(
+            frames,
+            &phones,
+            &groups,
+            weights,
+            config.duration_strength,
+            config.onsets(speaker),
+        ))
     }
+}
+
+// Override the host onset only for a single consonant after a closure.
+// The preceding gap sets the local pulse. Leave at least half the available
+// syllable to its vowel, even before a pickup for the following note.
+fn onset_frames(
+    symbol: &str,
+    host: usize,
+    gap: usize,
+    available: usize,
+    hop: f64,
+    profile: Option<&BTreeMap<String, u16>>,
+) -> usize {
+    let alias = if symbol == "ɕ" { "sh" } else { symbol };
+    let default = match symbol {
+        "t" | "k" | "p" => ((0.040 / hop).round() as usize).max(1).min(host),
+        _ => host,
+    };
+    let Some(ms) = profile.and_then(|p| p.get(alias)) else {
+        return default;
+    };
+    let requested = (f64::from(*ms) / (1000.0 * hop)).round() as usize;
+    requested.min(gap).min(available / 2).max(1)
 }
 
 fn apply(
@@ -134,10 +165,11 @@ fn apply(
     groups: &[Group],
     weights: &[f32],
     strength: f32,
+    profile: Option<&BTreeMap<String, u16>>,
 ) -> Vec<ExpressionSpan> {
     let old = frames.clone();
     let mut spans = Vec::new();
-    for group in groups {
+    for (index, group) in groups.iter().enumerate() {
         if group.pinned {
             continue;
         }
@@ -205,12 +237,14 @@ fn apply(
                     && next.note_start == phone.note_start
                     && is_syllabic(nucleus)
                 {
-                    let length = match symbol.as_str() {
-                        "t" | "k" | "p" => ((0.040 / old.hop_seconds).round() as usize)
-                            .max(1)
-                            .min(src.len()),
-                        _ => src.len(),
-                    };
+                    let length = onset_frames(
+                        symbol,
+                        src.len(),
+                        groups[index - 1].frames.len(),
+                        count - reserved + minimum[i + 1],
+                        old.hop_seconds,
+                        profile,
+                    );
                     target = (group.frames.start + length).min(group.frames.end - reserved);
                 }
             }
@@ -266,12 +300,23 @@ mod tests {
     }
 
     #[test]
+    fn profiles_respect_the_gap_and_the_remaining_vowel_budget() {
+        let settings = BTreeMap::from([("sh".to_string(), 90), ("k".to_string(), 55)]);
+        let onset = |s, gap, room| onset_frames(s, 60, gap, room, 0.001, Some(&settings));
+        assert_eq!(onset("ɕ", 120, 240), 90);
+        assert_eq!(onset("ɕ", 75, 240), 75);
+        assert_eq!(onset("ɕ", 120, 100), 50);
+        assert_eq!(onset("k", 120, 240), 55);
+        assert_eq!(onset("t", 120, 240), 40);
+    }
+
+    #[test]
     fn a_written_closure_survives_the_next_stop() {
         let (mut frames, mut notes) = syllable(false);
         frames.inventory[0] = "ʔ".into();
         notes.notes[0].key = Some(67);
         let (phones, groups) = layout(&frames, &notes);
-        apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1.0);
+        apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1.0, None);
         assert_eq!(&frames.phonemes[..6], &[0, 0, 0, 0, 0, 1]);
     }
 
@@ -293,7 +338,7 @@ mod tests {
                 frames.f0_hz.resize(45, 440.);
                 notes.notes[1].frame_length = 40;
                 let (phones, groups) = layout(&frames, &notes);
-                apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1.);
+                apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1., None);
                 assert_eq!(
                     frames.phonemes.iter().position(|&p| p == 2),
                     Some(5 + expected)
@@ -306,7 +351,7 @@ mod tests {
     fn partial_timing_moves_the_boundary_and_only_extends_pitch_before_the_beat() {
         let (mut frames, notes) = syllable(false);
         let (phones, groups) = layout(&frames, &notes);
-        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.], 0.5);
+        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.], 0.5, None);
         assert_eq!(frames.phonemes, [0, 0, 0, 0, 1, 1, 2, 2, 2, 2]);
         assert_eq!(spans[0].frames, 4..5);
         assert_eq!(frames.f0_hz[3], 0.);
@@ -317,7 +362,7 @@ mod tests {
     fn pickup_borrows_only_from_the_end_of_a_rest() {
         let (mut frames, notes) = syllable(false);
         let (phones, groups) = layout(&frames, &notes);
-        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.], 1.0);
+        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.], 1.0, None);
         assert_eq!(frames.phonemes, [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
         assert_eq!(&frames.energy[3..6], &[0.2, 0.4, 0.7]);
         assert_eq!(spans[0].frames, 3..5);
@@ -329,7 +374,7 @@ mod tests {
         let (mut frames, notes) = syllable(false);
         frames.inventory[1] = "m".into();
         let (phones, groups) = layout(&frames, &notes);
-        apply(&mut frames, &phones, &groups, &[0.5, 29., 7.], 1.0);
+        apply(&mut frames, &phones, &groups, &[0.5, 29., 7.], 1.0, None);
         assert_eq!(frames.phonemes, [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
     }
 
@@ -339,7 +384,7 @@ mod tests {
         notes.notes[0].key = Some(67);
         frames.phonemes[..5].fill(2);
         let (phones, groups) = layout(&frames, &notes);
-        apply(&mut frames, &phones, &groups, &[12., 0.1, 5.], 1.0);
+        apply(&mut frames, &phones, &groups, &[12., 0.1, 5.], 1.0, None);
         assert_eq!(frames.phonemes, [2, 2, 2, 1, 1, 2, 2, 2, 2, 2]);
     }
 
@@ -348,7 +393,7 @@ mod tests {
         let (mut frames, notes) = syllable(true);
         let before = frames.clone();
         let (phones, groups) = layout(&frames, &notes);
-        assert!(apply(&mut frames, &phones, &groups, &[1., 100., 0.], 1.0).is_empty());
+        assert!(apply(&mut frames, &phones, &groups, &[1., 100., 0.], 1.0, None).is_empty());
         assert_eq!(frames, before);
     }
 }

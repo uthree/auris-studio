@@ -59,7 +59,21 @@ preceding syllable has room for it. Notes with explicit
 phoneme lengths retain their timing. For Japanese lyrics, a gap following a written
 trailing sokuon reserves the closure, just like a separate sokuon note.
 The duration predictor keeps the next single consonant within its host
-allocation and limits /t/, /k/ and /p/ to about 40 ms at full strength.
+allocation and limits /t/, /k/ and /p/ to about 40 ms at full strength by default.
+An optional `sokuon_ms` section in the main bank config sets targets in
+milliseconds (1–200) for a single consonant after this closure. For example:
+
+```yaml
+sokuon_ms:
+  "*": {sh: 88}
+  alto: {sh: 96, k: 50, p: 48}
+```
+
+A matching speaker name replaces the entire wildcard profile. Omitted
+consonants use the default timing. Supported keys are `t`, `k`, `p` and
+`sh` (ɕ). The target is capped by the closure duration and half the
+syllable time left after reserving the next pickup, on the model frame grid.
+These values are examples for auditioning a bank.
 Set `predict_dur: false` in the main bank config
 to keep the host timings.
 

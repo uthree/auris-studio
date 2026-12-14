@@ -65,7 +65,16 @@ struct DsConfig {
     pitch_strength: f32,
     sustain_strength: f32,
     duration_strength: f32,
+    sokuon_ms: BTreeMap<String, BTreeMap<String, u16>>,
     speakers: Option<Vec<String>>,
+}
+
+impl DsConfig {
+    fn onsets(&self, speaker: Option<&str>) -> Option<&BTreeMap<String, u16>> {
+        speaker
+            .and_then(|name| self.sokuon_ms.get(name))
+            .or_else(|| self.sokuon_ms.get("*"))
+    }
 }
 
 impl Default for DsConfig {
@@ -99,6 +108,7 @@ impl Default for DsConfig {
             pitch_strength: 1.0,
             sustain_strength: 1.0,
             duration_strength: 1.0,
+            sokuon_ms: BTreeMap::new(),
             speakers: None,
         }
     }
@@ -579,8 +589,8 @@ impl DiffSingerBackend {
 }
 
 impl SingingBackend for DiffSingerBackend {
-    fn synthesis_settings(&self, _speaker: u32) -> BTreeMap<String, String> {
-        BTreeMap::from([
+    fn synthesis_settings(&self, speaker: u32) -> BTreeMap<String, String> {
+        let mut settings = BTreeMap::from([
             ("steps".into(), DEFAULT_STEPS.to_string()),
             (
                 "duration_strength".into(),
@@ -622,7 +632,20 @@ impl SingingBackend for DiffSingerBackend {
             ("mel_bins".into(), self.config.num_mel_bins.to_string()),
             ("mel_base".into(), self.config.mel_base.clone()),
             ("hop_size".into(), self.config.hop_size.to_string()),
-        ])
+        ]);
+        let name = self
+            .resources
+            .speakers
+            .get(speaker as usize)
+            .map(String::as_str);
+        if self.duration.is_some()
+            && let Some(profile) = self.config.onsets(name)
+        {
+            for (key, ms) in profile {
+                settings.insert(format!("sokuon_ms.{key}"), ms.to_string());
+            }
+        }
+        settings
     }
     fn synthesis_identity(&mut self, speaker: u32) -> auris_core::synthesis::SynthesisIdentity {
         let mut identity = crate::backend::local_identity(self.kind(), self.info(), speaker);
@@ -750,7 +773,7 @@ impl SingingBackend for DiffSingerBackend {
                     .get(speaker as usize)
                     .map(String::as_str);
                 let spans = if let Some(duration) = &mut backend.duration {
-                    duration.retime(&mut input, notes, name, backend.config.duration_strength)?
+                    duration.retime(&mut input, notes, name, &backend.config)?
                 } else {
                     vec![]
                 };
@@ -1116,6 +1139,19 @@ fn read_lines(path: &Path) -> Result<(Vec<String>, Vec<i64>), SingError> {
 }
 
 fn validate_config(config: &DsConfig) -> Result<(), SingError> {
+    if config.sokuon_ms.len() > MAX_COLLECTION_ITEMS
+        || config.sokuon_ms.iter().any(|(name, map)| {
+            name.is_empty()
+                || name.len() > MAX_NAME_BYTES
+                || map.iter().any(|(phone, ms)| {
+                    !matches!(phone.as_str(), "t" | "k" | "p" | "sh") || !(1..=200).contains(ms)
+                })
+        })
+    {
+        return Err(SingError::Metadata(
+            "Invalid DiffSinger sokuon_ms profile: expected t, k, p or sh in 1..=200 ms".into(),
+        ));
+    }
     for (name, strength) in [
         ("pitch_strength", config.pitch_strength),
         ("sustain_strength", config.sustain_strength),
@@ -1296,6 +1332,26 @@ mod tests {
         };
         assert_eq!(score.model_tokens(&ids), [2, 2, 9, 9]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn singer_onsets_override_the_bank_profile() {
+        let mut config = valid_config();
+        config.sokuon_ms = serde_yaml_ng::from_str(
+            r#""*": {sh: 80}
+alto: {sh: 96}"#,
+        )
+        .unwrap();
+        assert_eq!(config.onsets(None).unwrap()["sh"], 80);
+        assert_eq!(config.onsets(Some("alto")).unwrap()["sh"], 96);
+        assert_eq!(config.onsets(Some("other")).unwrap()["sh"], 80);
+        validate_config(&config).unwrap();
+        config
+            .sokuon_ms
+            .get_mut("alto")
+            .unwrap()
+            .insert("sh".into(), 0);
+        assert!(validate_config(&config).is_err());
     }
 
     #[test]
