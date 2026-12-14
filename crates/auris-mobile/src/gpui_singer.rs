@@ -233,7 +233,11 @@ impl SingerPanel {
                             button(("singer-voice-choice", index), name.clone())
                                 .min_h(px(44.))
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.run_singer_action(track, Action::Choose(path.clone()), cx);
+                                    view.run_singer_action(
+                                        track,
+                                        Action::Choose(path.clone(), None),
+                                        cx,
+                                    );
                                 })),
                         )
                         .when(
@@ -293,7 +297,7 @@ impl SingerPanel {
 }
 
 enum Action {
-    Choose(PathBuf),
+    Choose(PathBuf, Option<String>),
     ChooseProject(StagedVoiceBank),
     Speakers,
     Sing(Option<Box<VoicevoxConnection>>),
@@ -426,7 +430,7 @@ impl PianoRoll {
         }
         let session = editor.singer_session();
         let path = match &action {
-            Action::Choose(path) => path.clone(),
+            Action::Choose(path, _) => path.clone(),
             Action::ChooseProject(bank) => bank.entry().to_owned(),
             Action::Sing(confirmation) => {
                 let info = session
@@ -451,7 +455,7 @@ impl PianoRoll {
         };
         let release = session.release_other_singer_models(&path);
         let job = match action {
-            Action::Choose(_) | Action::ChooseProject(_) => {
+            Action::Choose(..) | Action::ChooseProject(_) => {
                 session.begin_local_singer_voice_load(&path)
             }
             Action::Speakers | Action::Sing(_) => session.begin_singer_track_voice_load(track)?,
@@ -580,7 +584,11 @@ impl PianoRoll {
                 return Ok(None);
             };
             match action {
-                Action::Choose(_) => session.set_singer_voice_from_load(track, &load)?,
+                Action::Choose(_, speaker) => session.set_singer_voice_selection_from_load(
+                    track,
+                    &load,
+                    speaker.as_deref(),
+                )?,
                 Action::ChooseProject(bank) => {
                     session.set_singer_voice_from_load(track, &load)?;
                     bank.publish();

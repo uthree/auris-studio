@@ -33,31 +33,46 @@ fn read_policy(view: &mut PianoRoll, style: VoicevoxStyle, cx: &mut Context<Pian
     );
 }
 
-#[derive(Clone, Copy)]
-enum Field {
-    Name,
-    Url,
-    SampleRate,
-    FrameRate,
+use super::super::voicevox_form::{self, Field};
+
+struct Draft {
+    name: String,
+    url: String,
+    style: String,
+    query: String,
+    decode: String,
+    sample_rate: String,
+    frame_rate: String,
 }
 
-impl Field {
-    fn label(self) -> Key {
-        match self {
-            Self::Name => Key::VoiceSetupName,
-            Self::Url => Key::VoiceSetupUrl,
-            Self::SampleRate => Key::VoiceSetupSampleRate,
-            Self::FrameRate => Key::VoiceSetupFrameRate,
+impl From<VoicevoxSetup> for Draft {
+    fn from(setup: VoicevoxSetup) -> Self {
+        Self {
+            name: setup.name,
+            url: setup.url,
+            style: setup.style_name,
+            query: setup.query_style_id.to_string(),
+            decode: setup.decode_style_id.to_string(),
+            sample_rate: setup.sample_rate.to_string(),
+            frame_rate: setup.frame_rate.to_string(),
         }
     }
+}
 
-    fn value(self, setup: &VoicevoxSetup) -> String {
-        match self {
-            Self::Name => setup.name.clone(),
-            Self::Url => setup.url.clone(),
-            Self::SampleRate => setup.sample_rate.to_string(),
-            Self::FrameRate => setup.frame_rate.to_string(),
+impl Draft {
+    fn value(&self, field: Field) -> &str {
+        match field {
+            Field::Name => &self.name,
+            Field::Url => &self.url,
+            Field::Style => &self.style,
+            Field::Query => &self.query,
+            Field::Decode => &self.decode,
+            Field::SampleRate => &self.sample_rate,
+            Field::FrameRate => &self.frame_rate,
         }
+    }
+    fn parse(&self) -> Result<VoicevoxSetup, String> {
+        voicevox_form::parse(ui_language(), |field| self.value(field))
     }
 }
 
@@ -86,7 +101,7 @@ impl StyleSlot {
 pub(super) struct Setup {
     pub(super) track: TrackId,
     identity: Arc<()>,
-    draft: VoicevoxSetup,
+    draft: Draft,
     policy: Policy,
     catalog: Option<VoicevoxCatalog>,
     menu: Option<StyleSlot>,
@@ -104,7 +119,7 @@ impl Setup {
                 format!(
                     "{} · {}",
                     field.label().get(ui_language()),
-                    field.value(&self.draft)
+                    self.draft.value(field)
                 ),
             )
             .on_click(cx.listener(move |view, _, _, cx| view.edit_voicevox_field(track, field, cx)))
@@ -126,15 +141,12 @@ impl Setup {
                 button("voicevox-check", Key::VoiceSetupCheck.get(ui_language()))
                     .on_click(cx.listener(move |view, _, _, cx| view.check_voicevox(track, cx))),
             );
-        let Some(catalog) = &self.catalog else {
-            return pane.child(Key::VoiceSetupChooseSingers.get(ui_language()));
-        };
-        let style =
-            |id: &'static str, slot: StyleSlot, selected: u32| {
+        let pane = if let Some(catalog) = &self.catalog {
+            let style = |id: &'static str, slot: StyleSlot, selected: &str| {
                 let label = slot
                     .list(catalog)
                     .iter()
-                    .find(|style| style.id == selected)
+                    .find(|style| Some(style.id) == selected.parse::<u32>().ok())
                     .map_or_else(|| selected.to_string(), VoicevoxStyle::label);
                 div()
                     .flex()
@@ -156,7 +168,7 @@ impl Setup {
                     .children(
                         slot.list(catalog)
                             .iter()
-                            .find(|s| s.id == selected)
+                            .find(|s| Some(s.id) == selected.parse::<u32>().ok())
                             .map(|style| {
                                 let style = style.clone();
                                 button((id, 0usize), Key::VoicePolicyOpen.get(ui_language()))
@@ -167,86 +179,98 @@ impl Setup {
                             }),
                     )
             };
-        pane.child(messages::voicevox_engine_connected(
-            ui_language(),
-            &catalog.version,
-        ))
-        .child(style(
-            "voicevox-melody",
-            StyleSlot::Melody,
-            self.draft.query_style_id,
-        ))
-        .child(style(
-            "voicevox-singing",
-            StyleSlot::Singing,
-            self.draft.decode_style_id,
-        ))
-        .children(self.policy.render(&self.draft.url, ui_language()))
-        .children(self.menu.map(|slot| {
-            div()
-                .id("voicevox-setup-style-list")
-                .max_h(px(216.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .children(slot.list(catalog).iter().enumerate().map(|(index, style)| {
-                    let style = style.clone();
-                    button(("voicevox-setup-style", index), style.label())
-                        .flex_shrink_0()
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(form) = view.voicevox_setup(track) {
-                                form.set_style(slot, &style);
-                                form.menu = None;
-                                cx.notify();
-                            }
-                        }))
-                }))
-        }))
-        .child(
-            button(
-                "voicevox-advanced",
-                Key::VoiceSetupAdvanced.get(ui_language()),
+            pane.child(messages::voicevox_engine_connected(
+                ui_language(),
+                &catalog.version,
+            ))
+            .child(style(
+                "voicevox-melody",
+                StyleSlot::Melody,
+                &self.draft.query,
+            ))
+            .child(style(
+                "voicevox-singing",
+                StyleSlot::Singing,
+                &self.draft.decode,
+            ))
+            .children(self.policy.render(&self.draft.url, ui_language()))
+            .children(self.menu.map(|slot| {
+                div()
+                    .id("voicevox-setup-style-list")
+                    .max_h(px(216.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(slot.list(catalog).iter().enumerate().map(|(index, style)| {
+                        let style = style.clone();
+                        button(("voicevox-setup-style", index), style.label())
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(form) = view.voicevox_setup(track) {
+                                    form.set_style(slot, &style);
+                                    form.menu = None;
+                                    cx.notify();
+                                }
+                            }))
+                    }))
+            }))
+        } else {
+            pane.child(Key::VoiceSetupChooseSingers.get(ui_language()))
+        };
+        let pane = pane
+            .child(
+                button(
+                    "voicevox-advanced",
+                    Key::VoiceSetupAdvanced.get(ui_language()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(form) = view.voicevox_setup(track) {
+                        form.advanced = !form.advanced;
+                        cx.notify();
+                    }
+                })),
             )
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if let Some(form) = view.voicevox_setup(track) {
-                    form.advanced = !form.advanced;
-                    cx.notify();
-                }
-            })),
-        )
-        .children(
-            self.advanced
-                .then(|| field("voicevox-sample-rate", Field::SampleRate)),
-        )
-        .children(
-            self.advanced
-                .then(|| field("voicevox-frame-rate", Field::FrameRate)),
-        )
-        .child(
-            button("voicevox-save", Key::VoiceSetupSave.get(ui_language()))
-                .on_click(cx.listener(move |view, _, _, cx| view.save_voicevox(track, cx))),
-        )
+            .when(self.advanced, |pane| {
+                pane.children(Field::ADVANCED.map(|item| {
+                    field(
+                        match item {
+                            Field::Style => "voicevox-style-name",
+                            Field::Query => "voicevox-query-id",
+                            Field::Decode => "voicevox-decode-id",
+                            Field::SampleRate => "voicevox-sample-rate",
+                            Field::FrameRate => "voicevox-frame-rate",
+                            Field::Name => "voicevox-name",
+                            Field::Url => "voicevox-url",
+                        },
+                        item,
+                    )
+                }))
+            });
+        pane.when(self.advanced || self.catalog.is_some(), |pane| {
+            pane.child(
+                button("voicevox-save", Key::VoiceSetupSave.get(ui_language()))
+                    .on_click(cx.listener(move |view, _, _, cx| view.save_voicevox(track, cx))),
+            )
+        })
     }
 
     fn set_style(&mut self, slot: StyleSlot, selected: &VoicevoxStyle) {
         self.policy = Default::default();
+        self.selection_set = true;
         match slot {
-            StyleSlot::Melody => self.draft.query_style_id = selected.id,
+            StyleSlot::Melody => self.draft.query = selected.id.to_string(),
             StyleSlot::Singing => {
-                let previous = self.catalog.as_ref().and_then(|catalog| {
-                    catalog
-                        .decode
-                        .iter()
-                        .find(|style| style.id == self.draft.decode_style_id)
-                });
-                if self.draft.name == VoicevoxSetup::default().name
-                    || previous.is_some_and(|style| style.singer == self.draft.name)
-                {
-                    self.draft.name = selected.singer.clone();
+                if let Some(name) = voicevox_form::suggested_name(
+                    &self.draft.name,
+                    self.catalog.as_ref(),
+                    &self.draft.decode,
+                    selected,
+                ) {
+                    self.draft.name = name;
                 }
-                self.draft.decode_style_id = selected.id;
-                self.draft.style_name = selected.label();
+                self.draft.decode = selected.id.to_string();
+                self.draft.style = selected.label();
             }
         }
     }
@@ -386,7 +410,7 @@ impl PianoRoll {
         self.singer.menu = Menu::Voicevox(Box::new(Setup {
             track,
             identity: Arc::new(()),
-            draft,
+            draft: draft.into(),
             policy: Default::default(),
             catalog: None,
             menu: None,
@@ -409,7 +433,7 @@ impl PianoRoll {
         let Some(form) = self.voicevox_setup(track) else {
             return;
         };
-        let initial = field.value(&form.draft);
+        let initial = form.draft.value(field).to_owned();
         let identity = Arc::clone(&form.identity);
         self.request_text(
             field.label().get(ui_language()),
@@ -422,31 +446,30 @@ impl PianoRoll {
                     return;
                 };
                 let value = input.trim();
-                let clock_error = match field {
-                    Field::Name => {
-                        form.draft.name = value.into();
-                        false
-                    }
+                match field {
+                    Field::Name => form.draft.name = value.into(),
                     Field::Url => {
-                        if form.draft.url != value {
-                            form.policy = Default::default();
+                        if value != form.draft.url {
                             form.draft.url = value.into();
                             form.catalog = None;
                             form.menu = None;
+                            form.policy = Default::default();
                         }
-                        false
                     }
-                    Field::SampleRate => value
-                        .parse()
-                        .map(|rate| form.draft.sample_rate = rate)
-                        .is_err(),
-                    Field::FrameRate => value
-                        .parse()
-                        .map(|rate| form.draft.frame_rate = rate)
-                        .is_err(),
-                };
-                view.message =
-                    clock_error.then(|| Key::VoicevoxInvalidClock.get(ui_language()).into());
+                    Field::Style | Field::Query | Field::Decode => {
+                        form.selection_set = true;
+                        form.policy = Default::default();
+                        form.menu = None;
+                        match field {
+                            Field::Style => form.draft.style = value.into(),
+                            Field::Query => form.draft.query = value.into(),
+                            _ => form.draft.decode = value.into(),
+                        }
+                    }
+                    Field::SampleRate => form.draft.sample_rate = value.into(),
+                    Field::FrameRate => form.draft.frame_rate = value.into(),
+                }
+                view.message = form.draft.parse().err().map(Into::into);
                 cx.notify();
             },
             cx,
@@ -488,7 +511,15 @@ impl PianoRoll {
                             form.set_style(StyleSlot::Singing, singing);
                         }
                         form.selection_set = true;
-                        let selection_error = catalog.validate_styles(&form.draft).err();
+                        let selection_error = form
+                            .draft
+                            .parse()
+                            .and_then(|draft| {
+                                catalog
+                                    .validate_styles(&draft)
+                                    .map_err(|err| err.to_string())
+                            })
+                            .err();
                         form.policy = Default::default();
                         form.catalog = Some(catalog);
                         view.message = selection_error.map(|error| error.to_string().into());
@@ -511,12 +542,22 @@ impl PianoRoll {
         let Some(form) = self.voicevox_setup(track) else {
             return;
         };
-        let Some(catalog) = &form.catalog else { return };
-        if let Err(error) = catalog.validate_styles(&form.draft) {
+        if form.pending.is_some() || (form.catalog.is_none() && !form.advanced) {
+            return;
+        }
+        let draft = match form.draft.parse() {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.report_singer_error(error, cx);
+                return;
+            }
+        };
+        if let Some(catalog) = &form.catalog
+            && let Err(error) = catalog.validate_styles(&draft)
+        {
             self.report_singer_error(error, cx);
             return;
         }
-        let draft = form.draft.clone();
         let identity = Arc::clone(&form.identity);
         form.pending = Some(Key::VoiceSetupRegisteringVoice);
         let shelf = match self.project_library() {
@@ -530,6 +571,7 @@ impl PianoRoll {
         self.message = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
+            let speaker = draft.style_name.trim().to_owned();
             let saved = cx
                 .background_executor()
                 .spawn(async move { write_voicevox_connection_in(&draft, &shelf) })
@@ -549,7 +591,7 @@ impl PianoRoll {
                             .as_ref()
                             .is_ok_and(|editor| editor.track() == track) =>
                     {
-                        view.run_singer_action(track, Action::Choose(path), cx)
+                        view.run_singer_action(track, Action::Choose(path, Some(speaker)), cx)
                     }
                     Ok(_) => {
                         view.singer.menu = Menu::Hidden;

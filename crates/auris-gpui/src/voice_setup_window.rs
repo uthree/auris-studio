@@ -36,6 +36,21 @@ pub enum VoiceSetupTab {
     LeapSinger,
 }
 
+use crate::ui::voicevox_form::{self, Field as VoiceField};
+impl From<VoiceField> for Field {
+    fn from(field: VoiceField) -> Self {
+        match field {
+            VoiceField::Name => Self::VoicevoxName,
+            VoiceField::Url => Self::VoicevoxUrl,
+            VoiceField::Style => Self::VoicevoxStyle,
+            VoiceField::Query => Self::VoicevoxQuery,
+            VoiceField::Decode => Self::VoicevoxDecode,
+            VoiceField::SampleRate => Self::VoicevoxSampleRate,
+            VoiceField::FrameRate => Self::VoicevoxFrameRate,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Field {
     VoicevoxName,
@@ -526,14 +541,15 @@ impl VoiceSetupWindow {
                 }),
             ))
             .when(self.advanced, |this| {
-                this.children([
-                    self.render_field(Field::VoicevoxStyle, Key::VoiceSetupStyleName, cx),
-                    self.render_field(Field::VoicevoxQuery, Key::VoiceSetupQueryStyle, cx),
-                    self.render_field(Field::VoicevoxDecode, Key::VoiceSetupDecodeStyle, cx),
-                    self.render_field(Field::VoicevoxSampleRate, Key::VoiceSetupSampleRate, cx),
-                    self.render_field(Field::VoicevoxFrameRate, Key::VoiceSetupFrameRate, cx),
-                    self.render_field(Field::VoicevoxEngine, Key::VoiceSetupEngine, cx),
-                ])
+                this.children(
+                    VoiceField::ADVANCED
+                        .map(|field| self.render_field(field.into(), field.label(), cx)),
+                )
+                .child(self.render_field(
+                    Field::VoicevoxEngine,
+                    Key::VoiceSetupEngine,
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -961,30 +977,8 @@ impl VoiceSetupWindow {
     }
 
     fn voicevox_setup(&self) -> Result<VoicevoxSetup, String> {
-        Ok(VoicevoxSetup {
-            name: self.voicevox.name.content().trim().into(),
-            url: self.voicevox.url.content().trim().into(),
-            style_name: self.voicevox.style.content().trim().into(),
-            query_style_id: parse(
-                &self.voicevox.query,
-                self.t(Key::VoiceSetupQueryStyle),
-                self.language,
-            )?,
-            decode_style_id: parse(
-                &self.voicevox.decode,
-                self.t(Key::VoiceSetupDecodeStyle),
-                self.language,
-            )?,
-            sample_rate: parse(
-                &self.voicevox.sample_rate,
-                self.t(Key::VoiceSetupSampleRate),
-                self.language,
-            )?,
-            frame_rate: parse(
-                &self.voicevox.frame_rate,
-                self.t(Key::VoiceSetupFrameRate),
-                self.language,
-            )?,
+        voicevox_form::parse(self.language, |field| {
+            self.field_for(field.into()).content()
         })
     }
 
@@ -1364,16 +1358,13 @@ impl VoiceSetupWindow {
         if query {
             self.voicevox.query = TextField::new(style.id.to_string());
         } else {
-            let previous = self.catalog.as_ref().and_then(|catalog| {
-                catalog.decode.iter().find(|entry| {
-                    Some(entry.id) == self.voicevox.decode.content().trim().parse::<u32>().ok()
-                })
-            });
-            let default_name = VoicevoxSetup::default().name;
-            if self.voicevox.name.content() == default_name
-                || previous.is_some_and(|entry| entry.singer == self.voicevox.name.content())
-            {
-                self.voicevox.name = TextField::new(style.singer.clone());
+            if let Some(name) = voicevox_form::suggested_name(
+                self.voicevox.name.content(),
+                self.catalog.as_ref(),
+                self.voicevox.decode.content(),
+                style,
+            ) {
+                self.voicevox.name = TextField::new(name);
             }
             self.voicevox.decode = TextField::new(style.id.to_string());
             self.voicevox.style = TextField::new(style.label());

@@ -109,6 +109,7 @@ mod sfx_designer_ui;
 mod technique_choices;
 mod track_edits;
 pub(crate) mod voice_policy;
+pub(crate) mod voicevox_form;
 mod workshop_ui;
 pub(crate) use roll_note::AUDITION_VELOCITY;
 mod recording_ui;
