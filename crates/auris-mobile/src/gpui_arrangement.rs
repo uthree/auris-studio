@@ -55,6 +55,12 @@ pub(super) struct ArrangementState {
     more_controls: bool,
     clip_tools: bool,
     #[cfg(target_os = "android")]
+    captions: bool,
+    #[cfg(target_os = "android")]
+    caption_at: Option<Ticks>,
+    #[cfg(target_os = "android")]
+    caption_drag: Option<(Ticks, Pixels, u64)>,
+    #[cfg(target_os = "android")]
     pub(super) audio_clip_back: Option<Panel>,
     #[cfg(target_os = "android")]
     comments: bool,
@@ -299,6 +305,201 @@ fn track_lane_bounds(
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    fn caption_lane(
+        &self,
+        editor: &crate::editor::Editor,
+        range: Range,
+        key_width: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        let lang = ui_language();
+        let lyrics = &editor.project().lyrics;
+        let at = self
+            .arrangement
+            .caption_at
+            .filter(|&t| t >= range.start && t < range.end)
+            .or_else(|| self.playhead.filter(|&t| t >= range.start && t < range.end))
+            .unwrap_or(range.start);
+        let current = lyrics.text_at(at);
+        let initial = current.unwrap_or_default().to_owned();
+        let revision = editor.session().revision();
+        let document = editor.document().to_owned();
+        let lane = div()
+            .id("caption-lane")
+            .relative()
+            .flex_1()
+            .h(px(42.))
+            .overflow_hidden()
+            .bg(rgb(0x202734))
+            .children(
+                lyrics
+                    .spans_in(range.start, range.end)
+                    .into_iter()
+                    .map(|span| {
+                        div()
+                            .absolute()
+                            .left(relative(range.fraction(span.start)))
+                            .w(relative(
+                                range.fraction(span.end) - range.fraction(span.start),
+                            ))
+                            .h_full()
+                            .bg(rgb(if span.start <= at && at < span.end {
+                                0x26635f
+                            } else {
+                                0x354760
+                            }))
+                            .px(px(4.))
+                            .pt(px(9.))
+                            .truncate()
+                            .child(span.text)
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(range.fraction(at)))
+                    .w(px(2.))
+                    .h_full()
+                    .bg(rgb(0xffcf80)),
+            );
+        let lane = pointer_input(lane, cx, move |view, area, phase, pos, cx| {
+            let tick = range
+                .snapped_tick(area, pos.x)
+                .max(range.start)
+                .min(range.end - Ticks(1));
+            match phase {
+                Pointer::Start => view.arrangement.caption_drag = Some((tick, pos.x, revision)),
+                Pointer::Move => {}
+                Pointer::Cancel => {
+                    view.arrangement.caption_drag = None;
+                    return;
+                }
+                Pointer::End => {
+                    let Some((from, x, rev)) = view.arrangement.caption_drag.take() else {
+                        return;
+                    };
+                    if (pos.x - x).abs() >= px(5.) && from != tick {
+                        view.edit(
+                            |editor| {
+                                if editor.session().revision() == rev
+                                    && editor.project().lyrics.text_at(from).is_some()
+                                {
+                                    editor.singer_session().move_lyric_line(from, tick);
+                                }
+                                Ok(())
+                            },
+                            cx,
+                        );
+                    }
+                }
+            }
+            view.arrangement.caption_at = Some(tick);
+            cx.notify();
+        });
+        let (bar, beat, sub) = editor.signatures().bar_beat_at(at);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .child(div().w(key_width).child(format!(
+                        "{}\n{bar}.{beat}.{sub}",
+                        Key::CmdShowLyricsLane.get(lang)
+                    )))
+                    .child(lane),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button(
+                            "caption-edit",
+                            if current.is_some() {
+                                Key::MenuEditLyricLine
+                            } else {
+                                Key::MenuSetLyricLineHere
+                            }
+                            .get(lang),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let document = document.clone();
+                            view.request_editor_text(
+                                Key::SetLyricLineTitle.get(lang),
+                                &initial,
+                                move |editor, text| {
+                                    if editor.document() != document
+                                        || editor.session().revision() != revision
+                                    {
+                                        return Err(Key::MobileLyricsChanged.get(lang).into());
+                                    }
+                                    editor.singer_session().edit_caption_at(at, text.to_owned());
+                                    Ok(())
+                                },
+                                cx,
+                            )
+                        })),
+                    )
+                    .when(current.is_some(), |row| {
+                        row.child(
+                            button("caption-end", Key::MenuEndLyricLineHere.get(lang)).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit(
+                                        |editor| {
+                                            editor.singer_session().set_lyric_line(at, None);
+                                            Ok(())
+                                        },
+                                        cx,
+                                    )
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("caption-remove", Key::MenuRemoveLyricLine.get(lang)).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit(
+                                        |editor| {
+                                            editor.singer_session().remove_lyric_line(at);
+                                            Ok(())
+                                        },
+                                        cx,
+                                    )
+                                }),
+                            ),
+                        )
+                    })
+                    .when(
+                        editor.project().tracks.iter().any(|t| t.kind.is_singer()),
+                        |row| {
+                            row.child(
+                                button("caption-fill", Key::MenuLyricsFromVocals.get(lang))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.edit(
+                                            |editor| {
+                                                if editor
+                                                    .singer_session()
+                                                    .annotate_lyrics_from_vocals(None)
+                                                    == 0
+                                                {
+                                                    return Err(Key::AgentNoSungLines
+                                                        .get(lang)
+                                                        .into());
+                                                }
+                                                Ok(())
+                                            },
+                                            cx,
+                                        )
+                                    })),
+                            )
+                        },
+                    ),
+            )
+    }
+
     pub(super) fn render_arrangement(&mut self, cx: &mut Context<Self>) -> Div {
         #[cfg(target_os = "android")]
         if let Some(menu) = self.structure_menu(cx) {
@@ -991,17 +1192,28 @@ impl PianoRoll {
                 toggle
             });
         #[cfg(target_os = "android")]
-        let extra = extra.child(
-            button(
-                "arrangement-comments",
-                auris_i18n::Key::MenuComment.get(ui_language()),
+        let extra = extra
+            .child(
+                button("caption-toggle", Key::CmdShowLyricsLane.get(ui_language()))
+                    .when(state.captions, |b| b.bg(rgb(0x26635f)))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.arrangement.captions = !view.arrangement.captions;
+                        view.arrangement.caption_at = None;
+                        view.arrangement.caption_drag = None;
+                        cx.notify();
+                    })),
             )
-            .bg(rgb(if state.comments { 0x26635f } else { 0x354760 }))
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.arrangement.comments = !view.arrangement.comments;
-                cx.notify();
-            })),
-        );
+            .child(
+                button(
+                    "arrangement-comments",
+                    auris_i18n::Key::MenuComment.get(ui_language()),
+                )
+                .bg(rgb(if state.comments { 0x26635f } else { 0x354760 }))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.arrangement.comments = !view.arrangement.comments;
+                    cx.notify();
+                })),
+            );
         #[cfg(target_os = "android")]
         let extra = extra.when(!self.pins.active, |row| row.child(self.pin_toggle(cx)));
         #[cfg(target_os = "android")]
@@ -1078,6 +1290,14 @@ impl PianoRoll {
             }))
             .children(state.more_controls.then_some(extra))
             .children(comments)
+            .children({
+                #[cfg(target_os = "android")]
+                let lane = (!placing && state.captions)
+                    .then(|| self.caption_lane(editor, range, key_width, cx));
+                #[cfg(not(target_os = "android"))]
+                let lane = None::<Div>;
+                lane
+            })
             .children((!placing).then_some(clip_actions).flatten())
             .children(
                 (!placing)

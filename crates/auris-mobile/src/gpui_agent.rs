@@ -640,11 +640,9 @@ impl Approval {
             ),
             Command::EditLyrics { .. } => (
                 "editing captions",
-                format!(
-                    "{} · {}",
-                    Key::HistoryLyrics.get(ui_language()),
-                    crate::agent_arguments::arrangement(&command["operation"])?
-                ),
+                agent_approval::vocal_details(editor.session(), &command, |key| {
+                    key.get(ui_language())
+                })?,
             ),
             Command::EditVocalNotes { .. } => (
                 "editing vocal notes",

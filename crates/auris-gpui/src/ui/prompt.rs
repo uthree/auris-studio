@@ -1235,13 +1235,7 @@ impl AurisApp {
             // Retyping a line keeps where it starts; typing over a silence starts a line there
             // that runs until the next change.
             PromptTarget::LyricLine(at) => {
-                let start = self
-                    .session
-                    .project()
-                    .lyrics
-                    .change_at(at)
-                    .filter(|change| self.session.project().lyrics.text_at(*change).is_some());
-                self.session.set_lyric_line(start.unwrap_or(at), Some(text));
+                self.session.edit_caption_at(at, text);
                 Ok(())
             }
             PromptTarget::NewComment { host, at, pitch } => {

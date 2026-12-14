@@ -32,6 +32,16 @@ pub struct SungLine {
 const LINE_BREAK: Ticks = Ticks(TICKS_PER_QUARTER);
 
 impl Session {
+    /// Edits the whole caption under the cursor, or starts one in a gap.
+    pub fn edit_caption_at(&mut self, at: Ticks, text: String) {
+        let start = self
+            .project
+            .lyrics
+            .change_at(at)
+            .filter(|change| self.project.lyrics.text_at(*change).is_some());
+        self.set_lyric_line(start.unwrap_or(at), Some(text));
+    }
+
     /// Writes the line from `at` onwards, or — with `None` — a silence from there.
     pub fn set_lyric_line(&mut self, at: Ticks, text: Option<String>) {
         self.record(Edit::SetLyricLine);
@@ -490,6 +500,20 @@ mod tests {
             .add_singer_track("Vocal", auris_synth::Vocal::ID);
         assert_eq!(session.annotate_lyrics_from_vocals(None), 0);
         assert!(session.undo().is_none());
+    }
+
+    #[test]
+    fn editing_inside_a_caption_preserves_its_start_but_a_gap_starts_a_new_line() {
+        let mut s = session();
+        s.write_lyric_line(bar(1), bar(2), "first");
+        s.edit_caption_at(bar(1) + Ticks(120), "changed".into());
+        assert_eq!(s.project().lyrics.text_at(bar(1)), Some("changed"));
+        assert_eq!(s.project().lyrics.text_at(bar(2)), None);
+        s.edit_caption_at(bar(3), "next".into());
+        assert_eq!(s.project().lyrics.text_at(bar(2)), None);
+        assert_eq!(s.project().lyrics.text_at(bar(3)), Some("next"));
+        s.undo();
+        assert_eq!(s.project().lyrics.text_at(bar(3)), None);
     }
 
     #[test]

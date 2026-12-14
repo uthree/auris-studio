@@ -154,6 +154,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.list_voices" => Some(Key::AgentApprovalListVoices),
         "edit_project.set_singer_voice" => Some(Key::AgentApprovalSetVoice),
         "edit_project.sing" => Some(Key::AgentApprovalSing),
+        "edit_project.edit_lyrics" => Some(Key::AgentCaptionOnly),
         "edit_project.repair_lyrics" if operation.mutating => Some(Key::AgentRepairApply),
         "edit_project.repair_lyrics" => Some(Key::AgentRepairPreview),
         "edit_project.diagnose_song" => Some(Key::AgentComparePhrases),
@@ -306,6 +307,49 @@ pub(crate) fn vocal_details(
 ) -> Option<String> {
     use auris_session::prelude::TrackId;
     let action = command["action"].as_str()?;
+    if action == "edit_lyrics" {
+        use auris_session::live_agent::lyric_annotation::Operation as Caption;
+        let operation: Caption = serde_json::from_value(command["operation"].clone()).ok()?;
+        return match operation {
+            Caption::Clear { start_bar, bars } => Some(format!(
+                "{} · {}–{}",
+                t(Key::AgentCaptionClear),
+                start_bar,
+                start_bar.checked_add(bars)?.checked_sub(1)?
+            )),
+            Caption::Write { lines } if (1..=512).contains(&lines.len()) => Some(
+                lines
+                    .into_iter()
+                    .map(|line| {
+                        format!(
+                            "{}:{} → {}:{} · {}",
+                            line.start_bar,
+                            line.start_beat,
+                            line.end_bar,
+                            line.end_beat,
+                            vocal_excerpt(&line.text)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Caption::FromVocals { track } => {
+                let name = track.map_or_else(
+                    || t(Key::AgentLeadSinger).to_string(),
+                    |id| {
+                        let name = session
+                            .project()
+                            .track(TrackId(id))
+                            .map(|track| vocal_excerpt(&track.name))
+                            .unwrap_or_default();
+                        format!("#{id} {name}")
+                    },
+                );
+                Some(format!("{} · {name}", t(Key::MenuLyricsFromVocals)))
+            }
+            _ => None,
+        };
+    }
     if action == "diagnose_song" || action == "repair_lyrics" {
         let mut lines = Vec::new();
         if action == "diagnose_song" {
@@ -517,6 +561,27 @@ pub(crate) fn approval_heading(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn caption_cards_show_fractional_beats_and_inclusive_clear_range() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let t = |key: Key| key.get(auris_i18n::Language::English);
+        let card = |operation| {
+            vocal_details(
+                &session,
+                &json!({"action":"edit_lyrics","operation":operation}),
+                t,
+            )
+            .unwrap()
+        };
+        let lines = card(
+            json!({"kind":"write","lines":[{"start_bar":2,"start_beat":2.5,"end_bar":4,"text":"Verse"}]}),
+        );
+        assert!(lines.contains("2:2.5") && lines.contains("4:1") && lines.contains("Verse"));
+        assert!(card(json!({"kind":"clear","start_bar":3,"bars":4})).contains("3–6"));
+        assert!(card(json!({"kind":"from_vocals"})).contains(t(Key::AgentLeadSinger)));
+    }
 
     #[test]
     fn lyric_repair_cards_distinguish_preview_from_apply_and_keep_candidate_order() {
