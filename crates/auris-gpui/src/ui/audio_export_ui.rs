@@ -209,59 +209,57 @@ pub(crate) fn voice_credits<E: IntoElement>(
     language: Language,
     copy: impl FnOnce(String) -> E,
 ) -> Option<Div> {
+    let (lines, unknown) = credit_draft(session.project(), target, language);
+    if lines.is_empty() && unknown.is_empty() {
+        return None;
+    }
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_shrink_0()
+        .text_sm()
+        .child(Key::ExportVoiceCreditHelp.get(language));
+    if !unknown.is_empty() {
+        panel = panel.child(format!(
+            "{}: {}",
+            Key::ExportVoiceCreditUnknown.get(language),
+            unknown.join(", ")
+        ));
+    }
+    if !lines.is_empty() {
+        let text = lines.join("\n");
+        panel = panel.child(div().child(text.clone())).child(copy(text));
+    }
+    Some(panel)
+}
+
+fn credit_draft(
+    project: &Project,
+    target: AudioExportTarget,
+    language: Language,
+) -> (Vec<String>, Vec<String>) {
     let mut lines = Vec::new();
-    for track in credit_tracks(session.project(), target) {
-        // A stale take still plays the original voice, even with no model installed.
-        if let Some((backend, label)) = track.kind.as_singer().and_then(rendered_credit) {
+    let mut unknown = Vec::new();
+    for track in credit_tracks(project, target) {
+        let Some(singer) = track.kind.as_singer() else {
+            continue;
+        };
+        // Without a take the graph plays the preview instrument. A later voice
+        // selection is never evidence of who sang an existing take.
+        if singer.take.is_none() {
+            continue;
+        }
+        if let Some((backend, label)) = rendered_credit(singer) {
             let line = format!("{}:{}", backend.get(language), label);
             if !lines.contains(&line) {
                 lines.push(line);
             }
-            continue;
-        }
-        let Ok(Some(info)) = session.singer_voice_info(track.id) else {
-            continue;
-        };
-        let backend = match info.backend {
-            auris_session::BackendKind::Voicevox => Key::VoiceBackendVoicevox,
-            auris_session::BackendKind::DiffSinger => Key::VoiceBackendDiffSinger,
-            auris_session::BackendKind::LeapSinger => Key::VoiceBackendLeapSinger,
-        }
-        .get(language);
-        let speaker = info
-            .speaker
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let name = info.name.trim();
-        let voice = match speaker {
-            Some(s) if info.backend == auris_session::BackendKind::Voicevox => {
-                voicevox_credit_name(s).to_owned()
-            }
-            Some(s) if name.is_empty() => s.to_owned(),
-            Some(s) if s != name => format!("{name} ({s})"),
-            _ => name.to_owned(),
-        };
-        let line = format!("{backend}:{voice}");
-        if !voice.is_empty() && !lines.contains(&line) {
-            lines.push(line);
+        } else {
+            unknown.push(track.name.clone());
         }
     }
-    if lines.is_empty() {
-        return None;
-    }
-    let text = lines.join("\n");
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .flex_shrink_0()
-            .text_sm()
-            .child(Key::ExportVoiceCreditHelp.get(language))
-            .child(div().child(text.clone()))
-            .child(copy(text)),
-    )
+    (lines, unknown)
 }
 
 fn rendered_credit(singer: &auris_session::prelude::SingerTrack) -> Option<(Key, String)> {
@@ -350,6 +348,40 @@ mod tests {
             assert_eq!(ids(&project, target), [lead]);
         }
         assert_eq!(ids(&project, AudioExportTarget::Stems), [lead, harmony]);
+    }
+
+    #[test]
+    fn credit_copy_excludes_preview_and_flags_unidentified_takes() {
+        let mut project = Project::new("Credits", 48_000.0);
+        project.add_singer_track("Legacy", "preview");
+        project.add_singer_track("Preview", "preview");
+        project.add_singer_track("Lead", "preview");
+        for index in [0, 2] {
+            let singer = project.tracks[index].kind.as_singer_mut().unwrap();
+            singer.take = Some(
+                serde_json::from_value(serde_json::json!({
+                    "source":11,"fingerprint":1,"seed":2
+                }))
+                .unwrap(),
+            );
+        }
+        let take = project.tracks[2]
+            .kind
+            .as_singer_mut()
+            .unwrap()
+            .take
+            .as_mut()
+            .unwrap();
+        let evidence = take.provenance.get_or_insert_with(Default::default);
+        evidence.identity.backend = "voicevox".into();
+        evidence
+            .settings
+            .insert("voicevox_style_name".into(), "Singer / Style".into());
+        let (lines, unknown) =
+            super::credit_draft(&project, AudioExportTarget::Mix, super::Language::English);
+        assert_eq!(unknown, ["Legacy"]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with(":Singer"));
     }
 
     #[test]
