@@ -2313,14 +2313,25 @@ mod tests {
 
         let done = completion(r#"{"role":"assistant","content":"ready"}"#, "stop");
         let (url, seen) = mock_server(vec![done]);
-        let Command::Run(mut options) = parse(
-            &format!("--provider openai --model mock --url {url} --effort low"),
-            &no_env,
-        )
-        .unwrap() else {
-            panic!()
+        // Exercise the Android relay's actual preference conversion, then direct
+        // the request to the loopback fixture before constructing the client.
+        let mut prefs = auris_session::AgentPreferences {
+            provider: "openai".into(),
+            url: "https://relay.example.org/v1".into(),
+            model: "mock".into(),
+            effort: ReasoningEffort::Low,
+            fast_mode: true,
+            ..Default::default()
         };
-        options.fast_mode = true;
+        assert!(
+            !backends::Backend::relay_options(&prefs, None, false)
+                .unwrap()
+                .fast_mode
+        );
+        prefs.url = "https://api.openai.com/v1".into();
+        let mut options = backends::Backend::relay_options(&prefs, None, false).unwrap();
+        assert!(options.fast_mode);
+        options.url = Some(url);
         let agent = build_agent(&options).unwrap();
         converse_with_bridge(
             &agent,

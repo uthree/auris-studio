@@ -51,6 +51,8 @@ pub(super) struct Connection {
     #[serde(default)]
     pub(super) provider: Provider,
     #[serde(default)]
+    pub(super) fast_mode: bool,
+    #[serde(default)]
     pub(super) system_prompt: String,
     #[serde(default)]
     pub(super) max_tool_calls: Option<u32>,
@@ -104,6 +106,7 @@ impl Default for Connection {
     fn default() -> Self {
         Self {
             provider: Provider::Ollama,
+            fast_mode: false,
             system_prompt: String::new(),
             max_tool_calls: None,
             max_tool_failures: None,
@@ -143,6 +146,32 @@ impl Connection {
                 None
             },
             ..Default::default()
+        }
+    }
+
+    // The desktop also accepts an empty URL for its default endpoint. Android
+    // always requires an explicit relay URL and model before offering fast mode.
+    pub(super) fn supports_fast_mode(&self) -> bool {
+        self.provider == Provider::Relay
+            && !self.profile().server.trim().is_empty()
+            && !self.profile().model.trim().is_empty()
+            && self.preferences().supports_fast_mode()
+    }
+
+    pub(super) fn chat_preferences(&self) -> auris_session::AgentPreferences {
+        let mut prefs = self.preferences();
+        prefs.fast_mode = self.fast_mode && self.supports_fast_mode();
+        prefs
+    }
+
+    pub(super) fn check_fast_mode_change(&mut self, previous: &Self) {
+        if self.fast_mode
+            && (self.provider != previous.provider
+                || self.profile().server != previous.profile().server
+                || self.profile().model != previous.profile().model
+                || !self.supports_fast_mode())
+        {
+            self.fast_mode = false;
         }
     }
 
@@ -256,6 +285,50 @@ impl Connection {
 mod tests {
     use super::*;
     use auris_session::agent_policy::Mode;
+
+    #[test]
+    fn fast_mode_is_opt_in_for_the_current_chat_endpoint_and_model() {
+        let mut value = serde_json::to_value(Connection::default()).unwrap();
+        value.as_object_mut().unwrap().remove("fast_mode");
+        let mut settings: Connection = serde_json::from_value(value).unwrap();
+        settings.provider = Provider::Relay;
+        settings.profile_mut().model = "demo".into();
+        assert!(!settings.supports_fast_mode());
+        settings.profile_mut().server = "https://api.openai.com/v1".into();
+        assert!(settings.supports_fast_mode());
+        assert!(!settings.chat_preferences().fast_mode);
+        let old = settings.clone();
+        settings.fast_mode = true;
+        settings.check_fast_mode_change(&old);
+        settings.profile_mut().effort = auris_session::ReasoningEffort::High;
+        let saved: Connection =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(saved.chat_preferences().fast_mode);
+        assert_eq!(
+            saved.chat_preferences().effort,
+            auris_session::ReasoningEffort::High
+        );
+        assert!(!saved.preferences().fast_mode);
+        let mut next = saved.clone();
+        next.profile_mut().model = "different".into();
+        next.check_fast_mode_change(&saved);
+        assert!(!next.fast_mode);
+        for url in [
+            "http://127.0.0.1:1234",
+            "https://api.openai.com.example.org/v1",
+            "https://relay.example.org",
+        ] {
+            let mut next = saved.clone();
+            next.profile_mut().server = url.into();
+            assert!(!next.chat_preferences().fast_mode);
+            next.check_fast_mode_change(&saved);
+            assert!(!next.fast_mode);
+        }
+        let mut next = saved.clone();
+        next.provider = Provider::Ollama;
+        next.check_fast_mode_change(&saved);
+        assert!(!next.fast_mode);
+    }
 
     #[test]
     fn tool_limits_survive_provider_changes_and_legacy_settings() {

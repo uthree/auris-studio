@@ -1296,7 +1296,8 @@ impl AgentPanel {
         self.save_connection(settings)
     }
 
-    fn save_connection(&mut self, settings: Connection) -> Result<(), String> {
+    fn save_connection(&mut self, mut settings: Connection) -> Result<(), String> {
+        settings.check_fast_mode_change(&self.settings);
         if self.settings == settings {
             return Ok(());
         }
@@ -1311,7 +1312,8 @@ impl AgentPanel {
         let effort_changed = self.settings.provider == settings.provider
             && self.settings.profile().server == settings.profile().server
             && self.settings.profile().model == settings.profile().model
-            && self.settings.profile().effort != settings.profile().effort;
+            && (self.settings.profile().effort != settings.profile().effort
+                || self.settings.fast_mode != settings.fast_mode);
         let limits_changed = self.settings.context_tokens != settings.context_tokens
             || self.settings.output_tokens != settings.output_tokens;
         if limits_changed {
@@ -1489,7 +1491,7 @@ impl AgentPanel {
             policy: self.settings.policy.clone(),
             withheld_tools,
             system_prompt: agent_modes::chat_prompt(&base, self.settings.policy.mode),
-            ..self.preferences()
+            ..self.settings.chat_preferences()
         };
         let worker = self.conversation_worker(preferences, prepared.memory)?;
         worker.send(&request.to_string())?;
@@ -2751,7 +2753,12 @@ impl PianoRoll {
                         button(
                             "agent-effort",
                             format!(
-                                "{} · {}",
+                                "{}{} · {}",
+                                if settings.fast_mode && settings.supports_fast_mode() {
+                                    "⚡ "
+                                } else {
+                                    ""
+                                },
                                 Key::AgentEffort.get(ui_language()),
                                 reasoning_options::short_key(profile.effort).get(ui_language())
                             ),
@@ -2855,7 +2862,7 @@ impl PianoRoll {
             )
             .children((self.agent.choosing_effort && !self.agent.busy).then(|| {
                 let provider = settings.provider;
-                div().flex().flex_wrap().gap(px(6.)).children(
+                let choices = div().flex().flex_wrap().gap(px(6.)).children(
                     reasoning_options::effort_choices(provider == Provider::Relay)
                         .iter()
                         .copied()
@@ -2882,6 +2889,43 @@ impl PianoRoll {
                                 },
                             ))
                         }),
+                );
+                div().flex().flex_col().gap(px(6.)).child(choices).when(
+                    settings.supports_fast_mode(),
+                    |panel| {
+                        let enabled = settings.fast_mode;
+                        panel
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(Key::AgentFastModeHelp.get(ui_language())),
+                            )
+                            .child(
+                                button(
+                                    "agent-fast-mode",
+                                    format!(
+                                        "{} {}",
+                                        if enabled { "☑" } else { "☐" },
+                                        Key::AgentFastMode.get(ui_language())
+                                    ),
+                                )
+                                .min_h(px(44.))
+                                .when(enabled, |b| b.bg(rgb(0x26635f)))
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        if view.agent.can_switch_conversation()
+                                            && view.agent.settings.supports_fast_mode()
+                                        {
+                                            let mut next = view.agent.settings.clone();
+                                            next.fast_mode = !enabled;
+                                            view.agent.status =
+                                                view.agent.save_connection(next).err();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                    },
                 )
             }))
             .children((self.agent.choosing_mode && !self.agent.busy).then(|| {
