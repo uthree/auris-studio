@@ -1404,6 +1404,7 @@ async fn json_conversation(
             Provider::OpenAi => "openai",
         },
         "model": options.model,
+        "context_window": options.context_limit(),
     }));
     let mut history = memory.messages();
     while let Some(line) = bridge.receive().await {

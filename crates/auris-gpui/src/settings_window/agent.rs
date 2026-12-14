@@ -1092,19 +1092,18 @@ impl SettingsWindow {
                     .child(
                         self.dropdown(
                             "agent-context-tokens",
-                            [32768, 65536, 131072, 262144]
+                            crate::ui::agent_limits::CONTEXT
                                 .into_iter()
                                 .map(|n| (n, format!("{}K", n / 1024), String::new()))
                                 .collect(),
                             &context,
                             |this, value, cx| {
-                                this.agent.prefs.context_tokens = Some(value);
-                                this.agent.prefs.output_tokens = Some(
-                                    this.agent
-                                        .prefs
-                                        .output_tokens
-                                        .unwrap_or(4096)
-                                        .min(value / 4),
+                                (
+                                    this.agent.prefs.context_tokens,
+                                    this.agent.prefs.output_tokens,
+                                ) = crate::ui::agent_limits::select_context(
+                                    value,
+                                    this.agent.prefs.output_tokens,
                                 );
                                 cx.notify();
                             },
@@ -1118,16 +1117,19 @@ impl SettingsWindow {
                     .child(
                         self.dropdown(
                             "agent-output-tokens",
-                            [4096, 8192, 16384, 32768, 65536]
+                            crate::ui::agent_limits::OUTPUT
                                 .into_iter()
                                 .map(|n| (n, format!("{}K", n / 1024), String::new()))
                                 .collect(),
                             &output,
                             |this, value, cx| {
-                                this.agent.prefs.output_tokens = Some(value);
-                                if value >= this.agent.prefs.context_tokens.unwrap_or(32768) / 2 {
-                                    this.agent.prefs.context_tokens = Some(value * 4);
-                                }
+                                (
+                                    this.agent.prefs.context_tokens,
+                                    this.agent.prefs.output_tokens,
+                                ) = crate::ui::agent_limits::select_output(
+                                    value,
+                                    this.agent.prefs.context_tokens,
+                                );
                                 cx.notify();
                             },
                             cx,

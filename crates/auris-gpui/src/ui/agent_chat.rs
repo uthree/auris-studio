@@ -1655,8 +1655,7 @@ impl AgentChat {
 
     /// The share of the chosen model's context window the last turn filled, when known.
     pub(crate) fn context_ratio(&self) -> Option<f32> {
-        let window = self.context_window?;
-        (window > 0).then(|| (self.tokens_in as f32 / window as f32).min(1.0))
+        super::agent_usage::ratio(self.tokens_in, self.context_window)
     }
 
     /// Whether opening or repainting the panel should start its one automatic model query.
@@ -4105,9 +4104,9 @@ impl AurisApp {
             counters = counters.child(format!("{:>3.0} tok/s", rate.max(1.0)));
         }
         if self.agent_chat.tokens_in > 0 || self.agent_chat.tokens_out > 0 {
-            counters = counters.child(format!(
-                "↑ {} ↓ {}",
-                self.agent_chat.tokens_in, self.agent_chat.tokens_out
+            counters = counters.child(super::agent_usage::counters(
+                self.agent_chat.tokens_in,
+                self.agent_chat.tokens_out,
             ));
         }
         let mut row = div()
@@ -4124,32 +4123,11 @@ impl AurisApp {
             .text_color(theme.text_faint)
             .child(counters);
         if let Some(ratio) = ratio {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .w_full()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("agent-gauge-meter")
-                            .debug_selector(|| "agent-gauge-meter".to_string())
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(theme.surface_raised)
-                            .child(
-                                div()
-                                    .w(relative(ratio))
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(gauge_colour(ratio, theme)),
-                            ),
-                    )
-                    .child(format!("{:>3.0}%", ratio * 100.0)),
-            );
+            row = row.child(super::agent_usage::meter(
+                ratio,
+                theme.surface_raised,
+                gauge_colour(ratio, theme),
+            ));
         }
         row.into_any_element()
     }

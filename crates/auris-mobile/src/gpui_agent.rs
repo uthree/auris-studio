@@ -20,6 +20,8 @@ use crate::{
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
 mod agent_approval;
+#[path = "../../auris-gpui/src/ui/agent_usage.rs"]
+mod agent_usage;
 mod model_picker;
 #[path = "../../auris-gpui/src/ui/agent_chat/model_search.rs"]
 mod model_search;
@@ -980,6 +982,9 @@ pub(super) struct AgentPanel {
     review_request: Option<String>,
     approved: Option<(Value, auris_session::session::AgentDocument)>,
     busy: bool,
+    tokens_in: u64,
+    tokens_out: u64,
+    context_window: Option<u64>,
     manual_compact: bool,
     compacting: bool,
     stop_requested: bool,
@@ -1024,6 +1029,9 @@ impl AgentPanel {
             review_request: None,
             approved: None,
             busy: false,
+            tokens_in: 0,
+            tokens_out: 0,
+            context_window: None,
             manual_compact: false,
             compacting: false,
             stop_requested: false,
@@ -1270,8 +1278,13 @@ impl AgentPanel {
             && self.settings.profile().server == settings.profile().server
             && self.settings.profile().model == settings.profile().model
             && self.settings.profile().effort != settings.profile().effort;
+        let limits_changed = self.settings.context_tokens != settings.context_tokens
+            || self.settings.output_tokens != settings.output_tokens;
+        if limits_changed {
+            self.context_window = None;
+        }
         self.settings = settings;
-        if policy_changed || effort_changed {
+        if policy_changed || effort_changed || limits_changed {
             self.queue_paused = !self.history.queued().is_empty();
         } else {
             self.pause_queue_for_connection_change();
@@ -1280,6 +1293,9 @@ impl AgentPanel {
     }
 
     fn pause_queue_for_connection_change(&mut self) {
+        self.tokens_in = 0;
+        self.tokens_out = 0;
+        self.context_window = None;
         self.auditions = Default::default();
         self.queue_paused = !self.history.queued().is_empty();
         self.history.forget_attachment_authorizations();
@@ -1929,11 +1945,17 @@ impl AgentPanel {
                     (_, result) => self.reply_tool(&event["command"], result)?,
                 }
             }
+            "ready" => {
+                if let Some(window) = event["context_window"].as_u64() {
+                    self.context_window = Some(window);
+                }
+            }
             "compacting" => self.compacting = true,
             "compacted" => {
                 self.compacting = false;
                 let text = event["message"].as_str().unwrap_or_default().to_owned();
                 let content = if event["ok"] == true {
+                    self.tokens_in = event["context_tokens"].as_u64().unwrap_or_default();
                     ConversationContent::Status { text }
                 } else {
                     ConversationContent::Error { text }
@@ -1946,6 +1968,12 @@ impl AgentPanel {
                 }
             }
             "answer" => {
+                if let Some(tokens) = event["input_tokens"].as_u64().filter(|n| *n > 0) {
+                    self.tokens_in = tokens;
+                }
+                self.tokens_out = self
+                    .tokens_out
+                    .saturating_add(event["output_tokens"].as_u64().unwrap_or_default());
                 if let Some(text) = event["text"]
                     .as_str()
                     .filter(|text| !text.trim().is_empty())
@@ -1996,6 +2024,8 @@ impl AgentPanel {
                     }
                 }
                 Ok(HistoryUpdate::Opened) => {
+                    self.tokens_in = 0;
+                    self.tokens_out = 0;
                     if let Some(text) = self.pending_problem.take()
                         && let Err(error) = self.queue_problem(text)
                     {
@@ -2400,6 +2430,69 @@ impl PianoRoll {
                         .text_sm()
                         .child(Key::MobileAgentRulesHelp.get(ui_language())),
                 );
+            if settings.provider == Provider::Ollama {
+                use crate::agent_limits::{CONTEXT, OUTPUT, select_context, select_output};
+                for (field, current, choices) in [
+                    (
+                        Key::AgentContextTokens,
+                        settings.context_tokens.unwrap_or(32768),
+                        CONTEXT.as_slice(),
+                    ),
+                    (
+                        Key::AgentOutputTokens,
+                        settings.output_tokens.unwrap_or(4096),
+                        OUTPUT.as_slice(),
+                    ),
+                ] {
+                    let context = field == Key::AgentContextTokens;
+                    let id = if context {
+                        "agent-context-limit"
+                    } else {
+                        "agent-output-limit"
+                    };
+                    rows = rows
+                        .child(div().text_sm().child(field.get(ui_language())))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .flex_shrink_0()
+                                .gap(px(4.))
+                                .children(choices.iter().copied().enumerate().map(
+                                    |(index, value)| {
+                                        button((id, index), format!("{}K", value / 1024))
+                                            .min_h(px(44.))
+                                            .when(value == current, |button| {
+                                                button.bg(rgb(0x26635f))
+                                            })
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                if !view.agent.can_switch_conversation()
+                                                    || view.agent.settings.provider
+                                                        != Provider::Ollama
+                                                {
+                                                    return;
+                                                }
+                                                let mut next = view.agent.settings.clone();
+                                                (next.context_tokens, next.output_tokens) =
+                                                    if context {
+                                                        select_context(value, next.output_tokens)
+                                                    } else {
+                                                        select_output(value, next.context_tokens)
+                                                    };
+                                                view.agent.status =
+                                                    view.agent.save_connection(next).err();
+                                                cx.notify();
+                                            }))
+                                    },
+                                )),
+                        );
+                }
+                rows = rows.child(
+                    div()
+                        .text_sm()
+                        .child(Key::AgentOutputTokensHelp.get(ui_language())),
+                );
+            }
             for (index, rule) in agent_approval::rules(&settings.policy).enumerate() {
                 let operation = rule.operation;
                 if let Some(name) = operation.strip_prefix("edit_project.") {
@@ -2886,6 +2979,38 @@ impl PianoRoll {
                 )
             })
             .child(transcript)
+            .when(
+                !awaiting && (self.agent.tokens_in > 0 || self.agent.tokens_out > 0),
+                |frame| {
+                    let ratio = agent_usage::ratio(self.agent.tokens_in, self.agent.context_window);
+                    frame.child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .text_xs()
+                            .child(agent_usage::counters(
+                                self.agent.tokens_in,
+                                self.agent.tokens_out,
+                            ))
+                            .children(ratio.map(|fraction| {
+                                let color = if fraction >= 0.85 {
+                                    0xe06c75
+                                } else if fraction >= 0.6 {
+                                    0xffbf66
+                                } else {
+                                    0x58bdb4
+                                };
+                                agent_usage::meter(
+                                    fraction,
+                                    rgb(0x343a48).into(),
+                                    rgb(color).into(),
+                                )
+                                .flex_1()
+                            })),
+                    )
+                },
+            )
             .children(
                 self.agent
                     .compacting

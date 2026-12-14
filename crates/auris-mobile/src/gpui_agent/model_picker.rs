@@ -135,9 +135,11 @@ impl PianoRoll {
                         };
                         let mut prefs = view.agent.preferences();
                         model.apply_to(&mut prefs);
+                        let window = model.context_length;
                         // A listing cannot switch the endpoint bound to the Android credential.
                         match view.agent.apply_input(Input::Model, &prefs.model) {
                             Ok(()) => {
+                                view.agent.context_window = window;
                                 view.agent.models = None;
                                 view.agent.status = None;
                             }
