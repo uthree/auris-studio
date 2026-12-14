@@ -108,6 +108,7 @@ impl ArrangementState {
 
 #[derive(Clone, Copy)]
 struct ClipDrag {
+    group_revision: Option<u64>,
     id: ClipId,
     source: TrackId,
     destination: TrackId,
@@ -623,6 +624,33 @@ impl PianoRoll {
                     .child(label)
                     .children(plots.get(&track.id).map(|plot| plot.label(cx)))
             }));
+        let group: std::collections::BTreeSet<_> =
+            editor.drag_selection().iter().copied().collect();
+        let preview = state
+            .clip_drag
+            .and_then(|drag| {
+                if drag.group_revision != Some(editor.session().revision()) {
+                    return None;
+                }
+                editor.group_drop(drag.id, drag.destination, drag.target)
+            })
+            .unwrap_or_default();
+        let mut placements = std::collections::BTreeMap::new();
+        for (id, lane, at) in preview {
+            placements.insert(id, (lane, at));
+        }
+        let mut by_lane = std::collections::BTreeMap::<TrackId, Vec<ClipRow<'_>>>::new();
+        if !placements.is_empty() {
+            for track in &tracks {
+                for mut clip in editor.clip_rows(track.id) {
+                    if let Some(&(lane, at)) = placements.get(&clip.id) {
+                        clip.start = at;
+                        clip.selected = true;
+                        by_lane.entry(lane).or_default().push(clip);
+                    }
+                }
+            }
+        }
         let lanes = div()
             .id("arrangement-lanes")
             .relative()
@@ -645,10 +673,18 @@ impl PianoRoll {
                             .is_some_and(|entry| entry.kind.as_audio().is_none())
                     })
                     .map(|cache| cache.rendered(Some(track.id)));
-                let drag = state.clip_drag;
+                let drag = state.clip_drag.filter(|drag| drag.group_revision.is_none());
                 let existing = editor
                     .clip_rows(track.id)
-                    .filter(|clip| drag.is_none_or(|drag| drag.id != clip.id));
+                    .filter(|clip| {
+                        !placements.contains_key(&clip.id)
+                            && drag.is_none_or(|drag| drag.id != clip.id)
+                    })
+                    .map(|mut clip| {
+                        clip.selected |= group.contains(&clip.id);
+                        clip
+                    })
+                    .chain(by_lane.remove(&track.id).unwrap_or_default());
                 let moved = drag
                     .filter(|drag| drag.destination == track.id)
                     .and_then(|drag| {
@@ -816,6 +852,9 @@ impl PianoRoll {
                         return;
                     };
                     let handle = editor.clip_rows(track).rev().find_map(|clip| {
+                        if editor.drag_selection().contains(&clip.id) {
+                            return None;
+                        }
                         audio_handle_at(&clip, range, row, position).map(|handle| (clip.id, handle))
                     });
                     if let Some((id, handle)) = handle {
@@ -835,7 +874,12 @@ impl PianoRoll {
                         .find(|clip| tick >= clip.start && tick < clip.start + clip.length)
                         .map(|clip| (clip.id, clip.start, clip.selected));
                     if let Some((id, start, selected)) = hit {
+                        let group_revision = editor
+                            .drag_selection()
+                            .contains(&id)
+                            .then(|| editor.session().revision());
                         state.clip_drag = Some(ClipDrag {
+                            group_revision,
                             id,
                             source: track,
                             destination: track,
@@ -843,10 +887,12 @@ impl PianoRoll {
                             at: position.x,
                             target: start,
                         });
-                        if !selected {
-                            view.grid.bar = 0;
+                        if group_revision.is_none() {
+                            if !selected {
+                                view.grid.bar = 0;
+                            }
+                            view.edit(|editor| editor.select_clip(id), cx);
                         }
-                        view.edit(|editor| editor.select_clip(id), cx);
                     } else if state.draw_mode && editor.accepts_notes(track) {
                         let anchor = range.snapped_tick(area, position.x);
                         state.draft = Some(ClipDraft {
@@ -863,7 +909,8 @@ impl PianoRoll {
                     } else if let Some(drag) = &mut state.clip_drag {
                         drag.target = range.drag_target(area, *drag, position.x);
                         if let (Some(track), Ok(editor)) = (track, &view.editor)
-                            && editor.clip_fits_track(drag.id, track)
+                            && (drag.group_revision.is_some()
+                                || editor.clip_fits_track(drag.id, track))
                         {
                             drag.destination = track;
                         }
@@ -883,7 +930,12 @@ impl PianoRoll {
                     } else if let (Some(drag), Some(track)) = (state.clip_drag.take(), track) {
                         let target = range.drag_target(area, drag, position.x);
                         view.edit(
-                            |editor| editor.move_clip(drag.id, drag.start, track, target),
+                            |editor| match drag.group_revision {
+                                Some(revision) => {
+                                    editor.drop_selection(drag.id, track, target, revision)
+                                }
+                                None => editor.move_clip(drag.id, drag.start, track, target),
+                            },
                             cx,
                         );
                     }
@@ -1541,6 +1593,7 @@ mod grid_tests {
             size: size(px(960.), px(80.)),
         };
         let drag = ClipDrag {
+            group_revision: None,
             id: ClipId(1),
             source: TrackId(1),
             destination: TrackId(1),

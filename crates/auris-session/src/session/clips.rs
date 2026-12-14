@@ -245,6 +245,45 @@ impl Session {
         }
     }
 
+    /// Plans a vertical drag without changing track spacing. An empty result
+    /// keeps every clip in its lane if any destination is missing or incompatible.
+    pub fn clip_lane_moves(
+        &self,
+        origin_lanes: &[(ClipId, TrackId)],
+        grab_track: TrackId,
+        under_pointer: TrackId,
+    ) -> Vec<(ClipId, TrackId)> {
+        let Some(target_lane) = self.project().track_index(under_pointer) else {
+            return Vec::new();
+        };
+        let Some(grab_lane) = self.project().track_index(grab_track) else {
+            return Vec::new();
+        };
+        let delta = target_lane as isize - grab_lane as isize;
+        if delta == 0 || origin_lanes.is_empty() {
+            return Vec::new();
+        }
+
+        let mut moves = Vec::with_capacity(origin_lanes.len());
+        for (clip, track) in origin_lanes {
+            let Some(lane) = self.project().track_index(*track) else {
+                return Vec::new();
+            };
+            let Some(destination) = lane
+                .checked_add_signed(delta)
+                .and_then(|lane| self.project().tracks.get(lane))
+                .map(|track| track.id)
+            else {
+                return Vec::new();
+            };
+            if !self.clip_fits_track(*clip, destination) {
+                return Vec::new();
+            }
+            moves.push((*clip, destination));
+        }
+        moves
+    }
+
     /// Moves clips onto another track, keeping their positions.
     ///
     /// Every clip or none: a selection dragged across lanes is one gesture, and landing half of

@@ -1582,6 +1582,107 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn drag_selection(&self) -> &[ClipId] {
+        self.clip_draft
+            .as_ref()
+            .filter(|draft| {
+                !draft.joining && draft.ids.len() > 1 && draft.revision == self.session.revision()
+            })
+            .map_or(&[], |draft| draft.ids.as_slice())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn group_drop(
+        &self,
+        grab: ClipId,
+        track: TrackId,
+        target: Ticks,
+    ) -> Option<Vec<(ClipId, TrackId, Ticks)>> {
+        let ids = self.drag_selection();
+        if !ids.contains(&grab) {
+            return None;
+        }
+        let project = self.session.project();
+        let source = project.track_of_clip(grab)?;
+        let mut lanes = Vec::with_capacity(ids.len());
+        let mut starts = Vec::with_capacity(ids.len());
+        for &id in ids {
+            lanes.push((id, project.track_of_clip(id)?));
+            starts.push(self.session.clip_start(id)?);
+        }
+        let earliest = *starts.iter().min()?;
+        let delta = (target - self.session.clip_start(grab)?).max(Ticks::ZERO - earliest);
+        let moves = self.session.clip_lane_moves(&lanes, source, track);
+        if !moves.is_empty() {
+            lanes = moves;
+        }
+        lanes
+            .into_iter()
+            .zip(starts)
+            .map(|((id, lane), start)| {
+                let at = start.raw().checked_add(delta.raw())?;
+                at.checked_add(self.session.clip_sounding_length(id)?.raw())?;
+                Some((id, lane, Ticks(at)))
+            })
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn drop_selection(
+        &mut self,
+        grab: ClipId,
+        track: TrackId,
+        target: Ticks,
+        revision: u64,
+    ) -> Result<()> {
+        if self.session.revision() != revision {
+            return Ok(());
+        }
+        let Some(plan) = self.group_drop(grab, track, target) else {
+            return Ok(());
+        };
+        let mut lanes = Vec::new();
+        let mut origins = Vec::new();
+        for &(id, lane, _) in &plan {
+            lanes.push((id, lane));
+            origins.push((
+                id,
+                self.session
+                    .clip_start(id)
+                    .ok_or("The clip is no longer present")?,
+            ));
+        }
+        let delta = plan[0].2 - origins[0].1;
+        if delta == Ticks::ZERO
+            && lanes
+                .iter()
+                .all(|&(id, lane)| self.session.project().track_of_clip(id) == Some(lane))
+        {
+            return Ok(());
+        }
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::MoveClip);
+        if let Err(error) = self
+            .session
+            .move_clips(&origins, delta)
+            .and_then(|()| self.session.move_clips_to_track(&lanes))
+        {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        let ids: Vec<_> = origins.iter().map(|&(id, _)| id).collect();
+        self.session.crossfade_landings(&ids);
+        self.finish_timeline_edit(follow);
+        self.select_clip(ids[0])?;
+        self.clip_draft = Some(ClipDraft {
+            revision: self.session.revision(),
+            ids,
+            joining: false,
+        });
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn nudge_selected_clips(&mut self, id: ClipId, right: bool) -> Result<()> {
         let step = self.session.grid_step();
         self.shift_selected_clips(id, |_| if right { step } else { Ticks::ZERO - step })
@@ -3716,6 +3817,52 @@ mod tests {
         reopened.select_clip(moved).unwrap();
         assert!(reopened.notes().eq([(0, 65)]));
         assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn group_drop_matches_preview_and_refuses_partial_lane_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        let top = editor.track();
+        let first = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let mid = editor.track();
+        editor.add_clip(mid, BAR, BAR + BAR).unwrap();
+        let second = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let bottom = editor.track();
+        editor.add_track(true).unwrap();
+        let drums = editor.track();
+        editor.select_clip(first).unwrap();
+        editor.begin_clip_selection(first).unwrap();
+        editor.toggle_clip_target(first, second).unwrap();
+        assert_eq!(
+            editor.group_drop(second, drums, BAR + BAR).unwrap(),
+            vec![(first, top, BAR), (second, mid, BAR + BAR)]
+        );
+        assert_eq!(
+            editor.group_drop(second, mid, Ticks::ZERO).unwrap(),
+            vec![(first, top, Ticks::ZERO), (second, mid, BAR)]
+        );
+        let revision = editor.session.revision();
+        let plan = editor.group_drop(second, bottom, BAR + BAR).unwrap();
+        assert_eq!(plan, vec![(first, mid, BAR), (second, bottom, BAR + BAR)]);
+        editor
+            .drop_selection(second, bottom, BAR + BAR, revision)
+            .unwrap();
+        assert_eq!(editor.drag_selection(), &[first, second]);
+        editor
+            .drop_selection(first, top, Ticks::ZERO, revision)
+            .unwrap();
+        for (id, lane, at) in plan {
+            assert_eq!(editor.session.project().track_of_clip(id), Some(lane));
+            assert_eq!(editor.session.clip_start(id), Some(at));
+        }
+        editor.undo();
+        assert_eq!(editor.session.project().track_of_clip(first), Some(top));
+        assert_eq!(editor.session.project().track_of_clip(second), Some(mid));
+        assert_eq!(editor.session.clip_start(second), Some(BAR));
     }
 
     #[test]

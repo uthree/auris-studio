@@ -585,34 +585,9 @@ impl AurisApp {
         grab_track: TrackId,
         under_pointer: TrackId,
     ) {
-        let Some(target_lane) = self.project().track_index(under_pointer) else {
-            return;
-        };
-        let Some(grab_lane) = self.project().track_index(grab_track) else {
-            return;
-        };
-        let delta = target_lane as isize - grab_lane as isize;
-        if delta == 0 || origin_lanes.is_empty() {
-            return;
-        }
-
-        let mut moves = Vec::with_capacity(origin_lanes.len());
-        for (clip, track) in origin_lanes {
-            let Some(lane) = self.project().track_index(*track) else {
-                return;
-            };
-            let Some(destination) = lane
-                .checked_add_signed(delta)
-                .and_then(|lane| self.project().tracks.get(lane))
-                .map(|track| track.id)
-            else {
-                return;
-            };
-            if !self.session.clip_fits_track(*clip, destination) {
-                return;
-            }
-            moves.push((*clip, destination));
-        }
+        let moves = self
+            .session
+            .clip_lane_moves(origin_lanes, grab_track, under_pointer);
         if let Err(error) = self.session.move_clips_to_track(&moves) {
             self.set_failed_status(self.failure(Key::EditMoveClip, &error));
         }
