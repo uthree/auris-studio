@@ -58,12 +58,14 @@ impl Auditions {
 }
 
 pub(crate) enum Job {
+    Library(Box<(auris_session::SoundLibraryJob, Command)>),
     Edit(AgentJob),
     Listen(Box<ListeningJob>),
     Inspection(Box<InspectionJob>),
 }
 
 pub(crate) enum Output {
+    Library(String),
     Edit(AgentResult),
     Listen(Box<ListeningResult>),
     Inspection { revision: u64, report: Value },
@@ -120,6 +122,15 @@ impl Job {
     }
 
     pub(crate) fn begin(editor: &mut Editor, command: Command) -> Result<Self, String> {
+        if matches!(
+            command,
+            Command::SearchInstruments { .. } | Command::InstrumentDiagnostics { .. }
+        ) {
+            return Ok(Self::Library(Box::new((
+                editor.session.portable_sound_library_job(),
+                command,
+            ))));
+        }
         if let Command::Listen {
             start_bar,
             bars,
@@ -149,6 +160,19 @@ impl Job {
         progress: impl FnMut(Option<(usize, usize)>),
     ) -> Result<Output, String> {
         match self {
+            Self::Library(job) => {
+                let (library, command) = *job;
+                match command {
+                    Command::SearchInstruments { request, refresh } => {
+                        library.run_cancellable(request, refresh, cancel)
+                    }
+                    Command::InstrumentDiagnostics { offset, limit } => {
+                        library.diagnostics(offset, limit)
+                    }
+                    _ => unreachable!("only library requests run on the sound worker"),
+                }
+                .map(Output::Library)
+            }
             Self::Listen(job) => job.run(cancel).map(Box::new).map(Output::Listen),
             Self::Edit(job) => job
                 .run_with_vocal_progress(cancel, progress)
@@ -179,6 +203,12 @@ impl Output {
         cancel: &AtomicBool,
     ) -> Result<Reply, String> {
         match self {
+            Self::Library(text) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Sound search cancelled".into());
+                }
+                Ok(Reply::Text(text))
+            }
             Self::Listen(result) => {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Listening cancelled".into());
@@ -585,6 +615,63 @@ mod tests {
         let edited = editor.session.project().clone();
         assert!(stale.finish(&mut editor, None, &running).is_err());
         assert_eq!(editor.session.project(), &edited);
+    }
+
+    #[test]
+    fn portable_instrument_handles_are_scoped_selectable_and_expire_on_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let other_root = tempfile::tempdir().unwrap();
+        let other = Editor::open(other_root.path(), SessionOptions::headless()).unwrap();
+        let active = AtomicBool::new(false);
+        let search = |editor: &mut Editor, refresh: bool| {
+            let command=serde_json::from_value(json!({"action":"search_instruments","request":{"name":"auris.synth.sfx","source":"builtin","limit":50},"refresh":refresh})).unwrap();
+            let output = Job::begin_with_shelf(editor, command, None)
+                .unwrap()
+                .run(&active)
+                .unwrap();
+            let Reply::Text(text) = output.finish(editor, None, &active).unwrap() else {
+                panic!()
+            };
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let result = search(&mut editor, false);
+        let sounds = result["sounds"].as_array().unwrap();
+        assert_eq!(sounds.len(), 1, "{result}");
+        assert_eq!(result["libraries"][0]["source"], "builtin");
+        let track = editor.track().0;
+        let original = editor.session.project().clone();
+        let sound = &sounds[0];
+        let id = sound["id"].as_str().unwrap();
+        assert!(
+            editor
+                .session
+                .portable_sound_label(id)
+                .unwrap()
+                .contains(sound["name"].as_str().unwrap())
+        );
+        assert!(other.session.portable_sound_label(id).is_err());
+        let select = |id: &str| Command::SetInstrument {
+            track,
+            instrument: id.into(),
+        };
+        assert!(editor.agent_command(select("clap:unknown"), None).is_err());
+        editor.agent_command(select(id), None).unwrap();
+        assert_eq!(editor.current_instrument(), Some("auris.synth.sfx"));
+        assert_ne!(editor.session.project(), &original);
+        editor.undo();
+        assert_eq!(editor.session.project(), &original);
+        search(&mut editor, true);
+        assert!(editor.agent_command(select(id), None).is_err());
+        let job = Job::begin(
+            &mut editor,
+            Command::SearchInstruments {
+                request: Default::default(),
+                refresh: false,
+            },
+        )
+        .unwrap();
+        assert!(job.run(&AtomicBool::new(true)).is_err());
     }
 
     #[test]

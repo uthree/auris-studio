@@ -27,6 +27,8 @@ pub(crate) const TOOLS: &[&str] = &[
     "add_track",
     "rename_track",
     "remove_track",
+    "search_instruments",
+    "instrument_diagnostics",
     "set_instrument",
     "add_clip",
     "generate_phrase",

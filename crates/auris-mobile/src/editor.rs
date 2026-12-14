@@ -2367,7 +2367,7 @@ impl Editor {
         if let auris_session::live_agent::Command::SetInstrument { instrument, .. } = &command
             && !self.session.registry().has_instrument(instrument)
         {
-            return Err("The Android agent can select built-in instruments.".into());
+            self.session.portable_sound_label(instrument)?;
         }
         let removing_selection = matches!(&command,auris_session::live_agent::Command::RemoveTrack{track} if TrackId(*track)==self.track());
         let reply = self.session.agent_command_locked(command, lock, &[])?;

@@ -326,15 +326,30 @@ impl Approval {
                 "renaming a track",
                 format!("{} → “{name}”", track_name(*track)),
             ),
+            Command::SearchInstruments { request, refresh } => (
+                "searching instruments",
+                format!(
+                    "{} · {}{}",
+                    approval_value(&request.name),
+                    request.limit,
+                    if *refresh { " · refresh" } else { "" }
+                ),
+            ),
+            Command::InstrumentDiagnostics { offset, limit } => (
+                "reading instrument diagnostics",
+                format!("{offset} + {limit}"),
+            ),
             Command::SetInstrument { track, instrument } => {
-                let instrument = editor
+                let name = editor
                     .session()
                     .registry()
                     .instruments()
-                    .find(|descriptor| descriptor.id.as_ref() == instrument)?;
+                    .find(|descriptor| descriptor.id.as_ref() == instrument)
+                    .map(|descriptor| descriptor.name.to_string())
+                    .or_else(|| editor.session().portable_sound_label(instrument).ok())?;
                 (
                     "changing an instrument",
-                    format!("{} → {}", track_name(*track), instrument.name),
+                    format!("{} → {}", track_name(*track), name),
                 )
             }
             Command::AddClip {
@@ -1470,6 +1485,7 @@ impl AgentPanel {
                     "Page large results with read_report using the returned report_id, report_path and next_offset. Never repeat an edit just to read its result. ",
                     "For multi-turn composition, read production_record after inspecting the project. Track the user’s intent, unresolved lyrics and synthesis, and protected lead tracks there. ",
                     "Use its enter_phase and set_roles operations for staged composition. Follow current phase locks. Never treat saved notes as permission. ",
+                    "Use search_instruments for built-ins, factory sounds and loaded SoundFonts. Copy the exact returned id to set_instrument. Retry indexing without refresh. Use instrument_diagnostics for search errors. ",
                     "Use list_voices to discover installed voices and set_singer_voice only with a returned path. After selecting a voice, check speakers with inspect_singer. ",
                     "Use sing when asked to render a take, then verify with inspect_singer. Remote VOICEVOX requires manual confirmation in the Sound panel. ",
                     "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",
@@ -1907,7 +1923,7 @@ impl AgentPanel {
                         let command: Result<Command, _> = serde_json::from_value(command);
                         let lock = event.get("lock").cloned().map(serde_json::from_value).transpose();
                         match (command, lock) {
-                            (Ok(command),Ok(lock)) if command.needs_worker() || matches!(&command, Command::InspectAudio { .. } | Command::Listen { .. }) =>{
+                            (Ok(command),Ok(lock)) if command.needs_worker() || matches!(&command, Command::InspectAudio { .. } | Command::Listen { .. } | Command::SearchInstruments {..} | Command::InstrumentDiagnostics {..}) =>{
                                 match self.start_agent_job(editor,command,event["command"].clone(),lock){
                                     Ok(())=>return Ok(()),
                                     Err(error)=>Err(error),
@@ -2506,8 +2522,10 @@ impl PianoRoll {
                     if !matches!(tool, "*" | "inspect") && !TOOLS.contains(&tool) {
                         continue;
                     }
-                } else if !matches!(operation, "*" | "production_record")
-                    && !agent_modes::reference(operation)
+                } else if !matches!(
+                    operation,
+                    "*" | "production_record" | "search_instruments" | "instrument_diagnostics"
+                ) && !agent_modes::reference(operation)
                 {
                     continue;
                 }

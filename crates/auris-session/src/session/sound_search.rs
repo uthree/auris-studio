@@ -992,6 +992,30 @@ impl Session {
         hex::encode(digest.finalize())
     }
 
+    /// Search only built-ins, factory sounds and already loaded SoundFonts.
+    /// Keep a distinct cache and handle scope from provider scans and user
+    /// patches, which may reference arbitrary external plugins or assets.
+    pub fn portable_sound_library_job(&self) -> SoundLibraryJob {
+        let mut job = self.sound_library_job(&[]).without_plugins();
+        job.user_sounds = None;
+        job.key = format!("portable:{}", job.key);
+        job
+    }
+
+    fn portable_sound_scopes(&self) -> Vec<String> {
+        self.sound_library_scopes(&[])
+            .into_iter()
+            .map(|key| format!("portable:{key}"))
+            .collect()
+    }
+
+    /// Resolve an issued portable search result for an approval card without
+    /// opening files. Never resolve native plugin handles from another catalog.
+    pub fn portable_sound_label(&self, id: &str) -> Result<String, String> {
+        let sound = resolve_library_sound(&self.portable_sound_scopes(), id)?;
+        Ok(format!("{} / {}", sound.library, sound.name))
+    }
+
     /// Snapshots loaded libraries and plugin search roots without loading or walking plugins.
     pub fn sound_library_job(&self, extra_paths: &[PathBuf]) -> SoundLibraryJob {
         let key = self.sound_library_scope(extra_paths);
@@ -1094,7 +1118,10 @@ impl Session {
         {
             return Err("Choose an instrument or drum track".into());
         }
-        let keys = self.sound_library_scopes(paths);
+        let mut keys = self.sound_library_scopes(paths);
+        if paths.is_empty() {
+            keys.extend(self.portable_sound_scopes());
+        }
         // Selection can run on the UI thread. Resolve only metadata previously issued by a worker;
         // rebuilding a heavy catalog here would synchronously invoke every native provider.
         let source = resolve_library_sound(&keys, id)?;
