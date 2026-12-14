@@ -218,6 +218,56 @@ async fn discover_candidates(candidates: Vec<AgentPreferences>) -> Result<String
     Ok(serde_json::json!({"models":models}).to_string())
 }
 
+/// List models from only the explicitly selected endpoint. No environment keys,
+/// fallback providers, local CLI probes or inference requests are used.
+pub fn list_selected_models(
+    prefs: AgentPreferences,
+    credential: Option<String>,
+) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String> {
+    if prefs.url.trim().is_empty() {
+        return Err("Choose a server before listing models.".into());
+    }
+    let options = match prefs.provider.as_str() {
+        "openai" => backends::Backend::relay_options(&prefs, credential, true)?,
+        "ollama" if credential.is_none() => {
+            let Command::Models(options) = parse_command(&["models".into()], &|_| None, &prefs)?
+            else {
+                return Err("Expected model listing settings".into());
+            };
+            options
+        }
+        _ => return Err("Invalid provider or credential for model listing.".into()),
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("auris-selected-models".into())
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(15),
+                            list_models_with_client(
+                                &options,
+                                reqwest::Client::builder()
+                                    .redirect(reqwest::redirect::Policy::none())
+                                    .build()
+                                    .map_err(|error| error.to_string())?,
+                            ),
+                        )
+                        .await
+                        .map_err(|_| "Model listing timed out".to_owned())?
+                    })
+                });
+            let _ = sender.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(receiver)
+}
+
 /// Probe signed-in CLIs, local Ollama and the configured API on a background thread.
 /// A failed provider does not hide models returned by another provider.
 pub fn discover_models_background(
@@ -247,6 +297,36 @@ pub fn discover_models_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_model_lists_need_no_model_or_inference() {
+        for (provider, response) in [
+            (
+                "openai",
+                r#"{"data":[{"id":"voice-test","context_length":8192}]}"#,
+            ),
+            (
+                "ollama",
+                r#"{"models":[{"name":"voice-test","details":{"context_length":8192}}]}"#,
+            ),
+        ] {
+            let (url, seen) = crate::tests::mock_server(vec![response.into()]);
+            let prefs = AgentPreferences {
+                provider: provider.into(),
+                url,
+                ..Default::default()
+            };
+            assert!(list_selected_models(prefs.clone(), Some("secret".into())).is_err());
+            let response = list_selected_models(prefs, None)
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            let list: serde_json::Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(list["models"][0]["name"], "voice-test");
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+    }
 
     #[test]
     fn antigravity_route_preserves_api_settings_and_executable() {

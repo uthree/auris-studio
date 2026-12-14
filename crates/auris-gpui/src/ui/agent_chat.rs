@@ -955,69 +955,7 @@ pub(crate) enum AgentField {
     ConversationSearch,
 }
 
-/// One model a provider reported serving.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ModelOption {
-    /// The name the provider answers to.
-    pub(crate) name: String,
-    /// Its context window, when the provider says.
-    pub(crate) context_length: Option<u64>,
-    /// Human-readable model name supplied by the provider.
-    pub(crate) display_name: Option<String>,
-    /// Provider route when the option came from automatic discovery.
-    pub(crate) connection: Option<auris_agent::ModelConnection>,
-    /// Provider-reported reasoning levels, when present.
-    pub(crate) efforts: Option<Vec<ReasoningEffort>>,
-}
-
-impl ModelOption {
-    pub(crate) fn label(&self) -> String {
-        let name = self.display_name.as_deref().unwrap_or(&self.name);
-        let name = if let Some(suffix) = name.strip_prefix("gpt-") {
-            let mut words = suffix.split('-');
-            let version = words.next().unwrap_or_default();
-            let rest = words
-                .map(|word| {
-                    let mut chars = word.chars();
-                    chars.next().map_or_else(String::new, |first| {
-                        first.to_uppercase().chain(chars).collect::<String>()
-                    })
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            format!("GPT-{version} {rest}").trim().to_owned()
-        } else {
-            name.to_owned()
-        };
-        match &self.connection {
-            Some(connection) => format!("{name} ({})", connection.label()),
-            None => name,
-        }
-    }
-
-    pub(crate) fn matches(&self, prefs: &AgentPreferences) -> bool {
-        self.name == prefs.model
-            && self
-                .connection
-                .as_ref()
-                .is_none_or(|route| route.matches(prefs))
-    }
-
-    /// Makes this model the choice in `prefs`: its route, its name, and an effort it accepts.
-    pub(crate) fn apply_to(&self, prefs: &mut AgentPreferences) {
-        if let Some(route) = &self.connection {
-            route.apply_to(prefs);
-        }
-        prefs.model.clone_from(&self.name);
-        if self
-            .efforts
-            .as_ref()
-            .is_some_and(|levels| !levels.contains(&prefs.effort))
-        {
-            prefs.effort = ReasoningEffort::Default;
-        }
-    }
-}
+pub(crate) use model_search::{ModelOption, parse_model_list};
 
 /// Which listed model stands in for a remembered one that is no longer offered.
 ///
@@ -1041,47 +979,6 @@ pub(crate) fn fallback_model(models: &[ModelOption], prefs: &AgentPreferences) -
                 .is_some_and(|route| route.matches(prefs))
         })
         .or(Some(0))
-}
-
-/// Reads the one line `auris-agent models` prints into the picker's options.
-///
-/// A free function because it is a decision — what counts as a model, what counts as the
-/// provider having failed — and the worker thread should carry none.
-pub(crate) fn parse_model_list(line: &str) -> Result<Vec<ModelOption>, String> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(line).map_err(|error| format!("not JSON: {error}"))?;
-    if let Some(error) = parsed.get("error").and_then(|value| value.as_str()) {
-        return Err(error.to_string());
-    }
-    let models = parsed
-        .get("models")
-        .and_then(|value| value.as_array())
-        .ok_or("no models in the answer")?;
-    Ok(models
-        .iter()
-        .filter_map(|model| {
-            Some(ModelOption {
-                name: model.get("name")?.as_str()?.to_string(),
-                context_length: model.get("context_length").and_then(|value| value.as_u64()),
-                display_name: model
-                    .get("display_name")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned),
-                connection: model
-                    .get("connection")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
-                efforts: model
-                    .get("efforts")
-                    .and_then(|value| value.as_array())
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(|value| value.as_str().and_then(ReasoningEffort::named))
-                            .collect()
-                    }),
-            })
-        })
-        .collect())
 }
 
 /// One cancellable worker owned by the panel. Dropping it stops the conversation.

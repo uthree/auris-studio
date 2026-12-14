@@ -20,6 +20,9 @@ use crate::{
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
 mod agent_approval;
+mod model_picker;
+#[path = "../../auris-gpui/src/ui/agent_chat/model_search.rs"]
+mod model_search;
 use agent_approval::Approval as Answer;
 #[path = "../../auris-gpui/src/ui/agent_vocal_progress.rs"]
 mod agent_vocal_progress;
@@ -110,6 +113,7 @@ enum Input {
     Server,
     RelayToken,
     Model,
+    ModelSearch,
     Prompt,
     Rename,
     Search,
@@ -957,6 +961,7 @@ pub(super) struct AgentPanel {
     pending_problem: Option<String>,
     settings: Connection,
     choosing_provider: bool,
+    models: Option<model_picker::Picker>,
     choosing_mode: bool,
     showing_rules: bool,
     path: Option<PathBuf>,
@@ -997,6 +1002,7 @@ impl AgentPanel {
             auditions: Default::default(),
             pending_problem: None,
             choosing_provider: false,
+            models: None,
             choosing_mode: false,
             showing_rules: false,
             path,
@@ -1102,6 +1108,14 @@ impl AgentPanel {
                 Key::AgentUrlLabel.get(ui_language()),
                 profile.server.as_str(),
             ),
+            Input::ModelSearch => (
+                Key::MobileModelSearch.get(ui_language()),
+                self.models
+                    .as_ref()
+                    .ok_or("Model list closed")?
+                    .query
+                    .as_str(),
+            ),
             Input::Model => (
                 Key::AgentModelLabel.get(ui_language()),
                 profile.model.as_str(),
@@ -1167,6 +1181,12 @@ impl AgentPanel {
 
     fn apply_input(&mut self, input: Input, value: &str) -> Result<(), String> {
         let value = value.trim();
+        if matches!(input, Input::ModelSearch) {
+            if let Some(picker) = &mut self.models {
+                picker.search(value);
+            }
+            return Ok(());
+        }
         if matches!(input, Input::Search) {
             self.history.search = value.to_owned();
             return Ok(());
@@ -1916,6 +1936,9 @@ impl AgentPanel {
     }
 
     fn poll(&mut self, editor: &mut Editor) {
+        if let Some(picker) = &mut self.models {
+            picker.poll();
+        }
         self.history.poll_preview();
         if let Some(result) = self.history.poll() {
             match result {
@@ -2263,7 +2286,12 @@ impl PianoRoll {
                             view.agent.poll(editor);
                         }
                         cx.notify();
-                        if view.agent.input.is_some()
+                        if view
+                            .agent
+                            .models
+                            .as_ref()
+                            .is_some_and(|picker| picker.loading())
+                            || view.agent.input.is_some()
                             || view.agent.attachment_picker.is_some()
                             || view.agent.busy
                             || view.agent.history.pending()
@@ -2305,6 +2333,11 @@ impl PianoRoll {
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;
+        if let Some(picker) = &self.agent.models
+            && !self.agent.busy
+        {
+            return frame.child(self.model_picker(picker, cx));
+        }
         if self.agent.showing_rules && !self.agent.busy {
             let mut rows = div()
                 .id("agent-rules")
@@ -2464,9 +2497,13 @@ impl PianoRoll {
                             ),
                         ]
                         .map(|(id, input, label)| {
-                            button(id, label).on_click(
-                                cx.listener(move |view, _, _, cx| view.agent_input(input, cx)),
-                            )
+                            button(id, label).on_click(cx.listener(move |view, _, _, cx| {
+                                if matches!(input, Input::Model) {
+                                    view.fetch_models(cx);
+                                } else {
+                                    view.agent_input(input, cx);
+                                }
+                            }))
                         }),
                     )
                     .children((settings.provider == Provider::Relay).then(|| {

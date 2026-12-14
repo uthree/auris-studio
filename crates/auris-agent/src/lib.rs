@@ -10,7 +10,7 @@ mod lyric_repair;
 mod provider_status;
 pub mod tool_calls;
 mod tool_failures;
-pub use discovery::{ModelConnection, discover_models_background};
+pub use discovery::{ModelConnection, discover_models_background, list_selected_models};
 pub use provider_status::{
     ProviderStatus, ProviderUpdate, UpdateCommand, check_providers_background,
     update_provider_background,
@@ -820,6 +820,13 @@ const MODEL_DETAIL_PATIENCE: std::time::Duration = std::time::Duration::from_sec
 /// fills its model picker from it; the context length rides along because the panel's context
 /// gauge has no other way to know how big the window it is filling is.
 async fn list_models(options: &Options) -> Result<String, String> {
+    list_models_with_client(options, reqwest::Client::new()).await
+}
+
+async fn list_models_with_client(
+    options: &Options,
+    http: reqwest::Client,
+) -> Result<String, String> {
     let key = options.key.clone().unwrap_or_default();
     let models: Vec<serde_json::Value> = match options.provider {
         // Ollama is asked in its own words rather than through the SDK's lister, which keeps
@@ -830,7 +837,6 @@ async fn list_models(options: &Options) -> Result<String, String> {
                 .clone()
                 .unwrap_or_else(|| "http://localhost:11434".to_string());
             let base = base.trim_end_matches('/');
-            let http = reqwest::Client::new();
             let ask = |request: reqwest::RequestBuilder| {
                 let key = key.clone();
                 async move {
@@ -923,7 +929,7 @@ async fn list_models(options: &Options) -> Result<String, String> {
                 .as_deref()
                 .unwrap_or("https://api.openai.com/v1")
                 .trim_end_matches('/');
-            let mut request = reqwest::Client::new().get(format!("{base}/models"));
+            let mut request = http.get(format!("{base}/models"));
             if !key.is_empty() {
                 request = request.bearer_auth(key);
             }
