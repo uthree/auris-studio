@@ -1359,7 +1359,7 @@ impl SettingsWindow {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -1690,7 +1690,10 @@ mod tests {
             .unwrap();
     }
 
-    fn click_visible_control(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(in super::super) fn click_visible_control(
+        selector: &'static str,
+        cx: &mut VisualTestContext,
+    ) {
         let body = cx.debug_bounds("settings-body").unwrap();
         let field = cx.debug_bounds(selector).unwrap();
         // Additional settings can move a control below the initial viewport.

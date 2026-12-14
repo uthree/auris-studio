@@ -678,7 +678,8 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1200.0), px(1800.0)));
         // The agent page points at where the learned preferences live.
         crate::harness::click("tab-agent", cx);
-        crate::harness::click("agent-preferences-link", cx);
+        cx.run_until_parked();
+        super::super::agent::tests::click_visible_control("agent-preferences-link", cx);
         cx.run_until_parked();
         handle
             .read_with(cx, |this, _| {
