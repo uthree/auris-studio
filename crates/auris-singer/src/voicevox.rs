@@ -978,10 +978,21 @@ impl CurveGenerator for VoicevoxBackend {
 
     fn generate_curves(
         &mut self,
+        frames: &SingerFrames,
+        score: &SingerScore,
+        speaker: u32,
+        seed: u64,
+    ) -> Result<CurvePrediction<Value>, SingError> {
+        self.generate_curves_with(frames, score, speaker, seed, &mut || true)
+    }
+
+    fn generate_curves_with(
+        &mut self,
         _frames: &SingerFrames,
         score: &SingerScore,
         speaker: u32,
         _seed: u64,
+        keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<CurvePrediction<Value>, SingError> {
         let style = self
             .config
@@ -1028,12 +1039,18 @@ impl CurveGenerator for VoicevoxBackend {
         if curves_changed {
             // Recalculate acoustics for the corrected phoneme timeline without
             // predicting durations again and losing the correction.
+            if !keep_going() {
+                return Err(SingError::Cancelled);
+            }
             query["f0"] = self.post_json(
                 "/sing_frame_f0",
                 style.query_style_id,
                 json!({ "score": padded, "frame_audio_query": query }),
             )?;
             validate_query_timing(&mut query, expected)?;
+            if !keep_going() {
+                return Err(SingError::Cancelled);
+            }
             query["volume"] = self.post_json(
                 "/sing_frame_volume",
                 style.query_style_id,
@@ -1407,7 +1424,8 @@ impl VoicevoxBackend {
         if !progress(0, 2) {
             return Err(SingError::Cancelled);
         }
-        let prepared = self.prepare_curves(frames, score, speaker, seed)?;
+        let prepared =
+            self.prepare_curves_with(frames, score, speaker, seed, &mut || progress(0, 2))?;
         let padding = prepared.leading_frames;
         let query_frames = prepared.pitch_hz.len();
         let expected = checked_sample_count(query_frames, hop, "VOICEVOX decoded audio")?;
@@ -2412,6 +2430,63 @@ mod tests {
                     lyric: (*lyric).into(),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn cancelling_during_rest_repair_skips_remaining_engine_requests() {
+        for stop_after in [1, 2] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let path = temp_connection();
+            let config = connection(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                24_000,
+                93.75,
+                json!([{"name":"Style","query_style_id":6000,"decode_style_id":3002}]),
+            );
+            std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+            let mut backend = VoicevoxBackend::load(&path, Acceleration::Cpu, false).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let score = test_score(&[(23, "す"), (2, ""), (25, "な"), (20, ""), (25, "か")]);
+            let frames = SingerFrames {
+                hop_seconds: backend.info.hop_seconds(),
+                inventory: vec!["a".into()],
+                phonemes: vec![0; 95],
+                f0_hz: vec![220.0; 95],
+                energy: vec![1.0; 95],
+            };
+            let stopped = std::sync::atomic::AtomicBool::new(false);
+            thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    for step in 1..=stop_after {
+                        let (mut stream, _) = listener.accept().unwrap();
+                        let request = read_request(&mut stream);
+                        let response = if step == 1 {
+                            assert!(request.starts_with("POST /sing_frame_audio_query?"));
+                            let phones = [(82,"pau"),(12,"s"),(21,"u"),(4,"n"),(37,"a"),(8,"k"),(25,"a"),(94,"pau")];
+                            json!({"f0": vec![220.0;283], "volume": vec![0.5;283],
+                                "phonemes": phones.into_iter().map(|(n,p)| json!({"phoneme":p,"frame_length":n})).collect::<Vec<_>>()})
+                        } else {
+                            assert!(request.starts_with("POST /sing_frame_f0?"));
+                            json!(vec![220.0;283])
+                        };
+                        if step == stop_after {
+                            stopped.store(true, Ordering::Release);
+                        }
+                        answer(&mut stream, "application/json", &serde_json::to_vec(&response).unwrap());
+                    }
+                });
+                let result = backend.sing_render_with(&frames, Some(&score), 0, 0, &mut |_, _| {
+                    !stopped.load(Ordering::Acquire)
+                });
+                server.join().unwrap();
+                assert!(matches!(result, Err(SingError::Cancelled)));
+                listener.set_nonblocking(true).unwrap();
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+            });
         }
     }
 
