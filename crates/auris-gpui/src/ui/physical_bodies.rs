@@ -256,7 +256,7 @@ impl BodyPlot {
 }
 
 /// Fills a closed polygon.
-fn polygon(window: &mut Window, points: &[Point<Pixels>], color: Hsla) {
+pub(super) fn polygon(window: &mut Window, points: &[Point<Pixels>], color: Hsla) {
     let Some((first, rest)) = points.split_first() else {
         return;
     };

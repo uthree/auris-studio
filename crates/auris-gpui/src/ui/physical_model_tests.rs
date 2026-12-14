@@ -367,6 +367,28 @@ fn a_bow_and_a_breath_last_as_long_as_the_press(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn grand_black_key_releases_outside_the_keyboard(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.piano");
+    let grand = utility.debug_bounds("grand-piano").unwrap();
+    assert!(grand.size.height > px(80.));
+    let at = point(
+        grand.left() + grand.size.width * 0.05,
+        grand.top() + grand.size.height * 0.76,
+    );
+    harness::press(&mut utility, at);
+    harness::paint(&app, &mut utility);
+    app.read_with(&utility, |app, _| {
+        assert_eq!(app.physical_view.touch.unwrap().pitch, 22);
+    });
+    harness::release(&mut utility, grand.origin - point(px(2.), px(2.)));
+    harness::paint(&app, &mut utility);
+    app.read_with(&utility, |app, _| {
+        assert!(app.physical_view.touch.is_none())
+    });
+}
+
+#[gpui::test]
 fn an_oscillator_is_drawn_as_its_waveform_and_played_like_a_key(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
     for (id, pictures) in [
@@ -479,7 +501,7 @@ fn an_electronic_kit_is_drawn_as_waveforms_and_struck_by_pad(cx: &mut gpui::Test
 fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
     for (id, geometry, cells) in [
-        ("auris.physical.piano", MotionGeometry::String, false),
+        ("auris.physical.piano", MotionGeometry::String, true),
         ("auris.physical.mallet", MotionGeometry::Bar, false),
         ("auris.physical.bell", MotionGeometry::Shell, true),
         ("auris.physical.clarinet", MotionGeometry::Bore, false),
@@ -490,7 +512,7 @@ fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
         ("auris.physical.choir", MotionGeometry::Tract, false),
     ] {
         let (_, mut utility) = open_model(&app, cx, id);
-        // At rest, a bell is a row of rims and everything else a lane under another.
+        // The piano pairs string details under the grand. Bells form a row of rims.
         let first = utility.debug_bounds("physical-body-0").unwrap();
         let second = utility.debug_bounds("physical-body-1").unwrap();
         assert_eq!(

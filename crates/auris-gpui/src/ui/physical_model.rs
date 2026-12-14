@@ -13,6 +13,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+mod grand;
 use super::physical_bodies::{BodyPlot, BoreEnd, LANE_INSET, Shape, ring_fraction};
 use super::physical_stage::{DECAY_FRAMES, Resonance};
 use super::plugin_window::PluginSubject;
@@ -660,6 +661,7 @@ impl AurisApp {
                 }))),
             )
             .child(toolbar)
+            .children(piano.then(|| grand::view(&bodies, &theme, !effects_disabled, cx)))
             .child(motion)
             .child(
                 Label::new(hint)
@@ -712,7 +714,8 @@ impl AurisApp {
             .flex()
             .gap(spacing.sm)
             .child(self.touch_tracker(cx));
-        container = if bodies.cells() {
+        let piano = bodies.instrument == "auris.physical.piano";
+        container = if bodies.cells() || piano {
             container.flex_row().flex_wrap()
         } else {
             container.flex_col()
@@ -795,6 +798,11 @@ impl AurisApp {
                     .into_any_element()
             } else {
                 div()
+                    .when(piano, |row| {
+                        row.w(gpui::relative(0.46))
+                            .flex_grow()
+                            .min_w(gpui::rems(14.))
+                    })
                     .flex()
                     .items_center()
                     .gap(spacing.md)
