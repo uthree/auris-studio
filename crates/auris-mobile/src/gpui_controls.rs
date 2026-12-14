@@ -5,7 +5,7 @@ use auris_i18n::{Key, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
 use crate::{
-    editor::{ClipRow, Editor},
+    editor::{ClipAction, ClipRow, Editor},
     gpui::{
         AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
         ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
@@ -1036,9 +1036,17 @@ pub(super) fn clip_actions(
     cx: &Context<PianoRoll>,
 ) -> Div {
     let id = clip.id;
-    if let Some(selected) = editor.join_selection(id) {
-        let mut rows: Vec<_> = editor.clip_rows(editor.track()).collect();
-        rows.sort_by_key(|row| (row.start, row.id.0));
+    if let Some(selected) = editor.clip_selection(id) {
+        let joining = editor.joining_clips();
+        let mut rows = Vec::new();
+        for track in editor
+            .track_rows()
+            .filter(|track| !joining || track.id == editor.track())
+        {
+            let mut clips: Vec<_> = editor.clip_rows(track.id).collect();
+            clips.sort_by_key(|row| (row.start, row.id.0));
+            rows.extend(clips.into_iter().map(|row| (track.name, row)));
+        }
         let apply = button(
             "clip-join-apply",
             format!(
@@ -1059,10 +1067,43 @@ pub(super) fn clip_actions(
             .flex_col()
             .gap(px(4.))
             .child(
-                div().flex().flex_wrap().gap(px(6.)).child(apply).child(
-                    button("clip-join-cancel", Key::Cancel.get(ui_language()))
-                        .on_click(cx.listener(|view, _, _, cx| view.edit(Editor::cancel_join, cx))),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(joining, |bar| bar.child(apply))
+                    .when(!joining, |bar| {
+                        bar.child(format!(
+                            "{} ({})",
+                            Key::MobileSelectClips.get(ui_language()),
+                            selected.len()
+                        ))
+                        .children(
+                            [
+                                ("multi-copy", Key::MenuCopy, ClipAction::Copy),
+                                ("multi-cut", Key::MenuCut, ClipAction::Cut),
+                                ("multi-delete", Key::MenuDelete, ClipAction::Delete),
+                            ]
+                            .into_iter()
+                            .map(|(key, label, action)| {
+                                button(key, label.get(ui_language())).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.edit(
+                                            |editor| editor.apply_clip_selection(id, action),
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            }),
+                        )
+                    })
+                    .child(
+                        button("clip-join-cancel", Key::Cancel.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.edit(Editor::cancel_clip_selection, cx)
+                            }),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -1072,13 +1113,13 @@ pub(super) fn clip_actions(
                     .gap(px(4.))
                     .max_h(px(160.))
                     .overflow_y_scroll()
-                    .children(rows.into_iter().map(|row| {
+                    .children(rows.into_iter().map(|(track, row)| {
                         let target = row.id;
                         let marked = selected.contains(&target);
                         let label = format!(
                             "{} {} · {}",
                             if marked { "✓" } else { "○" },
-                            row.name,
+                            format_args!("{} / {}", track, row.name),
                             editor.signatures().bar_of(row.start)
                         );
                         let choice = button(("clip-join-target", target.0 as usize), label)
@@ -1089,7 +1130,7 @@ pub(super) fn clip_actions(
                             choice
                         } else {
                             choice.on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit(|editor| editor.toggle_join_target(id, target), cx)
+                                view.edit(|editor| editor.toggle_clip_target(id, target), cx)
                             }))
                         }
                     })),
@@ -1111,6 +1152,11 @@ pub(super) fn clip_actions(
         .flex()
         .flex_wrap()
         .gap(px(6.))
+        .child(
+            button("clip-multi", Key::MobileSelectClips.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| view.edit(|editor| editor.begin_clip_selection(id), cx),
+            )),
+        )
         .child(
             button("clip-copy", Key::MenuCopy.get(ui_language())).on_click(cx.listener(
                 move |view, _, _, cx| {

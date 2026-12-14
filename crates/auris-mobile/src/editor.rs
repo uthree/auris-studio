@@ -193,6 +193,21 @@ pub(super) fn roll_translation(
     )
 }
 
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
+pub(super) enum ClipAction {
+    Copy,
+    Cut,
+    Delete,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+struct ClipDraft {
+    revision: u64,
+    ids: Vec<ClipId>,
+    joining: bool,
+}
+
 pub(super) struct Editor {
     session: Session,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -202,7 +217,7 @@ pub(super) struct Editor {
     selected: TrackId,
     selected_clip: Option<ClipId>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    join_draft: Option<(u64, Vec<ClipId>)>,
+    clip_draft: Option<ClipDraft>,
     document: PathBuf,
     missing_assets: Vec<auris_session::MissingAsset>,
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -317,7 +332,7 @@ impl Editor {
             selected,
             selected_clip: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-            join_draft: None,
+            clip_draft: None,
             document,
             missing_assets: Vec::new(),
             #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1296,7 +1311,7 @@ impl Editor {
     pub(super) fn select_clip(&mut self, id: ClipId) -> Result<()> {
         #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
         {
-            self.join_draft = None;
+            self.clip_draft = None;
         }
         self.selected = self
             .session
@@ -1460,20 +1475,37 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn copy_clip(&mut self, id: ClipId) -> Result<()> {
-        self.session.copy_clips(&[id]);
-        Ok(())
+        self.edit_clips(&[id], ClipAction::Copy)
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn cut_clip(&mut self, id: ClipId) -> Result<()> {
+        self.edit_clips(&[id], ClipAction::Cut)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn edit_clips(&mut self, ids: &[ClipId], action: ClipAction) -> Result<()> {
+        let edit = match action {
+            ClipAction::Copy => {
+                self.session.copy_clips(ids);
+                return Ok(());
+            }
+            ClipAction::Cut => Edit::CutClips,
+            ClipAction::Delete => Edit::DeleteClip,
+        };
         let follow = self.follow_timeline_loop();
-        self.session.begin_transaction(Edit::CutClips);
-        if let Err(error) = self.session.cut_clips(&[id]) {
+        self.session.begin_transaction(edit);
+        let result = if matches!(action, ClipAction::Cut) {
+            self.session.cut_clips(ids).map(|_| ())
+        } else {
+            self.session.remove_clips(ids)
+        };
+        if let Err(error) = result {
             self.session.revert_transaction();
             return Err(error.into());
         }
         self.finish_timeline_edit(follow);
-        if self.selected_clip == Some(id) {
+        if self.selected_clip.is_some_and(|id| ids.contains(&id)) {
             self.selected_clip = None;
         }
         Ok(())
@@ -1516,17 +1548,31 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn remove_clip(&mut self, id: ClipId) -> Result<()> {
-        let follow = self.follow_timeline_loop();
-        self.session.begin_transaction(Edit::DeleteClip);
-        if let Err(error) = self.session.remove_clip(id) {
-            self.session.revert_transaction();
-            return Err(error.into());
-        }
-        self.finish_timeline_edit(follow);
-        if self.selected_clip == Some(id) {
-            self.selected_clip = None;
-        }
+        self.edit_clips(&[id], ClipAction::Delete)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn begin_clip_selection(&mut self, id: ClipId) -> Result<()> {
+        self.clip_draft = Some(ClipDraft {
+            revision: self.session.revision(),
+            ids: vec![id],
+            joining: false,
+        });
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn joining_clips(&self) -> bool {
+        self.clip_draft.as_ref().is_some_and(|draft| draft.joining)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn apply_clip_selection(&mut self, id: ClipId, action: ClipAction) -> Result<()> {
+        let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
+            return Ok(());
+        };
+        self.edit_clips(&ids, action)?;
+        self.cancel_clip_selection()
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1535,20 +1581,25 @@ impl Editor {
             .session
             .join_partner(id)
             .ok_or("No neighbouring clip")?;
-        self.join_draft = Some((self.session.revision(), vec![id, partner]));
+        self.clip_draft = Some(ClipDraft {
+            revision: self.session.revision(),
+            ids: vec![id, partner],
+            joining: true,
+        });
         Ok(())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn join_selection(&self, id: ClipId) -> Option<&[ClipId]> {
-        let (revision, ids) = self.join_draft.as_ref()?;
-        (*revision == self.session.revision() && ids.first() == Some(&id)).then_some(ids.as_slice())
+    pub(super) fn clip_selection(&self, id: ClipId) -> Option<&[ClipId]> {
+        let draft = self.clip_draft.as_ref()?;
+        (draft.revision == self.session.revision() && draft.ids.first() == Some(&id))
+            .then_some(draft.ids.as_slice())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn toggle_join_target(&mut self, id: ClipId, target: ClipId) -> Result<()> {
-        if id != target && self.join_selection(id).is_some() {
-            if let Some((_, ids)) = &mut self.join_draft {
+    pub(super) fn toggle_clip_target(&mut self, id: ClipId, target: ClipId) -> Result<()> {
+        if id != target && self.clip_selection(id).is_some() {
+            if let Some(ClipDraft { ids, .. }) = &mut self.clip_draft {
                 if ids.contains(&target) {
                     ids.retain(|&other| other != target);
                 } else {
@@ -1560,18 +1611,18 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn cancel_join(&mut self) -> Result<()> {
-        self.join_draft = None;
+    pub(super) fn cancel_clip_selection(&mut self) -> Result<()> {
+        self.clip_draft = None;
         Ok(())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn join_selected(&mut self, id: ClipId) -> Result<()> {
-        let Some(ids) = self.join_selection(id).map(<[_]>::to_vec) else {
+        let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
             return Ok(());
         };
         let joined = self.session.join_clips(&ids)?;
-        self.join_draft = None;
+        self.clip_draft = None;
         self.select_clip(joined)
     }
 
@@ -2022,7 +2073,7 @@ impl Editor {
     pub(super) fn select(&mut self, index: i32) -> Result<()> {
         #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
         {
-            self.join_draft = None;
+            self.clip_draft = None;
         }
         let track = usize::try_from(index)
             .ok()
@@ -3574,6 +3625,54 @@ mod tests {
     }
 
     #[test]
+    fn batch_clip_edits_keep_track_and_time_offsets_and_undo_together() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let top = editor.track();
+        let first = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let bottom = editor.track();
+        editor.add_clip(bottom, BAR, BAR + BAR).unwrap();
+        let second = editor.clip().unwrap().id;
+        let counts = |editor: &Editor| {
+            (
+                editor.clip_rows(top).count(),
+                editor.clip_rows(bottom).count(),
+            )
+        };
+        let before = counts(&editor);
+        let select = |editor: &mut Editor| {
+            editor.begin_clip_selection(second).unwrap();
+            editor.toggle_clip_target(second, first).unwrap();
+        };
+        select(&mut editor);
+        editor
+            .apply_clip_selection(second, ClipAction::Copy)
+            .unwrap();
+        assert_eq!(counts(&editor), before);
+        editor.select_clip(first).unwrap();
+        let at = BAR + BAR;
+        editor.paste_clip(at).unwrap();
+        assert!(editor.clip_rows(top).any(|row| row.start == at));
+        assert!(editor.clip_rows(bottom).any(|row| row.start == at + BAR));
+        editor.undo();
+        assert_eq!(counts(&editor), before);
+        for action in [ClipAction::Cut, ClipAction::Delete] {
+            select(&mut editor);
+            editor.apply_clip_selection(second, action).unwrap();
+            assert_eq!(counts(&editor), (before.0 - 1, before.1 - 1));
+            editor.undo();
+            assert_eq!(counts(&editor), before);
+        }
+        select(&mut editor);
+        editor.set_clip_muted(first, true).unwrap();
+        editor
+            .apply_clip_selection(second, ClipAction::Delete)
+            .unwrap();
+        assert_eq!(counts(&editor), before);
+    }
+
+    #[test]
     fn join_defaults_to_the_previous_neighbour_at_the_end_and_undo_restores_all() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -3585,23 +3684,23 @@ mod tests {
         let third = editor.clip().unwrap().id;
         editor.begin_join(third).unwrap();
         assert_eq!(
-            editor.join_selection(third),
+            editor.clip_selection(third),
             Some([third, second].as_slice())
         );
-        editor.toggle_join_target(third, second).unwrap();
-        editor.toggle_join_target(third, first).unwrap();
-        editor.toggle_join_target(third, second).unwrap();
+        editor.toggle_clip_target(third, second).unwrap();
+        editor.toggle_clip_target(third, first).unwrap();
+        editor.toggle_clip_target(third, second).unwrap();
         editor.join_selected(third).unwrap();
         assert_eq!(editor.selected_clip, Some(first));
         assert_eq!(editor.clip_rows(track).count(), 1);
         editor.undo();
         assert_eq!(editor.clip_rows(track).count(), 3);
         editor.begin_join(first).unwrap();
-        editor.cancel_join().unwrap();
-        assert!(editor.join_selection(first).is_none());
+        editor.cancel_clip_selection().unwrap();
+        assert!(editor.clip_selection(first).is_none());
         editor.begin_join(first).unwrap();
         editor.set_clip_muted(second, true).unwrap();
-        assert!(editor.join_selection(first).is_none());
+        assert!(editor.clip_selection(first).is_none());
         editor.begin_join(first).unwrap();
         assert!(editor.join_selected(first).is_err());
         assert_eq!(editor.clip_rows(track).count(), 3);
