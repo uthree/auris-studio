@@ -12,7 +12,7 @@
 
 安定した数値トラック/クリップIDを取得するには、まず`inspect_project`を呼び出してください。`discover_tools`と`tool_help`は、現在の実行環境で有効になっているツールのみを記述します。保存されたMCP起動グループは`AURIS_MCP_TOOL_GROUPS=manual,mix`（またはトランスクリプション、ボーカル、作曲、すべて）から取得されます。無効なツールは発見およびリストから除外されます。ヘルプには、そのグループが有効になっている必要があると説明されています。すべてのバックエンドにはドキュメント検索機能があります。ネットワーク検索の利用可能性はバックエンドおよび権限ポリシーによって異なります。実行レジストリは、名前、説明、スキーマ、ディスパッチをまとめて提供します。
 
-ライブバックエンドの `search_internet` は、既定で API キーなしの DuckDuckGo HTML 検索を使います。`BRAVE_SEARCH_API_KEY` を設定すると Brave Search に切り替わります。Claude、Codex、rig は共通のホストとネットワーク権限を使います。ツールの引数を詳しく確認するには、`name` と `operation`（例 `mixer_graph`、`set_strip`）を指定して `tool_help` を呼び出してください。
+ライブバックエンドの `search_internet` は、既定で API キーなしの DuckDuckGo HTML 検索を使います。`BRAVE_SEARCH_API_KEY` を設定すると Brave Search に切り替わります。検索結果の本文は `read_web_page` で読めます。タイトルと、リンクに番号を振った簡易 Markdown の本文が返り、1 回に最大 20,000 文字ずつ、`start` で続きを読みます。読めるのは静的な HTML とプレーンテキストだけです（JavaScript、ログイン、PDF は不可）。このマシンやプライベートネットワークのアドレスは、リダイレクト先も含めて拒否し、ページごとに承認を求めます。自動作曲（workshop の候補生成）では承認する人がいないため、どちらのツールも提供しません。Claude、Codex、rig は共通のホストとネットワーク権限を使います。ツールの引数を詳しく確認するには、`name` と `operation`（例 `mixer_graph`、`set_strip`）を指定して `tool_help` を呼び出してください。
 
 <a id="exact-authored-notes"></a>
 ## 明示的に作成したメモ

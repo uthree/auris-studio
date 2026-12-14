@@ -104,6 +104,7 @@ pub fn generate(
                                         | "cli_file_change"
                                         | "cli_command"
                                         | "search_internet"
+                                        | "read_web_page"
                                         | "export_audio_attachment"
                                 )
                         });

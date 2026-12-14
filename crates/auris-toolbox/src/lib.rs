@@ -56,6 +56,7 @@ mod project_files;
 mod recognition;
 mod reports;
 mod saved_listening;
+pub mod web_page;
 pub use reports::read_report;
 pub mod plugin_paths;
 mod sound_search;
@@ -107,6 +108,7 @@ argument error. Correct the named field before retrying; never invent tools, IDs
 Shared session commands use the same arguments in every backend, with project added for saved execution.
 Changed saved commands keep one version; live commands use one Undo and remain unsaved.
 
+When offered, read_web_page reads a search_internet result; check the page before relying on a snippet.
 For online SFX, use search_internet when offered, then audio_assets inspect_page for static audio links
 and credit claims. Use preview_url to measure a direct audio file before import, and pass its sha256
 as expected_sha256 with the confirmed source_page, attribution and license. audio_assets also finds

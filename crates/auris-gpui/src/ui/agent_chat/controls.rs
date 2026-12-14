@@ -90,6 +90,7 @@ pub(super) fn approval_summary(operation: &Operation) -> Option<Key> {
         "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
         "cli_file_read" => Some(Key::AgentApprovalReadOutside),
         "search_internet" => Some(Key::AgentApprovalInternet),
+        "read_web_page" => Some(Key::AgentApprovalReadWebPage),
         "edit_project.ignore_lint" => Some(Key::AgentApprovalIgnoreLint),
         _ if operation.mutating && operation.confirm => Some(Key::AgentApprovalReplaces),
         _ if operation.mutating => Some(Key::AgentApprovalEdits),
@@ -1566,6 +1567,12 @@ mod tests {
                 false,
                 true,
                 Some(Key::AgentApprovalInternet),
+            ),
+            (
+                "read_web_page",
+                false,
+                true,
+                Some(Key::AgentApprovalReadWebPage),
             ),
             (
                 "edit_project.remove_track",

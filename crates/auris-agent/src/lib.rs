@@ -422,6 +422,7 @@ fn edit_reply(response: serde_json::Value) -> Result<String, ToolFailed> {
 use toolbox::internet_search::Args as InternetSearchArgs;
 
 mod duckduckgo;
+mod web_page;
 
 const INTERNET_SEARCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 

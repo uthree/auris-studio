@@ -2183,6 +2183,7 @@ fn compose_guided(
         || prefs.backend.trim() == "codex";
     let mut deny: Vec<String> = [
         "search_internet",
+        "read_web_page",
         "cli_command",
         "cli_file_change",
         "cli_file_read",
@@ -3382,15 +3383,20 @@ mod tests {
                 "{tool} is not a live tool"
             );
         }
-        let deny: Vec<String> = ["search_internet", "edit_project.listen", "cli_command"]
-            .into_iter()
-            .map(String::from)
-            .chain(
-                super::CANDIDATE_NO_EFFECT
-                    .iter()
-                    .map(|t| super::candidate_operation(t)),
-            )
-            .collect();
+        let deny: Vec<String> = [
+            "search_internet",
+            "read_web_page",
+            "edit_project.listen",
+            "cli_command",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            super::CANDIDATE_NO_EFFECT
+                .iter()
+                .map(|t| super::candidate_operation(t)),
+        )
+        .collect();
         let withheld = super::candidate_withheld(&deny);
         assert!(!withheld.iter().any(|tool| tool.starts_with("cli_")));
         let offered: Vec<_> = crate::host::ToolHost::definitions_for(true, &withheld)
@@ -3400,7 +3406,7 @@ mod tests {
         for gone in super::CANDIDATE_REFUSED
             .iter()
             .chain(super::CANDIDATE_NO_EFFECT)
-            .chain(&["listen", "search_internet"])
+            .chain(&["listen", "search_internet", "read_web_page"])
         {
             assert!(!offered.iter().any(|name| name == gone), "{gone}");
         }

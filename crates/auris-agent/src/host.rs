@@ -41,6 +41,11 @@ impl ToolHost {
             description: toolbox::internet_search::DESCRIPTION.into(),
             parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
         });
+        catalog.push(toolbox::live_agent::Definition {
+            name: toolbox::web_page::NAME.into(),
+            description: toolbox::web_page::DESCRIPTION.into(),
+            parameters: toolbox::parameter_schema::<toolbox::web_page::Args>(),
+        });
         catalog
     }
 
@@ -209,6 +214,16 @@ impl ToolHost {
                 serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
             permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
             let text = crate::search_internet(&request).await?;
+            return Ok(json!({"event":"edit_result","ok":true,"text":text}));
+        }
+        if name == toolbox::web_page::NAME {
+            let request: toolbox::web_page::Args =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            // Each page is its own approval: the card shows the URL that will be fetched. A URL
+            // that would be refused anyway is refused before the person is asked.
+            crate::web_page::precheck(&request)?;
+            permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
+            let text = crate::web_page::read(&request).await?;
             return Ok(json!({"event":"edit_result","ok":true,"text":text}));
         }
         if name == "edit_notes" && args["input"]["kind"] == "file" {
