@@ -13,6 +13,7 @@ pub mod agent_chat;
 pub(crate) mod agent_components;
 mod agent_messages;
 mod agent_transcript;
+mod agent_vocal_progress;
 pub mod analyser;
 pub mod arrangement;
 mod arrangement_paint;

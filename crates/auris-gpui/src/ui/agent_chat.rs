@@ -1161,6 +1161,8 @@ struct PendingSoundSearch {
 }
 
 struct PendingAgentJob {
+    progress: super::agent_vocal_progress::VocalProgress,
+    last_label: Option<String>,
     revision: u64,
     operation: auris_session::agent_policy::Operation,
     /// The phase lock in force when the job was asked for, which its publication is held to.
@@ -1213,17 +1215,22 @@ fn spawn_agent_job(
 ) -> Result<PendingAgentJob, String> {
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_cancel = cancel.clone();
+    let progress = super::agent_vocal_progress::VocalProgress::default();
+    let reporter = progress.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("auris-agent-job".into())
         .spawn(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(&worker_cancel)))
-                    .unwrap_or_else(|_| Err("Agent worker stopped unexpectedly".into()));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.run_with_vocal_progress(&worker_cancel, |step| reporter.update(step))
+            }))
+            .unwrap_or_else(|_| Err("Agent worker stopped unexpectedly".into()));
             let _ = sender.send(result);
         })
         .map_err(|e| e.to_string())?;
     Ok(PendingAgentJob {
+        progress,
+        last_label: None,
         revision,
         operation,
         lock,
@@ -3064,10 +3071,11 @@ impl AurisApp {
     }
 
     fn poll_agent_job(&mut self, cx: &mut gpui::Context<Self>) {
+        let language = self.language();
         let Some(link) = self.agent_chat.link.as_mut() else {
             return;
         };
-        let Some(pending) = link.job.take() else {
+        let Some(mut pending) = link.job.take() else {
             return;
         };
         let Some(result) = pending.poll(
@@ -3075,6 +3083,11 @@ impl AurisApp {
             self.agent_chat.bound_project.as_deref() == self.session.path(),
             &self.settings.agent.policy,
         ) else {
+            let label = pending.progress.label(language);
+            if pending.last_label != label {
+                pending.last_label = label;
+                cx.notify();
+            }
             link.job = Some(pending);
             return;
         };
@@ -5530,6 +5543,13 @@ impl AurisApp {
                         })),
                 )
             })
+            .children(
+                self.agent_chat
+                    .link
+                    .as_ref()
+                    .and_then(|link| link.job.as_ref())
+                    .and_then(|job| job.progress.label(self.language())),
+            )
             .child(self.midi_composer_controls(locked, cx))
             .when(self.agent_chat.references.midi_draft.is_some(), |this| {
                 this.child(self.midi_editor(editor_height, cx))
@@ -5787,6 +5807,8 @@ mod tests {
             )
             .unwrap();
             let pending = PendingAgentJob {
+                progress: Default::default(),
+                last_label: None,
                 revision: 1,
                 operation,
                 lock: None,
@@ -5816,6 +5838,8 @@ mod tests {
         )
         .unwrap();
         let pending = PendingAgentJob {
+            progress: Default::default(),
+            last_label: None,
             revision: 1,
             operation,
             lock: None,

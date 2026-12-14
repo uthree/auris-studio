@@ -20,6 +20,9 @@ use crate::{
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
 mod agent_approval;
+#[path = "../../auris-gpui/src/ui/agent_vocal_progress.rs"]
+mod agent_vocal_progress;
+use agent_vocal_progress::VocalProgress;
 #[path = "../../auris-gpui/src/ui/agent_transcript.rs"]
 mod agent_transcript;
 pub(crate) mod attachment_preview;
@@ -933,6 +936,7 @@ fn note_edit_summary(edits: &[NoteEdit]) -> String {
 }
 
 struct PendingAgentJob {
+    progress: VocalProgress,
     lock: Option<auris_session::phase::Lock>,
     command: Value,
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1557,14 +1561,18 @@ impl AgentPanel {
     ) -> Result<(), String> {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = flag.clone();
+        let progress = VocalProgress::default();
+        let reporter = progress.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("agent-project-job".into())
             .spawn(move || {
-                let _ = sender.send(job.run(&cancel));
+                let _ =
+                    sender.send(job.run_with_vocal_progress(&cancel, |step| reporter.update(step)));
             })
             .map_err(|e| e.to_string())?;
         self.job = Some(PendingAgentJob {
+            progress,
             lock,
             flag,
             receiver,
@@ -2373,6 +2381,12 @@ impl PianoRoll {
             .when(!awaiting, |frame| {
                 frame.children(self.render_agent_file_preview(cx))
             })
+            .children(
+                self.agent
+                    .job
+                    .as_ref()
+                    .and_then(|job| job.progress.label(ui_language())),
+            )
             .children(self.agent.status.clone())
             .when(!awaiting, |frame| {
                 frame

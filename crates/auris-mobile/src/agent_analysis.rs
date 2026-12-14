@@ -138,10 +138,21 @@ impl Job {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn run(self, cancel: &AtomicBool) -> Result<Output, String> {
+        self.run_with_vocal_progress(cancel, |_| {})
+    }
+
+    pub(crate) fn run_with_vocal_progress(
+        self,
+        cancel: &AtomicBool,
+        progress: impl FnMut(Option<(usize, usize)>),
+    ) -> Result<Output, String> {
         match self {
             Self::Listen(job) => job.run(cancel).map(Box::new).map(Output::Listen),
-            Self::Edit(job) => job.run(cancel).map(Output::Edit),
+            Self::Edit(job) => job
+                .run_with_vocal_progress(cancel, progress)
+                .map(Output::Edit),
             Self::Inspection(job) => {
                 let report = job.run(cancel)?;
                 Ok(Output::Inspection {
@@ -308,11 +319,45 @@ mod tests {
             track,
             seed: Some(17),
         };
-        let loaded = begin(&mut editor, sing).unwrap().run(&active).unwrap();
+        // Stop at the first progress event, before the Engine sees the score.
+        let stopped = AtomicBool::new(false);
+        let ready = begin(
+            &mut editor,
+            Command::Sing {
+                track,
+                seed: Some(17),
+            },
+        )
+        .unwrap()
+        .run(&stopped)
+        .unwrap();
+        let Reply::Continue(cancel_render) = ready.finish(&mut editor, None, &stopped).unwrap()
+        else {
+            panic!("missing render stage")
+        };
+        let interrupted = cancel_render.run_with_vocal_progress(&stopped, |event| {
+            if event == Some((0, 2)) {
+                stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        assert!(stopped.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(interrupted.is_err());
+        assert_eq!(editor.session.project(), &selected);
+
+        let mut events = Vec::new();
+        let loaded = begin(&mut editor, sing)
+            .unwrap()
+            .run_with_vocal_progress(&active, |event| events.push(event))
+            .unwrap();
+        assert_eq!(events, [None]);
         let Reply::Continue(render) = loaded.finish(&mut editor, None, &active).unwrap() else {
             panic!("missing render stage")
         };
-        let rendered = render.run(&active).unwrap();
+        let rendered = render
+            .run_with_vocal_progress(&active, |event| events.push(event))
+            .unwrap();
+        assert!(events.contains(&Some((1, 2))));
+        assert_eq!(events.last(), Some(&Some((2, 2))));
         let Reply::Text(reply) = rendered.finish(&mut editor, None, &active).unwrap() else {
             panic!("missing take")
         };

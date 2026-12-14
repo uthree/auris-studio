@@ -54,6 +54,15 @@ pub enum AgentStep {
 impl AgentJob {
     /// Perform detached work with cooperative cancellation.
     pub fn run(self, cancelled: &AtomicBool) -> Result<AgentResult, String> {
+        self.run_with_vocal_progress(cancelled, |_| {})
+    }
+
+    /// Report model loading as None and singing as completed and total steps.
+    pub fn run_with_vocal_progress(
+        self,
+        cancelled: &AtomicBool,
+        progress: impl FnMut(Option<(usize, usize)>),
+    ) -> Result<AgentResult, String> {
         match self {
             Self::AudioAssets(job) => job
                 .run(cancelled)
@@ -65,7 +74,9 @@ impl AgentJob {
             Self::History(job) => job
                 .run(cancelled)
                 .map(|result| AgentResult::History(Box::new(result))),
-            Self::Vocal(job) => job.run(cancelled).map(AgentResult::Vocal),
+            Self::Vocal(job) => job
+                .run_with_progress(cancelled, progress)
+                .map(AgentResult::Vocal),
             Self::File(job) => job.run(cancelled).map(AgentResult::File),
             Self::Modulation(job) => job
                 .run(cancelled)

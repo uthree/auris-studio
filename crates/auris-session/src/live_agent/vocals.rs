@@ -82,6 +82,14 @@ impl VocalJob {
     /// Runs discovery, loading, inference and staging with cooperative cancellation.
     /// No live document is accessed or changed here.
     pub fn run(self, cancelled: &AtomicBool) -> Result<VocalResult, String> {
+        self.run_with_progress(cancelled, |_| {})
+    }
+
+    pub(super) fn run_with_progress(
+        self,
+        cancelled: &AtomicBool,
+        mut progress: impl FnMut(Option<(usize, usize)>),
+    ) -> Result<VocalResult, String> {
         let check = || {
             if cancelled.load(Ordering::Relaxed) {
                 Err("Vocal operation cancelled".to_string())
@@ -132,6 +140,8 @@ impl VocalJob {
                 select,
                 seed,
             } => {
+                progress(None);
+                check()?;
                 let voice = job
                     .run(cancelled)
                     .map_err(|e| e.to_string())?
@@ -158,7 +168,10 @@ impl VocalJob {
                         &plan.score,
                         plan.speaker,
                         plan.seed,
-                        |_, _| !cancelled.load(Ordering::Relaxed),
+                        |done, total| {
+                            progress(Some((done, total)));
+                            !cancelled.load(Ordering::Relaxed)
+                        },
                     )
                     .map_err(|e| e.to_string())?;
                 check()?;
