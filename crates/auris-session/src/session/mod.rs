@@ -135,6 +135,7 @@ mod typing;
 mod typing_calibration;
 mod visualizer;
 mod voice_input;
+mod voice_map;
 mod vst3;
 pub use visualizer::{VisualizerFrame, VisualizerLoudness, VisualizerSpectrum, VisualizerTap};
 
@@ -302,6 +303,12 @@ pub struct SessionOptions {
     /// Defaults to `voice_ranges.json` in the application configuration directory. Headless
     /// tests opt out so they neither read nor change the user's measurements.
     pub voice_ranges: Option<PathBuf>,
+    /// The measured voice timbres this installation keeps, which the voice map reads. `None`
+    /// keeps measurements in memory for the session's lifetime only.
+    ///
+    /// Defaults to `voice_timbres.json` in the application configuration directory. Headless
+    /// tests opt out for the ranges' reason.
+    pub voice_timbres: Option<PathBuf>,
 }
 
 impl Default for SessionOptions {
@@ -320,6 +327,7 @@ impl Default for SessionOptions {
             plugin_paths: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
             voice_ranges: Some(crate::voice_ranges::VoiceRangeBook::path()),
+            voice_timbres: Some(crate::voice_timbres::VoiceTimbreBook::path()),
         }
     }
 }
@@ -337,6 +345,7 @@ impl SessionOptions {
             soundfont_library: None,
             performance_presets: None,
             voice_ranges: None,
+            voice_timbres: None,
             autosave: false,
             shipped_dictionary: false,
             master_limiter: false,
@@ -367,6 +376,13 @@ impl SessionOptions {
     /// other door, including in a headless frontend.
     pub fn with_voice_ranges(mut self, path: impl Into<PathBuf>) -> Self {
         self.voice_ranges = Some(path.into());
+        self
+    }
+
+    /// Keeps measured voice timbres in the file at `path`, shared with the window and every
+    /// other door, including in a headless frontend.
+    pub fn with_voice_timbres(mut self, path: impl Into<PathBuf>) -> Self {
+        self.voice_timbres = Some(path.into());
         self
     }
 
@@ -480,6 +496,7 @@ pub struct Session {
     performance_presets: crate::performance_presets::PresetLibrary,
     /// Measured singing ranges kept by this installation.
     voice_ranges: crate::voice_ranges::VoiceRangeLibrary,
+    voice_timbres: crate::voice_timbres::VoiceTimbreLibrary,
     /// Whether a new document starts with a master limiter — see [`SessionOptions::master_limiter`].
     master_limiter: bool,
     registry: Arc<PluginRegistry>,
@@ -862,6 +879,7 @@ impl Session {
                 options.performance_presets,
             ),
             voice_ranges: crate::voice_ranges::VoiceRangeLibrary::new(options.voice_ranges),
+            voice_timbres: crate::voice_timbres::VoiceTimbreLibrary::new(options.voice_timbres),
             master_limiter: options.master_limiter,
             registry,
             device: Some(device),

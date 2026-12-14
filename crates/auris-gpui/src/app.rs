@@ -1944,6 +1944,7 @@ fn session_options(settings: &Settings) -> SessionOptions {
             .then(auris_session::performance_presets::PerformancePresetBook::path),
         // Off in a test for the presets' reason: measured ranges are the installation's.
         voice_ranges: live.then(auris_session::voice_ranges::VoiceRangeBook::path),
+        voice_timbres: live.then(auris_session::voice_timbres::VoiceTimbreBook::path),
         // Off in a test for the fonts' reason: a checkout with the dictionary fetched would
         // otherwise run a different suite than a CI machine without it.
         shipped_dictionary: live,

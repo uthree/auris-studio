@@ -1923,7 +1923,8 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
             .with_performance_presets(
                 auris_session::performance_presets::PerformancePresetBook::path(),
             )
-            .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path());
+            .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path())
+            .with_voice_timbres(auris_session::voice_timbres::VoiceTimbreBook::path());
     }
     options
 }
