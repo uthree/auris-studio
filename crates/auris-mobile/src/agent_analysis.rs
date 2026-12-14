@@ -286,6 +286,159 @@ mod tests {
         assert!(!fresh.matches(&reopened.session));
     }
 
+    use auris_session::prelude::TrackId;
+    fn add_phrase(editor: &mut Editor, track: u64) {
+        use auris_session::prelude::{Note, Ticks};
+        let clip = editor
+            .session
+            .add_midi_clip(TrackId(track), "Phrase", Ticks::ZERO, Ticks::QUARTER)
+            .unwrap();
+        editor
+            .session
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+            .unwrap();
+        let words = serde_json::from_value(
+            json!({"action":"write_lyrics","clip":clip.0,"text":"\u{3042}"}),
+        )
+        .unwrap();
+        editor.agent_command(words, None).unwrap();
+    }
+    fn take_audio(editor: &mut Editor, track: u64) -> Value {
+        let result = editor
+            .agent_command(
+                Command::InspectSinger {
+                    track,
+                    offset: 0,
+                    section_offset: 0,
+                },
+                None,
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(&result).unwrap()["take_audio"].clone()
+    }
+    fn assert_saved_take(reopened: &mut Editor, track: u64) -> std::path::PathBuf {
+        let metadata = take_audio(reopened, track);
+        assert_eq!(metadata["loaded"], true);
+        assert!(metadata["seconds"].as_f64().unwrap() > 0.4);
+        let project = reopened.session.project();
+        let take = project
+            .track(TrackId(track))
+            .unwrap()
+            .kind
+            .as_singer()
+            .unwrap()
+            .take
+            .as_ref()
+            .unwrap();
+        assert_eq!(take.seed, 17);
+        let audio = project.audio_sources[&take.source]
+            .path
+            .resolve(reopened.session.project_folder())
+            .unwrap();
+        assert!(
+            hound::WavReader::open(&audio)
+                .unwrap()
+                .samples::<i32>()
+                .any(|x| x.unwrap() != 0)
+        );
+        audio
+    }
+
+    // Run alone in a disposable Android process with the CORE sample fixture.
+    #[cfg(target_os = "android")]
+    #[test]
+    #[ignore = "requires VOICEVOX CORE libraries and AURIS_VOICEVOX_CORE_DIR"]
+    fn offline_core_agent_roundtrip() {
+        use auris_session::voice_setup as setup;
+        use std::fs;
+        let fixture =
+            std::path::PathBuf::from(std::env::var_os("AURIS_VOICEVOX_CORE_DIR").unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let staged = folder.join("staged");
+        let dict = "open_jtalk_dic";
+        fs::create_dir_all(staged.join(dict)).unwrap();
+        for entry in fs::read_dir(fixture.join(dict)).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), staged.join(dict).join(entry.file_name())).unwrap();
+        }
+        fs::copy(fixture.join("sample.vvm"), staged.join("sample.vvm")).unwrap();
+        setup::set_voicevox_core_directory(folder.join("installed"));
+        setup::install_voicevox_core_models(&staged, false).unwrap();
+        let catalog = setup::fetch_voicevox_catalog("voicevox://local").unwrap();
+        let (query, decode) = catalog.initial_style_pair().unwrap();
+        assert_eq!((query.id, decode.id), (6000, 3000));
+        let shelf = folder.join("Voices");
+        let path = setup::write_voicevox_connection_in(
+            &setup::VoicevoxSetup {
+                url: "voicevox://local".into(),
+                style_name: decode.label(),
+                query_style_id: query.id,
+                decode_style_id: decode.id,
+                ..Default::default()
+            },
+            &shelf,
+        )
+        .unwrap();
+        let mut editor = Editor::open(folder, SessionOptions::headless()).unwrap();
+        let track = editor.session.add_singer_track("Lead").0;
+        add_phrase(&mut editor, track);
+        let active = AtomicBool::new(false);
+
+        let run = |editor: &mut Editor, command| {
+            let mut job = Job::begin_with_shelf(editor, command, Some(&shelf)).unwrap();
+            for _ in 0..3 {
+                match job
+                    .run(&active)
+                    .unwrap()
+                    .finish(editor, None, &active)
+                    .unwrap()
+                {
+                    Reply::Continue(next) => job = next,
+                    Reply::Text(text) => return text,
+                    _ => panic!("unexpected reply"),
+                }
+            }
+            panic!("job did not finish")
+        };
+        let list = |editor: &mut Editor| {
+            serde_json::from_str::<Value>(&run(editor, Command::ListVoices { offset: 0 })).unwrap()
+                ["voices"][0]
+                .clone()
+        };
+        let voice = list(&mut editor);
+        assert_eq!(voice["runtime"], "voicevox_core");
+        assert_eq!(voice["automatic_access"], true);
+        assert_eq!(voice["voice"], path.to_str().unwrap());
+        run(
+            &mut editor,
+            Command::SetSingerVoice {
+                track,
+                voice: path.display().to_string(),
+                speaker: Some(decode.label()),
+            },
+        );
+        run(
+            &mut editor,
+            Command::Sing {
+                track,
+                seed: Some(17),
+            },
+        );
+        let inspect = |editor: &mut Editor| take_audio(editor, track);
+
+        assert_eq!(inspect(&mut editor)["loaded"], true);
+        editor.save().unwrap();
+        let document = editor.document.clone();
+        drop(editor);
+        setup::remove_voicevox_core_models().unwrap();
+        let mut reopened = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        assert_saved_take(&mut reopened, track);
+        let unavailable = list(&mut reopened);
+        assert_eq!(unavailable["missing_models"], true);
+        assert_eq!(unavailable["automatic_access"], false);
+    }
+
     #[test]
     fn agent_voice_catalog_and_selection_are_scoped_cancellable_and_undoable() {
         let root = tempfile::tempdir().unwrap();
@@ -304,20 +457,7 @@ mod tests {
         };
         let (url, server) = test_engine::engine();
         std::fs::write(&path, manifest(&url)).unwrap();
-        use auris_session::prelude::{Note, Ticks, TrackId};
-        let clip = editor
-            .session
-            .add_midi_clip(TrackId(track), "Phrase", Ticks::ZERO, Ticks::QUARTER)
-            .unwrap();
-        editor
-            .session
-            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
-            .unwrap();
-        let words = serde_json::from_value(
-            json!({"action":"write_lyrics","clip":clip.0,"text":"\u{3042}"}),
-        )
-        .unwrap();
-        editor.agent_command(words, None).unwrap();
+        add_phrase(&mut editor, track);
         let active = AtomicBool::new(false);
         let begin =
             |editor: &mut Editor, command| Job::begin_with_shelf(editor, command, Some(&shelf));
@@ -367,19 +507,7 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap()["voice"]["speaker"],
             "First"
         );
-        let inspect = |editor: &mut Editor| {
-            let result = editor
-                .agent_command(
-                    Command::InspectSinger {
-                        track,
-                        offset: 0,
-                        section_offset: 0,
-                    },
-                    None,
-                )
-                .unwrap();
-            serde_json::from_str::<Value>(&result).unwrap()["take_audio"].clone()
-        };
+        let inspect = |editor: &mut Editor| take_audio(editor, track);
         assert!(inspect(&mut editor).is_null());
         let selected = editor.session.project().clone();
         let sing = Command::Sing {
@@ -479,30 +607,7 @@ mod tests {
         let document = editor.document.clone();
         drop(editor);
         let mut reopened = Editor::open_document(&document, SessionOptions::headless()).unwrap();
-        let metadata = inspect(&mut reopened);
-        assert_eq!(metadata["loaded"], true);
-        assert!(metadata["seconds"].as_f64().unwrap() > 0.4);
-        let project = reopened.session.project();
-        let take = project
-            .track(TrackId(track))
-            .unwrap()
-            .kind
-            .as_singer()
-            .unwrap()
-            .take
-            .as_ref()
-            .unwrap();
-        assert_eq!(take.seed, 17);
-        let audio = project.audio_sources[&take.source]
-            .path
-            .resolve(reopened.session.project_folder())
-            .unwrap();
-        assert!(
-            hound::WavReader::open(&audio)
-                .unwrap()
-                .samples::<i32>()
-                .any(|x| x.unwrap() != 0)
-        );
+        let audio = assert_saved_take(&mut reopened, track);
         drop(reopened);
         std::fs::remove_file(audio).unwrap();
         let mut missing = Editor::open_document(&document, SessionOptions::headless()).unwrap();

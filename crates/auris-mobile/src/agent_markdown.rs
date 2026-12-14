@@ -180,7 +180,7 @@ pub(crate) fn plain(source: &str) -> String {
     parse(source, "").text
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 pub(crate) fn render(source: &str) -> crate::gpui::InteractiveText {
     use crate::gpui::InteractiveText;
     use auris_i18n::Key;
