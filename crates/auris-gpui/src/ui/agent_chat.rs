@@ -169,8 +169,7 @@ mod choice_card_tests {
     }
 }
 
-/// Maximum transcript rows retained in the panel.
-const CHAT_CAPACITY: usize = 500;
+use super::agent_limits::{CHAT_CAPACITY, TranscriptWindow};
 
 /// A model-selector-local action carrying the standard key that requested navigation.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -1373,7 +1372,7 @@ pub(crate) struct AgentChat {
     jump_pending: bool,
     /// Whether a managed transcript's window keeps to its newest entries, rather than staying
     /// where "earlier messages" moved it.
-    follow_tail: bool,
+    transcript_window: TranscriptWindow,
     link: Option<AgentLink>,
 }
 
@@ -1455,7 +1454,7 @@ impl Default for AgentChat {
             transcript_epoch: 0,
             trimmed: 0,
             jump_pending: false,
-            follow_tail: true,
+            transcript_window: TranscriptWindow::default(),
             link: None,
         }
     }
@@ -1469,7 +1468,7 @@ impl AgentChat {
 
     /// Explicitly resumes automatic tail following and clears the new-message count.
     pub(crate) fn jump_to_latest(&mut self) {
-        self.follow_tail = true;
+        self.transcript_window.latest();
         self.jump_pending = true;
     }
 
@@ -1477,7 +1476,7 @@ impl AgentChat {
     /// its end.
     pub(crate) fn new_transcript(&mut self) {
         self.transcript_epoch = self.transcript_epoch.wrapping_add(1);
-        self.follow_tail = true;
+        self.transcript_window.latest();
     }
 
     /// Replaces the transcript with persisted turns and presents their newest exchange.
@@ -3662,15 +3661,13 @@ impl AurisApp {
             .header_section_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        if self.agent_chat.conversations.managed() && self.agent_chat.follow_tail {
-            self.agent_chat.conversations.transcript_start =
-                self.agent_chat.entries.len().saturating_sub(CHAT_CAPACITY);
-        }
-        let transcript_start = self
-            .agent_chat
-            .conversations
-            .transcript_start
-            .min(self.agent_chat.entries.len());
+        let transcript_start = if self.agent_chat.conversations.managed() {
+            self.agent_chat
+                .transcript_window
+                .start(self.agent_chat.entries.len())
+        } else {
+            0
+        };
         let thinking = self.agent_operation_busy().then(|| {
             SharedString::from(self.t(if self.agent_chat.controls.compacting {
                 Key::AgentCompacting
@@ -3885,6 +3882,23 @@ impl AurisApp {
                         .child(self.agent_rules(cx)),
                 )
             })
+            .when(
+                self.agent_chat.transcript_window.reading_earlier(),
+                |this| {
+                    this.child(button(
+                        "agent-jump-latest",
+                        self.t(Key::AgentJumpLatest),
+                        ButtonStyle::Ghost,
+                        false,
+                        theme.accent,
+                        &theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.agent_chat.jump_to_latest();
+                            cx.notify();
+                        }),
+                    ))
+                },
+            )
             .when(transcript_start > 0, |this| {
                 this.child(
                     div()
@@ -3899,12 +3913,9 @@ impl AurisApp {
                             theme.accent,
                             &theme,
                             cx.listener(|this, _, _, cx| {
-                                this.agent_chat.conversations.transcript_start = this
-                                    .agent_chat
-                                    .conversations
-                                    .transcript_start
-                                    .saturating_sub(CHAT_CAPACITY);
-                                this.agent_chat.follow_tail = false;
+                                this.agent_chat
+                                    .transcript_window
+                                    .earlier(this.agent_chat.entries.len());
                                 cx.notify();
                             }),
                         )),

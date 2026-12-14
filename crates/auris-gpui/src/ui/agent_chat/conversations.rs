@@ -48,7 +48,6 @@ pub(super) struct Conversations {
     relocating: bool,
     preserve_draft: bool,
     flush_started: bool,
-    pub(super) transcript_start: usize,
     pub(super) error: Option<String>,
     last_save: Instant,
     /// Last submitted snapshot; later edits remain dirty until their own save completes.
@@ -77,7 +76,6 @@ impl Default for Conversations {
             relocating: false,
             preserve_draft: false,
             flush_started: false,
-            transcript_start: 0,
             error: None,
             last_save: Instant::now(),
             submitted: None,
@@ -570,7 +568,6 @@ impl AurisApp {
         navigation.active = Some(conversation);
         navigation.selected = navigation.active_id().map(str::to_owned);
         navigation.preserve_draft = false;
-        navigation.transcript_start = self.agent_chat.entries.len().saturating_sub(CHAT_CAPACITY);
         navigation.preview = None;
         navigation.showing_list = false;
         self.agent_chat.conversations = navigation;

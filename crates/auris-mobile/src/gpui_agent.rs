@@ -988,6 +988,8 @@ pub(super) struct AgentPanel {
     history: History,
     issue_invitation: Option<(String, auris_session::issue_report::Suggestion)>,
     status: Option<String>,
+    transcript_window: crate::agent_limits::TranscriptWindow,
+    preview_window: crate::agent_limits::TranscriptWindow,
     scroll: ScrollHandle,
     expanded_message: Option<u64>,
     preview_scroll: ScrollHandle,
@@ -996,6 +998,17 @@ pub(super) struct AgentPanel {
 }
 
 impl AgentPanel {
+    fn show_latest(&mut self) {
+        self.transcript_window.latest();
+        self.scroll.scroll_to_bottom();
+    }
+
+    fn follow_reply(&self) {
+        if !self.transcript_window.reading_earlier() {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
     pub(super) fn new(path: Option<PathBuf>, voice_shelf: Option<PathBuf>) -> Self {
         let settings = path
             .as_ref()
@@ -1039,6 +1052,8 @@ impl AgentPanel {
             history: History::default(),
             issue_invitation: None,
             status: None,
+            transcript_window: Default::default(),
+            preview_window: Default::default(),
             scroll: ScrollHandle::new(),
             expanded_message: None,
             preview_scroll: ScrollHandle::new(),
@@ -1645,7 +1660,7 @@ impl AgentPanel {
         }
         let request = json!({"say":say, "policy":policy, "display":prepared.prompt, "attachments":prepared.attachments,
             "auto_compact_percent": self.settings.auto_compact_percent.unwrap_or(85)});
-        self.scroll.scroll_to_bottom();
+        self.show_latest();
         let base = if self.settings.system_prompt.is_empty() {
             auris_agent::default_system_prompt()
         } else {
@@ -2011,7 +2026,7 @@ impl AgentPanel {
         };
         self.history
             .push(ConversationContent::Status { text }, String::new());
-        self.scroll.scroll_to_bottom();
+        self.follow_reply();
         match verdict {
             Verdict::Approve => self.decide(id, Answer::Reviewed, editor),
             Verdict::Ask => Ok(()),
@@ -2055,7 +2070,7 @@ impl AgentPanel {
                             }
                         }
                         self.pending = Some(approval);
-                        self.scroll.scroll_to_bottom();
+                        self.follow_reply();
                     } else {
                         self.allow(approval)?;
                     }
@@ -2127,7 +2142,7 @@ impl AgentPanel {
                     && let Some(active) = &self.history.active
                 {
                     self.issue_invitation = Some((active.info.id.clone(), proposal));
-                    self.scroll.scroll_to_bottom();
+                    self.follow_reply();
                 }
                 match (offered_choice, result) {
                     (Some(card), Ok(detail)) => {
@@ -2139,7 +2154,7 @@ impl AgentPanel {
                             },
                             self.settings.profile().model.clone(),
                         );
-                        self.scroll.scroll_to_bottom();
+                        self.follow_reply();
                         self.send(json!({"event":"edit_result","ok":true,"text":detail}))?;
                         self.save_history();
                     }
@@ -2162,7 +2177,7 @@ impl AgentPanel {
                     ConversationContent::Error { text }
                 };
                 self.history.push(content, String::new());
-                self.scroll.scroll_to_bottom();
+                self.follow_reply();
                 if self.manual_compact {
                     self.finish(editor);
                     self.save_history();
@@ -2181,7 +2196,7 @@ impl AgentPanel {
                 {
                     self.history
                         .push_answer(text.to_owned(), self.settings.profile().model.clone());
-                    self.scroll.scroll_to_bottom();
+                    self.follow_reply();
                 }
                 if let Some(active) = &mut self.history.active {
                     active.transcript.interrupted = false;
@@ -2255,7 +2270,7 @@ impl AgentPanel {
                     self.resume_conversation = None;
                     self.expanded_message = None;
                     self.queue_paused = !self.history.queued().is_empty();
-                    self.scroll.scroll_to_bottom();
+                    self.show_latest();
                     if let Some(file) = self.pending_music_attachment.take()
                         && let Err(error) = self.add_music_attachment(file)
                     {
@@ -2273,13 +2288,13 @@ impl AgentPanel {
                     if wake && !self.stop_requested {
                         self.queue_paused = false;
                     }
-                    self.scroll.scroll_to_bottom();
+                    self.follow_reply();
                 }
                 Ok(HistoryUpdate::Prioritized) if !self.stop_requested => {
                     self.stop(editor);
                     self.queue_paused = false;
                 }
-                Ok(HistoryUpdate::ShowLatest) => self.scroll.scroll_to_bottom(),
+                Ok(HistoryUpdate::ShowLatest) => self.follow_reply(),
                 Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
                 Err(error) => {
                     self.pending_music_attachment = None;
@@ -2452,6 +2467,8 @@ impl PianoRoll {
             self.agent_operation(Operation::Open(id), cx);
         } else {
             self.agent.preview_scroll = ScrollHandle::new();
+            self.agent.preview_scroll.scroll_to_bottom();
+            self.agent.preview_window.latest();
             self.agent.preview_expanded = None;
             if let Err(error) = self.agent.history.request_preview(id) {
                 self.agent.history.preview = Some(Preview::Failed(error));
@@ -3232,83 +3249,84 @@ impl PianoRoll {
             return frame.children(self.agent.status.clone()).child(setup);
         }
         let awaiting = self.agent.pending.is_some();
-        let transcript =
-            div()
-                .id("agent-messages")
-                .track_scroll(&self.agent.scroll)
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(
-                    history
+        let transcript = div()
+            .id("agent-messages")
+            .track_scroll(&self.agent.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(
+                history
+                    .active
+                    .as_ref()
+                    .and_then(|active| self.copy_conversation_button(active, false, cx)),
+            )
+            .children(history.active.iter().flat_map(|active| {
+                let messages = &active.transcript.messages;
+                let start = self.agent.transcript_window.start(messages.len());
+                messages[start..]
+                    .iter()
+                    .map(|message| self.render_agent_message(message, &active.info.id, false, cx))
+            }))
+            .children(
+                (!self.agent.busy
+                    && !history.pending()
+                    && history
                         .active
                         .as_ref()
-                        .and_then(|active| self.copy_conversation_button(active, false, cx)),
-                )
-                .children(history.active.iter().flat_map(|active| {
-                    active.transcript.messages.iter().map(|message| {
-                        self.render_agent_message(message, &active.info.id, false, cx)
-                    })
-                }))
-                .children(
-                    (!self.agent.busy
-                        && !history.pending()
-                        && history
-                            .active
-                            .as_ref()
-                            .is_some_and(|active| active.transcript.interrupted))
-                    .then(|| Key::AgentConversationInterrupted.get(ui_language())),
-                )
-                .children(
-                    self.agent
-                        .issue_invitation
-                        .as_ref()
-                        .filter(|(id, _)| history.active.as_ref().is_some_and(|a| a.info.id == *id))
-                        .map(|(_, proposal)| {
-                            let proposal = proposal.clone();
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_shrink_0()
-                                .gap(px(6.))
-                                .p(px(8.))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .child(Key::IssueInvitation.get(ui_language())),
-                                )
-                                .child(proposal.title.clone())
-                                .child(
-                                    button(
-                                        "agent-issue-draft",
-                                        Key::IssueOpenSuggestion.get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
-                                            view.start_suggested_issue(proposal.clone(), cx)
-                                        },
-                                    )),
-                                )
-                        }),
-                )
-                .when(awaiting, |body| {
-                    body.children(self.render_agent_queue(queue_height, cx))
-                        .children(self.render_draft_attachments(cx))
-                })
-                .children(
-                    self.agent
-                        .pending
-                        .as_ref()
-                        .filter(|approval| approval.details)
-                        .map(|approval| {
-                            div().flex_shrink_0().p(px(8.)).bg(rgb(0x292e39)).child(
-                                serde_json::to_string_pretty(&approval.command).unwrap_or_default(),
+                        .is_some_and(|active| active.transcript.interrupted))
+                .then(|| Key::AgentConversationInterrupted.get(ui_language())),
+            )
+            .children(
+                self.agent
+                    .issue_invitation
+                    .as_ref()
+                    .filter(|(id, _)| history.active.as_ref().is_some_and(|a| a.info.id == *id))
+                    .map(|(_, proposal)| {
+                        let proposal = proposal.clone();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .gap(px(6.))
+                            .p(px(8.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(Key::IssueInvitation.get(ui_language())),
                             )
-                        }),
-                );
+                            .child(proposal.title.clone())
+                            .child(
+                                button(
+                                    "agent-issue-draft",
+                                    Key::IssueOpenSuggestion.get(ui_language()),
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.start_suggested_issue(proposal.clone(), cx)
+                                    },
+                                )),
+                            )
+                    }),
+            )
+            .when(awaiting, |body| {
+                body.children(self.render_agent_queue(queue_height, cx))
+                    .children(self.render_draft_attachments(cx))
+            })
+            .children(
+                self.agent
+                    .pending
+                    .as_ref()
+                    .filter(|approval| approval.details)
+                    .map(|approval| {
+                        div().flex_shrink_0().p(px(8.)).bg(rgb(0x292e39)).child(
+                            serde_json::to_string_pretty(&approval.command).unwrap_or_default(),
+                        )
+                    }),
+            );
         let approval = self.agent.pending.as_ref().map(|approval| {
             let id = approval.id;
             let respond = |answer: Answer| {
@@ -3370,7 +3388,7 @@ impl PianoRoll {
                                 if let Some(approval) = &mut view.agent.pending {
                                     approval.details = !approval.details;
                                     if approval.details {
-                                        view.agent.scroll.scroll_to_bottom();
+                                        view.agent.show_latest();
                                     }
                                 }
                                 cx.notify();
@@ -3437,6 +3455,12 @@ impl PianoRoll {
                 )
             })
             .child(transcript)
+            .children(
+                history
+                    .active
+                    .as_ref()
+                    .and_then(|active| self.latest_agent_button(&active.info.id, false, cx)),
+            )
             .when(
                 !awaiting && (self.agent.tokens_in > 0 || self.agent.tokens_out > 0),
                 |frame| {

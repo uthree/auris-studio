@@ -14,6 +14,36 @@ use super::attachments::file_name;
 use super::{Input, Operation, PianoRoll, Preview, Submission, button};
 
 impl PianoRoll {
+    pub(super) fn latest_agent_button(
+        &self,
+        conversation: &str,
+        preview: bool,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let window = if preview {
+            self.agent.preview_window
+        } else {
+            self.agent.transcript_window
+        };
+        let id = conversation.to_owned();
+        window.reading_earlier().then(|| {
+            button("agent-jump-latest", Key::AgentJumpLatest.get(ui_language()))
+                .flex_shrink_0()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if view.transcript_for_action(&id, preview).is_none() {
+                        return;
+                    }
+                    if preview {
+                        view.agent.preview_window.latest();
+                        view.agent.preview_scroll.scroll_to_bottom();
+                    } else {
+                        view.agent.show_latest();
+                    }
+                    cx.notify();
+                }))
+        })
+    }
+
     pub(super) fn copy_conversation_button(
         &self,
         conversation: &auris_session::conversations::Conversation,
@@ -24,12 +54,41 @@ impl PianoRoll {
             return None;
         }
         let id = conversation.info.id.clone();
+        let window = if preview {
+            self.agent.preview_window
+        } else {
+            self.agent.transcript_window
+        };
+        let earlier = (window.start(conversation.transcript.messages.len()) > 0).then(|| {
+            let target = id.clone();
+            button(
+                "agent-earlier-messages",
+                Key::AgentEarlierMessages.get(ui_language()),
+            )
+            .h_auto()
+            .min_h(px(44.))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let Some(current) = view.transcript_for_action(&target, preview) else {
+                    return;
+                };
+                let count = current.transcript.messages.len();
+                if preview {
+                    view.agent.preview_window.earlier(count);
+                    view.agent.preview_scroll.set_offset(Default::default());
+                } else {
+                    view.agent.transcript_window.earlier(count);
+                    view.agent.scroll.set_offset(Default::default());
+                }
+                cx.notify();
+            }))
+        });
         Some(
             div()
                 .flex()
                 .flex_wrap()
                 .flex_shrink_0()
                 .gap(px(6.))
+                .children(earlier)
                 .child(self.transcript_copy_button(&id, preview, None, cx))
                 .child(
                     button("agent-select-text", Key::AgentSelectText.get(ui_language()))
@@ -410,6 +469,8 @@ impl PianoRoll {
             Preview::Failed(error) => return frame.child(error.clone()),
             Preview::Ready(conversation) => conversation,
         };
+        let messages = &conversation.transcript.messages;
+        let start = self.agent.preview_window.start(messages.len());
         let transcript = div()
             .id("agent-conversation-preview")
             .track_scroll(&self.agent.preview_scroll)
@@ -421,11 +482,12 @@ impl PianoRoll {
             .gap(px(6.))
             .child(conversation_title(&conversation.info))
             .children(self.copy_conversation_button(conversation, true, cx))
-            .children(conversation.transcript.messages.iter().map(|message| {
+            .children(messages[start..].iter().map(|message| {
                 self.render_agent_message(message, &conversation.info.id, true, cx)
             }));
         frame
             .child(transcript)
+            .children(self.latest_agent_button(&conversation.info.id, true, cx))
             .children(self.agent.status.clone())
             .children(
                 (self.agent.resume_conversation.is_none()
