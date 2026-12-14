@@ -40,6 +40,7 @@ fn a_running_voicevox_engine_sings_a_long_score_in_bounded_windows() {
         notes: events
             .iter()
             .map(|(length, lyric)| SingerNote {
+                timing_pinned: false,
                 key: (!lyric.is_empty()).then_some(60),
                 frame_length: *length,
                 lyric: (*lyric).into(),
@@ -130,6 +131,7 @@ fn a_running_voicevox_engine_sings_a_score() {
             energy,
         };
         let rest = SingerNote {
+            timing_pinned: false,
             key: None,
             frame_length: 15,
             lyric: String::new(),
@@ -140,6 +142,7 @@ fn a_running_voicevox_engine_sings_a_score() {
         score
             .notes
             .extend(events.iter().map(|(length, lyric)| SingerNote {
+                timing_pinned: false,
                 key: (!lyric.is_empty()).then_some(60),
                 frame_length: *length,
                 lyric: (*lyric).into(),

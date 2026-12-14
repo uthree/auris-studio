@@ -30,7 +30,8 @@ fn open_session(path: &Path, acceleration: Acceleration) -> Result<(Session, boo
 }
 
 mod variance;
-use variance::{Resources, VarianceBackend};
+use crate::{CurveGenerator, CurvePrediction, CurveSource, CurveSources, SingingRender};
+use variance::{Predictor, Resources, Role};
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -57,7 +58,23 @@ struct DsConfig {
     max_depth: Option<f32>,
     linguistic: String,
     variance: String,
+    dur: String,
+    predict_dur: Option<bool>,
+    pitch: String,
+    predict_pitch: Option<bool>,
+    pitch_strength: f32,
+    sustain_strength: f32,
+    duration_strength: f32,
+    sokuon_ms: BTreeMap<String, BTreeMap<String, u16>>,
     speakers: Option<Vec<String>>,
+}
+
+impl DsConfig {
+    fn onsets(&self, speaker: Option<&str>) -> Option<&BTreeMap<String, u16>> {
+        speaker
+            .and_then(|name| self.sokuon_ms.get(name))
+            .or_else(|| self.sokuon_ms.get("*"))
+    }
 }
 
 impl Default for DsConfig {
@@ -84,6 +101,14 @@ impl Default for DsConfig {
             max_depth: None,
             linguistic: String::new(),
             variance: String::new(),
+            dur: String::new(),
+            predict_dur: None,
+            pitch: String::new(),
+            predict_pitch: None,
+            pitch_strength: 1.0,
+            sustain_strength: 1.0,
+            duration_strength: 1.0,
+            sokuon_ms: BTreeMap::new(),
             speakers: None,
         }
     }
@@ -178,13 +203,16 @@ pub(crate) struct DiffSingerBackend {
     vocoder: Session,
     config: DsConfig,
     info: VoiceInfo,
+    token_ids: Vec<i64>,
     path: PathBuf,
     acceleration: Acceleration,
     on_gpu: bool,
     mel_factor: f32,
     automatic_access_safe: bool,
     resources: Resources,
-    variance: Option<VarianceBackend>,
+    variance: Option<Predictor>,
+    duration: Option<Predictor>,
+    pitch: Option<Predictor>,
 }
 
 impl DiffSingerBackend {
@@ -224,7 +252,7 @@ impl DiffSingerBackend {
         } else {
             root.join(&config.acoustic)
         };
-        let symbols = read_lines(&phonemes_path)?;
+        let (symbols, token_ids) = read_lines(&phonemes_path)?;
         if !symbols.iter().any(|symbol| symbol == "SP") {
             return Err(SingError::Metadata(
                 "DiffSinger phonemes.txt has no SP silence token".into(),
@@ -234,9 +262,10 @@ impl DiffSingerBackend {
         let variance = if config.variance_names().is_empty() {
             None
         } else {
-            Some(VarianceBackend::load(
+            Some(Predictor::load(
                 root,
                 &config,
+                Role::Variance,
                 acceleration,
                 automatic,
             )?)
@@ -244,6 +273,28 @@ impl DiffSingerBackend {
         if let Some(variance) = &variance {
             resources.safe &= variance.safe();
         }
+
+        let duration = if config.duration_strength > 0.0
+            && config.predict_dur != Some(false)
+            && root.join("dsdur/dsconfig.yaml").is_file()
+        {
+            let predictor =
+                Predictor::load(root, &config, Role::Duration, acceleration, automatic)?;
+            resources.safe &= predictor.safe();
+            Some(predictor)
+        } else {
+            None
+        };
+        let pitch = if config.pitch_strength > 0.0
+            && config.predict_pitch != Some(false)
+            && root.join("dspitch/dsconfig.yaml").is_file()
+        {
+            let predictor = Predictor::load(root, &config, Role::Pitch, acceleration, automatic)?;
+            resources.safe &= predictor.safe();
+            Some(predictor)
+        } else {
+            None
+        };
 
         let bundled_vocoder = Path::new("dsvocoder/vocoder.yaml");
         let bundled_candidate = root.join(bundled_vocoder);
@@ -354,11 +405,14 @@ impl DiffSingerBackend {
             vocoder,
             config,
             info,
+            token_ids,
             path: path.to_path_buf(),
             acceleration,
             on_gpu: acoustic_gpu
                 || vocoder_gpu
-                || variance.as_ref().is_some_and(VarianceBackend::on_gpu),
+                || variance.as_ref().is_some_and(Predictor::on_gpu)
+                || pitch.as_ref().is_some_and(Predictor::on_gpu)
+                || duration.as_ref().is_some_and(Predictor::on_gpu),
             mel_factor,
             automatic_access_safe: primary_access_safe
                 && checked_vocoder_config.is_some()
@@ -366,6 +420,8 @@ impl DiffSingerBackend {
                 && resources.safe,
             resources,
             variance,
+            duration,
+            pitch,
         })
     }
 
@@ -380,7 +436,7 @@ impl DiffSingerBackend {
         let frame_count = score.f0.len();
         let refused = |error: ort::Error| SingError::Inference(error.to_string());
         let mut inputs = ort::inputs![
-            "tokens" => Tensor::from_array(([1, token_count], score.tokens.clone())).map_err(refused)?,
+            "tokens" => Tensor::from_array(([1, token_count], score.model_tokens(&self.token_ids))).map_err(refused)?,
             "durations" => Tensor::from_array(([1, token_count], score.durations.clone())).map_err(refused)?,
             "f0" => Tensor::from_array(([1, frame_count], score.f0.clone())).map_err(refused)?,
         ];
@@ -390,7 +446,7 @@ impl DiffSingerBackend {
                 .speakers
                 .get(speaker as usize)
                 .map(String::as_str);
-            let curves = variance.predict(frames, range.clone(), speaker_name)?;
+            let curves = variance.predict(frames, range.clone(), speaker_name, None)?;
             for name in self.config.variance_names() {
                 let values = curves.get(name).ok_or_else(|| {
                     SingError::Inference(format!(
@@ -533,9 +589,37 @@ impl DiffSingerBackend {
 }
 
 impl SingingBackend for DiffSingerBackend {
-    fn synthesis_settings(&self, _speaker: u32) -> BTreeMap<String, String> {
-        BTreeMap::from([
+    fn synthesis_settings(&self, speaker: u32) -> BTreeMap<String, String> {
+        let mut settings = BTreeMap::from([
             ("steps".into(), DEFAULT_STEPS.to_string()),
+            (
+                "duration_strength".into(),
+                if self.duration.is_some() {
+                    self.config.duration_strength
+                } else {
+                    0.0
+                }
+                .to_string(),
+            ),
+            (
+                "sustain_strength".into(),
+                if self.pitch.is_some() {
+                    self.config.sustain_strength
+                } else {
+                    0.0
+                }
+                .to_string(),
+            ),
+            ("predict_dur".into(), self.duration.is_some().to_string()),
+            (
+                "pitch_strength".into(),
+                if self.pitch.is_some() {
+                    self.config.pitch_strength
+                } else {
+                    0.0
+                }
+                .to_string(),
+            ),
             (
                 "continuous_acceleration".into(),
                 self.config.use_continuous_acceleration.to_string(),
@@ -548,7 +632,20 @@ impl SingingBackend for DiffSingerBackend {
             ("mel_bins".into(), self.config.num_mel_bins.to_string()),
             ("mel_base".into(), self.config.mel_base.clone()),
             ("hop_size".into(), self.config.hop_size.to_string()),
-        ])
+        ]);
+        let name = self
+            .resources
+            .speakers
+            .get(speaker as usize)
+            .map(String::as_str);
+        if self.duration.is_some()
+            && let Some(profile) = self.config.onsets(name)
+        {
+            for (key, ms) in profile {
+                settings.insert(format!("sokuon_ms.{key}"), ms.to_string());
+            }
+        }
+        settings
     }
     fn synthesis_identity(&mut self, speaker: u32) -> auris_core::synthesis::SynthesisIdentity {
         let mut identity = crate::backend::local_identity(self.kind(), self.info(), speaker);
@@ -559,7 +656,22 @@ impl SingingBackend for DiffSingerBackend {
                 .components
                 .extend(variance.model_components.clone());
         }
+        if let Some(duration) = &self.duration {
+            identity
+                .components
+                .extend(duration.model_components.clone());
+        }
+        if let Some(pitch) = &self.pitch {
+            identity.components.extend(pitch.model_components.clone());
+        }
         identity
+    }
+    fn capabilities(&self) -> crate::VoiceCapabilities {
+        let mut capabilities = self.kind().capabilities();
+        if self.pitch.is_some() {
+            capabilities.curves = PitchGenerator::SOURCES;
+        }
+        capabilities
     }
     fn seed_support(&self) -> auris_core::synthesis::SynthesisSeedSupport {
         auris_core::synthesis::SynthesisSeedSupport::Unsupported
@@ -586,11 +698,23 @@ impl SingingBackend for DiffSingerBackend {
     fn sing_with(
         &mut self,
         frames: &SingerFrames,
-        _score: Option<&SingerScore>,
+        score: Option<&SingerScore>,
+        speaker: u32,
+        seed: u64,
+        progress: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<Vec<f32>, SingError> {
+        self.sing_render_with(frames, score, speaker, seed, progress)
+            .map(|render| render.samples)
+    }
+
+    fn sing_render_with(
+        &mut self,
+        frames: &SingerFrames,
+        score: Option<&SingerScore>,
         speaker: u32,
         _seed: u64,
         progress: &mut dyn FnMut(usize, usize) -> bool,
-    ) -> Result<Vec<f32>, SingError> {
+    ) -> Result<SingingRender, SingError> {
         validate_frames(frames)?;
         if speaker >= self.info.n_speakers {
             return Err(SingError::NoSuchSpeaker {
@@ -611,15 +735,70 @@ impl SingingBackend for DiffSingerBackend {
             });
         }
         let hop = self.config.hop_size as usize;
+        let score = score.filter(|_| self.pitch.is_some() || self.duration.is_some());
+        if let Some(score) = score {
+            crate::curves::validate_input(frames, score)?;
+        }
         let length = checked_sample_count(frames.len(), hop, "DiffSinger rendered audio")?;
         let mut out = try_zeroed_f32(length, "DiffSinger rendered audio")?;
         let chunks = chunk_ranges(frames, MAX_CHUNK_FRAMES);
+        let mut backend_pitch =
+            score
+                .filter(|_| self.pitch.is_some())
+                .map(|_| auris_core::SingerPitch {
+                    hop_seconds: frames.hop_seconds,
+                    hz: vec![0.0; frames.len()],
+                });
+        let mut cursor = (0, 0);
         let total = chunks.len();
         for (index, range) in chunks.into_iter().enumerate() {
             if !progress(index, total) {
                 return Err(SingError::Cancelled);
             }
-            let samples = match self.sing_chunk(frames, range.clone(), speaker) {
+            let notes = score.map(|score| chunk_score(score, range.clone(), &mut cursor));
+            let mut render = |backend: &mut Self| {
+                let Some(notes) = &notes else {
+                    return backend.sing_chunk(frames, range.clone(), speaker);
+                };
+                let mut input = SingerFrames {
+                    hop_seconds: frames.hop_seconds,
+                    inventory: frames.inventory.clone(),
+                    phonemes: frames.phonemes[range.clone()].to_vec(),
+                    f0_hz: frames.f0_hz[range.clone()].to_vec(),
+                    energy: frames.energy[range.clone()].to_vec(),
+                };
+                let name = backend
+                    .resources
+                    .speakers
+                    .get(speaker as usize)
+                    .map(String::as_str);
+                let spans = if let Some(duration) = &mut backend.duration {
+                    duration.retime(&mut input, notes, name, &backend.config)?
+                } else {
+                    vec![]
+                };
+                if backend_pitch.is_none() {
+                    return backend.sing_chunk(&input, 0..input.len(), speaker);
+                }
+                let mut generator = PitchGenerator {
+                    strength: backend.config.pitch_strength,
+                    sustain: backend.config.sustain_strength,
+                    spans,
+                    predictor: backend.pitch.as_mut().ok_or_else(|| {
+                        load_error("DiffSinger pitch predictor disappeared during retry")
+                    })?,
+                    speaker: name,
+                };
+                let prepared = generator.prepare_curves(&input, notes, speaker, 0)?;
+                for (dst, hz) in input.f0_hz.iter_mut().zip(&prepared.pitch_hz) {
+                    *dst = *hz as f32;
+                }
+                if let Some(pitch) = &mut backend_pitch {
+                    pitch.hz[range.clone()].copy_from_slice(&prepared.pitch_hz);
+                }
+                backend.sing_chunk(&input, 0..input.len(), speaker)
+            };
+            let samples = match render(self) {
                 Ok(samples) => samples,
                 Err(error) if self.on_gpu && self.acceleration == Acceleration::Auto => {
                     log::warn!("the GPU refused DiffSinger ({error}); retrying on CPU");
@@ -627,7 +806,7 @@ impl SingingBackend for DiffSingerBackend {
                         Self::load(&self.path, Acceleration::Cpu, self.automatic_access_safe)?;
                     cpu.acceleration = Acceleration::Auto;
                     *self = cpu;
-                    self.sing_chunk(frames, range.clone(), speaker)?
+                    render(self)?
                 }
                 Err(error) => return Err(error),
             };
@@ -645,7 +824,124 @@ impl SingingBackend for DiffSingerBackend {
         if !progress(total, total) {
             return Err(SingError::Cancelled);
         }
-        Ok(out)
+        Ok(SingingRender {
+            samples: out,
+            backend_pitch,
+            provenance: None,
+        })
+    }
+}
+
+// The render visits ordered, disjoint ranges. Keep a partially consumed note for the next range.
+fn chunk_score(
+    score: &SingerScore,
+    range: std::ops::Range<usize>,
+    cursor: &mut (usize, usize),
+) -> SingerScore {
+    let (index, start) = cursor;
+    let mut result = SingerScore::default();
+    while let Some(note) = score.notes.get(*index) {
+        if *start >= range.end {
+            break;
+        }
+        let end = *start + note.frame_length as usize;
+        if end > range.start {
+            result.notes.push(auris_vocal::SingerNote {
+                timing_pinned: note.timing_pinned
+                    || (note.key.is_some() && (*start < range.start || end > range.end)),
+                key: note.key,
+                frame_length: (end.min(range.end) - (*start).max(range.start)) as u32,
+                lyric: String::new(),
+            });
+        }
+        if end > range.end {
+            break;
+        }
+        *index += 1;
+        *start = end;
+    }
+    result
+}
+
+// Leave short notes and transitions intact. Fade the adjustment in over
+// 100 ms after the attack and out over the final 100 ms before release.
+fn sustain_scale(frame: usize, length: usize, hop: f64, depth: f32) -> f32 {
+    let duration = length as f64 * hop;
+    let elapsed = frame as f64 * hop;
+    let mix = ((duration - 0.3) / 0.2)
+        .min((elapsed - 0.1) / 0.1)
+        .min((duration - elapsed - 0.05) / 0.1)
+        .clamp(0.0, 1.0);
+    1.0 + (depth - 1.0) * mix as f32
+}
+
+struct PitchGenerator<'a> {
+    strength: f32,
+    sustain: f32,
+    spans: Vec<crate::ExpressionSpan>,
+    predictor: &'a mut Predictor,
+    speaker: Option<&'a str>,
+}
+
+impl CurveGenerator for PitchGenerator<'_> {
+    type Context = ();
+    const SOURCES: CurveSources = CurveSources {
+        pitch: CurveSource::Backend,
+        energy: CurveSource::Host,
+    };
+    fn generate_curves(
+        &mut self,
+        frames: &SingerFrames,
+        score: &SingerScore,
+        _speaker: u32,
+        _seed: u64,
+    ) -> Result<CurvePrediction<()>, SingError> {
+        let curves = self
+            .predictor
+            .predict(frames, 0..frames.len(), self.speaker, Some(score))?;
+        let mut pitch = Vec::with_capacity(frames.len());
+        // Scale deviations in semitones before applying the user's pitch edits.
+        // Early consonants belong to the approaching note, even over a rest.
+        let mut keys: Vec<_> = score
+            .notes
+            .iter()
+            .flat_map(|note| {
+                let len = note.frame_length as usize;
+                let sustain = self.sustain;
+                (0..len)
+                    .map(move |i| (note.key, sustain_scale(i, len, frames.hop_seconds, sustain)))
+            })
+            .collect();
+        for span in &self.spans {
+            let key = keys[span.control_frame];
+            keys[span.frames.clone()].fill(key);
+        }
+        for ((&midi, &phone), (key, scale)) in
+            curves["pitch"].iter().zip(&frames.phonemes).zip(keys)
+        {
+            if phone == 0 {
+                pitch.push(0.0);
+                continue;
+            }
+            let midi = key.map_or(midi, |key| {
+                midi + (f32::from(key) - midi) * (1.0 - self.strength * scale)
+            });
+            let hz = auris_core::plugin::pitch_to_hz(midi);
+            if !hz.is_finite() || hz <= 0.0 {
+                return Err(SingError::Inference(
+                    "DiffSinger pitch prediction is outside the MIDI domain".into(),
+                ));
+            }
+            pitch.push(f64::from(hz));
+        }
+        Ok(CurvePrediction {
+            pitch_hz: Some(pitch),
+            energy: None,
+            leading_frames: 0,
+            trailing_frames: 0,
+            expression_spans: std::mem::take(&mut self.spans),
+            context: (),
+        })
     }
 }
 
@@ -656,16 +952,20 @@ struct DiffScore {
     f0: Vec<f32>,
 }
 
-fn arrange(
-    frames: &SingerFrames,
-    range: std::ops::Range<usize>,
-    symbols: &[String],
-) -> Result<DiffScore, SingError> {
+impl DiffScore {
+    // Keep symbol slots until inference. Shared embeddings still need
+    // distinct language IDs, silence handling and vowel classifications.
+    fn model_tokens(&self, ids: &[i64]) -> Vec<i64> {
+        self.tokens.iter().map(|slot| ids[*slot as usize]).collect()
+    }
+}
+
+fn inventory_tokens(frames: &SingerFrames, symbols: &[String]) -> Vec<Option<i64>> {
     let silence = symbols
         .iter()
         .position(|symbol| symbol == "SP")
         .expect("validated") as i64;
-    let ids: Vec<Option<i64>> = frames
+    frames
         .inventory
         .iter()
         .map(|symbol| {
@@ -675,21 +975,33 @@ fn arrange(
                 diffsinger_symbol(symbol, symbols).map(|id| id as i64)
             }
         })
-        .collect();
+        .collect()
+}
+
+fn token_at(frames: &SingerFrames, ids: &[Option<i64>], at: usize) -> Result<i64, SingError> {
+    let entry = frames.phonemes[at] as usize;
+    ids.get(entry).copied().flatten().ok_or_else(|| {
+        let symbol = frames
+            .inventory
+            .get(entry)
+            .map_or("<invalid>", String::as_str);
+        SingError::Inference(format!(
+            "DiffSinger phonemes.txt does not contain `{symbol}` or its Japanese alias"
+        ))
+    })
+}
+
+fn arrange(
+    frames: &SingerFrames,
+    range: std::ops::Range<usize>,
+    symbols: &[String],
+) -> Result<DiffScore, SingError> {
+    let ids = inventory_tokens(frames, symbols);
     let mut tokens = Vec::new();
     let mut durations = Vec::new();
     let mut f0 = Vec::with_capacity(range.len());
     for at in range {
-        let entry = frames.phonemes[at] as usize;
-        let token = ids.get(entry).copied().flatten().ok_or_else(|| {
-            let symbol = frames
-                .inventory
-                .get(entry)
-                .map_or("<invalid>", String::as_str);
-            SingError::Inference(format!(
-                "DiffSinger phonemes.txt does not contain `{symbol}` or its Japanese alias"
-            ))
-        })?;
+        let token = token_at(frames, &ids, at)?;
         if tokens.last() == Some(&token) {
             *durations
                 .last_mut()
@@ -728,6 +1040,9 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         "e̥" => "e",
         "o̥" => "o",
         "ɴ" => "N",
+        "ʔ" => "cl",
+        "kʷ" => "kw",
+        "gʷ" => "gw",
         "ɾ" => "r",
         "ɸ" => "f",
         "ɸʲ" => "fy",
@@ -740,7 +1055,7 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         "gʲ" => "gy",
         "tʲ" => "ty",
         "dʲ" => "dy",
-        "nʲ" => "ny",
+        "nʲ" | "ɲ" => "ny",
         "mʲ" => "my",
         "ɾʲ" => "ry",
         "bʲ" => "by",
@@ -763,7 +1078,8 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         })
 }
 
-fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
+fn read_lines(path: &Path) -> Result<(Vec<String>, Vec<i64>), SingError> {
+    let mut aliases = Vec::new();
     let text = read_text_file(path, "DiffSinger phoneme dictionary")?;
     let lines: Vec<String> = if path
         .extension()
@@ -773,7 +1089,10 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
             SingError::Metadata(format!("invalid DiffSinger phoneme JSON: {error}"))
         })?;
         let maximum = tokens.values().copied().max().unwrap_or(0);
-        if tokens.is_empty() || maximum >= MAX_COLLECTION_ITEMS {
+        if tokens.is_empty()
+            || tokens.len() > MAX_COLLECTION_ITEMS
+            || maximum >= MAX_COLLECTION_ITEMS
+        {
             return Err(SingError::Metadata(
                 "DiffSinger phoneme IDs must be in 0..4096".into(),
             ));
@@ -781,12 +1100,17 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
         // Zero is reserved padding in modern exports. Sparse IDs must never be renumbered.
         let mut symbols = vec![String::new(); maximum + 1];
         for (symbol, id) in tokens {
-            if symbol.is_empty() || !symbols[id].is_empty() {
+            if symbol.is_empty() {
                 return Err(SingError::Metadata(
-                    "DiffSinger phoneme IDs must be unique and tokens nonempty".into(),
+                    "DiffSinger phoneme tokens must be nonempty".into(),
                 ));
             }
-            symbols[id] = symbol;
+            if symbols[id].is_empty() {
+                symbols[id] = symbol;
+            } else {
+                aliases.push(id as i64);
+                symbols.push(symbol);
+            }
         }
         symbols
     } else {
@@ -808,11 +1132,37 @@ fn read_lines(path: &Path) -> Result<Vec<String>, SingError> {
                 .into(),
         ))
     } else {
-        Ok(lines)
+        let mut ids: Vec<_> = (0..(lines.len() - aliases.len()) as i64).collect();
+        ids.extend(aliases);
+        Ok((lines, ids))
     }
 }
 
 fn validate_config(config: &DsConfig) -> Result<(), SingError> {
+    if config.sokuon_ms.len() > MAX_COLLECTION_ITEMS
+        || config.sokuon_ms.iter().any(|(name, map)| {
+            name.is_empty()
+                || name.len() > MAX_NAME_BYTES
+                || map.iter().any(|(phone, ms)| {
+                    !matches!(phone.as_str(), "t" | "k" | "p" | "sh") || !(1..=200).contains(ms)
+                })
+        })
+    {
+        return Err(SingError::Metadata(
+            "Invalid DiffSinger sokuon_ms profile: expected t, k, p or sh in 1..=200 ms".into(),
+        ));
+    }
+    for (name, strength) in [
+        ("pitch_strength", config.pitch_strength),
+        ("sustain_strength", config.sustain_strength),
+        ("duration_strength", config.duration_strength),
+    ] {
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(SingError::Metadata(format!(
+                "DiffSinger {name} must be between 0 and 1"
+            )));
+        }
+    }
     if config.phonemes.is_empty() || config.acoustic.is_empty() || config.vocoder.is_empty() {
         return Err(SingError::Metadata(
             "DiffSinger dsconfig.yaml must name phonemes, acoustic, and vocoder".into(),
@@ -955,11 +1305,78 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let path = root.join("phonemes.json");
         std::fs::write(&path, r#"{"a":5,"SP":4,"k":35}"#).unwrap();
-        let symbols = read_lines(&path).unwrap();
+        let (symbols, token_ids) = read_lines(&path).unwrap();
+        assert_eq!(token_ids[35], 35);
         assert_eq!(symbols[4], "SP");
         assert_eq!(symbols[5], "a");
         assert_eq!(symbols[35], "k");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_embeddings_keep_distinct_language_and_closure_slots() {
+        let root = temp_root();
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("phonemes.json");
+        std::fs::write(&path, r#"{"SP":2,"ja/cl":2,"en/k":9,"ja/k":9}"#).unwrap();
+        let (symbols, ids) = read_lines(&path).unwrap();
+        let slots = ["SP", "ʔ", "en/k", "k"].map(|s| diffsinger_symbol(s, &symbols).unwrap());
+        assert_eq!(
+            slots.map(|i| symbols[i].as_str()),
+            ["SP", "ja/cl", "en/k", "ja/k"]
+        );
+        let score = DiffScore {
+            tokens: slots.map(|i| i as i64).to_vec(),
+            durations: vec![1; 4],
+            f0: vec![0.; 4],
+        };
+        assert_eq!(score.model_tokens(&ids), [2, 2, 9, 9]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn singer_onsets_override_the_bank_profile() {
+        let mut config = valid_config();
+        config.sokuon_ms = serde_yaml_ng::from_str(
+            r#""*": {sh: 80}
+alto: {sh: 96}"#,
+        )
+        .unwrap();
+        assert_eq!(config.onsets(None).unwrap()["sh"], 80);
+        assert_eq!(config.onsets(Some("alto")).unwrap()["sh"], 96);
+        assert_eq!(config.onsets(Some("other")).unwrap()["sh"], 80);
+        validate_config(&config).unwrap();
+        config
+            .sokuon_ms
+            .get_mut("alto")
+            .unwrap()
+            .insert("sh".into(), 0);
+        assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn sustain_depth_protects_short_notes_and_transitions() {
+        assert_eq!(sustain_scale(12, 25, 0.01, 0.4), 1.);
+        assert_eq!(sustain_scale(9, 80, 0.01, 0.4), 1.);
+        assert_eq!(sustain_scale(78, 80, 0.01, 0.4), 1.);
+        assert!((sustain_scale(40, 80, 0.01, 0.4) - 0.4).abs() < 1e-6);
+        assert_eq!(sustain_scale(40, 80, 0.01, 1.), 1.);
+        for invalid in [-0.1, 1.1, f32::NAN] {
+            assert!(
+                validate_config(&DsConfig {
+                    sustain_strength: invalid,
+                    ..valid_config()
+                })
+                .is_err()
+            );
+            assert!(
+                validate_config(&DsConfig {
+                    duration_strength: invalid,
+                    ..valid_config()
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -973,6 +1390,16 @@ mod tests {
         ];
         for (ipa, expected) in [("ɯ", 1), ("ɴ", 2), ("ɕ", 3), ("ɾʲ", 4)] {
             assert_eq!(diffsinger_symbol(ipa, &symbols), Some(expected));
+        }
+    }
+
+    #[test]
+    fn japanese_closure_and_contracted_onsets_match_both_banks() {
+        for prefix in ["", "ja/"] {
+            let symbols = ["cl", "ny", "kw", "gw", "u"].map(|s| format!("{prefix}{s}"));
+            for (id, ipa) in ["ʔ", "ɲ", "kʷ", "gʷ", "ɯ̥"].iter().enumerate() {
+                assert_eq!(diffsinger_symbol(ipa, &symbols), Some(id));
+            }
         }
     }
 
@@ -998,6 +1425,36 @@ mod tests {
     }
 
     #[test]
+    fn notes_crossing_chunk_edges_keep_their_key_and_exact_frame_count() {
+        let score = SingerScore {
+            notes: [(None, 100), (Some(67), 2500), (None, 800), (Some(64), 20)]
+                .map(|(key, frame_length)| auris_vocal::SingerNote {
+                    timing_pinned: false,
+                    key,
+                    frame_length,
+                    lyric: String::new(),
+                })
+                .to_vec(),
+        };
+        let mut cursor = (0, 0);
+        for (range, expected) in [
+            (80..2100, vec![(None, 20), (Some(67), 2000)]),
+            (2100..2620, vec![(Some(67), 500), (None, 20)]),
+            (3380..3420, vec![(None, 20), (Some(64), 20)]),
+        ] {
+            let chunk = chunk_score(&score, range, &mut cursor);
+            assert_eq!(
+                chunk
+                    .notes
+                    .iter()
+                    .map(|n| (n.key, n.frame_length))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn pitch_gaps_are_continuous_in_semitone_space() {
         assert_eq!(
             continuous_f0(&[0.0, 220.0, 0.0, 880.0, 0.0]),
@@ -1010,7 +1467,7 @@ mod tests {
         let root = temp_root();
         std::fs::create_dir(&root).unwrap();
         let path = root.join("phonemes.json");
-        for text in [r#"{"a":4096}"#, r#"{"SP":4,"a":4}"#, r#"{"a":-1}"#, r#"{}"#] {
+        for text in [r#"{"a":4096}"#, r#"{"":4}"#, r#"{"a":-1}"#, r#"{}"#] {
             std::fs::write(&path, text).unwrap();
             assert!(read_lines(&path).is_err(), "{text}");
         }

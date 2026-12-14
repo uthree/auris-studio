@@ -124,6 +124,45 @@ def variance():
     g.save("variance.onnx", inputs, outputs)
 
 
+def duration():
+    g = Graph()
+    inputs = [
+        vi("tokens", T.INT64, [1, "N"]),
+        vi("word_div", T.INT64, [1, "W"]),
+        vi("word_dur", T.INT64, [1, "W"]),
+    ]
+    x = g.op("Cast", "tokens", to=T.FLOAT)
+    g.nodes.append(h.make_node("Unsqueeze", [x, g.constant([2], np.int64)], ["encoder_out"]))
+    g.nodes.append(h.make_node("Greater", [x, g.constant(0.0)], ["x_masks"]))
+    outputs = [vi("encoder_out", T.FLOAT, [1, "N", 1]), vi("x_masks", T.BOOL, [1, "N"])]
+    g.save("duration_encoder.onnx", inputs, outputs)
+    g = Graph()
+    inputs = outputs + [vi("ph_midi", T.INT64, [1, "N"])]
+    x = g.op("Cast", "ph_midi", to=T.FLOAT)
+    g.nodes.append(h.make_node("Div", [x, g.constant(30.0)], ["ph_dur_pred"]))
+    g.save("duration.onnx", inputs, [vi("ph_dur_pred", T.FLOAT, [1, "N"])])
+
+
+def pitch():
+    g = Graph()
+    inputs = [
+        vi("encoder_out", T.FLOAT, [1, "N", 2]),
+        vi("ph_dur", T.INT64, [1, "N"]),
+        vi("note_midi", T.FLOAT, [1, "M"]),
+        vi("note_dur", T.INT64, [1, "M"]),
+        vi("note_rest", T.BOOL, [1, "M"]),
+        vi("pitch", T.FLOAT, [1, "F"]),
+        vi("expr", T.FLOAT, [1, "F"]),
+        vi("retake", T.BOOL, [1, "F"]),
+        vi("steps", T.INT64, []),
+    ]
+    # A constant-key phrase should come back one semitone higher.
+    base = g.op("ReduceMean", "note_midi", keepdims=0)
+    model = g.op("Add", base, "expr")
+    g.nodes.append(h.make_node("Where", ["retake", model, "pitch"], ["pitch_pred"]))
+    g.save("pitch.onnx", inputs, [vi("pitch_pred", T.FLOAT, [1, "F"])])
+
+
 def vocoder():
     g = Graph()
     signal = g.op("ReduceMean", "mel", axes=[2], keepdims=0)
@@ -146,4 +185,6 @@ if __name__ == "__main__":
     linguistic(True)
     linguistic(False)
     variance()
+    duration()
+    pitch()
     vocoder()

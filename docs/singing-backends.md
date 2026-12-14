@@ -33,7 +33,9 @@ vocoder sample rate, hop size, and mel-bin count must match. Base-10 and natural
 converted when necessary.
 
 Phoneme dictionaries can be line-based text or JSON token-to-ID maps. JSON IDs are preserved,
-including the reserved padding ID and sparse tables. Japanese IPA is mapped to the voicebank's
+including the reserved padding ID and sparse tables. Multiple spellings can share one
+embedding ID. Auris keeps the spelling for language and vowel lookup in each model.
+Japanese IPA is mapped to the voicebank's
 Japanese tokens, including `ja/` language prefixes. With `use_lang_id`, the `languages` JSON file
 supplies each token's language ID. `speakers` names little-endian float32 `.emb` files of
 `hidden_size` values; their order becomes Auris' speaker selection order.
@@ -43,11 +45,58 @@ and variance predictor before the acoustic model. These are named by `linguistic
 in `dsvariance/dsconfig.yaml`, or in the main configuration when no separate variance configuration
 exists. The predictor has its own phoneme dictionary and speaker embeddings. Both phoneme-duration
 and word-duration linguistic encoders are supported, on the acoustic model's frame grid.
-Word grouping uses `dsdict.yaml` vowel types when supplied, and Japanese vowel aliases otherwise. Auxiliary
+Word grouping uses `dsdict.yaml` vowel types when supplied, and Japanese vowel aliases otherwise.
+The duration predictor uses the score's groups directly. It skips the pronunciation
+dictionary, as do encoders that take phoneme durations only. Auxiliary
 paths such as `../shared/model.onnx` are resolved relative to their configuration; background
 loading requires their canonical targets to remain inside the selected voicebank folder.
 
-Auris supplies the written pitch and phoneme timings. Pitch is extended through silence in
+For score renders, an optional `dsdur/dsconfig.yaml` supplies a linguistic encoder and
+a duration predictor (`dur`). Auris fits the predicted phoneme lengths to the score,
+placing pickup consonants before the vowel beat when space permits. Across a rest, pickup consonants retain their host length
+within the available pause. Between sung notes, Auris reserves that length when the
+preceding syllable has room for it. Notes with explicit
+phoneme lengths retain their timing. For Japanese lyrics, a gap following a written
+trailing sokuon reserves the closure, just like a separate sokuon note.
+The duration predictor keeps the next single consonant within its host
+allocation and limits /t/, /k/ and /p/ to about 40 ms at full strength by default.
+An optional `sokuon_ms` section in the main bank config sets targets in
+milliseconds (1–200) for a single consonant after this closure. For example:
+
+```yaml
+sokuon_ms:
+  "*": {sh: 88}
+  alto: {sh: 96, k: 50, p: 48}
+```
+
+A matching speaker name replaces the entire wildcard profile. Omitted
+consonants use the default timing. Supported keys are `t`, `k`, `p` and
+`sh` (ɕ). The target is capped by the closure duration and half the
+syllable time left after reserving the next pickup, on the model frame grid.
+These values are examples for auditioning a bank.
+Set `predict_dur: false` in the main bank config
+to keep the host timings.
+
+Auris also detects an optional `dspitch/dsconfig.yaml`. Its `linguistic` and
+`pitch` ONNX graphs use the acoustic frame grid. The predictor receives separate note and
+phoneme durations, MIDI keys and, when supported, rest flags and full expressiveness.
+Auris applies the track's tuning and pitch edits to the predicted contour before variance,
+acoustic and vocoder inference. The take retains that contour for inspection.
+
+Set `pitch_strength: 0.5` in the **main** `dsconfig.yaml` to halve the predicted
+deviation from each written pitch in semitones. The range is 0 to 1 (default 1).
+Zero or `predict_pitch: false` uses the host pitch, as do banks without a pitch model.
+Two more optional settings in the same file accept 0 to 1 and default to 1.
+
+- `sustain_strength` scales pitch deviations further inside held notes, including
+  vibrato and pitch drift. It preserves attacks, releases and notes up to 300 ms.
+  For a wide vibrato, try 0.45 with `pitch_strength: 1` to keep the transitions.
+- `duration_strength` blends phoneme boundaries between host and predictor timing.
+  Try 0.5 for less anticipation. Zero skips duration prediction. Explicit timing
+  stays fixed at all strengths.
+
+Reload the bank after changing these settings. Direct frame renders keep both supplied
+pitch and timing. Pitch is extended through silence in
 log-frequency space, and the frame dynamics scale the synthesized waveform. Optional key-shift
 and speed embeddings receive neutral values. Modern scalar `steps`/`depth` and legacy one-element
 `speedup`/`depth` inputs are accepted; depth respects the voicebank's `max_depth`. DiffSinger graphs
