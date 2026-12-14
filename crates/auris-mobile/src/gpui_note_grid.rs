@@ -618,6 +618,16 @@ impl Grid<'_> {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(crate) fn capture_agent_selection(&self) -> Option<serde_json::Value> {
+        Some(
+            self.editor
+                .as_ref()
+                .ok()?
+                .agent_selection(&self.grid.selected),
+        )
+    }
+
     fn phoneme_controls(&self, selected: RollNote, cx: &Context<Self>) -> Option<Div> {
         use super::param_widget::{SliderFill, slider_face};
         let editor = self.editor.as_ref().ok()?;

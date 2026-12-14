@@ -88,6 +88,7 @@ pub(super) enum Operation {
 pub(super) enum Submission {
     Problem(String),
     Prompt {
+        selection: Option<serde_json::Value>,
         text: String,
         files: Vec<StagedAttachment>,
     },
@@ -100,6 +101,7 @@ pub(super) enum Submission {
 pub(super) struct Prepared {
     pub(super) prompt: String,
     pub(super) attachments: Vec<PathBuf>,
+    pub(super) selection: Option<serde_json::Value>,
     pub(super) choice_question: Option<String>,
     pub(super) interrupted_request: Option<String>,
     pub(super) memory: HistorySnapshot,
@@ -322,7 +324,11 @@ fn enqueue(
                 clear_draft: false,
             })
         }
-        Submission::Prompt { text, files } => {
+        Submission::Prompt {
+            text,
+            files,
+            selection,
+        } => {
             let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
             let attachments = if paths.is_empty() {
                 paths
@@ -333,6 +339,9 @@ fn enqueue(
             active.transcript.draft.clear();
             active.transcript.queued.push(QueuedMessage {
                 text,
+                selection_context: selection
+                    .map(|value| serde_json::json!({"window":value}).to_string())
+                    .unwrap_or_default(),
                 attachments,
                 ..Default::default()
             });
@@ -536,12 +545,10 @@ fn run(
                 let queued = active.transcript.queued.remove(0);
                 let prompt = queued.text;
                 let attachments = queued.attachments;
-                let choice_question =
-                    serde_json::from_str::<serde_json::Value>(&queued.selection_context)
-                        .ok()
-                        .and_then(|selection| {
-                            selection["choice_question"].as_str().map(str::to_owned)
-                        });
+                let context = serde_json::from_str::<serde_json::Value>(&queued.selection_context)
+                    .unwrap_or_default();
+                let choice_question = context["choice_question"].as_str().map(str::to_owned);
+                let selection = context.get("window").filter(|v| v.is_object()).cloned();
                 let mut interrupted_request = None;
                 if active.transcript.interrupted {
                     interrupted_request =
@@ -571,6 +578,7 @@ fn run(
                     prompt,
                     attachments,
                     choice_question,
+                    selection,
                     interrupted_request,
                     memory,
                 }));

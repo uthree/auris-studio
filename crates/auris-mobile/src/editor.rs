@@ -568,6 +568,34 @@ impl Editor {
         }
     }
 
+    /// Capture the exact roll selection, ignoring stale notes from another clip or edit.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn agent_selection(&self, notes: &[RollNote]) -> serde_json::Value {
+        let project = self.session.project();
+        let track = self.track();
+        let primary = self
+            .selected_clip
+            .filter(|id| project.track_of_clip(*id) == Some(track))
+            .or_else(|| self.clip().map(|clip| clip.id));
+        let clips = self
+            .drag_selection()
+            .iter()
+            .copied()
+            .chain(primary)
+            .collect();
+        let indices = notes
+            .iter()
+            .filter(|note| Some(note.clip) == primary)
+            .map(|note| (note.index, *note))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let selected = self
+            .roll_notes()
+            .filter(|note| indices.get(&note.index) == Some(note))
+            .map(|note| note.index)
+            .collect();
+        crate::agent_selection::context(&self.session, Some(track), primary, &clips, &selected)
+    }
+
     fn clip(&self) -> Option<&MidiClip> {
         let clips = self
             .session
@@ -5871,6 +5899,45 @@ mod tests {
         );
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn agent_selection_keeps_storage_indices_and_excludes_stale_roll_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.session.add_singer_track("歌");
+        let clip = editor
+            .session
+            .add_midi_clip(track, "A", Ticks(3840), Ticks(7680))
+            .unwrap();
+        editor
+            .session
+            .replace_notes(
+                clip,
+                vec![
+                    Note::new(60, Ticks(0), Ticks(960)),
+                    Note::new(64, Ticks(960), Ticks(960)),
+                ],
+            )
+            .unwrap();
+        editor.select_clip(clip).unwrap();
+        let mut notes = editor.roll_notes().collect::<Vec<_>>();
+        notes[0].pitch = 61;
+        let snapshot = editor.agent_selection(&notes);
+        assert_eq!(snapshot["selected_track_id"], track.0);
+        assert_eq!(snapshot["selected_clip_id"], clip.0);
+        assert_eq!(snapshot["selected_clips"][0]["start_tick"], 3840);
+        assert_eq!(snapshot["selected_note_indices"], serde_json::json!([1]));
+        let other = editor
+            .session
+            .add_midi_clip(track, "B", Ticks(15360), Ticks(7680))
+            .unwrap();
+        editor.select_clip(other).unwrap();
+        assert_eq!(
+            editor.agent_selection(&notes)["selected_note_indices"],
+            serde_json::json!([])
+        );
+        assert_eq!(snapshot["selected_track"], "歌");
     }
 
     #[test]

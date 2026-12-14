@@ -152,6 +152,11 @@ impl PianoRoll {
                 .p(px(6.))
                 .bg(rgb(0x292e39))
                 .child(div().text_ellipsis().child(SharedString::from(preview)))
+                .children(
+                    serde_json::from_str::<serde_json::Value>(&message.selection_context)
+                        .ok()
+                        .and_then(|context| context.get("window").map(super::selection_label)),
+                )
                 .children((attachments > 0).then(|| {
                     Key::AgentQueuedAttachments
                         .get(ui_language())
