@@ -2143,20 +2143,8 @@ impl AurisApp {
 
     /// Keeps an unrelated edit from repeatedly retrying an unavailable voice.
     fn refresh_singer_failures(&mut self) {
-        let revision = self.session.revision();
-        let folder = self.session.project_folder().map(Path::to_path_buf);
-        self.sung_failures.retain(|track, failure| {
-            if failure.folder != folder {
-                return false;
-            }
-            if failure.revision != revision {
-                if self.session.singer_input_fingerprint(*track).ok() != Some(failure.fingerprint) {
-                    return false;
-                }
-                failure.revision = revision;
-            }
-            true
-        });
+        self.sung_failures
+            .retain(|track, failure| failure.still_applies(&self.session, *track));
     }
 
     /// Reports a failure only if the track still describes the attempted performance.

@@ -45,6 +45,7 @@ enum Menu {
 struct Work {
     track: TrackId,
     automatic: bool,
+    singing: bool,
     cancelled: AtomicBool,
     progress: AtomicU32,
     revision: u64,
@@ -53,6 +54,7 @@ struct Work {
 #[derive(Default)]
 pub(super) struct SingerPanel {
     auto: crate::auto_sing::AutoSing,
+    failures: std::collections::HashMap<TrackId, super::singer_schedule::SingerFailure>,
     timer: Option<(TrackId, u64, crate::gpui::Task<()>)>,
     menu: Menu,
     work: Option<Arc<Work>>,
@@ -67,6 +69,7 @@ impl SingerPanel {
 
     pub(super) fn cancel(&mut self) {
         self.auto = Default::default();
+        self.failures.clear();
         self.timer = None;
         if let Some(work) = &self.work {
             work.cancelled.store(true, Ordering::Relaxed);
@@ -227,6 +230,7 @@ impl SingerPanel {
         } else {
             content
         };
+        let failure = self.failures.get(&track);
         let is_voicevox = info.backend == BackendKind::Voicevox;
         content
             .children(is_voicevox.then(|| {
@@ -249,16 +253,24 @@ impl SingerPanel {
                 }
                 .get(lang),
             )
+            .children(failure.map(|failure| div().text_sm().child(failure.message.clone())))
             .child(
-                button("sing", Key::CmdSing.get(ui_language())).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        if is_voicevox {
-                            view.confirm_voicevox(track, cx);
-                        } else {
-                            view.run_singer_action(track, Action::Sing(None), cx);
-                        }
-                    },
-                )),
+                button(
+                    "sing",
+                    if failure.is_some() {
+                        Key::SingerRetry
+                    } else {
+                        Key::CmdSing
+                    }
+                    .get(lang),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if is_voicevox {
+                        view.confirm_voicevox(track, cx);
+                    } else {
+                        view.run_singer_action(track, Action::Sing(None), cx);
+                    }
+                })),
             )
             .child(
                 button(
@@ -558,18 +570,25 @@ impl PianoRoll {
     pub(super) fn schedule_auto_sing(&mut self, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
         let revision = editor.session().revision();
+        self.singer
+            .failures
+            .retain(|id, failure| failure.still_applies(editor.session(), *id));
         if let Some(work) = &self.singer.work
             && work.automatic
             && work.revision != revision
         {
             work.cancelled.store(true, Ordering::Relaxed);
         }
-        let Some(track) = self.singer.auto.next(revision, |id| {
-            editor
-                .project()
-                .track(id)
-                .is_some_and(|t| t.kind.is_singer())
-        }) else {
+        let Some(track) = self.singer.auto.next(
+            revision,
+            |id| {
+                editor
+                    .project()
+                    .track(id)
+                    .is_some_and(|t| t.kind.is_singer())
+            },
+            |id| self.singer.failures.contains_key(&id),
+        ) else {
             self.singer.timer = None;
             return;
         };
@@ -623,8 +642,12 @@ impl PianoRoll {
         if self.singer.work.is_some() {
             return;
         }
+        let singing = matches!(action, Action::Auto | Action::Sing(_));
+        if singing {
+            self.singer.failures.remove(&track);
+        }
         if let Err(error) = self.start_singer_work(track, action, cx) {
-            self.report_singer_error(error, cx);
+            self.singer_failure(track, singing, error.as_ref(), cx);
         }
     }
 
@@ -640,6 +663,7 @@ impl PianoRoll {
         }
         let session = editor.singer_session();
         let automatic = matches!(action, Action::Auto);
+        let singing = automatic || matches!(action, Action::Sing(_));
         let path = match &action {
             Action::Auto => {
                 let info = session
@@ -684,6 +708,7 @@ impl PianoRoll {
         let work = Arc::new(Work {
             track,
             automatic,
+            singing,
             cancelled: AtomicBool::new(false),
             progress: AtomicU32::new(MODEL_LOADING),
             revision: session.revision(),
@@ -743,7 +768,15 @@ impl PianoRoll {
                         Err(error) if error.is_cancellation() => {
                             view.message = Some(Key::SingCancelled.get(ui_language()).into());
                         }
-                        Err(error) => view.report_singer_error(error, cx),
+                        Err(error) => {
+                            if view
+                                .editor
+                                .as_ref()
+                                .is_ok_and(|e| e.session().revision() == work.revision)
+                            {
+                                view.singer_failure(track, true, &error, cx);
+                            }
+                        }
                     }
                 });
             }
@@ -852,7 +885,7 @@ impl PianoRoll {
             }
             Err(error) => {
                 if self.finish_singer_work(work, cx) {
-                    self.report_singer_error(error, cx);
+                    self.singer_failure(track, work.singing, error.as_ref(), cx);
                 }
                 None
             }
@@ -878,6 +911,31 @@ impl PianoRoll {
         }
         cx.notify();
         !cancelled
+    }
+
+    fn singer_failure(
+        &mut self,
+        track: TrackId,
+        singing: bool,
+        error: &(dyn std::error::Error + 'static),
+        cx: &mut Context<Self>,
+    ) {
+        let message = super::failure_text(error);
+        if singing && let Ok(editor) = &self.editor {
+            let session = editor.session();
+            if let Ok(fingerprint) = session.singer_input_fingerprint(track) {
+                self.singer.failures.insert(
+                    track,
+                    super::singer_schedule::SingerFailure {
+                        fingerprint,
+                        revision: session.revision(),
+                        folder: session.project_folder().map(Path::to_owned),
+                        message: message.clone(),
+                    },
+                );
+            }
+        }
+        self.report_singer_error(message, cx);
     }
 
     fn report_singer_error(&mut self, error: impl std::fmt::Display, cx: &mut Context<Self>) {

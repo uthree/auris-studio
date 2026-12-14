@@ -29,11 +29,12 @@ impl AutoSing {
         &mut self,
         revision: u64,
         exists: impl Fn(TrackId) -> bool,
+        blocked: impl Fn(TrackId) -> bool,
     ) -> Option<TrackId> {
         self.queue.retain(|(id, _)| exists(*id));
         self.queue
             .iter()
-            .find(|(_, attempted)| *attempted != Some(revision))
+            .find(|(id, attempted)| *attempted != Some(revision) && !blocked(*id))
             .map(|(id, _)| *id)
     }
 
@@ -57,29 +58,30 @@ fn queued_singers_rotate_after_landing_and_cancel_independently() {
     for id in [lead, harmony, backing] {
         state.toggle(id);
     }
-    assert_eq!(state.next(1, |_| true), Some(lead));
+    assert_eq!(state.next(1, |_| true, |id| id == lead), Some(harmony));
+    assert_eq!(state.next(1, |_| true, |_| false), Some(lead));
     assert!(state.claim(lead, 1, 1));
-    assert_eq!(state.next(2, |_| true), Some(harmony));
+    assert_eq!(state.next(2, |_| true, |_| false), Some(harmony));
     state.disable(harmony);
     assert!(!state.claim(harmony, 2, 2));
-    assert_eq!(state.next(2, |_| true), Some(backing));
+    assert_eq!(state.next(2, |_| true, |_| false), Some(backing));
     assert!(state.claim(backing, 2, 2));
-    assert_eq!(state.next(2, |id| id != lead), None);
+    assert_eq!(state.next(2, |id| id != lead, |_| false), None);
     assert!(!state.enabled(lead));
-    assert_eq!(state.next(3, |_| true), Some(backing));
+    assert_eq!(state.next(3, |_| true, |_| false), Some(backing));
 }
 
 #[test]
 fn a_new_edit_supersedes_the_timer_and_failure_waits_for_another_edit() {
     let mut state = AutoSing::default();
     let track = TrackId(1);
-    assert!(state.next(1, |_| true).is_none());
+    assert!(state.next(1, |_| true, |_| false).is_none());
     state.toggle(track);
     assert!(!state.claim(track, 1, 2));
     assert!(!state.claim(TrackId(2), 2, 2));
     assert!(state.claim(track, 2, 2));
     assert!(!state.claim(track, 2, 2));
-    assert!(state.next(3, |_| true) == Some(track));
+    assert!(state.next(3, |_| true, |_| false) == Some(track));
     state.toggle(track);
     assert!(!state.claim(track, 3, 3));
 }

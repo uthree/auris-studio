@@ -1322,19 +1322,7 @@ pub struct AutoSing {
     pub checked: u64,
 }
 
-/// One track's failed render, held until its input changes or the person asks to retry.
-pub struct SingerFailure {
-    /// The editable note responsible for a lyric failure, when known.
-    pub note: Option<(ClipId, usize)>,
-    /// The last document revision checked against this failure's input.
-    pub revision: u64,
-    /// The score and voice that failed.
-    pub fingerprint: u64,
-    /// Saving an untitled project supplies the folder a previous attempt lacked.
-    pub folder: Option<std::path::PathBuf>,
-    /// The diagnostic shown beside this track's synthesis controls.
-    pub message: String,
-}
+pub(crate) use crate::ui::singer_schedule::SingerFailure;
 
 /// A sung pitch contour: one run of (tick, fractional MIDI pitch) points per voiced span.
 ///
