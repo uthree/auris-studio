@@ -1757,7 +1757,7 @@ impl Session {
     /// The samples are cached by path in `font_cache`, so the second call — after a
     /// **File → New**, which empties the id-keyed bank — costs a map lookup rather than two
     /// hundred megabytes of file.
-    fn adopt_font(&mut self, path: &Path) -> Option<SoundFontId> {
+    pub(super) fn adopt_font(&mut self, path: &Path) -> Option<SoundFontId> {
         let font = self.library_font_data(path)?;
         Some(self.adopt_loaded_library_font(path, font))
     }

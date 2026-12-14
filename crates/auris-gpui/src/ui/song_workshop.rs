@@ -1377,6 +1377,30 @@ impl AurisApp {
                                     .child(preview)
                             },
                         ))
+                        // A project attached for a medley or mashup is kept by the
+                        // conversation rather than as a file reference, so it shows by title.
+                        .children(
+                            snapshot
+                                .document
+                                .inputs
+                                .iter()
+                                .filter(|input| input.message == i)
+                                .map(|input| {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .when(message.user, |column| column.items_end())
+                                        .child(atelier::agent::ContextChip::new(
+                                            gpui::ElementId::Name(
+                                                format!("song-input-{}", input.id).into(),
+                                            ),
+                                            IconName::Folder,
+                                            self.t(Key::WorkshopInputProject)
+                                                .replace("{title}", &input.title),
+                                        ))
+                                }),
+                        )
                         .into_any_element();
                 // The person's own words are already in an opaque bubble.
                 transcript = transcript.child(if message.user {
@@ -2999,6 +3023,7 @@ mod tests {
                                 instructions: String::new(),
                                 protected_tracks: Vec::new(),
                                 sources: Vec::new(),
+                                inputs: Vec::new(),
                             },
                         })
                         .collect(),
@@ -3502,6 +3527,7 @@ mod tests {
                                 instructions: String::new(),
                                 protected_tracks: vec![],
                                 sources: vec![],
+                                inputs: Vec::new(),
                             },
                         })
                         .collect(),
@@ -3583,6 +3609,7 @@ mod tests {
                         instructions: "Private composer instructions".into(),
                         protected_tracks: vec![],
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -3676,6 +3703,7 @@ mod tests {
                             instructions: String::new(),
                             protected_tracks: Vec::new(),
                             sources: vec![],
+                            inputs: Vec::new(),
                         },
                     })
                     .collect(),
@@ -4020,6 +4048,7 @@ mod tests {
                         instructions: String::new(),
                         protected_tracks: Vec::new(),
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -4222,6 +4251,7 @@ mod tests {
                         instructions: "Continue".into(),
                         protected_tracks: vec![],
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -4861,6 +4891,7 @@ mod tests {
                         instructions: String::new(),
                         protected_tracks: Vec::new(),
                         sources: Vec::new(),
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -4937,6 +4968,7 @@ mod tests {
                         instructions: String::new(),
                         protected_tracks: Vec::new(),
                         sources: Vec::new(),
+                        inputs: Vec::new(),
                     },
                 }],
             });

@@ -571,7 +571,7 @@ fn armed(
                 "Save, list, restore, audition or remove named song checkpoints. Fetch tool_help for each checkpoints operation's arguments.",
             ),
             "source_material" => Some(
-                "List, pin the current score before a trial, or restore named clips from an earlier version. Fetch tool_help for each source_material operation's arguments.",
+                "List supplied sources, pin the current score before a trial, restore named clips from an earlier version, outline an input project, place its bars or measure how two stretches fit (medley, mashup). Fetch tool_help for each source_material operation's arguments.",
             ),
             "edit_comments" => Some(
                 "Pin, retype, move or remove comments on tracks, clips or mixer nodes. Fetch tool_help for each edit_comments operation's arguments.",
@@ -2810,7 +2810,9 @@ mod tests {
                     ][..],
                 ),
                 "checkpoints" => Some(&["list", "create", "restore", "compare"][..]),
-                "source_material" => Some(&["list", "pin", "restore"][..]),
+                "source_material" => {
+                    Some(&["list", "pin", "restore", "outline", "place", "fit"][..])
+                }
                 "edit_comments" => Some(&["add", "edit", "remove"][..]),
                 "history" => Some(&["read", "undo", "redo", "branch"][..]),
                 "execution_trace" => Some(&["start", "read", "stop"][..]),

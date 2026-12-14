@@ -209,6 +209,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::AddBusTrack => Key::EditAddBusTrack,
         Edit::DeleteTrack => Key::EditDeleteTrack,
         Edit::DuplicateTrack => Key::EditDuplicateTrack,
+        Edit::PlaceExcerpt => Key::EditPlaceExcerpt,
         Edit::AddLayerTrack => Key::EditAddLayerTrack,
         Edit::SetLayerShape => Key::EditSetLayerShape,
         Edit::DetachLayer => Key::EditDetachLayer,
@@ -665,6 +666,11 @@ fn core_error_text(error: &CoreError, language: Language) -> String {
                 "the project's sample rate {rate} Hz is outside the supported {min}–{max} Hz range"
             ),
             format!("プロジェクトのサンプルレート{rate} Hzは、対応範囲（{min}〜{max} Hz）の外です"),
+        ),
+        // The detail names tracks and bars in the agent's own words; only agents place excerpts.
+        CoreError::InvalidExcerpt(detail) => (
+            detail.clone(),
+            format!("別の曲の小節を配置できません: {detail}"),
         ),
     };
     translated(language, english, japanese)

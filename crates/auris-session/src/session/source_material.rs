@@ -6,8 +6,14 @@
 //! outside the document: they are not saved, not undone and never played. The agent lists their
 //! note clips, sees which differ from the current score, and restores the named clips exactly.
 //! Clip ids survive from a parent to its children, so one id names one clip in every version.
+//!
+//! The same shelf holds **input projects**: other songs a medley or a mashup is made from. Their
+//! ids mean nothing here — clip 12 of another song is not clip 12 of this one — so they are never
+//! restored from. They are outlined instead, and bars of them are *placed*: cut out with their
+//! tracks, sounds and timeline and laid into this score under fresh ids, by
+//! [`auris_core::Excerpt`]. See `placement` for how their assets come across.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use auris_core::{ClipId, Project};
 use serde::{Deserialize, Serialize};
@@ -16,15 +22,27 @@ use serde_json::{Value, json};
 use super::Session;
 use crate::error::SessionError;
 
+mod fit;
+mod outline;
+mod placement;
+pub use outline::outline;
+pub use placement::{Keep, PlaceInto};
+
 /// The most earlier versions one session holds.
 pub const MAX_SOURCES: usize = 4;
+/// The most input projects one session holds: a medley of six songs is already a long one.
+pub const MAX_INPUTS: usize = 6;
 const MAX_LISTED_CLIPS: usize = 256;
 
-/// One earlier version, as it was saved.
+/// One earlier version, or one input project, as it was saved.
 pub(crate) struct SourceProject {
     id: u64,
     title: String,
     project: Project,
+    /// The folder the document was read from, which its project-relative assets live in.
+    folder: Option<PathBuf>,
+    /// Whether it is another song rather than an earlier version of this one.
+    input: bool,
 }
 
 /// One clip to restore.
@@ -61,12 +79,81 @@ pub enum Operation {
         /// Revision from the latest read_notes or inspect_project.
         expected_revision: String,
     },
+    /// One source's form: sections with their bars, tempo, meter, key, chords and lyrics, and
+    /// its tracks. Read it before placing bars of an input project.
+    Outline {
+        /// Source ID from list.
+        source: u64,
+    },
+    /// Copy bars of a source into the current score under new IDs: the chosen tracks with their
+    /// sounds, effects, routing and automation, plus the source's tempo, meter, key, chords,
+    /// section labels and lyric lines over those bars unless kept. One Undo edit. Name the bars
+    /// by section (with instance for a repeat) or by start_bar and bars.
+    Place {
+        /// Source ID from list.
+        source: u64,
+        /// Section label in the source, as outline names it.
+        section: Option<String>,
+        /// Which occurrence of section, from 1; defaults to the first.
+        instance: Option<usize>,
+        /// First source bar, 1-based, when no section is named.
+        start_bar: Option<u32>,
+        /// How many source bars from start_bar.
+        bars: Option<u32>,
+        /// Source track IDs from outline; omitted takes every track with notes or audio there.
+        /// Buses they are routed through and tracks a layer follows come along.
+        tracks: Option<Vec<u64>>,
+        /// Bar of the current score the excerpt starts on, 1-based; omitted appends after the
+        /// last bar with material.
+        at_bar: Option<u32>,
+        /// Semitones to move pitched notes and the key, -24..24; drums stay. Recorded audio
+        /// cannot be transposed and is left out.
+        #[serde(default)]
+        #[schemars(range(min = -24, max = 24))]
+        transpose: i32,
+        /// Lay a source track's notes onto an existing current track instead of a new one,
+        /// for example a vocal over another song's backing. That track keeps its sound, effects
+        /// and singer voice, so map parts of one role played alike. A source track with nothing
+        /// in these bars is passed over and listed in unused_into.
+        #[serde(default)]
+        into: Vec<PlaceInto>,
+        /// Timeline maps to leave as the current score has them over the placed bars.
+        #[serde(default)]
+        keep: Vec<Keep>,
+        /// Revision from the latest read_notes or inspect_project.
+        expected_revision: String,
+    },
+    /// Measure how bars of a source would sit over other bars, bar against bar, before a
+    /// mashup: the transposition by key, the three transpositions whose written chords agree
+    /// best, per-bar chords, and the tempo and meter of both. Reads written chords only.
+    Fit {
+        /// Source ID of the part laid over, from list.
+        source: u64,
+        /// Its section, as outline names it.
+        section: Option<String>,
+        /// Which occurrence of section, from 1.
+        instance: Option<usize>,
+        /// Its first bar, 1-based, when no section is named.
+        start_bar: Option<u32>,
+        /// How many bars from start_bar.
+        bars: Option<u32>,
+        /// Source ID of the part underneath; omitted measures against the current score.
+        under: Option<u64>,
+        /// The underneath section.
+        under_section: Option<String>,
+        /// Which occurrence of under_section, from 1.
+        under_instance: Option<usize>,
+        /// The underneath first bar, 1-based, when no under_section is named.
+        under_start_bar: Option<u32>,
+        /// How many underneath bars from under_start_bar.
+        under_bars: Option<u32>,
+    },
 }
 
 impl Operation {
     /// Whether it changes the document.
     pub fn is_mutating(&self) -> bool {
-        matches!(self, Self::Restore { .. })
+        matches!(self, Self::Restore { .. } | Self::Place { .. })
     }
 }
 
@@ -78,9 +165,39 @@ impl Session {
         title: &str,
         path: &Path,
     ) -> Result<(), SessionError> {
-        if self.sources.len() >= MAX_SOURCES {
+        self.hold_source(id, title, path, false)
+    }
+
+    /// Holds another song, read-only, for the agent to place bars of: one input of a medley or
+    /// a mashup.
+    pub fn add_input_project(
+        &mut self,
+        id: u64,
+        title: &str,
+        path: &Path,
+    ) -> Result<(), SessionError> {
+        self.hold_source(id, title, path, true)
+    }
+
+    fn hold_source(
+        &mut self,
+        id: u64,
+        title: &str,
+        path: &Path,
+        input: bool,
+    ) -> Result<(), SessionError> {
+        let held = self
+            .sources
+            .iter()
+            .filter(|source| source.input == input && source.id != id)
+            .count();
+        let (limit, what) = match input {
+            true => (MAX_INPUTS, "input projects"),
+            false => (MAX_SOURCES, "earlier versions"),
+        };
+        if held >= limit {
             return Err(SessionError::InvalidNotes(format!(
-                "At most {MAX_SOURCES} earlier versions can be supplied"
+                "At most {limit} {what} can be supplied"
             )));
         }
         let project = auris_io::load_project(path)?;
@@ -94,6 +211,8 @@ impl Session {
             id,
             title: title.to_owned(),
             project,
+            folder: path.parent().map(Path::to_path_buf),
+            input,
         });
         Ok(())
     }
@@ -119,6 +238,8 @@ impl Session {
                     id,
                     title: "Pinned comparison score".into(),
                     project: self.project().clone(),
+                    folder: self.project_folder().map(Path::to_path_buf),
+                    input: false,
                 });
                 Ok(json!({"source":id, "revision":expected_revision,
                     "note":"Use restore with this source and the latest revision to recover the original notes, then re-sing. Pinning again replaces this copy."}).to_string())
@@ -128,7 +249,64 @@ impl Session {
                 clips,
                 expected_revision,
             } => self.restore_source_clips(source, &clips, &expected_revision),
+            Operation::Outline { source } => {
+                let found = self.source(source)?;
+                let mut value = outline(&found.project);
+                value["source"] = json!(found.id);
+                value["title"] = json!(found.title);
+                value["input"] = json!(found.input);
+                Ok(value.to_string())
+            }
+            Operation::Place { .. } => self.place_from_source(operation),
+            Operation::Fit {
+                source,
+                section,
+                instance,
+                start_bar,
+                bars,
+                under,
+                under_section,
+                under_instance,
+                under_start_bar,
+                under_bars,
+            } => {
+                let over = &self.source(source)?.project;
+                let (from, to) =
+                    placement::source_range(over, section.as_deref(), instance, start_bar, bars)?;
+                let under_project = match under {
+                    Some(id) => &self.source(id)?.project,
+                    None => self.project(),
+                };
+                let (under_from, under_to) = placement::source_range(
+                    under_project,
+                    under_section.as_deref(),
+                    under_instance,
+                    under_start_bar,
+                    under_bars,
+                )?;
+                Ok(fit::fit(
+                    &fit::Stretch {
+                        project: over,
+                        from,
+                        to,
+                    },
+                    &fit::Stretch {
+                        project: under_project,
+                        from: under_from,
+                        to: under_to,
+                    },
+                )
+                .to_string())
+            }
         }
+    }
+
+    fn source(&self, id: u64) -> Result<&SourceProject, String> {
+        self.sources
+            .iter()
+            .chain(&self.pinned_score)
+            .find(|candidate| candidate.id == id)
+            .ok_or_else(|| format!("No source {id}; source_material list names the supplied ones"))
     }
 
     fn source_listing(&self) -> Value {
@@ -138,6 +316,15 @@ impl Session {
             .iter()
             .chain(&self.pinned_score)
             .map(|source| {
+                if source.input {
+                    // Another song's clip ids name nothing here, so matching them against the
+                    // current score would only invite a restore that means something else.
+                    return json!({
+                        "source": source.id, "title": source.title, "kind": "input_project",
+                        "bars": source.project.signatures.bar_of(source.project.end_tick()),
+                        "note": "Another song. Call outline for its sections and tracks, then place bars of it.",
+                    });
+                }
                 let mut clips = Vec::new();
                 let mut more = false;
                 for track in &source.project.tracks {
@@ -159,13 +346,14 @@ impl Session {
                         }));
                     }
                 }
-                json!({"source": source.id, "title": source.title, "clips": clips, "more_clips": more})
+                json!({"source": source.id, "title": source.title, "kind": "earlier_version",
+                    "clips": clips, "more_clips": more})
             })
             .collect();
         json!({
             "sources": sources,
             "note": if self.sources.is_empty() && self.pinned_score.is_none() {
-                "No earlier versions were supplied for this session."
+                "No earlier versions or input projects were supplied for this session."
             } else {
                 "Restore copies notes exactly; clip position and length stay as they are now. Re-sing restored singer clips."
             },
@@ -184,14 +372,12 @@ impl Session {
         if self.agent_document_revision()? != expected_revision {
             return Err("Document changed; call read_notes or inspect_project again first".into());
         }
-        let from = self
-            .sources
-            .iter()
-            .chain(&self.pinned_score)
-            .find(|candidate| candidate.id == source)
-            .ok_or_else(|| {
-                format!("No source {source}; source_material list names the supplied versions")
-            })?;
+        let from = self.source(source)?;
+        if from.input {
+            return Err(format!(
+                "Source {source} is another song, whose clip IDs mean nothing here; use place"
+            ));
+        }
         let mut replacements = Vec::with_capacity(clips.len());
         let mut report = Vec::with_capacity(clips.len());
         for request in clips {
