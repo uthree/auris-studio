@@ -37,3 +37,68 @@ pub(crate) fn completion((name, takes_argument, description): (&str, bool, Key))
         description,
     }
 }
+
+pub(crate) const SLASH_COMMANDS: &[(&str, bool, Key)] = &[
+    ("/mode", true, Key::AgentSlashMode),
+    ("/model", true, Key::AgentSlashModel),
+    ("/effort", true, Key::AgentSlashEffort),
+    ("/permissions", false, Key::AgentSlashPermissions),
+    ("/allow", true, Key::AgentSlashAllow),
+    ("/deny", true, Key::AgentSlashDeny),
+    ("/default", true, Key::AgentSlashDefault),
+    ("/compact", false, Key::AgentSlashCompact),
+    ("/help", false, Key::AgentSlashHelp),
+    ("/read-only", false, Key::AgentSlashMode),
+    ("/edit", false, Key::AgentSlashMode),
+    ("/plan", false, Key::AgentSlashMode),
+    ("/auto-review", false, Key::AgentSlashMode),
+    ("/bypass", false, Key::AgentSlashMode),
+];
+
+/// Complete local settings without querying a provider.
+pub(crate) fn arguments(command: &str, argument: &str) -> Vec<SlashMatch> {
+    use auris_session::agent_policy::OPERATIONS;
+    let (values, description): (Vec<&str>, Key) = match command {
+        "/mode" => (
+            vec!["read-only", "edit", "plan", "auto_review", "bypass"],
+            Key::AgentSlashMode,
+        ),
+        "/effort" => (
+            vec![
+                "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+            ],
+            Key::AgentSlashEffort,
+        ),
+        "/allow" => (
+            std::iter::once("*")
+                .chain(std::iter::once("edit_project.*"))
+                .chain(OPERATIONS.iter().copied())
+                .collect(),
+            Key::AgentSlashAllow,
+        ),
+        "/deny" => (
+            std::iter::once("*")
+                .chain(std::iter::once("edit_project.*"))
+                .chain(OPERATIONS.iter().copied())
+                .collect(),
+            Key::AgentSlashDeny,
+        ),
+        "/default" => (
+            std::iter::once("*")
+                .chain(std::iter::once("edit_project.*"))
+                .chain(OPERATIONS.iter().copied())
+                .collect(),
+            Key::AgentSlashDefault,
+        ),
+        _ => return Vec::new(),
+    };
+    values
+        .into_iter()
+        .filter(|candidate| candidate.starts_with(argument))
+        .map(|candidate| SlashMatch {
+            fill: format!("{command} {candidate}"),
+            label: candidate.to_string(),
+            description,
+        })
+        .collect()
+}

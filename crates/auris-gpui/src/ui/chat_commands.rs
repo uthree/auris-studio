@@ -3,7 +3,6 @@ use super::agent_chat::{ModelOption, model_search};
 use crate::{app::AurisApp, theme::Theme};
 use auris_agent::PhaseCommand;
 use auris_i18n::{Key, Language};
-use auris_session::agent_policy::OPERATIONS;
 use gpui::{AnyElement, IntoElement, MouseButton, MouseDownEvent, div, prelude::*};
 
 /// The conversation whose local commands are being offered.
@@ -194,26 +193,14 @@ fn catalogue(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)> {
         .chain(phases)
 }
 
+#[path = "control_words.rs"]
+pub(crate) mod control_words;
+
 #[path = "phase_turn.rs"]
 pub(crate) mod phase_turn;
 pub(crate) use phase_turn::missing_brief;
 
-const SLASH_COMMANDS: &[(&str, bool, Key)] = &[
-    ("/mode", true, Key::AgentSlashMode),
-    ("/model", true, Key::AgentSlashModel),
-    ("/effort", true, Key::AgentSlashEffort),
-    ("/permissions", false, Key::AgentSlashPermissions),
-    ("/allow", true, Key::AgentSlashAllow),
-    ("/deny", true, Key::AgentSlashDeny),
-    ("/default", true, Key::AgentSlashDefault),
-    ("/compact", false, Key::AgentSlashCompact),
-    ("/help", false, Key::AgentSlashHelp),
-    ("/read-only", false, Key::AgentSlashMode),
-    ("/edit", false, Key::AgentSlashMode),
-    ("/plan", false, Key::AgentSlashMode),
-    ("/auto-review", false, Key::AgentSlashMode),
-    ("/bypass", false, Key::AgentSlashMode),
-];
+use phase_menu::SLASH_COMMANDS;
 
 /// Whether the text is handled locally before model and project-reload checks.
 pub(crate) fn is_control_command(text: &str) -> bool {
@@ -245,49 +232,7 @@ pub(crate) fn slash_matches(value: &str, models: &[ModelOption], scope: Scope) -
             })
             .collect();
     }
-    let (values, description): (Vec<&str>, Key) = match command {
-        "/mode" => (
-            vec!["read-only", "edit", "plan", "auto_review", "bypass"],
-            Key::AgentSlashMode,
-        ),
-        "/effort" => (
-            vec![
-                "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-            ],
-            Key::AgentSlashEffort,
-        ),
-        "/allow" => (
-            std::iter::once("*")
-                .chain(std::iter::once("edit_project.*"))
-                .chain(OPERATIONS.iter().copied())
-                .collect(),
-            Key::AgentSlashAllow,
-        ),
-        "/deny" => (
-            std::iter::once("*")
-                .chain(std::iter::once("edit_project.*"))
-                .chain(OPERATIONS.iter().copied())
-                .collect(),
-            Key::AgentSlashDeny,
-        ),
-        "/default" => (
-            std::iter::once("*")
-                .chain(std::iter::once("edit_project.*"))
-                .chain(OPERATIONS.iter().copied())
-                .collect(),
-            Key::AgentSlashDefault,
-        ),
-        _ => return Vec::new(),
-    };
-    values
-        .into_iter()
-        .filter(|candidate| candidate.starts_with(argument))
-        .map(|candidate| SlashMatch {
-            fill: format!("{command} {candidate}"),
-            label: candidate.to_string(),
-            description,
-        })
-        .collect()
+    phase_menu::arguments(command, argument)
 }
 
 #[cfg(test)]

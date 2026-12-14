@@ -1,5 +1,7 @@
 //! Agent modes supported by the Android permission dialog.
 use auris_toolbox::phase_commands::PhaseCommand;
+#[path = "../../auris-gpui/src/ui/control_words.rs"]
+pub(crate) mod control_words;
 #[path = "../../auris-gpui/src/ui/phase_turn.rs"]
 pub(crate) mod phase_turn;
 use auris_session::agent_policy::{Decision, Mode, Operation, Policy};

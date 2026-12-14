@@ -5,11 +5,37 @@ use auris_toolbox::phase_commands::PhaseCommand;
 #[path = "../../auris-gpui/src/ui/phase_menu.rs"]
 mod phase_menu;
 
+fn command_menu() -> impl Iterator<Item = (&'static str, bool, Key)> {
+    phase_menu::catalogue().chain(phase_menu::SLASH_COMMANDS.iter().copied())
+}
+
+fn composer_commands(relay: bool) -> String {
+    let lang = ui_language();
+    let entries = command_menu().flat_map(|entry| {
+        let name = entry.0;
+        std::iter::once(phase_menu::completion(entry)).chain(
+            phase_menu::arguments(name, "")
+                .into_iter()
+                .filter(move |item| {
+                    name != "/effort"
+                        || auris_session::ReasoningEffort::named(&item.label).is_some_and(
+                            |effort| reasoning_options::effort_choices(relay).contains(&effort),
+                        )
+                }),
+        )
+    });
+    json!(
+        entries
+            .map(|item| json!([item.fill, item.description.get(lang)]))
+            .collect::<Vec<_>>()
+    )
+    .to_string()
+}
+
 fn validate_brief(text: &str) -> Result<(), String> {
-    if matches!(text.trim(), "/" | "/help") {
-        return Err(auris_toolbox::phase_commands::PhaseCommand::ALL
-            .map(|command| command.name())
-            .join("  "));
+    // Queued, edited or restored prompts must never execute or forward local controls.
+    if text.trim_start().starts_with('/') && PhaseCommand::parse(text.trim()).is_none() {
+        return Err(Key::AgentSlashUnknown.get(ui_language()).into());
     }
     if let Some(command) = phase_turn::missing_brief(text) {
         return Err(Key::AgentSlashNeedsBrief
@@ -925,6 +951,7 @@ pub(super) struct AgentPanel {
     models: Option<model_picker::Picker>,
     choosing_mode: bool,
     choosing_effort: bool,
+    showing_help: bool,
     showing_rules: bool,
     expanded_tool_limit: Option<Key>,
     path: Option<PathBuf>,
@@ -975,6 +1002,7 @@ impl AgentPanel {
             models: None,
             choosing_mode: false,
             choosing_effort: false,
+            showing_help: false,
             showing_rules: false,
             expanded_tool_limit: None,
             path,
@@ -1088,11 +1116,85 @@ impl AgentPanel {
         .get(ui_language())
     }
 
+    fn local_control(&mut self, text: &str) -> Result<bool, String> {
+        let (name, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let arg = arg.trim();
+        let Some(&(_, takes_argument, _)) = phase_menu::SLASH_COMMANDS
+            .iter()
+            .find(|(key, _, _)| *key == name)
+        else {
+            return Ok(false);
+        };
+        if self.busy {
+            return Err(Key::AgentSlashBusy.get(ui_language()).into());
+        }
+        if !takes_argument && !arg.is_empty() {
+            return Err(Key::AgentSlashUnknown.get(ui_language()).into());
+        }
+        let mut settings = self.settings.clone();
+        if let Some(mode) = agent_modes::control_words::mode(name, arg) {
+            settings.policy.mode = mode;
+            self.save_connection(settings)?;
+        } else {
+            match name {
+                "/help" => self.showing_help = true,
+                "/permissions" => {
+                    self.expanded_tool_limit = None;
+                    self.showing_rules = true;
+                }
+                "/mode" if arg.is_empty() => {}
+                "/mode" => {
+                    return Err("/mode read_only | edit | plan | auto_review | bypass".into());
+                }
+                "/effort" if arg.is_empty() => {}
+                "/effort" => {
+                    let choices =
+                        reasoning_options::effort_choices(settings.provider == Provider::Relay);
+                    let Some(effort) = auris_session::ReasoningEffort::named(arg)
+                        .filter(|value| choices.contains(value))
+                    else {
+                        self.choosing_effort = true;
+                        return Err(Key::AgentSlashEffort.get(ui_language()).into());
+                    };
+                    settings.profile_mut().effort = effort;
+                    self.save_connection(settings)?;
+                }
+                "/allow" | "/deny" | "/default" => {
+                    let allow = (name != "/default").then_some(name == "/allow");
+                    settings.policy.set_rule(arg, allow)?;
+                    self.save_connection(settings)?;
+                    self.showing_rules = true;
+                }
+                "/compact" => {
+                    self.settings.check_ready()?;
+                    self.history.request(Operation::Compact)?;
+                    self.queue_paused = true;
+                }
+                "/model" => {
+                    let mut picker = model_picker::Picker::default();
+                    picker.search(arg);
+                    picker.fetch(self);
+                    self.models = Some(picker);
+                }
+                _ => return Err(Key::AgentSlashUnknown.get(ui_language()).into()),
+            }
+        }
+        self.choosing_provider = false;
+        self.choosing_mode = name == "/mode" && arg.is_empty();
+        self.choosing_effort = name == "/effort" && arg.is_empty();
+        // A local command consumes only the text, never the staged selection or files.
+        self.history.draft = Some(String::new());
+        Ok(true)
+    }
+
     fn submit_composer(&mut self) -> Result<(), String> {
         if !self.can_compose() {
             return Ok(());
         }
         let text = self.composer_text().trim().to_owned();
+        if text.starts_with('/') && self.local_control(&text)? {
+            return Ok(());
+        }
         let files = self.draft_attachments().to_vec();
         if text.is_empty() && files.is_empty() {
             return Ok(());
@@ -1160,17 +1262,7 @@ impl AgentPanel {
                     Key::WorkshopMessage.get(ui_language()),
                     self.composer_text(),
                     self.send_label(),
-                    &json!(
-                        phase_menu::catalogue()
-                            .map(phase_menu::completion)
-                            .map(|item| json!([
-                                item.label,
-                                item.fill,
-                                item.description.get(ui_language())
-                            ]))
-                            .collect::<Vec<_>>()
-                    )
-                    .to_string(),
+                    &composer_commands(self.settings.provider == Provider::Relay),
                 )?;
                 self.input = Some((input, receiver));
                 self.status = None;
@@ -2481,6 +2573,29 @@ impl PianoRoll {
             && !self.agent.busy
         {
             return frame.child(self.model_picker(picker, cx));
+        }
+        if self.agent.showing_help && !self.agent.busy {
+            return frame
+                .child(
+                    button("agent-help-close", Key::Close.get(ui_language())).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.agent.showing_help = false;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("agent-help-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(command_menu().map(|(name, _, description)| {
+                            div()
+                                .py_2()
+                                .child(format!("{name} — {}", description.get(ui_language())))
+                        })),
+                );
         }
         if self.agent.showing_rules && !self.agent.busy {
             let mut rows = div()

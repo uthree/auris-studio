@@ -820,15 +820,26 @@ public final class SketchActivity extends NativeActivity {
             panel.addView(suggestions, -1, -2);
             panel.addView(row, -1, -2);
             android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
+            java.util.List<String[]> entries = new java.util.ArrayList<>();
             try {
-                org.json.JSONArray entries = new org.json.JSONArray(commands);
-                for (int i = 0; i < entries.length(); i++) {
-                    org.json.JSONArray entry = entries.getJSONArray(i);
-                    String label = entry.getString(0);
-                    String fill = entry.getString(1);
-                    android.widget.TextView option = new android.widget.TextView(this);
-                    option.setTag(label);
-                    option.setText(label + "\n" + entry.getString(2));
+                org.json.JSONArray list = new org.json.JSONArray(commands);
+                for (int i = 0; i < list.length(); i++) {
+                    org.json.JSONArray item = list.getJSONArray(i);
+                    entries.add(new String[]{item.getString(0), item.getString(1)});
+                }
+            } catch (org.json.JSONException invalid) {
+                entries.clear();
+            }
+            android.text.TextWatcher filter = new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                private android.widget.TextView choice(int index) {
+                    if (index < options.getChildCount()) {
+                        return (android.widget.TextView)options.getChildAt(index);
+                    }
+                    android.widget.TextView option = new android.widget.TextView(input.getContext());
+
                     option.setTextColor(0xffe0e8f5);
                     option.setTextSize(14);
                     option.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -840,30 +851,37 @@ public final class SketchActivity extends NativeActivity {
                     pill.setCornerRadius(14 * density);
                     option.setBackground(pill);
                     option.setOnClickListener(v -> {
-                        input.setText(fill);
+                        input.setText((String)v.getTag());
                         input.setSelection(input.length());
                     });
                     android.widget.LinearLayout.LayoutParams layout = new android.widget.LinearLayout.LayoutParams(-2, -2);
                     layout.setMargins(pad, pad, 0, 0);
                     options.addView(option, layout);
+                    return option;
                 }
-            } catch (org.json.JSONException invalid) {
-                options.removeAllViews();
-            }
-            android.text.TextWatcher filter = new android.text.TextWatcher() {
-                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
                 public void afterTextChanged(android.text.Editable s) {
                     String prefix = s.toString();
-                    boolean any = false;
-                    for (int i = 0; i < options.getChildCount(); i++) {
-                        android.view.View option = options.getChildAt(i);
-                        String name = (String)option.getTag();
-                        boolean match = prefix.startsWith("/") && name.startsWith(prefix) && !name.equals(prefix);
-                        option.setVisibility(match ? android.view.View.VISIBLE : android.view.View.GONE);
-                        any |= match;
+                    int count = 0;
+                    if (prefix.startsWith("/")) {
+                        boolean argument = prefix.contains(" ");
+                        for (String[] entry : entries) {
+                            String fill = entry[0];
+                            String label = fill.trim();
+                            if (argument != label.contains(" ") || !fill.startsWith(prefix)
+                                    || fill.equals(prefix)) continue;
+                            android.widget.TextView option = choice(count++);
+                            option.setTag(fill);
+                            option.setText(label + "\n" + entry[1]);
+                            option.setVisibility(android.view.View.VISIBLE);
+                            // Narrow a long operation list by typing instead of allocating hundreds of views.
+                            if (count == 24) break;
+                        }
                     }
-                    suggestions.setVisibility(any ? android.view.View.VISIBLE : android.view.View.GONE);
+                    for (int i = count; i < options.getChildCount(); i++) {
+                        options.getChildAt(i).setVisibility(android.view.View.GONE);
+                    }
+                    suggestions.setVisibility(count > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
                     suggestions.scrollTo(0, 0);
                     if (bar.isShowing()) bar.update();
                 }

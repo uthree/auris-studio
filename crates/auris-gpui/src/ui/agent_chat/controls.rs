@@ -461,22 +461,7 @@ impl AurisApp {
     pub(super) fn agent_control_command(&mut self, text: &str) -> bool {
         let (command, value) = text.split_once(' ').unwrap_or((text, ""));
         let value = value.trim();
-        let mode = match command {
-            "/read-only" => Some(Mode::ReadOnly),
-            "/edit" => Some(Mode::Edit),
-            "/plan" => Some(Mode::Plan),
-            "/auto-review" => Some(Mode::AutoReview),
-            "/bypass" => Some(Mode::Bypass),
-            "/mode" => match value {
-                "read_only" | "read-only" => Some(Mode::ReadOnly),
-                "edit" => Some(Mode::Edit),
-                "plan" => Some(Mode::Plan),
-                "auto_review" | "auto-review" => Some(Mode::AutoReview),
-                "bypass" => Some(Mode::Bypass),
-                _ => None,
-            },
-            _ => None,
-        };
+        let mode = chat_commands::control_words::mode(command, value);
         if let Some(mode) = mode {
             self.agent_mode(mode);
         } else {

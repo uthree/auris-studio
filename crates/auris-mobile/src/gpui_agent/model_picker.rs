@@ -12,6 +12,20 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn fetch(&mut self, agent: &AgentPanel) {
+        let settings = &agent.settings;
+        let credential = match settings.provider {
+            Provider::Ollama => Ok(None),
+            Provider::Relay => settings.credential(),
+        };
+        match credential
+            .and_then(|token| auris_agent::list_selected_models(agent.preferences(), token))
+        {
+            Ok(receiver) => self.pending = Some(receiver),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     pub(super) fn loading(&self) -> bool {
         self.pending.is_some()
     }
@@ -56,17 +70,7 @@ impl PianoRoll {
         if let Some(old) = self.agent.models.take() {
             picker.query = old.query;
         }
-        let settings = &self.agent.settings;
-        let credential = match settings.provider {
-            Provider::Ollama => Ok(None),
-            Provider::Relay => settings.credential(),
-        };
-        match credential
-            .and_then(|token| auris_agent::list_selected_models(self.agent.preferences(), token))
-        {
-            Ok(receiver) => picker.pending = Some(receiver),
-            Err(error) => picker.error = Some(error),
-        }
+        picker.fetch(&self.agent);
         self.agent.models = Some(picker);
         self.agent.choosing_provider = false;
         self.agent.choosing_mode = false;
