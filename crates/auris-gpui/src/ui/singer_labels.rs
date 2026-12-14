@@ -21,3 +21,39 @@ pub(crate) fn phoneme_hint(capabilities: &auris_session::VoiceCapabilities) -> O
     (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
         .then_some(Key::VoicevoxPhonemesHint)
 }
+
+use auris_session::{LeapSingerManifest, LeapSingerVariant};
+
+pub(crate) const LEAP_VARIANTS: [(LeapSingerVariant, Key); 2] = [
+    (LeapSingerVariant::Full, Key::VoiceSetupLeapFull),
+    (LeapSingerVariant::Diffsinger, Key::VoiceSetupLeapDiffsinger),
+];
+
+pub(crate) const LEAP_HOPS: [u32; 2] = [256, 512];
+
+pub(crate) fn supports_hop(variant: LeapSingerVariant, hop: u32) -> bool {
+    hop == 256 || (hop == 512 && variant == LeapSingerVariant::Diffsinger)
+}
+
+pub(crate) fn select_variant(manifest: &mut LeapSingerManifest, variant: LeapSingerVariant) {
+    manifest.variant = variant;
+    if !supports_hop(variant, manifest.hop_size) {
+        manifest.hop_size = 256;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leapsinger_full_resets_the_extended_hop() {
+        let mut manifest = LeapSingerManifest::default();
+        select_variant(&mut manifest, LeapSingerVariant::Diffsinger);
+        assert!(supports_hop(manifest.variant, 512));
+        manifest.hop_size = 512;
+        select_variant(&mut manifest, LeapSingerVariant::Full);
+        assert_eq!(manifest.hop_size, 256);
+        assert!(!supports_hop(manifest.variant, 512));
+    }
+}

@@ -27,6 +27,8 @@ use crate::{
 
 use super::{PianoRoll, button, singer_labels};
 
+#[path = "gpui_singer/leap.rs"]
+mod leap;
 #[path = "gpui_singer/voicevox.rs"]
 mod voicevox;
 
@@ -41,6 +43,7 @@ enum Menu {
     Speakers,
     #[cfg(target_os = "android")]
     CoreModels(TrackId, bool),
+    Leap(Box<leap::Form>),
     Voicevox(Box<voicevox::Setup>),
     VoicevoxStyles(Box<voicevox::Styles>),
     VoicevoxConfirm(TrackId, Box<VoicevoxConnection>),
@@ -155,6 +158,7 @@ impl SingerPanel {
             Menu::CoreModels(id, confirm) if *id == track => {
                 Some(core_controls(track, *confirm, cx))
             }
+            Menu::Leap(form) if form.track == track => Some(form.render(cx)),
             Menu::Voicevox(form) if form.track == track => Some(form.render(cx)),
             Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
             Menu::Portrait(source, connection)
@@ -511,6 +515,16 @@ impl SingerPanel {
                     ),
                 )
                 .child(
+                    button("leap-setup", Key::BrowserSetupLeapSinger.get(ui_language()))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Err(error) = view.start_voice_import(track, ImportMode::Leap, cx)
+                            {
+                                view.report_singer_error(error, cx);
+                            }
+                        })),
+                )
+                .child(
                     button(
                         "import-voice-folder",
                         Key::SingerImportFolder.get(ui_language()),
@@ -574,7 +588,9 @@ fn core_controls(track: TrackId, confirm: bool, cx: &Context<PianoRoll>) -> Div 
             .child(
                 button("core-replace", Key::SingerCoreReplace.get(lang)).on_click(cx.listener(
                     move |view, _, _, cx| {
-                        if let Err(error) = view.start_voice_import(track, false, true, cx) {
+                        if let Err(error) =
+                            view.start_voice_import(track, ImportMode::ReplaceCore, cx)
+                        {
                             view.report_singer_error(error, cx);
                         }
                     },
@@ -606,7 +622,16 @@ enum Action {
     Auto,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ImportMode {
+    Library,
+    Project,
+    ReplaceCore,
+    Leap,
+}
+
 enum ImportedVoice {
+    Leap(Box<leap::Form>),
     #[cfg(target_os = "android")]
     Core,
     Library,
@@ -1252,7 +1277,15 @@ impl PianoRoll {
     }
 
     fn import_voice_folder(&mut self, track: TrackId, into_project: bool, cx: &mut Context<Self>) {
-        let result = self.start_voice_import(track, into_project, false, cx);
+        let result = self.start_voice_import(
+            track,
+            if into_project {
+                ImportMode::Project
+            } else {
+                ImportMode::Library
+            },
+            cx,
+        );
         if let Err(error) = result {
             self.report_singer_error(error, cx);
         }
@@ -1261,15 +1294,13 @@ impl PianoRoll {
     fn start_voice_import(
         &mut self,
         track: TrackId,
-        into_project: bool,
-        replace_core: bool,
+        mode: ImportMode,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         if self.document_transfer.is_some() || self.singer.work.is_some() {
             return Err("Voice library is busy".into());
         }
-        #[cfg(not(target_os = "android"))]
-        let _ = replace_core;
+        let replace_core = mode == ImportMode::ReplaceCore;
         let shelf = self.project_library()?.voices_directory();
         let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
         let document = editor.document().to_owned();
@@ -1290,7 +1321,11 @@ impl PianoRoll {
                     Ok(Ok(true)) => {
                         break executor
                             .spawn(async move {
-                                if into_project {
+                                if mode == ImportMode::Leap {
+                                    return leap::Form::open(track, staging, shelf)
+                                        .map(|form| Some(ImportedVoice::Leap(Box::new(form))));
+                                }
+                                if mode == ImportMode::Project {
                                     let folder = picked_voice_folder(staging.path())?;
                                     let bank = stage_project_voice_bank(
                                         &folder,
@@ -1333,6 +1368,11 @@ impl PianoRoll {
                     Ok(Some(ImportedVoice::Core)) => {
                         if view.editor.as_ref().is_ok_and(|editor|editor.document()==document) {
                             view.open_local_voicevox_setup(track,cx);
+                        }
+                    }
+                    Ok(Some(ImportedVoice::Leap(form))) => {
+                        if view.editor.as_ref().is_ok_and(|editor| editor.document() == document && editor.track() == track) {
+                            view.singer.menu = Menu::Leap(form);
                         }
                     }
                     Ok(Some(ImportedVoice::Library)) => {

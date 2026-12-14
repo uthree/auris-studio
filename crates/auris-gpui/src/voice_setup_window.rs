@@ -3,13 +3,14 @@
 //! It edits small connection/deployment files, never a project. The actual validation, process
 //! launch and file writing live in `auris-session`; this window only gathers and presents values.
 
+use crate::ui::singer_labels;
 use std::path::PathBuf;
 
 use atelier::{Edge, IconName, ListItem, SectionHeader, Sidebar, StatusBar, TextInputEvent};
 use auris_i18n::{Key, Language, messages};
 use auris_session::{
-    DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, LeapSingerVariant, VoicevoxCatalog,
-    VoicevoxEngineError, VoicevoxSetup, VoicevoxStyle, VoicevoxSupervisor, check_leapsinger_setup,
+    DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, VoicevoxCatalog, VoicevoxEngineError,
+    VoicevoxSetup, VoicevoxStyle, VoicevoxSupervisor, check_leapsinger_setup,
     fetch_voicevox_catalog, read_leapsinger_setup, write_diffsinger_config,
     write_leapsinger_manifest, write_voicevox_connection,
 };
@@ -876,44 +877,40 @@ impl VoiceSetupWindow {
             .items_center()
             .gap(theme.atelier.spacing.xs)
             .children(
-                [
-                    (LeapSingerVariant::Full, Key::VoiceSetupLeapFull),
-                    (LeapSingerVariant::Diffsinger, Key::VoiceSetupLeapDiffsinger),
-                ]
-                .into_iter()
-                .map(|(variant, label)| {
-                    button_enabled(
-                        ("leap-variant", variant as usize),
-                        self.t(label),
-                        ButtonStyle::Normal,
-                        ButtonState::available(manifest.variant == variant, !self.saving),
-                        theme.accent,
-                        &theme,
-                        cx.listener(move |this, _, _, cx| {
-                            this.invalidate_request();
-                            this.leapsinger.setup.manifest.variant = variant;
-                            if variant == LeapSingerVariant::Full {
-                                this.leapsinger.setup.manifest.hop_size = 256;
-                            }
-                            cx.notify();
-                        }),
-                    )
-                }),
+                singer_labels::LEAP_VARIANTS
+                    .into_iter()
+                    .map(|(variant, label)| {
+                        button_enabled(
+                            ("leap-variant", variant as usize),
+                            self.t(label),
+                            ButtonStyle::Normal,
+                            ButtonState::available(manifest.variant == variant, !self.saving),
+                            theme.accent,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.invalidate_request();
+                                singer_labels::select_variant(
+                                    &mut this.leapsinger.setup.manifest,
+                                    variant,
+                                );
+                                cx.notify();
+                            }),
+                        )
+                    }),
             );
         let hops = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(theme.atelier.spacing.xs)
-            .children([256, 512].into_iter().map(|hop| {
+            .children(singer_labels::LEAP_HOPS.into_iter().map(|hop| {
                 button_enabled(
                     ("leap-hop", hop as usize),
                     hop.to_string(),
                     ButtonStyle::Normal,
                     ButtonState::available(
                         manifest.hop_size == hop,
-                        !self.saving
-                            && (hop == 256 || manifest.variant == LeapSingerVariant::Diffsinger),
+                        !self.saving && singer_labels::supports_hop(manifest.variant, hop),
                     ),
                     theme.accent,
                     &theme,
@@ -1735,7 +1732,7 @@ mod tests {
         setup.path = folder.path().join("singer.leapsinger.json");
         setup.manifest.acoustic = "diffsinger_speaker.onnx".into();
         setup.manifest.vocoder = "vocoder.onnx".into();
-        setup.manifest.variant = LeapSingerVariant::Diffsinger;
+        setup.manifest.variant = auris_session::LeapSingerVariant::Diffsinger;
         setup.manifest.speakers = vec![
             auris_session::LeapSingerSpeaker {
                 name: "First".into(),
