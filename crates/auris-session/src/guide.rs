@@ -911,16 +911,15 @@ pub mod architecture {
     //! bridge on the right. A note's place is fixed when it starts, so a held note never moves,
     //! and the gains `1 - pan` and `1 + pan` keep the mono downmix identical to the centred
     //! instrument. A `width` parameter scales the spread from mono to twice the natural image.
-    //! Every model carries two [`auris_synth::Quality`] choices, `quality` for live playback
-    //! and `render_quality` for any block the engine marks
+    //! Every model carries one [`auris_synth::Quality`] choice, `quality`, which holds for live
+    //! playback and for any block the engine marks
     //! [`is_offline`](auris_core::ProcessContext::is_offline) — export, freeze, bounce,
-    //! analysis. Draft trims the modal instruments' partial budget to about a third and runs
+    //! analysis — alike, so what plays as you work is what an export writes. Draft trims the modal instruments' partial budget to about a third and runs
     //! the bowed and blown ones at the host's own rate, which is what lets a dense part play
     //! live on a slow machine; Standard and High run those at twice the rate, and a string
-    //! bowed near the bridge high on the instrument at twice that again. Render defaults to
-    //! High and live to Standard, so an export can sound a little finer than playback but
-    //! never coarser. The level is taken when a note starts, so neither control allocates or
-    //! disturbs a sounding note. The GPU is deliberately not involved in the sound: the
+    //! bowed near the bridge high on the instrument at twice that again. It defaults to
+    //! Standard, which a live callback can afford. The level is taken when a note starts, so
+    //! the control neither allocates nor disturbs a sounding note. The GPU is deliberately not involved in the sound: the
     //! heaviest of these models is a few thousand phasors a block, which a GPU round trip
     //! would cost more to schedule than to compute — the reasoning is [`auris_gpu`]'s own,
     //! under "When the GPU is used". Where the GPU is used is the picture of them.

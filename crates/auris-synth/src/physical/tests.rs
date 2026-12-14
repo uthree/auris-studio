@@ -364,22 +364,18 @@ fn watching_a_body_changes_nothing_that_is_heard() {
 }
 
 #[test]
-fn every_model_offers_a_live_and_a_render_quality() {
+fn every_model_offers_one_quality() {
     for model in Model::ALL {
         let instrument = Physical::new(model);
-        let find = |key: &str| {
-            instrument
-                .parameters()
-                .iter()
-                .find(|descriptor| descriptor.key == key)
-                .cloned()
-                .unwrap_or_else(|| panic!("{model:?} has no `{key}`"))
-        };
-        let (live, render) = (find("quality"), find("render_quality"));
-        assert_eq!(live.choices.len(), 3);
-        assert_eq!(Quality::from_value(live.default), Quality::Standard);
-        assert_eq!(Quality::from_value(render.default), Quality::High);
-        assert_eq!(render.id.0, live.id.0 + 1, "{model:?}");
+        let qualities: Vec<_> = instrument
+            .parameters()
+            .iter()
+            .filter(|descriptor| descriptor.key.contains("quality"))
+            .collect();
+        assert_eq!(qualities.len(), 1, "{model:?}");
+        assert_eq!(qualities[0].key, "quality", "{model:?}");
+        assert_eq!(qualities[0].choices.len(), 3);
+        assert_eq!(Quality::from_value(qualities[0].default), Quality::Standard);
         assert_eq!(instrument.quality(), Quality::Standard);
         for (index, descriptor) in instrument.parameters().iter().enumerate() {
             assert_eq!(
@@ -446,28 +442,20 @@ fn piano_radiation_on_a_chord_is_sample_exact_across_blocks_and_resets() {
 }
 
 #[test]
-fn an_offline_block_plays_at_the_render_quality_and_a_live_one_at_the_live_quality() {
+fn an_offline_block_sounds_exactly_as_a_live_one() {
     for model in [Model::Piano, Model::Guitar, Model::Violin, Model::Clarinet] {
-        let mut split = bare(model);
-        split.set_param_by_key("quality", Quality::Draft.value());
-        split.set_param_by_key("render_quality", Quality::High.value());
-        let mut high = bare(model);
-        high.set_param_by_key("quality", Quality::High.value());
-        let mut draft = bare(model);
-        draft.set_param_by_key("quality", Quality::Draft.value());
         let pitch = if model == Model::Clarinet { 57 } else { 33 };
-        let offline = render_note(&mut split, pitch, 12_000, true);
-        let live = render_note(&mut split, pitch, 12_000, false);
+        let mut renders = Vec::new();
+        for quality in [Quality::Draft, Quality::Standard, Quality::High] {
+            let mut instrument = bare(model);
+            instrument.set_param_by_key("quality", quality.value());
+            let live = render_note(&mut instrument, pitch, 12_000, false);
+            let offline = render_note(&mut instrument, pitch, 12_000, true);
+            assert!(live == offline, "{model:?} at {quality:?}");
+            renders.push(live);
+        }
         assert!(
-            offline == render_note(&mut high, pitch, 12_000, false),
-            "{model:?}"
-        );
-        assert!(
-            live == render_note(&mut draft, pitch, 12_000, false),
-            "{model:?}"
-        );
-        assert!(
-            offline != live,
+            renders[0] != renders[2],
             "{model:?} sounds the same at every quality"
         );
     }

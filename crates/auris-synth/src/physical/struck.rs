@@ -71,7 +71,7 @@ const P_PEDAL_NOISE: u32 = 10;
 /// ninety-six partials of the lowest C end at three kilohertz, and a grand's bass does not.
 const PARTIALS: usize = 96;
 const ROTORS: usize = PARTIALS * STRINGS;
-/// Where the partials past the ninety-sixth stop while playing live, in hertz. A render has
+/// Where the partials past the ninety-sixth stop at Standard quality, in hertz. High has
 /// them to the band's edge.
 const BASS_REACH: f32 = 8_000.0;
 /// Highest key with a damper, F6. Strings above it ring on after the key is released.
