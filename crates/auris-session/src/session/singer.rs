@@ -550,6 +550,44 @@ impl Session {
         Ok(portions)
     }
 
+    /// Largest duration a dragged boundary may give the preceding phoneme,
+    /// reserving room for the following sound.
+    pub fn phoneme_duration_limit(remaining: f64) -> f64 {
+        (remaining - MIN_PHONEME_SECONDS).max(MIN_PHONEME_SECONDS)
+    }
+
+    /// Effective duration and drag limit in seconds for each interior boundary.
+    /// The final phoneme has no movable right edge.
+    pub fn phoneme_boundaries(&self, clip: ClipId, index: usize) -> Vec<(f64, f64)> {
+        let Some((track, target)) = self.project.midi_clip(clip) else {
+            return Vec::new();
+        };
+        let Some(note) = target.notes.get(index) else {
+            return Vec::new();
+        };
+        if note.phonemes.len() < 2
+            || !self
+                .singer_capabilities(track)
+                .is_ok_and(|c| c.phoneme_timing)
+        {
+            return Vec::new();
+        }
+        let widths = self
+            .project
+            .track(track)
+            .and_then(|t| t.kind.as_singer())
+            .and_then(|s| s.voice.as_ref())
+            .and_then(|v| v.consonants.as_ref());
+        let tempo = &self.project.tempo_map;
+        let length = tempo.ticks_to_seconds(target.start + note.end()).0
+            - tempo.ticks_to_seconds(target.start + note.start).0;
+        auris_vocal::phoneme_layout(&note.phonemes, &note.phoneme_seconds, length, widths)
+            .into_iter()
+            .take(note.phonemes.len() - 1)
+            .map(|(start, end)| (end - start, Self::phoneme_duration_limit(length - start)))
+            .collect()
+    }
+
     /// Pins one phoneme of one note to `seconds` of sung time, or hands it back to the rule.
     ///
     /// The hand adjustment behind dragging a boundary in the roll: the pin rides the note in
@@ -3805,6 +3843,24 @@ mod tests {
             &old,
             &session.singer_voice_model(track).unwrap()
         ));
+    }
+
+    #[test]
+    fn phoneme_controls_follow_pins_reset_and_note_length() {
+        let (mut session, _, clip) = sung(1);
+        session.set_note_lyric(clip, 0, "か").unwrap();
+        let original = session.phoneme_boundaries(clip, 0);
+        assert_eq!(original.len(), 1);
+        let duration = original[0].1 * 0.5;
+        session
+            .set_phoneme_duration(clip, 0, 0, Some(duration))
+            .unwrap();
+        let adjusted = session.phoneme_boundaries(clip, 0);
+        assert!((adjusted[0].0 - duration).abs() < 1e-6);
+        session.clear_phoneme_timing(clip, 0).unwrap();
+        assert_eq!(session.phoneme_boundaries(clip, 0), original);
+        session.set_note_lyric(clip, 0, "あ").unwrap();
+        assert!(session.phoneme_boundaries(clip, 0).is_empty());
     }
 
     #[test]

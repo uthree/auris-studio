@@ -43,6 +43,7 @@ use super::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RollMenu {
+    Phonemes,
     Ornaments,
     Grid,
     Quantize,
@@ -265,6 +266,7 @@ pub(super) struct GridState {
     octave: i8,
     preferences: RollPreferences,
     menu: Option<RollMenu>,
+    phoneme_preview: Option<(ClipId, usize, usize, u64, f64)>,
     velocity: bool,
     drum_tool: Option<DrumTool>,
     drum_stroke: Option<DrumStroke>,
@@ -291,6 +293,7 @@ impl Default for GridState {
             octave: 4,
             preferences: RollPreferences::default(),
             menu: None,
+            phoneme_preview: None,
             velocity: false,
             drum_tool: None,
             drum_stroke: None,
@@ -423,6 +426,7 @@ impl GridState {
     }
 
     pub(super) fn forget_notes(&mut self) {
+        self.phoneme_preview = None;
         self.selected.clear();
         self.run_menu = None;
         self.sung.drag = None;
@@ -614,6 +618,94 @@ impl Grid<'_> {
 }
 
 impl PianoRoll {
+    fn phoneme_controls(&self, selected: RollNote, cx: &Context<Self>) -> Option<Div> {
+        use super::param_widget::{SliderFill, slider_face};
+        let editor = self.editor.as_ref().ok()?;
+        let session = editor.session();
+        let RollNote { clip, index, .. } = selected;
+        let note = session.midi_clip(clip)?.notes.get(index)?;
+        let revision = session.revision();
+        let boundaries = session.phoneme_boundaries(clip, index);
+        if boundaries.is_empty() {
+            return None;
+        }
+        Some(
+            div().flex().flex_col().gap(px(5.)).w_full().children(
+                boundaries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (actual, limit))| {
+                        let seconds = self
+                            .grid
+                            .phoneme_preview
+                            .filter(|&(c, n, p, r, _)| (c, n, p, r) == (clip, index, i, revision))
+                            .map_or(actual, |x| x.4);
+                        let label = format!(
+                            "{} → {}   {:.0} ms",
+                            note.phonemes[i],
+                            note.phonemes[i + 1],
+                            seconds * 1000.
+                        );
+                        let bar = div()
+                            .id(("phoneme-boundary", i))
+                            .relative()
+                            .flex()
+                            .w_full()
+                            .h(px(40.))
+                            .child(slider_face(
+                                (seconds / limit) as f32,
+                                SliderFill::FromStart,
+                                label.into(),
+                                super::controls::slider_look(),
+                            ));
+                        pointer_input(bar, cx, move |view, area, phase, pos, cx| {
+                            let fraction = ((pos.x - area.origin.x) / area.size.width.max(px(1.)))
+                                .clamp(0., 1.);
+                            let value = (f64::from(fraction) * limit)
+                                .max(auris_session::MIN_PHONEME_SECONDS);
+                            let active =
+                                view.grid.phoneme_preview.is_some_and(|(c, n, p, r, _)| {
+                                    (c, n, p, r) == (clip, index, i, revision)
+                                });
+                            match phase {
+                                Pointer::Start => {
+                                    view.grid.phoneme_preview =
+                                        Some((clip, index, i, revision, value))
+                                }
+                                Pointer::Move if active => {
+                                    view.grid.phoneme_preview =
+                                        Some((clip, index, i, revision, value))
+                                }
+                                Pointer::End if active => {
+                                    view.grid.phoneme_preview = None;
+                                    view.edit(
+                                        |editor| {
+                                            if editor.session().revision() != revision
+                                                || editor.roll_notes().nth(index) != Some(selected)
+                                            {
+                                                return Ok(());
+                                            }
+                                            editor.singer_session().set_phoneme_duration(
+                                                clip,
+                                                index,
+                                                i,
+                                                Some(value),
+                                            )?;
+                                            Ok(())
+                                        },
+                                        cx,
+                                    );
+                                }
+                                Pointer::Cancel | Pointer::End => view.grid.phoneme_preview = None,
+                                _ => return,
+                            }
+                            cx.notify();
+                        })
+                    }),
+            ),
+        )
+    }
+
     fn remember_note_snap(&mut self) {
         #[cfg(target_os = "android")]
         if let Some(projects) = &self.projects
@@ -1789,6 +1881,10 @@ impl PianoRoll {
                             ),
                     )
             }),
+            Some(RollMenu::Phonemes) => match selected.as_ref() {
+                [note] => self.phoneme_controls(*note, cx),
+                _ => None,
+            },
             Some(RollMenu::Ornaments) => (self.editor.as_ref().is_ok_and(Editor::is_singer)
                 && selected.len() == 1)
                 .then(|| {
@@ -2407,6 +2503,35 @@ impl PianoRoll {
                     .child(undo)
                     .child(redo)
                     .children(lyric)
+                    .when(
+                        selected.len() == 1
+                            && self.editor.as_ref().is_ok_and(|editor| {
+                                !editor
+                                    .session()
+                                    .phoneme_boundaries(selected[0].clip, selected[0].index)
+                                    .is_empty()
+                            }),
+                        |row| {
+                            row.child(
+                                button(
+                                    "phoneme-timing",
+                                    Key::MobilePhonemeTiming.get(ui_language()),
+                                )
+                                .when(self.grid.menu == Some(RollMenu::Phonemes), |b| {
+                                    b.bg(rgb(0x26635f))
+                                })
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.grid.menu = (view.grid.menu
+                                            != Some(RollMenu::Phonemes))
+                                        .then_some(RollMenu::Phonemes);
+                                        view.grid.phoneme_preview = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        },
+                    )
                     .when(
                         self.editor.as_ref().is_ok_and(Editor::is_singer) && selected.len() == 1,
                         |row| {

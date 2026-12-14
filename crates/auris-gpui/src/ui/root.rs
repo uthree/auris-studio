@@ -2099,8 +2099,8 @@ impl AurisApp {
                     .tempo_map
                     .ticks_to_seconds(self.roll_timeline.x_to_tick(x))
                     .0;
-                let widest = (end_seconds - from_seconds - auris_session::MIN_PHONEME_SECONDS)
-                    .max(auris_session::MIN_PHONEME_SECONDS);
+                let widest =
+                    auris_session::Session::phoneme_duration_limit(end_seconds - from_seconds);
                 let seconds = (at - from_seconds).clamp(auris_session::MIN_PHONEME_SECONDS, widest);
                 let _ = self
                     .session
