@@ -1307,6 +1307,28 @@ impl Editor {
             }))
     }
 
+    /// Validate a diagnostic before changing the selection. Note indices belong to one revision.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn select_failed_lyric(
+        &mut self,
+        revision: u64,
+        track: TrackId,
+        clip: ClipId,
+        index: usize,
+    ) -> Option<Ticks> {
+        if self.session.revision() != revision {
+            return None;
+        }
+        let project = self.session.project();
+        let (owner, source) = project.midi_clip(clip)?;
+        if owner != track || !project.track(track)?.kind.is_singer() {
+            return None;
+        }
+        let start = source.start + source.notes.get(index)?.start;
+        self.select_clip(clip).ok()?;
+        Some(start)
+    }
+
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn select_clip(&mut self, id: ClipId) -> Result<()> {
         #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -5849,6 +5871,34 @@ mod tests {
         );
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn failed_lyric_navigation_validates_track_note_and_revision_without_editing() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let other = editor.track();
+        let track = editor.session.add_singer_track("Singer");
+        let clip = editor
+            .session
+            .add_midi_clip(track, "Verse", Ticks(38400), Ticks(7680))
+            .unwrap();
+        editor
+            .session
+            .add_note(clip, Note::new(30, Ticks(2880), Ticks(960)))
+            .unwrap();
+        let revision = editor.session.revision();
+        assert_eq!(editor.select_failed_lyric(revision, other, clip, 0), None);
+        assert_eq!(editor.select_failed_lyric(revision, track, clip, 1), None);
+        assert_eq!(editor.track(), other);
+        assert_eq!(
+            editor.select_failed_lyric(revision, track, clip, 0),
+            Some(Ticks(41280))
+        );
+        assert_eq!(editor.session.revision(), revision);
+        assert_eq!(editor.roll_notes().next().unwrap().pitch, 30);
+        editor.session.set_note_lyric(clip, 0, "あ").unwrap();
+        assert_eq!(editor.select_failed_lyric(revision, track, clip, 0), None);
     }
 
     #[test]

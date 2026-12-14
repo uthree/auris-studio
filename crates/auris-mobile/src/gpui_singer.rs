@@ -254,6 +254,31 @@ impl SingerPanel {
                 .get(lang),
             )
             .children(failure.map(|failure| div().text_sm().child(failure.message.clone())))
+            .children(failure.and_then(|f| f.note).map(|(clip, index)| {
+                button("reveal-singer-lyric", Key::SingerRevealLyric.get(lang))
+                    .h_auto()
+                    .min_h(px(44.))
+                    .py_2()
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let Ok(editor) = &mut v.editor else { return };
+                        let Some(start) = editor.select_failed_lyric(revision, track, clip, index)
+                        else {
+                            v.message = Some(Key::MobileLyricsChanged.get(ui_language()).into());
+                            cx.notify();
+                            return;
+                        };
+                        v.arrangement.reveal_bar(editor.signatures().bar_of(start));
+                        v.grid.reveal_notes(
+                            editor,
+                            &std::collections::BTreeSet::from([index]),
+                            index,
+                        );
+                        v.event_list.open = false;
+                        v.curve_lane.menu = false;
+                        v.curve_lane.shown = None;
+                        v.show_panel(super::Panel::Roll, cx);
+                    }))
+            }))
             .child(
                 button(
                     "sing",
@@ -927,6 +952,9 @@ impl PianoRoll {
                 self.singer.failures.insert(
                     track,
                     super::singer_schedule::SingerFailure {
+                        note: error
+                            .downcast_ref::<SessionError>()
+                            .and_then(super::singer_schedule::SingerFailure::lyric_note),
                         fingerprint,
                         revision: session.revision(),
                         folder: session.project_folder().map(Path::to_owned),

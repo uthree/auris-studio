@@ -2161,10 +2161,7 @@ impl AurisApp {
             return;
         }
         let message = self.failure(Key::CmdSing, error);
-        let failed_note = match error {
-            SessionError::SingerLyric { clip, note, .. } => Some((*clip, *note)),
-            _ => None,
-        };
+        let failed_note = SingerFailure::lyric_note(error);
         if let Some((clip, index)) = failed_note
             && let Some((start, pitch)) = self.project().midi_clip(clip).and_then(|(_, clip)| {
                 clip.notes

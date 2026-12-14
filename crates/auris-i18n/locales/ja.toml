@@ -1725,6 +1725,7 @@ SingerSelectTrack = "声を変更するシンガートラックを選択して�
 SingerTakeAbsent = "未レンダリング"
 SingerTakeCurrent = "最新の歌声"
 SingerTakeBehind = "再レンダリング待ち"
+SingerRevealLyric = "歌詞のエラー箇所へ移動"
 SingerRetry = "再試行"
 MobileAutoSingOn = "端末内で自動合成 · オン"
 MobileAutoSingOff = "端末内で自動合成 · オフ"

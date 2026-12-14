@@ -15,7 +15,6 @@ pub(crate) fn eligible(track: &auris_session::prelude::Track) -> bool {
 /// One track's failed render, held until its input changes or the person asks to retry.
 pub struct SingerFailure {
     /// The editable note responsible for a lyric failure, when known.
-    #[cfg(not(target_os = "android"))]
     pub note: Option<(auris_session::prelude::ClipId, usize)>,
     /// The last document revision checked against this failure's input.
     pub revision: u64,
@@ -28,6 +27,16 @@ pub struct SingerFailure {
 }
 
 impl SingerFailure {
+    /// Location of the source note reported by the singer's lyric validator.
+    pub(crate) fn lyric_note(
+        error: &auris_session::SessionError,
+    ) -> Option<(auris_session::prelude::ClipId, usize)> {
+        match error {
+            auris_session::SessionError::SingerLyric { clip, note, .. } => Some((*clip, *note)),
+            _ => None,
+        }
+    }
+
     /// A change elsewhere in the project must not restart a failing model.
     pub(crate) fn still_applies(
         &mut self,
