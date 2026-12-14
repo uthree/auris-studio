@@ -273,6 +273,9 @@ mod singer;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/singer_labels.rs"]
 pub(crate) mod singer_labels;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/singer_schedule.rs"]
+mod singer_schedule;
 #[path = "../../auris-gpui/src/ui/soundfont_picker.rs"]
 mod soundfont_picker;
 #[path = "gpui_soundfonts.rs"]

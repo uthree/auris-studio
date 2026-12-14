@@ -129,6 +129,7 @@ mod silent_export_ui;
 pub mod singer;
 mod singer_labels;
 pub(crate) mod singer_portrait;
+mod singer_schedule;
 pub(crate) mod song_workshop;
 mod soundfont_picker;
 pub(crate) mod spectrogram;

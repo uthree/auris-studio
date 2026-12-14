@@ -25,11 +25,7 @@ use crate::app::{
 use crate::i18n::{edit_key, error_text};
 use crate::ui::drop::{DropAction, DropKind, DropOutcome, Dropped, drop_action};
 
-/// How long the document must hold still before an edited singer track is re-sung.
-///
-/// Long enough that a run of keystrokes or a chain of drags coalesces into one render,
-/// short enough that the voice answers while the edit is still on the editor's mind.
-pub(crate) const AUTO_SING_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(800);
+pub(crate) use super::singer_schedule::AUTO_SING_DEBOUNCE;
 
 /// How many preview renders the cache holds before it is emptied and started over.
 ///
@@ -2266,11 +2262,7 @@ impl AurisApp {
             .project()
             .tracks
             .iter()
-            .filter(|track| {
-                track.kind.as_singer().is_some_and(|singer| {
-                    singer.voice.is_some() && singer.clips.iter().any(|clip| !clip.notes.is_empty())
-                })
-            })
+            .filter(|track| super::singer_schedule::eligible(track))
             .map(|track| track.id)
             .collect();
         self.sung_retry.retain(|track| voiced.contains(track));

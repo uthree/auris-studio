@@ -43,6 +43,7 @@ enum Menu {
 }
 
 struct Work {
+    track: TrackId,
     automatic: bool,
     cancelled: AtomicBool,
     progress: AtomicU32,
@@ -114,13 +115,20 @@ impl SingerPanel {
                     f32::from_bits(progress) * 100.0
                 )
             };
+            let active = session
+                .project()
+                .track(work.track)
+                .map_or_else(|| format!("#{}", work.track.0), |track| track.name.clone());
             return content
-                .child(voice_label)
+                .child(active)
                 .child(status)
                 .children((!cancelled).then(|| {
                     button("cancel-singer", Key::Cancel.get(ui_language())).on_click(cx.listener(
                         |view, _, _, cx| {
-                            view.singer.cancel();
+                            if let Some(work) = &view.singer.work {
+                                work.cancelled.store(true, Ordering::Relaxed);
+                                view.singer.auto.disable(work.track);
+                            }
                             view.message = Some(Key::SingerCancelling.get(ui_language()).into());
                             cx.notify();
                         },
@@ -549,7 +557,6 @@ impl PianoRoll {
 
     pub(super) fn schedule_auto_sing(&mut self, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
-        let track = editor.track();
         let revision = editor.session().revision();
         if let Some(work) = &self.singer.work
             && work.automatic
@@ -557,7 +564,16 @@ impl PianoRoll {
         {
             work.cancelled.store(true, Ordering::Relaxed);
         }
-        if !self.singer.auto.pending(track, revision) || !self.auto_ready() {
+        let Some(track) = self.singer.auto.next(revision, |id| {
+            editor
+                .project()
+                .track(id)
+                .is_some_and(|t| t.kind.is_singer())
+        }) else {
+            self.singer.timer = None;
+            return;
+        };
+        if !self.auto_ready() {
             self.singer.timer = None;
             return;
         }
@@ -571,7 +587,9 @@ impl PianoRoll {
         }
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |view, cx| {
-            executor.timer(Duration::from_millis(800)).await;
+            executor
+                .timer(super::singer_schedule::AUTO_SING_DEBOUNCE)
+                .await;
             let _ = view.update(cx, |v, cx| {
                 v.singer.timer = None;
                 cx.notify();
@@ -580,18 +598,13 @@ impl PianoRoll {
                 }
                 let Ok(editor) = &v.editor else { return };
                 let session = editor.session();
-                if editor.track() != track
-                    || !v.singer.auto.claim(track, revision, session.revision())
-                {
+                if !v.singer.auto.claim(track, revision, session.revision()) {
                     return;
                 }
                 if !editor
                     .project()
                     .track(track)
-                    .and_then(|t| t.kind.as_singer())
-                    .is_some_and(|s| {
-                        s.voice.is_some() && s.clips.iter().any(|c| !c.notes.is_empty())
-                    })
+                    .is_some_and(super::singer_schedule::eligible)
                 {
                     return;
                 }
@@ -622,7 +635,7 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
-        if editor.track() != track {
+        if editor.track() != track && !matches!(action, Action::Auto) {
             return Ok(());
         }
         let session = editor.singer_session();
@@ -669,6 +682,7 @@ impl PianoRoll {
             Action::Speakers | Action::Sing(_) => session.begin_singer_track_voice_load(track)?,
         };
         let work = Arc::new(Work {
+            track,
             automatic,
             cancelled: AtomicBool::new(false),
             progress: AtomicU32::new(MODEL_LOADING),
