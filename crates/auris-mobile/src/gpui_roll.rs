@@ -490,6 +490,9 @@ impl PianoRoll {
                 projects
                     .as_ref()
                     .map(crate::projects::ProjectLibrary::agent_settings_path),
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::voices_directory),
             ),
             #[cfg(target_os = "android")]
             agent_poll: None,

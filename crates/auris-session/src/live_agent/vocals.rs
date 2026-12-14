@@ -16,9 +16,14 @@ pub struct VocalJob {
     work: Work,
 }
 
+enum Catalog {
+    Settings(Box<crate::Settings>),
+    Installed(Vec<(String, std::path::PathBuf)>),
+}
+
 enum Work {
     Discover {
-        settings: Box<crate::Settings>,
+        catalog: Catalog,
         offset: usize,
     },
     Load {
@@ -64,6 +69,16 @@ pub enum VocalStep {
 }
 
 impl VocalJob {
+    /// Page through exactly the entries offered by a frontend's restricted voice picker.
+    pub fn from_catalog(voices: Vec<(String, std::path::PathBuf)>, offset: usize) -> Self {
+        Self {
+            work: Work::Discover {
+                catalog: Catalog::Installed(voices),
+                offset,
+            },
+        }
+    }
+
     /// Runs discovery, loading, inference and staging with cooperative cancellation.
     /// No live document is accessed or changed here.
     pub fn run(self, cancelled: &AtomicBool) -> Result<VocalResult, String> {
@@ -76,8 +91,11 @@ impl VocalJob {
         };
         check()?;
         let outcome = match self.work {
-            Work::Discover { settings, offset } => {
-                let voices = crate::library::voices_with_settings(&settings);
+            Work::Discover { catalog, offset } => {
+                let voices = match catalog {
+                    Catalog::Settings(settings) => crate::library::voices_with_settings(&settings),
+                    Catalog::Installed(voices) => voices,
+                };
                 if offset > voices.len() {
                     return Err("offset exceeds voice count".into());
                 }
@@ -149,7 +167,7 @@ impl Session {
     ) -> Result<VocalJob, String> {
         let work = match command {
             Command::ListVoices { offset } => Work::Discover {
-                settings: Box::new(settings),
+                catalog: Catalog::Settings(Box::new(settings)),
                 offset,
             },
             Command::SetSingerVoice {

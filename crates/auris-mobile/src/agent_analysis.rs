@@ -69,7 +69,56 @@ pub(crate) enum Output {
     Inspection { revision: u64, report: Value },
 }
 
+impl Editor {
+    pub(crate) fn available_voices(
+        &self,
+        shelf: Option<&std::path::Path>,
+    ) -> Vec<(String, std::path::PathBuf)> {
+        let mut entries = self.session.project_voice_banks();
+        if let Some(shelf) = shelf {
+            entries.extend(auris_session::library::installed_voices_in(&[
+                shelf.to_owned()
+            ]));
+        }
+        entries
+    }
+}
+
 impl Job {
+    pub(crate) fn begin_with_shelf(
+        editor: &mut Editor,
+        command: Command,
+        shelf: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        match &command {
+            Command::ListVoices { offset } => {
+                let job = auris_session::live_agent::VocalJob::from_catalog(
+                    editor.available_voices(shelf),
+                    *offset,
+                );
+                return Ok(Self::Edit(AgentJob::Vocal(Box::new(job))));
+            }
+            Command::SetSingerVoice { voice, .. } => {
+                if !editor
+                    .available_voices(shelf)
+                    .iter()
+                    .any(|(_, path)| path.to_str() == Some(voice.as_str()))
+                {
+                    return Err("Choose an installed voice returned by list_voices.".into());
+                }
+            }
+            Command::Sing { .. } => {}
+            _ => return Self::begin(editor, command),
+        }
+        if editor.session.is_recording() {
+            return Err("Stop recording before changing a singer.".into());
+        }
+        editor
+            .session
+            .begin_agent_job(command, auris_session::Settings::default())
+            .map(Self::Edit)
+    }
+
     pub(crate) fn begin(editor: &mut Editor, command: Command) -> Result<Self, String> {
         if let Command::Listen {
             start_bar,
@@ -105,6 +154,7 @@ impl Job {
 }
 
 pub(crate) enum Reply {
+    Continue(Job),
     Text(String),
     Audition(Audition),
     Inspection(Value),
@@ -127,6 +177,24 @@ impl Output {
                     .continue_listening(*result)
                     .map(Reply::Audition)
             }
+            Self::Edit(result @ AgentResult::Vocal(_)) => {
+                if editor.session.is_recording() {
+                    return Err("Vocal operation interrupted by recording.".into());
+                }
+                let before = editor.session.revision();
+                let step = editor
+                    .session
+                    .continue_agent_job_locked(result, lock, cancel)?;
+                if editor.session.revision() != before {
+                    editor.problems = None;
+                }
+                match step {
+                    auris_session::live_agent::AgentStep::Work(job) => {
+                        Ok(Reply::Continue(Job::Edit(job)))
+                    }
+                    auris_session::live_agent::AgentStep::Done(text) => Ok(Reply::Text(text)),
+                }
+            }
             Self::Edit(result) => editor
                 .finish_agent_job(result, lock, cancel)
                 .map(Reply::Text),
@@ -146,10 +214,158 @@ impl Output {
 }
 
 #[cfg(test)]
+#[path = "../../auris-session/src/live_agent/vocals/test_engine.rs"]
+mod test_engine;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use auris_session::prelude::SessionOptions;
     use serde_json::json;
+
+    #[test]
+    fn agent_voice_catalog_and_selection_are_scoped_cancellable_and_undoable() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = if cfg!(target_os = "macos") {
+            root.path().canonicalize().unwrap()
+        } else {
+            root.path().to_owned()
+        };
+        let shelf = folder.join("Voices");
+        std::fs::create_dir(&shelf).unwrap();
+        let mut editor = Editor::open(&folder, SessionOptions::headless()).unwrap();
+        let track = editor.session.add_singer_track("Lead").0;
+        let path = shelf.join("test.voicevox.json");
+        let manifest = |url: &str| {
+            json!({"format_version":1,"name":"Singer","url":url,"styles":[{"name":"First","query_style_id":6000,"decode_style_id":3001}]}).to_string()
+        };
+        let (url, server) = test_engine::engine();
+        std::fs::write(&path, manifest(&url)).unwrap();
+        use auris_session::prelude::{Note, Ticks, TrackId};
+        let clip = editor
+            .session
+            .add_midi_clip(TrackId(track), "Phrase", Ticks::ZERO, Ticks::QUARTER)
+            .unwrap();
+        editor
+            .session
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+            .unwrap();
+        let words = serde_json::from_value(
+            json!({"action":"write_lyrics","clip":clip.0,"text":"\u{3042}"}),
+        )
+        .unwrap();
+        editor.agent_command(words, None).unwrap();
+        let active = AtomicBool::new(false);
+        let begin =
+            |editor: &mut Editor, command| Job::begin_with_shelf(editor, command, Some(&shelf));
+        let list = begin(&mut editor, Command::ListVoices { offset: 0 })
+            .unwrap()
+            .run(&active)
+            .unwrap();
+        let Reply::Text(text) = list.finish(&mut editor, None, &active).unwrap() else {
+            panic!()
+        };
+        let catalog: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(catalog["total"], 1);
+        assert_eq!(catalog["voices"][0]["voice"], path.to_str().unwrap());
+        let choose = |file: &std::path::Path| Command::SetSingerVoice {
+            track,
+            voice: file.display().to_string(),
+            speaker: Some("First".into()),
+        };
+        let outside = folder.join("outside.voicevox.json");
+        std::fs::copy(&path, &outside).unwrap();
+        assert!(begin(&mut editor, choose(&outside)).is_err());
+        let original = editor.session.project().clone();
+        let load = begin(&mut editor, choose(&path))
+            .unwrap()
+            .run(&active)
+            .unwrap();
+        assert!(
+            load.finish(&mut editor, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &original);
+        let load = begin(&mut editor, choose(&path))
+            .unwrap()
+            .run(&active)
+            .unwrap();
+        let Reply::Text(text) = load.finish(&mut editor, None, &active).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["voice"]["speaker"],
+            "First"
+        );
+        let selected = editor.session.project().clone();
+        let sing = Command::Sing {
+            track,
+            seed: Some(17),
+        };
+        let loaded = begin(&mut editor, sing).unwrap().run(&active).unwrap();
+        let Reply::Continue(render) = loaded.finish(&mut editor, None, &active).unwrap() else {
+            panic!("missing render stage")
+        };
+        let rendered = render.run(&active).unwrap();
+        let Reply::Text(reply) = rendered.finish(&mut editor, None, &active).unwrap() else {
+            panic!("missing take")
+        };
+        assert!(
+            serde_json::from_str::<Value>(&reply).unwrap()["seconds"]
+                .as_f64()
+                .unwrap()
+                > 0.4
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            [
+                "/sing_frame_audio_query?speaker=6000",
+                "/frame_synthesis?speaker=3001"
+            ]
+        );
+        assert_eq!(
+            editor.session.singer_take_state(TrackId(track)).unwrap(),
+            auris_session::SingerTakeState::Current
+        );
+        editor.save().unwrap();
+        editor.undo();
+        assert_eq!(editor.session.project(), &selected);
+        editor.undo();
+        assert_eq!(editor.session.project(), &original);
+        let remote = shelf.join("remote.voicevox.json");
+        std::fs::write(&remote, manifest("http://192.0.2.1:50021")).unwrap();
+        assert!(
+            begin(&mut editor, choose(&remote))
+                .unwrap()
+                .run(&active)
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &original);
+        let document = editor.document.clone();
+        drop(editor);
+        let reopened = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        let project = reopened.session.project();
+        let take = project
+            .track(TrackId(track))
+            .unwrap()
+            .kind
+            .as_singer()
+            .unwrap()
+            .take
+            .as_ref()
+            .unwrap();
+        assert_eq!(take.seed, 17);
+        let audio = project.audio_sources[&take.source]
+            .path
+            .resolve(reopened.session.project_folder())
+            .unwrap();
+        assert!(
+            hound::WavReader::open(audio)
+                .unwrap()
+                .samples::<i32>()
+                .any(|x| x.unwrap() != 0)
+        );
+    }
 
     #[test]
     fn listening_is_bound_to_the_score_and_conversation_and_preserves_the_baseline() {

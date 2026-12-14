@@ -856,6 +856,9 @@ impl PianoRoll {
             self.projects
                 .as_ref()
                 .map(crate::projects::ProjectLibrary::agent_settings_path),
+            self.projects
+                .as_ref()
+                .map(crate::projects::ProjectLibrary::voices_directory),
         );
     }
 

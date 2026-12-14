@@ -76,6 +76,9 @@ const TOOLS: &[&str] = &[
     "mixer_graph",
     "automation",
     "inspect_singer",
+    "list_voices",
+    "set_singer_voice",
+    "sing",
     "analyze_lyrics",
     "diagnose_song",
     "repair_lyrics",
@@ -557,6 +560,36 @@ impl Approval {
                     format!("Clip #{clip}{target}: {fields}"),
                 )
             }
+            Command::ListVoices { offset } => (
+                "listing installed voices",
+                format!(
+                    "{} · {}-{}",
+                    Key::SingerVoiceLabel.get(ui_language()),
+                    offset.saturating_add(1),
+                    offset.saturating_add(16)
+                ),
+            ),
+            Command::SetSingerVoice {
+                track,
+                voice,
+                speaker,
+            } => (
+                Key::EditSetSingerVoice.get(ui_language()),
+                format!(
+                    "{}\n{}\n{}",
+                    track_name(*track),
+                    voice,
+                    speaker.as_deref().unwrap_or_default()
+                ),
+            ),
+            Command::Sing { track, seed } => (
+                Key::CmdSing.get(ui_language()),
+                format!(
+                    "{}{}",
+                    track_name(*track),
+                    seed.map(|n| format!(" · seed {n}")).unwrap_or_default()
+                ),
+            ),
             Command::InspectSinger { track, .. } => (
                 "inspecting a singer",
                 format!(
@@ -939,6 +972,7 @@ pub(super) struct AgentPanel {
     settings: Connection,
     choosing_provider: bool,
     path: Option<PathBuf>,
+    voice_shelf: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
     attachment_picker: Option<AttachmentPicker>,
     file_preview: Option<attachment_preview::PreviewPane>,
@@ -961,7 +995,7 @@ pub(super) struct AgentPanel {
 }
 
 impl AgentPanel {
-    pub(super) fn new(path: Option<PathBuf>) -> Self {
+    pub(super) fn new(path: Option<PathBuf>, voice_shelf: Option<PathBuf>) -> Self {
         let settings = path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
@@ -974,6 +1008,7 @@ impl AgentPanel {
             pending_problem: None,
             choosing_provider: false,
             path,
+            voice_shelf,
             input: None,
             attachment_picker: None,
             file_preview: None,
@@ -1372,6 +1407,8 @@ impl AgentPanel {
                     "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
                     "For non-destructive playing changes inspect_performance before and after set_performance. ",
                     "Use set_loop for playback loops in whole bars. ",
+                    "Use list_voices to discover installed voices and set_singer_voice only with a returned path. After selecting a voice, check speakers with inspect_singer. ",
+                    "Use sing when asked to render a take, then verify with inspect_singer. Remote VOICEVOX requires manual confirmation in the Sound panel. ",
                     "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",
                     "write_lyrics also places captions. Use edit_lyrics for caption-only edits and edit_vocal_notes with the latest read_notes revision for pronunciation and ornaments. ",
                     "For automation read the target first, use absolute song ticks and native units with its current expected_revision. ",
@@ -1527,7 +1564,17 @@ impl AgentPanel {
         args: Value,
         lock: Option<auris_session::phase::Lock>,
     ) -> Result<(), String> {
-        let job = agent_analysis::Job::begin(editor, command)?;
+        let job =
+            agent_analysis::Job::begin_with_shelf(editor, command, self.voice_shelf.as_deref())?;
+        self.spawn_agent_job(job, args, lock)
+    }
+
+    fn spawn_agent_job(
+        &mut self,
+        job: agent_analysis::Job,
+        args: Value,
+        lock: Option<auris_session::phase::Lock>,
+    ) -> Result<(), String> {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = flag.clone();
         let (sender, receiver) = mpsc::channel();
@@ -1827,6 +1874,12 @@ impl AgentPanel {
                 Err(mpsc::TryRecvError::Disconnected) => Err("Agent operation interrupted".into()),
             };
             let sent = match result {
+                Ok(agent_analysis::Reply::Continue(next)) => {
+                    match self.spawn_agent_job(next, job.command.clone(), job.lock.clone()) {
+                        Ok(()) => return,
+                        Err(error) => self.reply_tool(&job.command, Err(error)),
+                    }
+                }
                 Ok(agent_analysis::Reply::Audition(audition)) => {
                     self.reply_audition(&job.command, audition)
                 }

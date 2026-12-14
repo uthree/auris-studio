@@ -367,15 +367,11 @@ impl PianoRoll {
     }
 
     fn voice_choices(&self) -> Vec<(String, PathBuf)> {
-        let mut voices = self
-            .editor
-            .as_ref()
-            .ok()
-            .map_or_else(Vec::new, |editor| editor.session().project_voice_banks());
-        if let Ok(projects) = self.project_library() {
-            voices.extend(installed_voices_in(&[projects.voices_directory()]));
-        }
-        voices
+        let shelf = self.project_library().ok().map(|p| p.voices_directory());
+        self.editor.as_ref().map_or_else(
+            |_| Vec::new(),
+            |editor| editor.available_voices(shelf.as_deref()),
+        )
     }
 
     fn show_singer_speakers(&mut self, track: TrackId, cx: &mut Context<Self>) {
