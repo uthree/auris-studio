@@ -1036,6 +1036,65 @@ pub(super) fn clip_actions(
     cx: &Context<PianoRoll>,
 ) -> Div {
     let id = clip.id;
+    if let Some(selected) = editor.join_selection(id) {
+        let mut rows: Vec<_> = editor.clip_rows(editor.track()).collect();
+        rows.sort_by_key(|row| (row.start, row.id.0));
+        let apply = button(
+            "clip-join-apply",
+            format!(
+                "{} ({})",
+                Key::MenuJoinClips.get(ui_language()),
+                selected.len()
+            ),
+        );
+        let apply = if selected.len() > 1 {
+            apply.on_click(
+                cx.listener(move |view, _, _, cx| view.edit(|editor| editor.join_selected(id), cx)),
+            )
+        } else {
+            apply.opacity(0.5)
+        };
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div().flex().flex_wrap().gap(px(6.)).child(apply).child(
+                    button("clip-join-cancel", Key::Cancel.get(ui_language()))
+                        .on_click(cx.listener(|view, _, _, cx| view.edit(Editor::cancel_join, cx))),
+                ),
+            )
+            .child(
+                div()
+                    .id(("clip-join-list", id.0 as usize))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .children(rows.into_iter().map(|row| {
+                        let target = row.id;
+                        let marked = selected.contains(&target);
+                        let label = format!(
+                            "{} {} · {}",
+                            if marked { "✓" } else { "○" },
+                            row.name,
+                            editor.signatures().bar_of(row.start)
+                        );
+                        let choice = button(("clip-join-target", target.0 as usize), label)
+                            .flex_shrink_0()
+                            .truncate()
+                            .when(marked, |b| b.bg(rgb(0x26635f)));
+                        if id == target {
+                            choice
+                        } else {
+                            choice.on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit(|editor| editor.toggle_join_target(id, target), cx)
+                            }))
+                        }
+                    })),
+            );
+    }
     let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
     let can_split = clip.start < cursor && cursor < clip.start + clip.content_length;
     let split = button("clip-split", Key::MenuSplitAtPlayhead.get(ui_language()));
@@ -1074,6 +1133,15 @@ pub(super) fn clip_actions(
             ),
         )
         .child(split)
+        .when(editor.session().join_partner(id).is_some(), |actions| {
+            actions.child(
+                button("clip-join", Key::MenuJoinClips.get(ui_language())).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.edit(|editor| editor.begin_join(id), cx);
+                    },
+                )),
+            )
+        })
         .child(
             button("clip-mute", Key::MenuMuteClip.get(ui_language()))
                 .when(muted, |button| button.bg(rgb(0x26635f)))

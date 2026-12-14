@@ -201,6 +201,8 @@ pub(super) struct Editor {
     audio_check: audio_check::State,
     selected: TrackId,
     selected_clip: Option<ClipId>,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    join_draft: Option<(u64, Vec<ClipId>)>,
     document: PathBuf,
     missing_assets: Vec<auris_session::MissingAsset>,
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -314,6 +316,8 @@ impl Editor {
             session,
             selected,
             selected_clip: None,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            join_draft: None,
             document,
             missing_assets: Vec::new(),
             #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1290,6 +1294,10 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn select_clip(&mut self, id: ClipId) -> Result<()> {
+        #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+        {
+            self.join_draft = None;
+        }
         self.selected = self
             .session
             .project()
@@ -1519,6 +1527,52 @@ impl Editor {
             self.selected_clip = None;
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn begin_join(&mut self, id: ClipId) -> Result<()> {
+        let partner = self
+            .session
+            .join_partner(id)
+            .ok_or("No neighbouring clip")?;
+        self.join_draft = Some((self.session.revision(), vec![id, partner]));
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn join_selection(&self, id: ClipId) -> Option<&[ClipId]> {
+        let (revision, ids) = self.join_draft.as_ref()?;
+        (*revision == self.session.revision() && ids.first() == Some(&id)).then_some(ids.as_slice())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn toggle_join_target(&mut self, id: ClipId, target: ClipId) -> Result<()> {
+        if id != target && self.join_selection(id).is_some() {
+            if let Some((_, ids)) = &mut self.join_draft {
+                if ids.contains(&target) {
+                    ids.retain(|&other| other != target);
+                } else {
+                    ids.push(target);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn cancel_join(&mut self) -> Result<()> {
+        self.join_draft = None;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn join_selected(&mut self, id: ClipId) -> Result<()> {
+        let Some(ids) = self.join_selection(id).map(<[_]>::to_vec) else {
+            return Ok(());
+        };
+        let joined = self.session.join_clips(&ids)?;
+        self.join_draft = None;
+        self.select_clip(joined)
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1966,6 +2020,10 @@ impl Editor {
     }
 
     pub(super) fn select(&mut self, index: i32) -> Result<()> {
+        #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+        {
+            self.join_draft = None;
+        }
         let track = usize::try_from(index)
             .ok()
             .and_then(|index| self.session.project().tracks.get(index))
@@ -3513,6 +3571,42 @@ mod tests {
         reopened.select_clip(moved).unwrap();
         assert!(reopened.notes().eq([(0, 65)]));
         assert_eq!(reopened.clip_start(), at);
+    }
+
+    #[test]
+    fn join_defaults_to_the_previous_neighbour_at_the_end_and_undo_restores_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let first = editor.clip().unwrap().id;
+        editor.duplicate_clip(first).unwrap();
+        let second = editor.clip().unwrap().id;
+        editor.duplicate_clip(second).unwrap();
+        let third = editor.clip().unwrap().id;
+        editor.begin_join(third).unwrap();
+        assert_eq!(
+            editor.join_selection(third),
+            Some([third, second].as_slice())
+        );
+        editor.toggle_join_target(third, second).unwrap();
+        editor.toggle_join_target(third, first).unwrap();
+        editor.toggle_join_target(third, second).unwrap();
+        editor.join_selected(third).unwrap();
+        assert_eq!(editor.selected_clip, Some(first));
+        assert_eq!(editor.clip_rows(track).count(), 1);
+        editor.undo();
+        assert_eq!(editor.clip_rows(track).count(), 3);
+        editor.begin_join(first).unwrap();
+        editor.cancel_join().unwrap();
+        assert!(editor.join_selection(first).is_none());
+        editor.begin_join(first).unwrap();
+        editor.set_clip_muted(second, true).unwrap();
+        assert!(editor.join_selection(first).is_none());
+        editor.begin_join(first).unwrap();
+        assert!(editor.join_selected(first).is_err());
+        assert_eq!(editor.clip_rows(track).count(), 3);
+        editor.undo();
+        assert!(!editor.session.project().midi_clip(second).unwrap().1.muted);
     }
 
     #[test]
