@@ -850,6 +850,43 @@ impl PianoRoll {
         Ok(())
     }
 
+    fn write_singer_reading(&mut self, notes: &[RollNote], cx: &mut Context<Self>) {
+        let (Ok(editor), Some(first)) = (&self.editor, notes.first()) else {
+            return;
+        };
+        let clip = first.clip;
+        let indices: Vec<_> = notes
+            .iter()
+            .filter(|note| note.clip == clip)
+            .map(|note| note.index)
+            .collect();
+        let document = editor.document().to_owned();
+        let revision = editor.session().revision();
+        self.request_text(
+            Key::MobileWrittenLyrics.get(ui_language()),
+            "",
+            move |view, text, cx| {
+                if text.trim().is_empty() {
+                    return;
+                }
+                let written = text.to_owned();
+                view.request_editor_text(
+                    Key::MobileKanaReading.get(ui_language()),
+                    "",
+                    move |editor, reading| {
+                        if editor.document() != document || editor.session().revision() != revision
+                        {
+                            return Err(Key::MobileLyricsChanged.get(ui_language()).into());
+                        }
+                        editor.write_singer_reading(clip, &indices, &written, reading)
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+
     fn edit_singer_lyrics(&mut self, notes: Vec<RollNote>, phonemes: bool, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
         let Some(first) = notes.first().copied() else {
@@ -887,7 +924,7 @@ impl PianoRoll {
             &initial,
             move |editor, text| {
                 if editor.document() != document || editor.session().revision() != revision {
-                    return Err("The notes changed while editing lyrics".into());
+                    return Err(Key::MobileLyricsChanged.get(ui_language()).into());
                 }
                 let session = editor.singer_session();
                 if phonemes {
@@ -924,6 +961,15 @@ pub(super) fn lyric_button(
             .singer_capabilities(editor.track())
             .is_ok_and(|capabilities| capabilities.manual_phonemes);
     let phoneme_note = notes.first().copied();
+    let pinned = phoneme_note.filter(|note| {
+        manual_phonemes
+            && editor
+                .project()
+                .midi_clip(note.clip)
+                .and_then(|(_, clip)| clip.notes.get(note.index))
+                .is_some_and(|note| !note.phoneme_seconds.is_empty())
+    });
+    let reading_notes = notes.to_vec();
     let notes = notes.to_vec();
     let key = if notes.len() == 1 {
         Key::MenuEditLyric
@@ -940,6 +986,32 @@ pub(super) fn lyric_button(
                     view.edit_singer_lyrics(notes.clone(), false, cx)
                 }),
             ))
+            .child(
+                button(
+                    "singer-explicit-reading",
+                    Key::MobileLyricsWithReading.get(ui_language()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.write_singer_reading(&reading_notes, cx);
+                })),
+            )
+            .children(pinned.map(|note| {
+                button(
+                    "singer-reset-timing",
+                    Key::MenuResetPhonemeTiming.get(ui_language()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(
+                        |editor| {
+                            editor
+                                .singer_session()
+                                .clear_phoneme_timing(note.clip, note.index)?;
+                            Ok(())
+                        },
+                        cx,
+                    );
+                }))
+            }))
             .children(phoneme_note.filter(|_| manual_phonemes).map(|note| {
                 button("singer-phonemes", Key::MenuEditPhonemes.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {

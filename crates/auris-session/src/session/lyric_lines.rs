@@ -3,7 +3,7 @@
 //! The words a singer sings ride its notes; the words a *reader* reads ride the timeline, in
 //! [`Project::lyrics`](auris_core::Project::lyrics). The commands here edit that map directly,
 //! and two of them keep it in step with the notes on request: [`Session::annotate_lyrics_from_vocals`]
-//! reads every sung phrase back off a singer track, and the song composer and the agent's
+//! reads every sung phrase back off a singer track, and the song composer, manual reading entry and the agent's
 //! `write_lyrics` write the line they have just set as they set it. Nothing else does — a
 //! person who retypes a caption has retyped a caption, and no note changes.
 
@@ -197,6 +197,39 @@ impl Session {
             }
         }
         lines.len()
+    }
+
+    /// Assigns sung syllables and writes the original spelling as timed captions
+    /// in one undo step. The caller may include this in a larger transaction.
+    pub fn write_captioned_lyrics(
+        &mut self,
+        clip: ClipId,
+        indices: &[usize],
+        text: &str,
+        reading: Option<&str>,
+    ) -> Result<(usize, Vec<SungLine>), crate::SessionError> {
+        let own = self.transaction.is_none();
+        if own {
+            self.begin_transaction(Edit::WriteLyrics);
+        }
+        let result = self
+            .write_lyrics_with_reading(clip, indices, text, reading)
+            .map(|filled| {
+                let mut order = indices.to_vec();
+                if let Some((_, target)) = self.project.midi_clip(clip) {
+                    order.retain(|&index| index < target.notes.len());
+                    order.sort_by_key(|&index| (target.notes[index].start, index));
+                    order.dedup();
+                }
+                order.truncate(filled);
+                let lines = self.written_lyric_lines(clip, &order, text, reading);
+                self.annotate_written_lines(&lines);
+                (filled, lines)
+            });
+        if own {
+            self.end_transaction();
+        }
+        result
     }
 
     /// The lines one call of [`Self::write_lyrics_with_reading`] has just laid on `clip`,

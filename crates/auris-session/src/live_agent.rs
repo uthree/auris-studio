@@ -1435,7 +1435,7 @@ impl Session {
                     .unwrap_or(0);
                 let indices = &indices[first..];
                 self.begin_transaction(crate::Edit::WriteLyrics);
-                let filled = match self.write_lyrics_with_reading(
+                let (filled, lines) = match self.write_captioned_lyrics(
                     ClipId(clip),
                     indices,
                     &text,
@@ -1447,15 +1447,6 @@ impl Session {
                         return Err(error(failure));
                     }
                 };
-                // The song-wide lyrics follow every lyric an agent writes, so a caption or a
-                // lyric sheet never depends on the agent remembering a second call.
-                let lines = self.written_lyric_lines(
-                    ClipId(clip),
-                    &indices[..filled.min(indices.len())],
-                    &text,
-                    reading.as_deref(),
-                );
-                self.annotate_written_lines(&lines);
                 // The notes are kana, one mora each; the clip is named in the written spelling,
                 // every lyric line it holds, so a verse written line by line names it whole.
                 if let Some(name) = self.written_clip_name(ClipId(clip), &text) {

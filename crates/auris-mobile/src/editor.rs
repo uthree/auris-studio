@@ -3207,6 +3207,19 @@ impl Editor {
         &mut self.session
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn write_singer_reading(
+        &mut self,
+        clip: ClipId,
+        indices: &[usize],
+        written: &str,
+        reading: &str,
+    ) -> Result<()> {
+        self.session
+            .write_captioned_lyrics(clip, indices, written, Some(reading))?;
+        Ok(())
+    }
+
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn singer_session(&mut self) -> &mut Session {
         &mut self.session
@@ -5788,6 +5801,54 @@ mod tests {
         assert_eq!(editor.session.project(), &before);
         editor.redo();
         assert!(editor.session.project().tracks.is_empty());
+    }
+
+    #[test]
+    fn manual_kana_reading_keeps_original_caption_and_undo_together() {
+        use auris_session::prelude::Note;
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.session.add_singer_track("Vocal");
+        let clip = editor
+            .session
+            .add_midi_clip(track, "Verse", Ticks::ZERO, BAR)
+            .unwrap();
+        editor
+            .session
+            .replace_notes(
+                clip,
+                (0..4)
+                    .map(|i| Note::new(60, Ticks(i * 480), Ticks(420)))
+                    .collect(),
+            )
+            .unwrap();
+        let before = editor.session.project().clone();
+        let written = "月の夜";
+        let reading = "つきのよ";
+        assert!(
+            editor
+                .write_singer_reading(clip, &[0, 1], written, reading)
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &before);
+        editor
+            .write_singer_reading(clip, &[3, 2, 1, 0], written, reading)
+            .unwrap();
+        let project = editor.session.project();
+        assert_eq!(project.lyrics.text_at(Ticks::ZERO), Some(written));
+        assert_eq!(
+            project
+                .midi_clip(clip)
+                .unwrap()
+                .1
+                .notes
+                .iter()
+                .map(|n| n.lyric.as_str())
+                .collect::<String>(),
+            reading
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
     }
 
     #[test]
