@@ -1163,7 +1163,7 @@ struct PendingSoundSearch {
 struct PendingAgentJob {
     progress: super::agent_vocal_progress::VocalProgress,
     last_label: Option<String>,
-    revision: u64,
+    document: auris_session::session::AgentDocument,
     operation: auris_session::agent_policy::Operation,
     /// The phase lock in force when the job was asked for, which its publication is held to.
     lock: Option<auris_session::phase::Lock>,
@@ -1174,11 +1174,11 @@ struct PendingAgentJob {
 impl PendingAgentJob {
     fn poll(
         &self,
-        revision: u64,
+        session: &auris_session::Session,
         same_document: bool,
         policy: &auris_session::agent_policy::Policy,
     ) -> Option<Result<auris_session::live_agent::AgentResult, String>> {
-        let error = if self.revision != revision || !same_document {
+        let error = if !self.document.matches(session) || !same_document {
             Some("The document changed during the agent operation; retry it".to_string())
         } else if let auris_session::agent_policy::Decision::Deny(reason) =
             policy.decide(&self.operation)
@@ -1209,7 +1209,7 @@ impl Drop for PendingAgentJob {
 
 fn spawn_agent_job(
     job: auris_session::live_agent::AgentJob,
-    revision: u64,
+    document: auris_session::session::AgentDocument,
     operation: auris_session::agent_policy::Operation,
     lock: Option<auris_session::phase::Lock>,
 ) -> Result<PendingAgentJob, String> {
@@ -1231,7 +1231,7 @@ fn spawn_agent_job(
     Ok(PendingAgentJob {
         progress,
         last_label: None,
-        revision,
+        document,
         operation,
         lock,
         cancel,
@@ -3061,7 +3061,7 @@ impl AurisApp {
         let job = self
             .session
             .begin_agent_job(command, self.settings.clone())?;
-        let pending = spawn_agent_job(job, self.session.revision(), operation, lock)?;
+        let pending = spawn_agent_job(job, self.session.agent_document(), operation, lock)?;
         self.agent_chat
             .link
             .as_mut()
@@ -3079,7 +3079,7 @@ impl AurisApp {
             return;
         };
         let Some(result) = pending.poll(
-            self.session.revision(),
+            &self.session,
             self.agent_chat.bound_project.as_deref() == self.session.path(),
             &self.settings.agent.policy,
         ) else {
@@ -3100,7 +3100,7 @@ impl AurisApp {
             Ok(auris_session::live_agent::AgentStep::Work(job)) => {
                 match spawn_agent_job(
                     job,
-                    revision,
+                    pending.document.clone(),
                     pending.operation.clone(),
                     pending.lock.clone(),
                 ) {
@@ -5794,10 +5794,15 @@ mod tests {
 
     #[test]
     fn pending_vocals_cancel_on_document_switch_policy_revocation_and_drop() {
-        for (revision, same_document, mode) in [
-            (2, true, Mode::Edit),
-            (1, false, Mode::Edit),
-            (1, true, Mode::ReadOnly),
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let other = auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        assert_eq!(session.revision(), other.revision());
+        assert!(!session.agent_document().matches(&other));
+        for (edit, same_document, mode) in [
+            (true, true, Mode::Edit),
+            (false, false, Mode::Edit),
+            (false, true, Mode::ReadOnly),
         ] {
             let (_sender, receiver) = std::sync::mpsc::channel();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -5809,16 +5814,19 @@ mod tests {
             let pending = PendingAgentJob {
                 progress: Default::default(),
                 last_label: None,
-                revision: 1,
+                document: session.agent_document(),
                 operation,
                 lock: None,
                 cancel: cancel.clone(),
                 receiver,
             };
+            if edit {
+                session.add_singer_track("Another");
+            }
             assert!(
                 pending
                     .poll(
-                        revision,
+                        &session,
                         same_document,
                         &auris_session::agent_policy::Policy {
                             mode,
@@ -5840,13 +5848,13 @@ mod tests {
         let pending = PendingAgentJob {
             progress: Default::default(),
             last_label: None,
-            revision: 1,
+            document: session.agent_document(),
             operation,
             lock: None,
             cancel: cancel.clone(),
             receiver,
         };
-        assert!(pending.poll(1, true, &Default::default()).is_none());
+        assert!(pending.poll(&session, true, &Default::default()).is_none());
         drop(pending);
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     }

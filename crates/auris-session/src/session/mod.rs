@@ -786,7 +786,34 @@ struct CachedFont {
     shared: bool,
 }
 
+/// Identity of the live song an agent request was approved for.
+/// A revision alone can repeat when a new session opens the same file.
+#[derive(Clone)]
+pub struct AgentDocument {
+    owner: std::sync::Weak<PluginRegistry>,
+    path: Option<PathBuf>,
+    revision: u64,
+}
+
+impl AgentDocument {
+    /// Check before accepting a tool call or publishing a worker result.
+    pub fn matches(&self, session: &Session) -> bool {
+        self.owner.ptr_eq(&Arc::downgrade(&session.registry))
+            && self.revision == session.revision()
+            && self.path.as_deref() == session.path()
+    }
+}
+
 impl Session {
+    /// Bind an agent operation to this session, save location and edit revision.
+    pub fn agent_document(&self) -> AgentDocument {
+        AgentDocument {
+            owner: Arc::downgrade(&self.registry),
+            path: self.path().map(Path::to_owned),
+            revision: self.revision(),
+        }
+    }
+
     /// Process-local identity used to invalidate evidence after reopening a document.
     pub fn document_instance(&self) -> &str {
         &self.sound_scope

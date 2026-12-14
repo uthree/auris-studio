@@ -120,7 +120,7 @@ struct Approval {
     label: &'static str,
     summary: String,
     command: Value,
-    revision: Option<u64>,
+    document: Option<auris_session::session::AgentDocument>,
     needs_confirmation: bool,
     details: bool,
 }
@@ -863,8 +863,13 @@ impl Approval {
             label,
             summary,
             command,
-            revision: (parsed.is_mutating() || matches!(parsed, Command::Listen { .. }))
-                .then(|| editor.session().revision()),
+            document: (parsed.is_mutating()
+                || parsed.needs_worker()
+                || matches!(
+                    parsed,
+                    Command::Listen { .. } | Command::InspectAudio { .. }
+                ))
+            .then(|| editor.session().agent_document()),
             needs_confirmation: !matches!(
                 parsed,
                 Command::OfferChoices { .. } | Command::SuggestIssueReport { .. }
@@ -936,6 +941,7 @@ fn note_edit_summary(edits: &[NoteEdit]) -> String {
 }
 
 struct PendingAgentJob {
+    document: auris_session::session::AgentDocument,
     progress: VocalProgress,
     lock: Option<auris_session::phase::Lock>,
     command: Value,
@@ -964,7 +970,7 @@ pub(super) struct AgentPanel {
     pending_music_attachment: Option<StagedAttachment>,
     worker: Option<Worker>,
     pending: Option<Approval>,
-    approved: Option<(Value, Option<u64>)>,
+    approved: Option<(Value, Option<auris_session::session::AgentDocument>)>,
     busy: bool,
     stop_requested: bool,
     queue_paused: bool,
@@ -1477,7 +1483,7 @@ impl AgentPanel {
 
     fn allow(&mut self, approval: Approval) -> Result<(), String> {
         self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
-        self.approved = Some((approval.command, approval.revision));
+        self.approved = Some((approval.command, approval.document));
         Ok(())
     }
 
@@ -1550,7 +1556,7 @@ impl AgentPanel {
     ) -> Result<(), String> {
         let job =
             agent_analysis::Job::begin_with_shelf(editor, command, self.voice_shelf.as_deref())?;
-        self.spawn_agent_job(job, args, lock)
+        self.spawn_agent_job(job, args, lock, editor.session().agent_document())
     }
 
     fn spawn_agent_job(
@@ -1558,6 +1564,7 @@ impl AgentPanel {
         job: agent_analysis::Job,
         args: Value,
         lock: Option<auris_session::phase::Lock>,
+        document: auris_session::session::AgentDocument,
     ) -> Result<(), String> {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = flag.clone();
@@ -1572,6 +1579,7 @@ impl AgentPanel {
             })
             .map_err(|e| e.to_string())?;
         self.job = Some(PendingAgentJob {
+            document,
             progress,
             lock,
             flag,
@@ -1678,7 +1686,7 @@ impl AgentPanel {
                     Some((approved, _)) if approved != command => {
                         Err("This operation has no matching approval.".into())
                     }
-                    Some((_, Some(revision))) if revision != editor.session().revision() => {
+                    Some((_, Some(document))) if !document.matches(editor.session()) => {
                         Err("The project changed while this operation was awaiting approval. Inspect it again before editing.".into())
                     }
                     Some(_) => {
@@ -1851,19 +1859,30 @@ impl AgentPanel {
             }
         }
         if let Some(job) = self.job.take() {
-            let result = match job.receiver.try_recv() {
-                Ok(result) => {
-                    result.and_then(|report| report.finish(editor, job.lock.as_ref(), &job.flag))
+            let result = if !job.document.matches(editor.session()) {
+                job.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                Err("The document changed during the agent operation; retry it".into())
+            } else {
+                match job.receiver.try_recv() {
+                    Ok(result) => result
+                        .and_then(|report| report.finish(editor, job.lock.as_ref(), &job.flag)),
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.job = Some(job);
+                        return;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Err("Agent operation interrupted".into())
+                    }
                 }
-                Err(mpsc::TryRecvError::Empty) => {
-                    self.job = Some(job);
-                    return;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => Err("Agent operation interrupted".into()),
             };
             let sent = match result {
                 Ok(agent_analysis::Reply::Continue(next)) => {
-                    match self.spawn_agent_job(next, job.command.clone(), job.lock.clone()) {
+                    match self.spawn_agent_job(
+                        next,
+                        job.command.clone(),
+                        job.lock.clone(),
+                        job.document.clone(),
+                    ) {
                         Ok(()) => return,
                         Err(error) => self.reply_tool(&job.command, Err(error)),
                     }

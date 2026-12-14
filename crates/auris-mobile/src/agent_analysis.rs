@@ -235,6 +235,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn agent_approval_expires_on_reopening_the_same_song_and_on_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let document = Editor::open(root.path(), SessionOptions::headless())
+            .unwrap()
+            .document
+            .clone();
+        let first = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        let approved = first.session.agent_document();
+        let revision = first.session.revision();
+        assert!(approved.matches(&first.session));
+        drop(first);
+        let mut reopened = Editor::open_document(&document, SessionOptions::headless()).unwrap();
+        assert_eq!(reopened.session.revision(), revision);
+        assert!(!approved.matches(&reopened.session));
+        let fresh = reopened.session.agent_document();
+        reopened.session.add_singer_track("New vocal");
+        assert!(!fresh.matches(&reopened.session));
+        reopened.undo();
+        assert!(!fresh.matches(&reopened.session));
+    }
+
+    #[test]
     fn agent_voice_catalog_and_selection_are_scoped_cancellable_and_undoable() {
         let root = tempfile::tempdir().unwrap();
         let folder = if cfg!(target_os = "macos") {
