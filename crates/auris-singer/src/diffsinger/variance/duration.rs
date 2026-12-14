@@ -74,6 +74,7 @@ impl Predictor {
         frames: &mut SingerFrames,
         notes: &SingerScore,
         speaker: Option<&str>,
+        strength: f32,
     ) -> Result<Vec<ExpressionSpan>, SingError> {
         let (phones, groups) = layout(frames, notes);
         if groups
@@ -119,7 +120,7 @@ impl Predictor {
                 "DiffSinger duration output must contain one finite value per phoneme".into(),
             ));
         }
-        Ok(apply(frames, &phones, &groups, weights))
+        Ok(apply(frames, &phones, &groups, weights, strength))
     }
 }
 
@@ -128,6 +129,7 @@ fn apply(
     phones: &[Phone],
     groups: &[Group],
     weights: &[f32],
+    strength: f32,
 ) -> Vec<ExpressionSpan> {
     let old = frames.clone();
     let mut spans = Vec::new();
@@ -172,23 +174,31 @@ fn apply(
             lengths.fill(1.0);
         }
         let total = lengths.iter().sum::<f64>();
-        let mut at = group.frames.start;
+        // Interpolate cumulative boundaries, never individual lengths.
+        // Both schedules are strictly ordered and share pinned endpoints.
+        let blend = |source: usize, target: usize| {
+            (source as f64 + (target as f64 - source as f64) * f64::from(strength)).round() as usize
+        };
+        let mut target = group.frames.start;
+        let mut at = blend(runs[0].source.start, target);
         let mut sum = 0.0;
         for (i, (phone, length)) in runs.iter().zip(lengths).enumerate() {
             sum += length;
             reserved -= minimum[i];
             // Round cumulative boundaries within the remaining frame budget.
-            let end = (group.frames.start + (count as f64 * sum / total).round() as usize)
-                .clamp(at + minimum[i], group.frames.end - reserved);
+            target = (group.frames.start + (count as f64 * sum / total).round() as usize)
+                .clamp(target + minimum[i], group.frames.end - reserved);
             let src = &phone.source;
+            let end = blend(src.end, target);
             frames.phonemes[at..end].fill(old.phonemes[src.start]);
             for t in at..end {
                 frames.energy[t] = old.energy[src.start + (t - at) * src.len() / (end - at)];
             }
             if phone.note_start > at {
-                frames.f0_hz[at..end].fill(old.f0_hz[phone.note_start]);
+                let early_end = end.min(phone.note_start);
+                frames.f0_hz[at..early_end].fill(old.f0_hz[phone.note_start]);
                 spans.push(ExpressionSpan {
-                    frames: at..end,
+                    frames: at..early_end,
                     control_frame: phone.note_start,
                 });
             }
@@ -236,15 +246,26 @@ mod tests {
         frames.inventory[0] = "ʔ".into();
         notes.notes[0].key = Some(67);
         let (phones, groups) = layout(&frames, &notes);
-        apply(&mut frames, &phones, &groups, &[0., 100., 1.]);
+        apply(&mut frames, &phones, &groups, &[0., 100., 1.], 1.0);
         assert_eq!(&frames.phonemes[..6], &[0, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn partial_timing_moves_the_boundary_and_only_extends_pitch_before_the_beat() {
+        let (mut frames, notes) = syllable(false);
+        let (phones, groups) = layout(&frames, &notes);
+        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.], 0.5);
+        assert_eq!(frames.phonemes, [0, 0, 0, 0, 1, 1, 2, 2, 2, 2]);
+        assert_eq!(spans[0].frames, 4..5);
+        assert_eq!(frames.f0_hz[3], 0.);
+        assert_eq!(frames.f0_hz[4], 440.);
     }
 
     #[test]
     fn pickup_borrows_only_from_the_end_of_a_rest() {
         let (mut frames, notes) = syllable(false);
         let (phones, groups) = layout(&frames, &notes);
-        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.]);
+        let spans = apply(&mut frames, &phones, &groups, &[1., 2., 7.], 1.0);
         assert_eq!(frames.phonemes, [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
         assert_eq!(&frames.energy[3..6], &[0.2, 0.4, 0.7]);
         assert_eq!(spans[0].frames, 3..5);
@@ -256,7 +277,7 @@ mod tests {
         let (mut frames, notes) = syllable(false);
         frames.inventory[1] = "m".into();
         let (phones, groups) = layout(&frames, &notes);
-        apply(&mut frames, &phones, &groups, &[0.5, 29., 7.]);
+        apply(&mut frames, &phones, &groups, &[0.5, 29., 7.], 1.0);
         assert_eq!(frames.phonemes, [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
     }
 
@@ -266,7 +287,7 @@ mod tests {
         notes.notes[0].key = Some(67);
         frames.phonemes[..5].fill(2);
         let (phones, groups) = layout(&frames, &notes);
-        apply(&mut frames, &phones, &groups, &[12., 0.1, 5.]);
+        apply(&mut frames, &phones, &groups, &[12., 0.1, 5.], 1.0);
         assert_eq!(frames.phonemes, [2, 2, 2, 1, 1, 2, 2, 2, 2, 2]);
     }
 
@@ -275,7 +296,7 @@ mod tests {
         let (mut frames, notes) = syllable(true);
         let before = frames.clone();
         let (phones, groups) = layout(&frames, &notes);
-        assert!(apply(&mut frames, &phones, &groups, &[1., 100., 0.]).is_empty());
+        assert!(apply(&mut frames, &phones, &groups, &[1., 100., 0.], 1.0).is_empty());
         assert_eq!(frames, before);
     }
 }

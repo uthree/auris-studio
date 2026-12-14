@@ -63,6 +63,8 @@ struct DsConfig {
     pitch: String,
     predict_pitch: Option<bool>,
     pitch_strength: f32,
+    sustain_strength: f32,
+    duration_strength: f32,
     speakers: Option<Vec<String>>,
 }
 
@@ -95,6 +97,8 @@ impl Default for DsConfig {
             pitch: String::new(),
             predict_pitch: None,
             pitch_strength: 1.0,
+            sustain_strength: 1.0,
+            duration_strength: 1.0,
             speakers: None,
         }
     }
@@ -260,15 +264,17 @@ impl DiffSingerBackend {
             resources.safe &= variance.safe();
         }
 
-        let duration =
-            if config.predict_dur != Some(false) && root.join("dsdur/dsconfig.yaml").is_file() {
-                let predictor =
-                    Predictor::load(root, &config, Role::Duration, acceleration, automatic)?;
-                resources.safe &= predictor.safe();
-                Some(predictor)
-            } else {
-                None
-            };
+        let duration = if config.duration_strength > 0.0
+            && config.predict_dur != Some(false)
+            && root.join("dsdur/dsconfig.yaml").is_file()
+        {
+            let predictor =
+                Predictor::load(root, &config, Role::Duration, acceleration, automatic)?;
+            resources.safe &= predictor.safe();
+            Some(predictor)
+        } else {
+            None
+        };
         let pitch = if config.pitch_strength > 0.0
             && config.predict_pitch != Some(false)
             && root.join("dspitch/dsconfig.yaml").is_file()
@@ -576,6 +582,24 @@ impl SingingBackend for DiffSingerBackend {
     fn synthesis_settings(&self, _speaker: u32) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("steps".into(), DEFAULT_STEPS.to_string()),
+            (
+                "duration_strength".into(),
+                if self.duration.is_some() {
+                    self.config.duration_strength
+                } else {
+                    0.0
+                }
+                .to_string(),
+            ),
+            (
+                "sustain_strength".into(),
+                if self.pitch.is_some() {
+                    self.config.sustain_strength
+                } else {
+                    0.0
+                }
+                .to_string(),
+            ),
             ("predict_dur".into(), self.duration.is_some().to_string()),
             (
                 "pitch_strength".into(),
@@ -726,7 +750,7 @@ impl SingingBackend for DiffSingerBackend {
                     .get(speaker as usize)
                     .map(String::as_str);
                 let spans = if let Some(duration) = &mut backend.duration {
-                    duration.retime(&mut input, notes, name)?
+                    duration.retime(&mut input, notes, name, backend.config.duration_strength)?
                 } else {
                     vec![]
                 };
@@ -735,6 +759,7 @@ impl SingingBackend for DiffSingerBackend {
                 }
                 let mut generator = PitchGenerator {
                     strength: backend.config.pitch_strength,
+                    sustain: backend.config.sustain_strength,
                     spans,
                     predictor: backend.pitch.as_mut().ok_or_else(|| {
                         load_error("DiffSinger pitch predictor disappeared during retry")
@@ -815,8 +840,21 @@ fn chunk_score(
     result
 }
 
+// Leave short notes and transitions intact. Fade the adjustment in over
+// 100 ms after the attack and out over the final 100 ms before release.
+fn sustain_scale(frame: usize, length: usize, hop: f64, depth: f32) -> f32 {
+    let duration = length as f64 * hop;
+    let elapsed = frame as f64 * hop;
+    let mix = ((duration - 0.3) / 0.2)
+        .min((elapsed - 0.1) / 0.1)
+        .min((duration - elapsed - 0.05) / 0.1)
+        .clamp(0.0, 1.0);
+    1.0 + (depth - 1.0) * mix as f32
+}
+
 struct PitchGenerator<'a> {
     strength: f32,
+    sustain: f32,
     spans: Vec<crate::ExpressionSpan>,
     predictor: &'a mut Predictor,
     speaker: Option<&'a str>,
@@ -844,19 +882,26 @@ impl CurveGenerator for PitchGenerator<'_> {
         let mut keys: Vec<_> = score
             .notes
             .iter()
-            .flat_map(|note| std::iter::repeat_n(note.key, note.frame_length as usize))
+            .flat_map(|note| {
+                let len = note.frame_length as usize;
+                let sustain = self.sustain;
+                (0..len)
+                    .map(move |i| (note.key, sustain_scale(i, len, frames.hop_seconds, sustain)))
+            })
             .collect();
         for span in &self.spans {
             let key = keys[span.control_frame];
             keys[span.frames.clone()].fill(key);
         }
-        for ((&midi, &phone), key) in curves["pitch"].iter().zip(&frames.phonemes).zip(keys) {
+        for ((&midi, &phone), (key, scale)) in
+            curves["pitch"].iter().zip(&frames.phonemes).zip(keys)
+        {
             if phone == 0 {
                 pitch.push(0.0);
                 continue;
             }
             let midi = key.map_or(midi, |key| {
-                midi + (f32::from(key) - midi) * (1.0 - self.strength)
+                midi + (f32::from(key) - midi) * (1.0 - self.strength * scale)
             });
             let hz = auris_core::plugin::pitch_to_hz(midi);
             if !hz.is_finite() || hz <= 0.0 {
@@ -1071,10 +1116,16 @@ fn read_lines(path: &Path) -> Result<(Vec<String>, Vec<i64>), SingError> {
 }
 
 fn validate_config(config: &DsConfig) -> Result<(), SingError> {
-    if !(0.0..=1.0).contains(&config.pitch_strength) {
-        return Err(SingError::Metadata(
-            "DiffSinger pitch_strength must be between 0 and 1".into(),
-        ));
+    for (name, strength) in [
+        ("pitch_strength", config.pitch_strength),
+        ("sustain_strength", config.sustain_strength),
+        ("duration_strength", config.duration_strength),
+    ] {
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(SingError::Metadata(format!(
+                "DiffSinger {name} must be between 0 and 1"
+            )));
+        }
     }
     if config.phonemes.is_empty() || config.acoustic.is_empty() || config.vocoder.is_empty() {
         return Err(SingError::Metadata(
@@ -1245,6 +1296,31 @@ mod tests {
         };
         assert_eq!(score.model_tokens(&ids), [2, 2, 9, 9]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sustain_depth_protects_short_notes_and_transitions() {
+        assert_eq!(sustain_scale(12, 25, 0.01, 0.4), 1.);
+        assert_eq!(sustain_scale(9, 80, 0.01, 0.4), 1.);
+        assert_eq!(sustain_scale(78, 80, 0.01, 0.4), 1.);
+        assert!((sustain_scale(40, 80, 0.01, 0.4) - 0.4).abs() < 1e-6);
+        assert_eq!(sustain_scale(40, 80, 0.01, 1.), 1.);
+        for invalid in [-0.1, 1.1, f32::NAN] {
+            assert!(
+                validate_config(&DsConfig {
+                    sustain_strength: invalid,
+                    ..valid_config()
+                })
+                .is_err()
+            );
+            assert!(
+                validate_config(&DsConfig {
+                    duration_strength: invalid,
+                    ..valid_config()
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]

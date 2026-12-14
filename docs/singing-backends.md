@@ -68,6 +68,15 @@ acoustic and vocoder inference. The take retains that contour for inspection.
 Set `pitch_strength: 0.5` in the **main** `dsconfig.yaml` to halve the predicted
 deviation from each written pitch in semitones. The range is 0 to 1 (default 1).
 Zero or `predict_pitch: false` uses the host pitch, as do banks without a pitch model.
+Two more optional settings in the same file accept 0 to 1 and default to 1.
+
+- `sustain_strength` scales pitch deviations further inside held notes, including
+  vibrato and pitch drift. It preserves attacks, releases and notes up to 300 ms.
+  For a wide vibrato, try 0.45 with `pitch_strength: 1` to keep the transitions.
+- `duration_strength` blends phoneme boundaries between host and predictor timing.
+  Try 0.5 for less anticipation. Zero skips duration prediction. Explicit timing
+  stays fixed at all strengths.
+
 Reload the bank after changing these settings. Direct frame renders keep both supplied
 pitch and timing. Pitch is extended through silence in
 log-frequency space, and the frame dynamics scale the synthesized waveform. Optional key-shift
