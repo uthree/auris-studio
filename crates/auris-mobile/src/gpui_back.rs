@@ -137,6 +137,15 @@ impl PianoRoll {
                 Action::About
             });
         }
+        if self.startup_open {
+            if self.agent_preview_open() {
+                return Some(Action::Preview);
+            }
+            if self.workshop.open {
+                return Some(Action::Workshop);
+            }
+            return self.project_browser.open.then_some(Action::Projects);
+        }
         if self.editor.is_err() {
             return None;
         }
@@ -169,7 +178,12 @@ impl PianoRoll {
             Panel::Layer => Action::Panel(Panel::Tracks),
             Panel::TrackColor => Action::Panel(self.graph_mixer_back(Panel::Tracks)),
             Panel::TimbreMap | Panel::SoundFonts => Action::Panel(Panel::Sound),
-            Panel::AudioClip | Panel::Automation => Action::Panel(Panel::Arrangement),
+            Panel::AudioClip => Action::Panel(
+                self.arrangement
+                    .audio_clip_back
+                    .unwrap_or(Panel::Arrangement),
+            ),
+            Panel::Automation => Action::Panel(Panel::Arrangement),
             _ => Action::Panel(Panel::Roll),
         })
     }
@@ -197,7 +211,7 @@ impl PianoRoll {
             }
             Action::Choice => return self.close_parameter_choice(window, cx),
             Action::Preview => self.close_agent_file_preview(),
-            Action::Workshop => self.close_workshop(),
+            Action::Workshop => self.back_from_workshop(),
             Action::CurveMenu => self.curve_lane.menu = false,
             Action::Events => self.event_list.open = false,
             Action::Curve => self.curve_lane = Default::default(),

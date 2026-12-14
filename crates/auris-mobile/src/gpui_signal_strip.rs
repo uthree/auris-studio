@@ -354,7 +354,6 @@ fn card_button(id: &'static str, label: impl Into<SharedString>, scale: f32) -> 
     button(id, "")
         .px(px(5. * scale))
         .h(px(24. * scale))
-        .rounded(px(3. * scale))
         .child(div().truncate().child(label.into()))
 }
 

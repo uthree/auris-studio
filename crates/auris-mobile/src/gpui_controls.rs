@@ -1,9 +1,9 @@
 use crate::gpui_roll::ui_language;
-use auris_i18n::messages;
-use auris_session::prelude::{ParamDescriptor, ParamTarget};
+use auris_i18n::{Key, messages};
+use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
 use crate::{
-    editor::Editor,
+    editor::{ClipRow, Editor},
     gpui::{
         AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
         ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
@@ -525,11 +525,7 @@ impl PianoRoll {
                 )
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
                     let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
-                        button(("track", index), track.name.to_owned())
-                            .w_full()
-                            .border_l_1()
-                            .border_color(rgb(track.color & 0xffffff))
-                            .bg(rgb(if track.selected { 0x26635f } else { 0x354760 }))
+                        track_clip_row(("track", index), track.name, track.color, track.selected)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit(|editor| editor.select(index as i32), cx);
                             })),
@@ -546,6 +542,7 @@ impl PianoRoll {
                         row
                     }
                 }))
+                .children(track_clips(editor, self.playhead, cx))
                 .child(history_controls(cx))
                 .child(super::history::open_button(cx))
                 .child(super::problems::open_button(cx)),
@@ -842,6 +839,165 @@ impl PianoRoll {
     }
 }
 
+pub(super) fn track_clip_row(
+    id: impl Into<ElementId>,
+    name: &str,
+    color: u32,
+    selected: bool,
+) -> Stateful<Div> {
+    button(id, name.to_owned())
+        .w_full()
+        .truncate()
+        .border_l_1()
+        .border_color(rgb(color & 0xffffff))
+        .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+}
+
+fn track_clips(editor: &Editor, playhead: Option<Ticks>, cx: &Context<PianoRoll>) -> Option<Div> {
+    let track = editor.track_rows().find(|track| track.selected)?;
+    let mut clips: Vec<_> = editor.clip_rows(track.id).collect();
+    if clips.is_empty() {
+        return None;
+    }
+    clips.sort_by_key(|clip| (clip.start, clip.id.0));
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .child(format!(
+                "{} · {}",
+                Key::MenuClipDisplay.get(ui_language()),
+                track.name
+            ))
+            .children(clips.into_iter().map(|clip| {
+                let id = clip.id;
+                let name = format!("{} · {}", clip.name, editor.signatures().bar_of(clip.start));
+                let row = track_clip_row(
+                    ("clip-list", id.0 as usize),
+                    &name,
+                    track.color,
+                    clip.selected,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.select_clip(id), cx);
+                }));
+                div().flex().flex_col().gap(px(4.)).child(row).children(
+                    clip.selected
+                        .then(|| clip_actions(editor, clip, playhead, cx)),
+                )
+            })),
+    )
+}
+
+pub(super) fn clip_actions(
+    editor: &Editor,
+    clip: ClipRow<'_>,
+    playhead: Option<Ticks>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let id = clip.id;
+    let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
+    let can_split = clip.start < cursor && cursor < clip.start + clip.content_length;
+    let split = button("clip-split", Key::MenuSplitAtPlayhead.get(ui_language()));
+    let split = if can_split {
+        split.on_click(cx.listener(move |view, _, _, cx| {
+            view.edit(|editor| editor.split_clip(id, cursor), cx);
+        }))
+    } else {
+        split.opacity(0.5)
+    };
+    let muted = clip.muted;
+    let looped = clip.length > clip.content_length;
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button("clip-duplicate", Key::CmdDuplicateClip.get(ui_language())).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.duplicate_clip(id), cx);
+                }),
+            ),
+        )
+        .child(split)
+        .child(
+            button("clip-mute", Key::MenuMuteClip.get(ui_language()))
+                .when(muted, |button| button.bg(rgb(0x26635f)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.set_clip_muted(id, !muted), cx);
+                })),
+        )
+        .child(
+            button("clip-loop", Key::MenuLoopClip.get(ui_language()))
+                .when(looped, |button| button.bg(rgb(0x26635f)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.toggle_clip_loop(id), cx);
+                })),
+        );
+    #[cfg(target_os = "android")]
+    let actions = {
+        let name = clip.name.to_owned();
+        actions.child(
+            button("clip-rename", Key::Rename.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.request_editor_text(
+                        Key::MenuRenameClip.get(ui_language()),
+                        &name,
+                        move |editor, value| editor.rename_clip(id, value),
+                        cx,
+                    );
+                },
+            )),
+        )
+    };
+    let actions = if clip.audio.is_none() {
+        actions.child(
+            button("clip-piano-roll", Panel::Roll.label())
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Roll, cx))),
+        )
+    } else {
+        actions
+    };
+    #[cfg(target_os = "android")]
+    let actions = actions.children(
+        clip.audio
+            .map(|audio| {
+                let gain = audio.gain_db;
+                [
+                    button("audio-clip-gain", Key::MenuClipGain.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                Key::SetClipGainTitle.get(ui_language()),
+                                &format!("{gain:.2}"),
+                                move |editor, text| {
+                                    editor.set_audio_clip_gain(id, text.trim().parse()?)
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+                    button("audio-clip-settings", Panel::AudioClip.label()).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.arrangement.audio_clip_back = Some(view.panel);
+                            view.show_panel(Panel::AudioClip, cx);
+                        },
+                    )),
+                ]
+            })
+            .into_iter()
+            .flatten(),
+    );
+    actions.child(
+        button("clip-delete", Key::MenuDelete.get(ui_language())).on_click(cx.listener(
+            move |view, _, _, cx| {
+                view.edit(|editor| editor.remove_clip(id), cx);
+            },
+        )),
+    )
+}
+
 fn track_actions(
     editor: &Editor,
     track: crate::editor::TrackRow<'_>,
@@ -1125,7 +1281,7 @@ pub(super) fn parameter_row(
                 .w_full()
                 .h(px(36.))
                 .px(px(12.))
-                .rounded(px(5.))
+                .rounded_full()
                 .border_1()
                 .border_color(rgb(0x3c4659))
                 .bg(rgb(0x242b38))

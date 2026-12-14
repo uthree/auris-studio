@@ -53,6 +53,9 @@ pub(super) struct ArrangementState {
     page: u32,
     overview: bool,
     more_controls: bool,
+    clip_tools: bool,
+    #[cfg(target_os = "android")]
+    pub(super) audio_clip_back: Option<Panel>,
     #[cfg(target_os = "android")]
     comments: bool,
     draw_mode: bool,
@@ -456,52 +459,41 @@ impl PianoRoll {
             )
             .child(self.punch_toggle("arrangement-punch", cx));
 
-        let selected_audio = editor
+        let clip_actions = editor
             .clip_rows(editor.track())
-            .find(|clip| clip.selected && clip.audio.is_some());
-        let audio_actions = selected_audio.map(|clip| {
-            let id = clip.id;
-            let start = clip.start;
-            let end = start + clip.content_length;
-            let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
-            let can_split = start < cursor && cursor < end;
-            let split_label = Key::MenuSplitAtPlayhead.get(ui_language());
-            let split = button("audio-clip-split", split_label);
-            let split = if can_split {
-                split.on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit(|editor| editor.split_audio_clip(id, cursor), cx);
-                }))
-            } else {
-                split.opacity(0.5)
-            };
-            let actions = div().flex().flex_wrap().gap(LANE_GAP).child(split);
-            #[cfg(target_os = "android")]
-            let actions = {
-                use auris_i18n::Key;
-                let gain = clip.audio.as_ref().map_or(0.0, |audio| audio.gain_db);
-                actions
+            .find(|clip| clip.selected)
+            .map(|clip| {
+                let track_color = editor
+                    .project()
+                    .track(editor.track())
+                    .map_or(0, |track| track.color.0);
+                let label = format!(
+                    "{} · {}  ⋯",
+                    Key::InspectorClip.get(ui_language()),
+                    clip.name
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(LANE_GAP)
                     .child(
-                        button("audio-clip-gain", Key::MenuClipGain.get(ui_language())).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.request_editor_text(
-                                    Key::SetClipGainTitle.get(ui_language()),
-                                    &format!("{gain:.2}"),
-                                    move |editor, text| {
-                                        editor.set_audio_clip_gain(id, text.trim().parse()?)
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
+                        super::controls::track_clip_row(
+                            "arrangement-clip-tools",
+                            &label,
+                            track_color,
+                            state.clip_tools,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.arrangement.clip_tools = !view.arrangement.clip_tools;
+                            cx.notify();
+                        })),
                     )
-                    .child(
-                        button("audio-clip-settings", Panel::AudioClip.label()).on_click(
-                            cx.listener(|view, _, _, cx| view.show_panel(Panel::AudioClip, cx)),
-                        ),
+                    .children(
+                        state
+                            .clip_tools
+                            .then(|| super::controls::clip_actions(editor, clip, playhead, cx)),
                     )
-            };
-            actions
-        });
+            });
         let ruler_lines = lines.clone();
         let ruler = div()
             .id("arrangement-ruler")
@@ -1034,7 +1026,7 @@ impl PianoRoll {
             }))
             .children(state.more_controls.then_some(extra))
             .children(comments)
-            .children(audio_actions)
+            .children((!placing).then_some(clip_actions).flatten())
             .children(automation_actions)
             .child(
                 div()

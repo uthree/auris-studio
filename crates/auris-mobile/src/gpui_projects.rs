@@ -218,7 +218,7 @@ impl PianoRoll {
         }
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
-        if open.is_some() {
+        if self.startup_open || open.is_some() {
             heading = heading.child(
                 button(
                     "project-back",
@@ -282,9 +282,7 @@ impl PianoRoll {
                                 "project-new",
                                 auris_i18n::Key::CmdNewProject.get(ui_language()),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.ask_project_name(NameAction::Create, "", cx)
-                            })),
+                            .on_click(cx.listener(|view, _, _, cx| view.new_empty_project(cx))),
                         )
                         .child(
                             button(
@@ -660,6 +658,10 @@ impl PianoRoll {
         });
     }
 
+    pub(super) fn new_empty_project(&mut self, cx: &mut Context<Self>) {
+        self.ask_project_name(NameAction::Create, "", cx);
+    }
+
     fn ask_project_name(&mut self, action: NameAction, initial: &str, cx: &mut Context<Self>) {
         let title = match action {
             NameAction::Create => auris_i18n::Key::CmdNewProject.get(ui_language()),
@@ -881,6 +883,10 @@ impl PianoRoll {
         self.pad_list = None;
         self.pad_choke = None;
         self.sample_layers = None;
+        if editor.is_ok() {
+            self.startup_open = false;
+            self.close_workshop();
+        }
         self.editor = editor;
         self.playhead = None;
         self.count_in_beats = 0;

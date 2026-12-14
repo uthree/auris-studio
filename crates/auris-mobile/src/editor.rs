@@ -1243,6 +1243,7 @@ impl Editor {
     pub(super) fn clip_rows(&self, track: TrackId) -> impl DoubleEndedIterator<Item = ClipRow<'_>> {
         let selected = self
             .selected_clip
+            .filter(|&id| self.session.project().track_of_clip(id).is_some())
             .or_else(|| self.clip().map(|clip| clip.id));
         let kind = self.session.project().track(track).map(|track| &track.kind);
         let notes = kind
@@ -1434,10 +1435,7 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn split_audio_clip(&mut self, id: ClipId, at: Ticks) -> Result<()> {
-        if self.session.project().audio_clip(id).is_none() {
-            return Err("The audio clip is no longer present".into());
-        }
+    pub(super) fn split_clip(&mut self, id: ClipId, at: Ticks) -> Result<()> {
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::SplitClip);
         match self.session.split_clip(id, at) {
@@ -1450,6 +1448,61 @@ impl Editor {
                 Err(error.into())
             }
         }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn duplicate_clip(&mut self, id: ClipId) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::DuplicateClip);
+        match self.session.duplicate_clip(id) {
+            Ok(copy) => {
+                self.finish_timeline_edit(follow);
+                self.select_clip(copy)
+            }
+            Err(error) => {
+                self.session.revert_transaction();
+                Err(error.into())
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_clip(&mut self, id: ClipId) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::DeleteClip);
+        if let Err(error) = self.session.remove_clip(id) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.finish_timeline_edit(follow);
+        if self.selected_clip == Some(id) {
+            self.selected_clip = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn toggle_clip_loop(&mut self, id: ClipId) -> Result<()> {
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(Edit::LoopClip);
+        if let Err(error) = self.session.toggle_clip_loop(id) {
+            self.session.revert_transaction();
+            return Err(error.into());
+        }
+        self.finish_timeline_edit(follow);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn set_clip_muted(&mut self, id: ClipId, muted: bool) -> Result<()> {
+        self.session.set_clip_muted(id, muted)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn rename_clip(&mut self, id: ClipId, name: &str) -> Result<()> {
+        self.session.rename_clip(id, name)?;
+        Ok(())
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
@@ -2617,6 +2670,18 @@ impl Editor {
     }
 
     #[cfg(target_os = "android")]
+    pub(super) fn from_workshop(
+        options: SessionOptions,
+        draft: auris_session::WorkshopDraft,
+        proposed_name: &str,
+    ) -> Result<Self> {
+        let session = Session::new(options)?;
+        let mut editor = Self::with_document(session, PathBuf::from(proposed_name), TrackId(0));
+        editor.adopt_workshop(draft)?;
+        Ok(editor)
+    }
+
+    #[cfg(target_os = "android")]
     pub(super) fn adopt_workshop(&mut self, draft: auris_session::WorkshopDraft) -> Result<()> {
         self.session.adopt_workshop_draft(draft)?;
         self.selected_clip = None;
@@ -3399,6 +3464,56 @@ mod tests {
     }
 
     #[test]
+    fn clip_actions_edit_one_clip_at_a_time_and_restore_the_selection_after_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let clip = editor.clip().unwrap().id;
+        let selected = |editor: &Editor| {
+            editor
+                .clip_rows(track)
+                .find(|row| row.selected)
+                .map(|row| row.id)
+        };
+
+        editor.duplicate_clip(clip).unwrap();
+        let copy = selected(&editor).unwrap();
+        assert_ne!(copy, clip);
+        editor.undo();
+        assert_eq!(selected(&editor), Some(clip));
+        editor.redo();
+        assert_eq!(selected(&editor), Some(copy));
+
+        editor.rename_clip(copy, "Second phrase").unwrap();
+        editor.set_clip_muted(copy, true).unwrap();
+        editor.toggle_clip_loop(copy).unwrap();
+        let row = editor.clip_rows(track).find(|row| row.id == copy).unwrap();
+        assert_eq!(row.name, "Second phrase");
+        assert!(row.muted);
+        assert!(row.length > row.content_length);
+        assert!(
+            !editor
+                .clip_rows(track)
+                .find(|row| row.id == clip)
+                .unwrap()
+                .muted
+        );
+
+        let cut = row.start + Ticks(row.content_length.raw() / 2);
+        editor.split_clip(copy, cut).unwrap();
+        let right = selected(&editor).unwrap();
+        assert!(
+            editor
+                .clip_rows(track)
+                .any(|row| row.id == right && row.start == cut)
+        );
+        editor.remove_clip(right).unwrap();
+        assert!(!editor.clip_rows(track).any(|row| row.id == right));
+        editor.undo();
+        assert!(editor.clip_rows(track).any(|row| row.id == right));
+    }
+
+    #[test]
     fn drawing_a_short_clip_selects_only_that_clip_for_note_edits() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -4072,7 +4187,7 @@ mod tests {
             )
             .unwrap();
         editor.set_audio_clip_gain(id, -6.0).unwrap();
-        editor.split_audio_clip(id, quarter * 2).unwrap();
+        editor.split_clip(id, quarter * 2).unwrap();
 
         let right = editor.selected_clip.unwrap();
         assert_ne!(id, right);
@@ -4123,7 +4238,7 @@ mod tests {
         let (_temp, mut editor, left) = open_editor_with_audio_clip();
         let quarter = Ticks::QUARTER;
         let cut = quarter * 2;
-        editor.split_audio_clip(left, cut).unwrap();
+        editor.split_clip(left, cut).unwrap();
         let right = editor.selected_clip.unwrap();
         let track = editor.track();
         assert!(

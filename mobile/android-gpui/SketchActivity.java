@@ -104,6 +104,7 @@ public final class SketchActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         if (savedState == null) {
             viewProject(getIntent());
         }
@@ -775,6 +776,68 @@ public final class SketchActivity extends NativeActivity {
         });
     }
 
+    // NativeActivity owns the surface input queue. Give the focused composer a
+    // separate input connection so Japanese composition and selection stay native.
+    private android.widget.PopupWindow composer;
+
+    public void focusComposer(String hint, String current, String action) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || composer != null) {
+                finishTextInput(false, "");
+                return;
+            }
+            final float density = getResources().getDisplayMetrics().density;
+            final int pad = Math.round(8 * density);
+            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(pad, pad, pad, pad);
+            row.setBackgroundColor(0xff171b24);
+            EditText input = new EditText(this);
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            input.setMinLines(2);
+            input.setMaxLines(4);
+            input.setTextSize(16);
+            input.setHint(hint);
+            input.setTextColor(0xffe0e8f5);
+            input.setHintTextColor(0xffa8b5c9);
+            input.setText(current);
+            input.setSelection(input.length());
+            row.addView(input, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
+            android.widget.Button send = new android.widget.Button(this);
+            send.setText(action);
+            send.setAllCaps(false);
+            send.setTextColor(0xffffffff);
+            android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+            background.setColor(0xff26635f);
+            background.setCornerRadius(24 * density);
+            send.setBackground(background);
+            row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, Math.round(48 * density)));
+            android.widget.PopupWindow bar = new android.widget.PopupWindow(row, -1, -2, true);
+            composer = bar;
+            bar.setOutsideTouchable(true);
+            bar.setTouchModal(false);
+            bar.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xff171b24));
+            bar.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+            bar.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            boolean[] submitted = {false};
+            send.setOnClickListener(v -> {
+                submitted[0] = true;
+                bar.dismiss();
+            });
+            bar.setOnDismissListener(() -> {
+                composer = null;
+                finishTextInput(true, (submitted[0] ? "S" : "D") + input.getText().toString());
+            });
+            bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
+            input.requestFocus();
+            input.post(() -> {
+                if (bar.isShowing()) getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+    }
+
     public void requestTextInput(String title, String current, boolean multiline, boolean secret) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
@@ -854,6 +917,7 @@ public final class SketchActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (composer != null) composer.dismiss();
         updateBackTarget(0);
         synchronized (this) {
             outputFocusClosed = true;

@@ -54,6 +54,7 @@ pub(super) enum Operation {
     Initialize(Location),
     Workshop(
         Box<(
+            Location,
             auris_session::workshop::Store,
             auris_session::workshop::Document,
         )>,
@@ -406,21 +407,25 @@ fn run(
         let active = most_recent(&store)?;
         update = HistoryUpdate::Opened;
         (store, active)
+    } else if let Operation::Workshop(request) = operation {
+        let (location, library, document) = *request;
+        let store = match store {
+            Some(store) => store,
+            None => location.store()?,
+        };
+        let id = auris_agent::workshop::handoff_into(&store, library, document)?;
+        let active = store.load(&id)?;
+        update = HistoryUpdate::Opened;
+        (store, active)
     } else {
         let store = store.ok_or("Open the project's conversations first")?;
         let mut active = active.ok_or("Choose a conversation first")?;
         let id = active.info.id.clone();
         let active = match operation {
-            Operation::Initialize(_) => unreachable!(),
+            Operation::Initialize(_) | Operation::Workshop(_) => unreachable!(),
             Operation::New => {
                 update = HistoryUpdate::Opened;
                 store.create()?
-            }
-            Operation::Workshop(request) => {
-                let (library, document) = *request;
-                let id = auris_agent::workshop::handoff_into(&store, library, document)?;
-                update = HistoryUpdate::Opened;
-                store.load(&id)?
             }
             Operation::Open(id) => {
                 update = HistoryUpdate::Opened;

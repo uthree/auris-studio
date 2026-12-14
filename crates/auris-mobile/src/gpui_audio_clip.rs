@@ -17,6 +17,10 @@ use super::{
 
 impl PianoRoll {
     pub(super) fn render_audio_clip_options(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let back = self
+            .arrangement
+            .audio_clip_back
+            .unwrap_or(Panel::Arrangement);
         let panel = div()
             .id("audio-clip-options")
             .flex_1()
@@ -31,9 +35,8 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .child(
-                        button("audio-clip-back", Panel::Arrangement.label()).on_click(
-                            cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx)),
-                        ),
+                        button("audio-clip-back", back.label())
+                            .on_click(cx.listener(move |view, _, _, cx| view.show_panel(back, cx))),
                     )
                     .child(history_controls(cx)),
             );

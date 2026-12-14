@@ -1116,6 +1116,44 @@ impl AgentPanel {
         !self.busy && self.can_manage_queue()
     }
 
+    fn composer_text(&self) -> &str {
+        self.history
+            .draft
+            .as_deref()
+            .or_else(|| {
+                self.history
+                    .active
+                    .as_ref()
+                    .map(|active| active.transcript.draft.as_str())
+            })
+            .unwrap_or_default()
+    }
+
+    fn send_label(&self) -> &'static str {
+        if self.busy || !self.history.queued().is_empty() {
+            Key::AgentQueue
+        } else {
+            Key::AgentSend
+        }
+        .get(ui_language())
+    }
+
+    fn submit_composer(&mut self) -> Result<(), String> {
+        if !self.can_compose() {
+            return Ok(());
+        }
+        let text = self.composer_text().trim().to_owned();
+        let files = self.draft_attachments().to_vec();
+        if text.is_empty() && files.is_empty() {
+            return Ok(());
+        }
+        self.settings.check_ready()?;
+        let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+        self.validate_attachments(&paths)?;
+        self.history
+            .request(Operation::Enqueue(Submission::Prompt { text, files }))
+    }
+
     fn open_input(&mut self, input: Input) -> Result<(), String> {
         let during_turn = matches!(input, Input::Prompt | Input::EditQueued(_) | Input::Search);
         if (self.busy && !during_turn) || !self.can_manage_queue() {
@@ -1161,25 +1199,17 @@ impl AgentPanel {
             ),
             Input::RelayToken => unreachable!(),
             Input::Prompt => {
-                let active = self
-                    .history
-                    .active
-                    .as_ref()
-                    .ok_or("Choose a conversation first")?;
-                if active.info.archived {
-                    return Err("Restore the conversation before sending messages".into());
+                if !self.can_compose() {
+                    return Ok(());
                 }
-                (
-                    if self.busy || !self.history.queued().is_empty() {
-                        Key::AgentQueue.get(ui_language())
-                    } else {
-                        Key::WorkshopMessage.get(ui_language())
-                    },
-                    self.history
-                        .draft
-                        .as_deref()
-                        .unwrap_or(&active.transcript.draft),
-                )
+                let receiver = crate::gpui_text_input::focus_composer(
+                    Key::WorkshopMessage.get(ui_language()),
+                    self.composer_text(),
+                    self.send_label(),
+                )?;
+                self.input = Some((input, receiver));
+                self.status = None;
+                return Ok(());
             }
             Input::Rename => (
                 Key::AgentRenameConversation.get(ui_language()),
@@ -1205,16 +1235,10 @@ impl AgentPanel {
                     .as_str(),
             ),
         };
-        if matches!(input, Input::Prompt) {
-            self.settings.check_ready()?;
-        }
         let receiver = request_text(
             title,
             current,
-            matches!(
-                input,
-                Input::Prompt | Input::EditQueued(_) | Input::SystemPrompt
-            ),
+            matches!(input, Input::EditQueued(_) | Input::SystemPrompt),
         )?;
         self.input = Some((input, receiver));
         self.status = None;
@@ -1222,6 +1246,15 @@ impl AgentPanel {
     }
 
     fn apply_input(&mut self, input: Input, value: &str) -> Result<(), String> {
+        if matches!(input, Input::Prompt) {
+            if let Some(text) = value.strip_prefix('D') {
+                self.history.draft = Some(text.to_owned());
+            } else if let Some(text) = value.strip_prefix('S') {
+                self.history.draft = Some(text.to_owned());
+                return self.submit_composer();
+            }
+            return Ok(());
+        }
         if matches!(input, Input::SystemPrompt) {
             let mut settings = self.settings.clone();
             settings.system_prompt = auris_agent::system_prompt_override(value);
@@ -1252,20 +1285,8 @@ impl AgentPanel {
             );
             return Ok(());
         }
-        if value.is_empty()
-            && (!matches!(input, Input::Prompt) || self.draft_attachments().is_empty())
-        {
+        if value.is_empty() {
             return Ok(());
-        }
-        if matches!(input, Input::Prompt) {
-            self.history.draft = Some(value.to_owned());
-            let files = self.draft_attachments().to_vec();
-            let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-            self.validate_attachments(&paths)?;
-            return self.history.request(Operation::Enqueue(Submission::Prompt {
-                text: value.to_owned(),
-                files,
-            }));
         }
         if let Input::EditQueued(index) = input {
             return self.history.request(Operation::EditQueued {
@@ -2014,6 +2035,24 @@ impl AgentPanel {
         Ok(())
     }
 
+    fn poll_connection_input(&mut self) {
+        if let Some((input, receiver)) = &self.input {
+            let input = *input;
+            match receiver.try_recv() {
+                Ok(value) => {
+                    self.input = None;
+                    if let Some(value) = value
+                        && let Err(error) = self.apply_input(input, &value)
+                    {
+                        self.status = Some(error);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.input = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
     fn poll(&mut self, editor: &mut Editor) {
         if let Some(picker) = &mut self.models {
             picker.poll();
@@ -2101,21 +2140,7 @@ impl AgentPanel {
         if let Err(error) = self.poll_attachment_picker() {
             self.status = Some(error);
         }
-        if let Some((input, receiver)) = &self.input {
-            let input = *input;
-            match receiver.try_recv() {
-                Ok(value) => {
-                    self.input = None;
-                    if let Some(value) = value
-                        && let Err(error) = self.apply_input(input, &value)
-                    {
-                        self.status = Some(error);
-                    }
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.input = None,
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        }
+        self.poll_connection_input();
         if let Some(job) = self.job.take() {
             let result = if !job.document.matches(editor.session()) {
                 job.flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2218,7 +2243,23 @@ impl PianoRoll {
     ) {
         self.agent.history.browser = false;
         self.agent.history.confirm_delete = false;
-        self.agent_operation(Operation::Workshop(Box::new((library, document))), cx);
+        let location = self
+            .editor
+            .as_ref()
+            .map_err(|_| "Open a project first".to_owned())
+            .and_then(|editor| {
+                Location::for_editor(
+                    editor,
+                    self.agent.path.as_deref().and_then(std::path::Path::parent),
+                )
+            });
+        match location {
+            Ok(location) => self.agent_operation(
+                Operation::Workshop(Box::new((location, library, document))),
+                cx,
+            ),
+            Err(error) => self.agent.status = Some(error),
+        }
     }
 
     fn show_agent_conversation(&mut self, id: String, cx: &mut Context<Self>) {
@@ -2370,6 +2411,11 @@ impl PianoRoll {
                     .update(cx, |view, cx| {
                         if let Ok(editor) = &mut view.editor {
                             view.agent.poll(editor);
+                        } else {
+                            if let Some(picker) = &mut view.agent.models {
+                                picker.poll();
+                            }
+                            view.agent.poll_connection_input();
                         }
                         cx.notify();
                         if view
@@ -2748,7 +2794,9 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(super::gpui_roll::workshop_button(cx))
+                    .when(!self.startup_open, |row| {
+                        row.child(super::gpui_roll::workshop_button(cx))
+                    })
                     .child(
                         button(
                             "agent-effort",
@@ -2968,6 +3016,9 @@ impl PianoRoll {
                         }),
                 )
             }));
+        if self.startup_open {
+            return frame.children(self.agent.status.clone()).child(setup);
+        }
         let awaiting = self.agent.pending.is_some();
         let transcript =
             div()
@@ -3221,11 +3272,6 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children(self.agent.can_compose().then(|| {
-                        button("agent-compose-queued", Key::AgentQueue.get(ui_language())).on_click(
-                            cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
-                        )
-                    }))
                     .children((!self.agent.stop_requested).then(|| {
                         button("agent-stop", Key::AgentStop.get(ui_language())).on_click(
                             cx.listener(|view, _, _, cx| {
@@ -3291,11 +3337,6 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children(self.agent.can_compose().then(|| {
-                        button("agent-compose", Key::WorkshopMessage.get(ui_language())).on_click(
-                            cx.listener(|view, _, _, cx| view.agent_input(Input::Prompt, cx)),
-                        )
-                    }))
                     .child(
                         button("agent-undo", auris_i18n::Key::CmdUndo.get(ui_language())).on_click(
                             cx.listener(|view, _, _, cx| {
@@ -3311,5 +3352,54 @@ impl PianoRoll {
                     )
                     .children(attach_files())
             })
+            .when(
+                self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
+                |frame| {
+                    let text = self.agent.composer_text();
+                    frame.child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap(px(6.))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("agent-inline-message")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h(px(58.))
+                                    .max_h(px(104.))
+                                    .overflow_y_scroll()
+                                    .rounded(px(14.))
+                                    .p(px(10.))
+                                    .bg(rgb(0x252e40))
+                                    .text_color(rgb(if text.is_empty() {
+                                        0xa8b5c9
+                                    } else {
+                                        0xe0e8f5
+                                    }))
+                                    .child(if text.is_empty() {
+                                        Key::WorkshopMessage.get(ui_language()).to_owned()
+                                    } else {
+                                        text.to_owned()
+                                    })
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.agent_input(Input::Prompt, cx)
+                                    })),
+                            )
+                            .child(
+                                button("agent-send", self.agent.send_label())
+                                    .min_h(px(44.))
+                                    .rounded_full()
+                                    .bg(rgb(0x26635f))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.agent.status = view.agent.submit_composer().err();
+                                        view.watch_agent_if_needed(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
     }
 }

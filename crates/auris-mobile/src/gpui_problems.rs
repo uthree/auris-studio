@@ -278,7 +278,7 @@ impl PianoRoll {
                         .min_h(px(36.))
                         .p(px(8.))
                         .bg(rgb(0x354760))
-                        .rounded(px(5.))
+                        .rounded_full()
                         .whitespace_normal()
                         .child(label)
                         .on_click(cx.listener(move |view, _, _, cx| {

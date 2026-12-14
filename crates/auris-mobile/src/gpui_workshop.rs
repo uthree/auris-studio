@@ -88,6 +88,7 @@ pub(super) struct State {
     archived: bool,
     show_memory: bool,
     correction: Option<Correction>,
+    pub(super) show_connection: bool,
     updating_preferences: bool,
     confirm_forget: bool,
     menu: Option<String>,
@@ -174,12 +175,17 @@ impl State {
 }
 
 pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("open-workshop", t(Key::WorkshopTitle)).on_click(cx.listener(|view, _, _, cx| {
-        view.close_agent_file_preview();
-        let state = &mut view.workshop;
+    button("open-workshop", t(Key::WorkshopTitle))
+        .on_click(cx.listener(|view, _, _, cx| view.open_workshop(cx)))
+}
+
+impl PianoRoll {
+    pub(super) fn open_workshop(&mut self, cx: &mut Context<Self>) {
+        self.close_agent_file_preview();
+        let state = &mut self.workshop;
         state.open = true;
         if state.worker.is_none() {
-            match view
+            match self
                 .agent
                 .workshop_store()
                 .and_then(|store| Workshop::start(store, Default::default()))
@@ -246,7 +252,15 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
             }));
         }
         cx.notify();
-    }))
+    }
+
+    fn can_use_workshop_candidate(&self) -> bool {
+        if self.startup_open {
+            self.projects.is_some() && self.agent.can_leave_project().is_ok()
+        } else {
+            self.agent.can_open_workshop()
+        }
+    }
 }
 
 /// Touch counterpart to Atelier's waveform scrubber, using the same bounded peak bins.
@@ -593,6 +607,14 @@ impl PianoRoll {
         }
     }
 
+    pub(super) fn back_from_workshop(&mut self) {
+        if self.workshop.show_connection {
+            self.workshop.show_connection = false;
+        } else {
+            self.close_workshop();
+        }
+    }
+
     pub(super) fn close_workshop(&mut self) {
         self.resolve_transfer(false);
         self.stop_workshop_audio();
@@ -605,6 +627,7 @@ impl PianoRoll {
         self.workshop.show_memory = false;
         self.workshop.confirm_forget = false;
         self.workshop.open = false;
+        self.workshop.show_connection = false;
         // Keep draining snapshots while a composition runs behind another panel.
     }
     fn save_correction(&mut self, cx: &mut Context<Self>) {
@@ -743,12 +766,23 @@ impl PianoRoll {
                     auris_i18n::Key::WorkshopBack.get(ui_language()),
                 )
                 .on_click(cx.listener(|view, _, _, cx| {
-                    view.close_workshop();
+                    view.back_from_workshop();
                     cx.notify();
                 })),
             )
             .child(t(Key::WorkshopTitle));
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
+        if state.show_connection {
+            return frame.child(header).child(self.render_agent(cx));
+        }
+        if self.startup_open && !state.pending() {
+            header = header.child(button("workshop-connection", t(Key::Settings)).on_click(
+                cx.listener(|view, _, _, cx| {
+                    view.workshop.show_connection = true;
+                    cx.notify();
+                }),
+            ));
+        }
         if let Some(name) = &state.saved {
             header = header.child(div().w_full().child(format!("Saved · {name}")));
         }
@@ -1439,7 +1473,7 @@ impl PianoRoll {
                         .id(("song-tools-toggle", id as usize))
                         .flex_none()
                         .bg(rgb(0x354760))
-                        .rounded(px(5.))
+                        .rounded_full()
                         .p(px(9.))
                         .when(total.failed > 0, |d| d.text_color(rgb(0xffafa2)))
                         .child(format!("{marker} {label}"))
@@ -1607,7 +1641,7 @@ impl PianoRoll {
                 source.is_some(),
                 s.planning
                     || !s.progress.is_empty()
-                    || !self.agent.can_open_workshop()
+                    || !self.can_use_workshop_candidate()
                     || self
                         .editor
                         .as_ref()
@@ -1728,7 +1762,7 @@ impl PianoRoll {
                 },
             );
             let buttons = super::workshop_ui::candidate_actions(px(6.), select, open, retry, save);
-            if controls.open {
+            if controls.open && !self.startup_open {
                 card = card.child(div().text_sm().text_color(rgb(0xb7c7dd)).child(format!(
                     "{} · {}",
                     t(Key::WorkshopOpenEditor),
@@ -1752,7 +1786,7 @@ impl PianoRoll {
         source: CandidateProject,
         cx: &mut Context<Self>,
     ) {
-        if self.workshop.pending() || !self.agent.can_open_workshop() {
+        if self.workshop.pending() || !self.can_use_workshop_candidate() {
             return;
         }
         let Some(snapshot) = self.workshop.snapshot.as_ref() else {
@@ -1765,9 +1799,17 @@ impl PianoRoll {
             return;
         }
         let selected = snapshot.document.selected;
-        let Ok(editor) = &self.editor else { return };
-        let document = editor.document().to_owned();
-        let revision = editor.session().revision();
+        let from_startup = self.startup_open;
+        let current = |view: &Self| {
+            view.editor
+                .as_ref()
+                .ok()
+                .map(|editor| (editor.document().to_owned(), editor.session().revision()))
+        };
+        let project = current(self);
+        if !from_startup && project.is_none() {
+            return;
+        }
         self.stop_workshop_audio();
         self.close_agent_file_preview();
         self.workshop.opening = Some(cx.spawn(async move |view, cx| {
@@ -1781,18 +1823,14 @@ impl PianoRoll {
                     job.detach();
                 }
                 let result = v.agent.can_leave_project().and_then(|_| {
-                    let editor = v
-                        .editor
-                        .as_mut()
-                        .map_err(|_| "Open a project first".to_string())?;
                     let snapshot = v.workshop.snapshot.as_ref().ok_or("No song conversation")?;
                     if !v.workshop.open
                         || v.workshop.pending()
                         || snapshot.planning
                         || !snapshot.progress.is_empty()
-                        || !v.agent.can_open_workshop()
-                        || editor.document() != document
-                        || editor.session().revision() != revision
+                        || !v.can_use_workshop_candidate()
+                        || v.startup_open != from_startup
+                        || current(v) != project
                         || snapshot.document.selected != selected
                         || !source.is_current(snapshot, &thread, id)
                     {
@@ -1803,7 +1841,21 @@ impl PianoRoll {
                     let library = v.agent.workshop_store()?;
                     let mut conversation = snapshot.document.clone();
                     conversation.selected = Some(id);
-                    editor.adopt_workshop(draft?).map_err(|e| e.to_string())?;
+                    let draft = draft?;
+                    if from_startup {
+                        v.prepare_project_switch().map_err(|e| e.to_string())?;
+                        let editor = v
+                            .project_library()
+                            .and_then(|projects| projects.workshop_project(draft))
+                            .map_err(|e| e.to_string())?;
+                        v.replace_project(Ok(editor));
+                    } else {
+                        v.editor
+                            .as_mut()
+                            .map_err(|_| "Open a project first".to_string())?
+                            .adopt_workshop(draft)
+                            .map_err(|e| e.to_string())?;
+                    }
                     Ok((library, conversation))
                 });
                 match result {

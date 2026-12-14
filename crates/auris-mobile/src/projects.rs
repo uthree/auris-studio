@@ -321,6 +321,12 @@ impl ProjectLibrary {
         Editor::open_document(&entry.document, self.options.clone())
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn workshop_project(&self, draft: auris_session::WorkshopDraft) -> Result<Editor> {
+        let title = auris_i18n::Key::DocumentUntitled.get(crate::gpui_roll::ui_language());
+        Editor::from_workshop(self.options.clone(), draft, &format!("{title}.auris"))
+    }
+
     pub(super) fn create(&self, name: &str) -> Result<Editor> {
         let (slot, path) = self.reserve(name)?;
         let editor = Editor::new_document(&path, self.options.clone())?;

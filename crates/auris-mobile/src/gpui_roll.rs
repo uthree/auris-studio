@@ -47,6 +47,10 @@ use crate::{
 mod projects;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_startup.rs"]
+mod startup;
+
+#[cfg(target_os = "android")]
 #[path = "gpui_project_share.rs"]
 mod project_share;
 
@@ -326,6 +330,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     project_browser: projects::ProjectBrowser,
     #[cfg(target_os = "android")]
+    pub(super) startup_open: bool,
+    #[cfg(target_os = "android")]
     android_app: android_activity::AndroidApp,
     #[cfg(target_os = "android")]
     back: back::Navigation,
@@ -503,6 +509,8 @@ impl PianoRoll {
             retired_agent_images: Vec::new(),
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            startup_open: projects.is_some(),
             #[cfg(target_os = "android")]
             android_app,
             #[cfg(target_os = "android")]
@@ -843,6 +851,14 @@ impl Render for PianoRoll {
                 .child(message)
         }));
         #[cfg(target_os = "android")]
+        if self.startup_open && self.workshop.open {
+            return panel.child(self.render_workshop(cx));
+        }
+        #[cfg(target_os = "android")]
+        if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
+            return panel.child(self.render_startup(cx));
+        }
+        #[cfg(target_os = "android")]
         if self.projects.is_some()
             && (self.project_browser.open
                 || self.project_browser.about.is_some()
@@ -890,6 +906,7 @@ impl Render for PianoRoll {
                         "curve-projects",
                         auris_i18n::Key::MobileProjects.get(ui_language()),
                     )
+                    .rounded(px(5.))
                     .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                 )
                 .child(
@@ -923,6 +940,7 @@ impl Render for PianoRoll {
             "agent-panel",
             auris_i18n::Key::AgentPanel.get(ui_language()),
         )
+        .rounded(px(5.))
         .bg(rgb(if self.panel == Panel::Agent {
             0x26635f
         } else {
@@ -974,6 +992,7 @@ impl Render for PianoRoll {
                 #[cfg(target_os = "android")]
                 let sound_subpanel = sound_subpanel || self.panel == Panel::TimbreMap;
                 button(("panel", tab as usize), tab.label())
+                    .rounded(px(5.))
                     .bg(rgb(
                         if self.panel == tab || (tab == Panel::Sound && sound_subpanel) {
                             0x26635f
@@ -996,6 +1015,7 @@ impl Render for PianoRoll {
                     "projects",
                     auris_i18n::Key::MobileProjects.get(ui_language()),
                 )
+                .rounded(px(5.))
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.show_projects(cx);
                 })),
@@ -1152,7 +1172,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .h(px(36.))
         .flex()
         .items_center()
-        .rounded(px(5.))
+        .rounded_full()
         .bg(rgb(0x354760))
         .child(label.into())
 }

@@ -99,11 +99,17 @@ thread_local! {
 
 /// Who answers a key event: GPUI or the Activity.
 ///
-/// Every key stays with GPUI except Back when nothing in the app consumed it:
-/// that one falls through so the Activity leaves the app as Android expects.
+/// Android controls media volume. Back falls through when GPUI did not consume it.
 /// The Activity only acts when it sees both halves of the press, so the key-up
 /// follows what happened to its key-down.
 fn key_falls_through_to_activity(key_code: i32, is_down: bool, consumed_by_gpui: bool) -> bool {
+    use super::keyboard::{AKEYCODE_VOLUME_DOWN, AKEYCODE_VOLUME_MUTE, AKEYCODE_VOLUME_UP};
+    if matches!(
+        key_code,
+        AKEYCODE_VOLUME_UP | AKEYCODE_VOLUME_DOWN | AKEYCODE_VOLUME_MUTE
+    ) {
+        return true;
+    }
     if key_code != super::keyboard::AKEYCODE_BACK {
         return false;
     }
@@ -1647,6 +1653,10 @@ mod tests {
         assert!(key_falls_through_to_activity(back, false, false));
 
         // Every other key stays with GPUI, consumed or not.
+        for volume in [24, 25, 164] {
+            assert!(key_falls_through_to_activity(volume, true, true));
+            assert!(key_falls_through_to_activity(volume, false, false));
+        }
         assert!(!key_falls_through_to_activity(66, true, false));
         assert!(!key_falls_through_to_activity(66, false, false));
     }
