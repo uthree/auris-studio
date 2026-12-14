@@ -369,6 +369,15 @@ pub fn default_system_prompt() -> String {
     include_str!("prompts/core.md").to_owned()
 }
 
+/// Store only the user's override so resetting follows future changes to the default.
+pub fn system_prompt_override(text: &str) -> String {
+    if text.trim().is_empty() || text == include_str!("prompts/core.md") {
+        String::new()
+    } else {
+        text.to_owned()
+    }
+}
+
 /// Resolves the user's replacement prompt, preserving its text exactly unless blank.
 ///
 /// This is the *editable* text Settings shows; what a model receives is
@@ -1648,6 +1657,9 @@ mod tests {
         let mut defaults = prefs;
         defaults.system_prompt = " \n ".into();
         assert_eq!(system_prompt(&defaults), default_system_prompt());
+        assert!(system_prompt_override(&default_system_prompt()).is_empty());
+        assert!(system_prompt_override("  \n").is_empty());
+        assert_eq!(system_prompt_override("  line\n  two  "), "  line\n  two  ");
     }
 
     #[test]

@@ -104,13 +104,7 @@ impl AgentSettings {
             output_tokens: self.prefs.output_tokens,
             max_tool_failures: self.prefs.max_tool_failures,
             max_tool_calls: self.prefs.max_tool_calls,
-            system_prompt: if prompt.trim().is_empty()
-                || prompt == auris_agent::default_system_prompt()
-            {
-                String::new()
-            } else {
-                prompt.to_owned()
-            },
+            system_prompt: auris_agent::system_prompt_override(prompt),
         }
     }
 
@@ -178,11 +172,7 @@ impl AgentSettings {
             output_tokens: prefs.output_tokens,
             max_tool_failures: prefs.max_tool_failures,
             max_tool_calls: prefs.max_tool_calls,
-            system_prompt: if prompt.content() == auris_agent::default_system_prompt() {
-                String::new()
-            } else {
-                prefs.system_prompt.clone()
-            },
+            system_prompt: auris_agent::system_prompt_override(prompt.content()),
         };
         let inputs: [crate::ui::text_input::MirroredInput; 6] = std::array::from_fn(|index| {
             crate::ui::text_input::MirroredInput::new(
@@ -567,12 +557,7 @@ impl SettingsWindow {
         self.agent.prefs.opencode_path = self.agent.fields[4].content().trim().to_owned();
         self.agent.prefs.antigravity_path = self.agent.fields[5].content().trim().to_owned();
         let prompt = self.agent.fields[AgentSettings::PROMPT_FIELD].content();
-        self.agent.prefs.system_prompt =
-            if prompt.trim().is_empty() || prompt == auris_agent::default_system_prompt() {
-                String::new()
-            } else {
-                prompt.to_owned()
-            };
+        self.agent.prefs.system_prompt = auris_agent::system_prompt_override(prompt);
         let draft = self.agent.prefs.clone();
         let selected_connection = self.agent.selected_connection.clone();
         let result = self.app.update(cx, move |app, cx| {

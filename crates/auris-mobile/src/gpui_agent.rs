@@ -66,6 +66,7 @@ enum Input {
     RelayToken,
     Model,
     ModelSearch,
+    SystemPrompt,
     Prompt,
     Rename,
     Search,
@@ -1130,8 +1131,18 @@ impl AgentPanel {
             self.status = None;
             return Ok(());
         }
+        let default_prompt;
         let profile = self.settings.profile();
         let (title, current) = match input {
+            Input::SystemPrompt => {
+                let prompt = if self.settings.system_prompt.is_empty() {
+                    default_prompt = auris_agent::default_system_prompt();
+                    default_prompt.as_str()
+                } else {
+                    self.settings.system_prompt.as_str()
+                };
+                (Key::AgentSystemPrompt.get(ui_language()), prompt)
+            }
             Input::Server => (
                 Key::AgentUrlLabel.get(ui_language()),
                 profile.server.as_str(),
@@ -1200,7 +1211,10 @@ impl AgentPanel {
         let receiver = request_text(
             title,
             current,
-            matches!(input, Input::Prompt | Input::EditQueued(_)),
+            matches!(
+                input,
+                Input::Prompt | Input::EditQueued(_) | Input::SystemPrompt
+            ),
         )?;
         self.input = Some((input, receiver));
         self.status = None;
@@ -1208,6 +1222,11 @@ impl AgentPanel {
     }
 
     fn apply_input(&mut self, input: Input, value: &str) -> Result<(), String> {
+        if matches!(input, Input::SystemPrompt) {
+            let mut settings = self.settings.clone();
+            settings.system_prompt = auris_agent::system_prompt_override(value);
+            return self.save_connection(settings);
+        }
         let value = value.trim();
         if matches!(input, Input::ModelSearch) {
             if let Some(picker) = &mut self.models {
@@ -1285,6 +1304,7 @@ impl AgentPanel {
             settings.persist(path)?;
         }
         let policy_changed = self.settings.policy != settings.policy
+            || self.settings.system_prompt != settings.system_prompt
             || self.settings.max_tool_calls != settings.max_tool_calls
             || self.settings.max_tool_failures != settings.max_tool_failures
             || self.settings.auto_compact_percent != settings.auto_compact_percent;
@@ -1460,57 +1480,17 @@ impl AgentPanel {
         let request = json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments,
             "auto_compact_percent": self.settings.auto_compact_percent.unwrap_or(85)});
         self.scroll.scroll_to_bottom();
-        let mut preferences = AgentPreferences {
-                policy: self.settings.policy.clone(),
-                withheld_tools,
-                system_prompt: concat!(
-                    "Help the user edit the open Auris sketch. Inspect the project before editing. ",
-                    "For a reported problem use lint_project, apply_lint_fixes only for the requested current ids, then lint again. ",
-                    "Pass audio=true to measure sound. Only use ignore_lint if asked to ignore a finding, with the user’s reason. ",
-                    "Use inline edit_notes with its expected revision. ",
-                    "Use suggest_harmony to propose chords from pitched melody clips. ",
-                    "Use layer to add, read, shape or detach a layer. Edit notes on its source while linked. ",
-                    "Read comments in inspect_project before editing and respect them unless instructed otherwise. Use edit_comments only for annotations. Remove a comment only on explicit request. ",
-                    "Use edit_harmony to apply the requested chords, key or section to the requested bars. ",
-                    "Put each bar of chords in one array entry and inspect the song after writing. ",
-                    "For backing around existing melodies use accompaniment with a fresh revision, explicit protected and foreground clip IDs and separate backing tracks. Only regenerate requested backing clips. ",
-                    "Use generate_phrase for new parts, then read_notes to check the result. Read edit_recipe before regenerating. ",
-                    "Use melody_shape to check a lead and arrangement_shape to check the whole score. Both analyze written notes, not rendered audio. ",
-                    "Only replace hand edits or remap existing drum clips with set_drum_assignment when explicitly requested. ",
-                    "Use offer_choices when you need a selection, then end your turn. ",
-                    "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
-                    "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
-                    "Use existing tracks if the user asks to change their sound. ",
-                    "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
-                    "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
-                    "For non-destructive playing changes inspect_performance before and after set_performance. ",
-                    "Use set_loop for playback loops in whole bars. ",
-                    "Find available operations with discover_tools and capabilities. Check tool_help before unfamiliar edits. Use search_documentation for Auris workflows. ",
-                    "Page large results with read_report using the returned report_id, report_path and next_offset. Never repeat an edit just to read its result. ",
-                    "For multi-turn composition, read production_record after inspecting the project. Track the user’s intent, unresolved lyrics and synthesis, and protected lead tracks there. ",
-                    "Use its enter_phase and set_roles operations for staged composition. Follow current phase locks. Never treat saved notes as permission. ",
-                    "Use search_instruments for built-ins, factory sounds and loaded SoundFonts. Copy the exact returned id to set_instrument. Retry indexing without refresh. Use instrument_diagnostics for search errors. ",
-                    "Use list_voices to discover installed voices and set_singer_voice only with a returned path. Follow next_speaker_offset with speaker_offset on the same list_voices page to find the requested VOICEVOX style before selection. After selecting a voice, check speakers with inspect_singer. ",
-                    "Use sing when asked to render a take, then verify with inspect_singer. Remote VOICEVOX requires manual confirmation in the Sound panel. ",
-                    "For singers use inspect_singer and read_notes first. Keep original spelling in write_lyrics text and supply kana reading separately for Japanese. ",
-                    "write_lyrics also places captions. Use edit_lyrics for caption-only edits and edit_vocal_notes with the latest read_notes revision for pronunciation and ornaments. ",
-                    "For automation read the target first, use absolute song ticks and native units with its current expected_revision. ",
-                    "Merge unless asked to replace the whole lane. Use hold for discrete controls. ",
-                    "Read edit_timeline before tempo or meter changes. Use edit_clip with stable clip IDs and absolute ticks. ",
-                    "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
-                    "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
-                    "Use normalize_mix to finish the mix after the last fader or sound change. Omit target_lufs unless the user specifies it. Report measured values and any shortfall. ",
-                    "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
-                    "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
-                    "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
-                    "The host enforces the selected permission mode. Reply in the user's language.",
-                ).into(),
-                ..self.preferences()
-            };
-        preferences.system_prompt.push(' ');
-        preferences
-            .system_prompt
-            .push_str(agent_modes::instruction(self.settings.policy.mode));
+        let base = if self.settings.system_prompt.is_empty() {
+            auris_agent::default_system_prompt()
+        } else {
+            self.settings.system_prompt.clone()
+        };
+        let preferences = AgentPreferences {
+            policy: self.settings.policy.clone(),
+            withheld_tools,
+            system_prompt: agent_modes::chat_prompt(&base, self.settings.policy.mode),
+            ..self.preferences()
+        };
         let worker = self.conversation_worker(preferences, prepared.memory)?;
         worker.send(&request.to_string())?;
         self.worker = Some(worker);
@@ -2519,6 +2499,50 @@ impl PianoRoll {
                         .child(Key::AgentOutputTokensHelp.get(ui_language())),
                 );
             }
+            rows = rows
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .flex_shrink_0()
+                        .gap(px(6.))
+                        .child(
+                            button(
+                                "agent-system-prompt",
+                                Key::AgentSystemPrompt.get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.agent_input(Input::SystemPrompt, cx)
+                            })),
+                        )
+                        .when(!settings.system_prompt.is_empty(), |row| {
+                            row.child(
+                                button(
+                                    "agent-system-prompt-reset",
+                                    Key::AgentPromptReset.get(ui_language()),
+                                )
+                                .min_h(px(44.))
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        if view.agent.can_switch_conversation() {
+                                            let mut settings = view.agent.settings.clone();
+                                            settings.system_prompt.clear();
+                                            view.agent.status =
+                                                view.agent.save_connection(settings).err();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .flex_shrink_0()
+                        .child(Key::AgentSystemPromptHelp.get(ui_language())),
+                );
             let prefs = settings.preferences();
             for (field, help, id, current) in [
                 (
