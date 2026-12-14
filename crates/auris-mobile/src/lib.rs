@@ -10,6 +10,8 @@ mod editor;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_arguments;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_modes;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_markdown;

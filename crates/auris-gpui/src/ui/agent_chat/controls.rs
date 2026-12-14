@@ -84,6 +84,7 @@ pub(super) fn mode_warns(mode: Mode) -> bool {
 
 #[cfg(test)]
 use super::super::agent_approval::approval_summary;
+use super::super::agent_approval::mode_key;
 
 /// A read-only turn keeps the user's rules but not their mode: plan mode refuses every change,
 /// even under an allow rule or bypass, and leaves reads and network questions as they were.
@@ -96,16 +97,6 @@ pub(super) fn turn_policy(
         policy.mode = Mode::Plan;
     }
     policy
-}
-
-fn mode_key(mode: Mode) -> Key {
-    match mode {
-        Mode::ReadOnly => Key::AgentReadOnly,
-        Mode::Edit => Key::AgentEditMode,
-        Mode::AutoReview => Key::AgentAutoReview,
-        Mode::Plan => Key::AgentPlanMode,
-        Mode::Bypass => Key::AgentBypassMode,
-    }
 }
 
 pub(crate) fn effort_key(effort: ReasoningEffort) -> Key {

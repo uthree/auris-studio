@@ -2,8 +2,19 @@
 #[cfg(target_os = "android")]
 use crate::gpui;
 use auris_i18n::Key;
-use auris_session::agent_policy::Operation;
+use auris_session::agent_policy::{Mode, Operation};
 use gpui::{Div, div, prelude::*};
+
+/// Label the same permission mode in both agent panels.
+pub(crate) fn mode_key(mode: Mode) -> Key {
+    match mode {
+        Mode::ReadOnly => Key::AgentReadOnly,
+        Mode::Edit => Key::AgentEditMode,
+        Mode::AutoReview => Key::AgentAutoReview,
+        Mode::Plan => Key::AgentPlanMode,
+        Mode::Bypass => Key::AgentBypassMode,
+    }
+}
 
 /// What an operation awaiting approval would do, in words, when its kind says so with
 /// certainty. `None` leaves the card to the operation's own name and arguments.

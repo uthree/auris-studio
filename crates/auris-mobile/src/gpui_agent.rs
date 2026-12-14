@@ -22,6 +22,7 @@ use crate::{
 mod agent_approval;
 #[path = "../../auris-gpui/src/ui/agent_vocal_progress.rs"]
 mod agent_vocal_progress;
+use crate::agent_modes;
 use agent_vocal_progress::VocalProgress;
 #[path = "../../auris-gpui/src/ui/agent_transcript.rs"]
 mod agent_transcript;
@@ -961,6 +962,7 @@ pub(super) struct AgentPanel {
     pending_problem: Option<String>,
     settings: Connection,
     choosing_provider: bool,
+    choosing_mode: bool,
     path: Option<PathBuf>,
     voice_shelf: Option<PathBuf>,
     input: Option<(Input, mpsc::Receiver<Option<String>>)>,
@@ -997,6 +999,7 @@ impl AgentPanel {
             auditions: Default::default(),
             pending_problem: None,
             choosing_provider: false,
+            choosing_mode: false,
             path,
             voice_shelf,
             input: None,
@@ -1237,8 +1240,13 @@ impl AgentPanel {
                 .map_err(|error| error.to_string())?;
             file.persist(path).map_err(|error| error.to_string())?;
         }
+        let mode_changed = self.settings.mode != settings.mode;
         self.settings = settings;
-        self.pause_queue_for_connection_change();
+        if mode_changed {
+            self.queue_paused = !self.history.queued().is_empty();
+        } else {
+            self.pause_queue_for_connection_change();
+        }
         Ok(())
     }
 
@@ -1373,7 +1381,8 @@ impl AgentPanel {
         let request =
             json!({"say":say, "display":prepared.prompt, "attachments":prepared.attachments});
         self.scroll.scroll_to_bottom();
-        let preferences = AgentPreferences {
+        let mut preferences = AgentPreferences {
+                policy: agent_modes::policy(self.settings.mode),
                 withheld_tools,
                 system_prompt: concat!(
                     "Help the user edit the open Auris sketch. Inspect the project before editing. ",
@@ -1413,6 +1422,10 @@ impl AgentPanel {
                 ).into(),
                 ..self.preferences()
             };
+        preferences.system_prompt.push(' ');
+        preferences
+            .system_prompt
+            .push_str(agent_modes::instruction(self.settings.mode));
         let worker = match self.settings.provider {
             Provider::Ollama => Worker::spawn_conversation(preferences, prepared.memory)?,
             Provider::Relay => Worker::spawn_relay_conversation(
@@ -1661,7 +1674,11 @@ impl AgentPanel {
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
                 if let Some(approval) = Approval::from_event(&event, editor) {
-                    if approval.command["action"] == "listen"
+                    if let Some(reason) =
+                        agent_modes::denial(self.settings.mode, &approval.operation)
+                    {
+                        self.reject(&event["id"], &reason)?;
+                    } else if approval.command["action"] == "listen"
                         && self.settings.provider != Provider::Relay
                     {
                         self.reject(&event["id"], "Listening requires an audio-capable relay.")?;
@@ -2169,6 +2186,24 @@ impl PianoRoll {
                     .child(super::gpui_roll::workshop_button(cx))
                     .child(
                         button(
+                            "agent-mode",
+                            format!(
+                                "{} · {}",
+                                Key::AgentApprovalMode.get(ui_language()),
+                                agent_approval::mode_key(agent_modes::policy(settings.mode).mode)
+                                    .get(ui_language())
+                            ),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if !view.agent.busy && view.agent.can_manage_queue() {
+                                view.agent.choosing_provider = false;
+                                view.agent.choosing_mode = !view.agent.choosing_mode;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
                             "agent-provider",
                             format!(
                                 "{} · {}",
@@ -2178,6 +2213,7 @@ impl PianoRoll {
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
                             if !view.agent.busy && view.agent.can_manage_queue() {
+                                view.agent.choosing_mode = false;
                                 view.agent.choosing_provider = !view.agent.choosing_provider;
                                 cx.notify();
                             }
@@ -2215,6 +2251,31 @@ impl PianoRoll {
                             )
                     })),
             )
+            .children((self.agent.choosing_mode && !self.agent.busy).then(|| {
+                div().flex().flex_wrap().gap(px(6.)).children(
+                    agent_modes::MODES
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, mode)| {
+                            button(
+                                ("agent-mode-option", index),
+                                agent_approval::mode_key(mode).get(ui_language()),
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if !view.agent.busy && view.agent.can_manage_queue() {
+                                        let mut settings = view.agent.settings.clone();
+                                        settings.mode = mode;
+                                        view.agent.status =
+                                            view.agent.save_connection(settings).err();
+                                        view.agent.choosing_mode = false;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        }),
+                )
+            }))
             .children(self.agent.choosing_provider.then(|| {
                 div().flex().flex_wrap().gap(px(6.)).children(
                     [Provider::Ollama, Provider::Relay]

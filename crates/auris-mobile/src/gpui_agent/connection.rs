@@ -43,6 +43,8 @@ pub(super) struct Profile {
 pub(super) struct Connection {
     #[serde(default)]
     pub(super) provider: Provider,
+    #[serde(default)]
+    pub(super) mode: auris_session::agent_policy::Mode,
     #[serde(flatten)]
     ollama: Profile,
     #[serde(default)]
@@ -53,6 +55,7 @@ impl Default for Connection {
     fn default() -> Self {
         Self {
             provider: Provider::Ollama,
+            mode: Default::default(),
             ollama: Profile {
                 server: "http://127.0.0.1:11434".into(),
                 model: String::new(),
