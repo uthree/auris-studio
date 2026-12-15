@@ -25,6 +25,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_commitBack(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Agent(crate::gpui_agent::BackTarget),
     Tuning,
     Progression,
     Take,
@@ -165,6 +166,11 @@ impl PianoRoll {
             Panel::Roll => return None,
             Panel::Agent if self.agent_preview_open() => Action::Preview,
             Panel::Agent if self.workshop.open => Action::Workshop,
+            Panel::Agent => self
+                .agent
+                .back_target()
+                .map(Action::Agent)
+                .unwrap_or(Action::Panel(Panel::Roll)),
             Panel::SignalFlow
                 if self
                     .signal_flow
@@ -223,6 +229,7 @@ impl PianoRoll {
             }
             Action::Choice => return self.close_parameter_choice(window, cx),
             Action::Preview => self.close_agent_file_preview(),
+            Action::Agent(target) => self.agent.dismiss_target(target),
             Action::Workshop => self.back_from_workshop(),
             Action::CurveMenu => self.curve_lane.menu = false,
             Action::Events => self.event_list.open = false,

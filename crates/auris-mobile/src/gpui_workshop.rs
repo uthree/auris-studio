@@ -656,6 +656,10 @@ impl PianoRoll {
             self.workshop.choosing_model = false;
         } else if self.workshop.show_connection {
             self.workshop.show_connection = false;
+        } else if self.workshop.confirm_forget {
+            self.workshop.confirm_forget = false;
+        } else if self.workshop.help.is_some() {
+            self.workshop.help = None;
         } else {
             self.close_workshop();
         }

@@ -1077,7 +1077,103 @@ pub(super) struct AgentPanel {
     resume_conversation: Option<String>,
 }
 
+/// Each surface has a distinct Android Back token. A late gesture cannot also
+/// close the parent screen after the current one has already disappeared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackTarget {
+    ConfirmDelete,
+    ConversationMenu,
+    ConversationList,
+    PreviewDetail,
+    ConversationPreview,
+    Models,
+    Help,
+    ToolLimit,
+    Settings,
+    Provider,
+    Mode,
+    Effort,
+    ConfirmReload,
+    MessageDetail,
+}
+
 impl AgentPanel {
+    pub(super) fn back_target(&self) -> Option<BackTarget> {
+        use BackTarget::*;
+        // Match render_agent's precedence. A melody draft has its own explicit
+        // cancel action and must never be discarded by a system gesture.
+        if self.midi_pending || self.midi.is_some() {
+            return None;
+        }
+        if self.history.browser {
+            return Some(if self.history.confirm_delete {
+                ConfirmDelete
+            } else if self.history.menu_id.is_some() {
+                ConversationMenu
+            } else {
+                ConversationList
+            });
+        }
+        if self.history.preview.is_some() {
+            return Some(if self.preview_expanded.is_some() {
+                PreviewDetail
+            } else {
+                ConversationPreview
+            });
+        }
+        if !self.busy {
+            if self.models.is_some() {
+                return Some(Models);
+            }
+            if self.showing_help {
+                return Some(Help);
+            }
+            if self.showing_rules {
+                return Some(if self.expanded_tool_limit.is_some() {
+                    ToolLimit
+                } else {
+                    Settings
+                });
+            }
+            if self.choosing_effort {
+                return Some(Effort);
+            }
+            if self.choosing_mode {
+                return Some(Mode);
+            }
+            if self.history.dirty && self.history.confirm_reload {
+                return Some(ConfirmReload);
+            }
+        }
+        if self.choosing_provider {
+            return Some(Provider);
+        }
+        self.expanded_message.map(|_| MessageDetail)
+    }
+
+    pub(super) fn dismiss_target(&mut self, target: BackTarget) {
+        use BackTarget::*;
+        match target {
+            ConfirmDelete => self.history.confirm_delete = false,
+            ConversationMenu => self.history.close_menu(),
+            ConversationList => self.history.browser = false,
+            PreviewDetail => self.preview_expanded = None,
+            ConversationPreview => {
+                self.history.preview = None;
+                self.history.browser = true;
+            }
+            Models => self.models = None,
+            Help => self.showing_help = false,
+            ToolLimit => self.expanded_tool_limit = None,
+            Settings => self.showing_rules = false,
+            Provider => self.choosing_provider = false,
+            Mode => self.choosing_mode = false,
+            Effort => self.choosing_effort = false,
+            ConfirmReload => self.history.confirm_reload = false,
+            MessageDetail => self.expanded_message = None,
+        }
+    }
+
     fn show_latest(&mut self) {
         self.transcript_window.latest();
         self.scroll.scroll_to_bottom();
