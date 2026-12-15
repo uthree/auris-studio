@@ -53,6 +53,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "lint_project",
     "modulation_spectrum",
     "inspect_audio",
+    "sound_design",
     "listen",
     "apply_lint_fixes",
     "ignore_lint",
@@ -177,6 +178,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Use normalize_mix to finish the mix after the last fader or sound change. Omit target_lufs unless the user specifies it. Report measured values and any shortfall. ",
         "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
         "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
+        "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
         "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
         "The host enforces the selected permission mode. Reply in the user's language.",
     );

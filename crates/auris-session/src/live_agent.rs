@@ -920,6 +920,7 @@ impl Command {
             | Self::InspectPerformance { .. }
             | Self::ListVoices { .. }
             | Self::InspectSinger { .. }
+            | Self::SoundDesign { .. }
             | Self::InspectAudio { .. }
             | Self::ModulationSpectrum { .. }
             | Self::Listen { .. }

@@ -2800,6 +2800,7 @@ impl Editor {
             command,
             auris_session::live_agent::Command::LintProject { audio: true, .. }
                 | auris_session::live_agent::Command::Checkpoints { .. }
+                | auris_session::live_agent::Command::SoundDesign { .. }
                 | auris_session::live_agent::Command::NormalizeMix { .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
                 | auris_session::live_agent::Command::ModulationSpectrum { .. }
@@ -2832,6 +2833,7 @@ impl Editor {
         let measurement = matches!(
             &result,
             auris_session::live_agent::AgentResult::Modulation(_)
+                | auris_session::live_agent::AgentResult::SoundDesign(_)
         );
         if let auris_session::live_agent::AgentResult::Modulation(report) = &result
             && report.revision != self.session.revision()
@@ -4918,6 +4920,98 @@ mod tests {
             .unwrap();
         let id = editor.selected_clip.unwrap();
         (temp, editor, id)
+    }
+
+    #[test]
+    fn agent_sound_design_measures_sources_and_trials_without_editing_the_song() {
+        use auris_session::agent_policy::{Decision, Mode, Operation, Policy};
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let (root, mut editor, clip) = open_editor_with_audio_clip();
+        assert!(crate::agent_modes::available("sound_design", false, false));
+        let flag = AtomicBool::new(false);
+        let prepare = |editor: &mut Editor, op: Value| {
+            let command =
+                auris_toolbox::live_agent::command("sound_design", &json!({"operation":op}))?
+                    .unwrap();
+            assert!(command.needs_worker() && !command.is_mutating());
+            let operation = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            for mode in [Mode::ReadOnly, Mode::Plan] {
+                let policy = Policy {
+                    mode,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    crate::agent_modes::decision(&policy, &operation, true),
+                    Decision::Ask
+                );
+            }
+            editor.begin_agent_job(command)?.run(&flag)
+        };
+        let run = |editor: &mut Editor, op| {
+            let result = prepare(editor, op).unwrap();
+            let text = editor.finish_agent_job(result, None, &flag).unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let path = editor
+            .session
+            .resolve_workspace_path("baseline.wav")
+            .unwrap();
+        std::fs::copy(root.path().join("Tone.wav"), path).unwrap();
+        let source = json!({"kind":"clip","clip":clip.0,"start_seconds":0.25,"end_seconds":0.5});
+        let before = editor.session.revision();
+        let compare = json!({"kind":"analyze","source":source,"compare_to":{"kind":"file","path":"baseline.wav"},"profile":{"window_ms":25}});
+        let report = run(&mut editor, compare.clone());
+        assert_eq!(report["measured"]["duration_ms"].as_f64(), Some(250.0));
+        assert_eq!(report["baseline"]["duration_ms"].as_f64(), Some(2000.0));
+        assert!(report["profile"].is_object() && report["baseline_profile"].is_object());
+        let join = run(
+            &mut editor,
+            json!({"kind":"inspect_join","outgoing":{"source":source},"incoming":{"source":source}}),
+        );
+        assert_eq!(join["measured"]["max_abs_step"].as_f64(), Some(0.0));
+        assert!(
+            prepare(
+                &mut editor,
+                json!({"kind":"analyze","source":{"kind":"file","path":"../Tone.wav"}})
+            )
+            .is_err()
+        );
+        let cancelled = prepare(&mut editor, compare.clone()).unwrap();
+        assert!(
+            editor
+                .finish_agent_job(cancelled, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(before, editor.session.revision());
+        let stale = prepare(&mut editor, compare).unwrap();
+        editor.add_track(false).unwrap();
+        assert!(editor.finish_agent_job(stale, None, &flag).is_err());
+        editor.set_instrument("auris.synth.lead").unwrap();
+        let track = editor.track();
+        let (cutoff, default) = editor
+            .instrument_parameters()
+            .into_iter()
+            .find(|(d, _)| d.key == "cutoff")
+            .unwrap();
+        let revision = editor.session.agent_document_revision().unwrap();
+        let trial = run(
+            &mut editor,
+            json!({"kind":"preview_instrument","track":track.0,"pitch":60,"hold_ms":200,"tail_ms":100,"edits":[{"param":"cutoff","value":cutoff.min}]}),
+        );
+        assert_eq!(trial["measured"]["duration_ms"].as_f64(), Some(300.0));
+        assert!(trial["baseline"].is_object() && trial["delta_from_baseline"].is_object());
+        assert_eq!(trial["input"]["revision"], revision);
+        assert_eq!(editor.session.agent_document_revision().unwrap(), revision);
+        assert_eq!(
+            editor
+                .instrument_parameters()
+                .into_iter()
+                .find(|(d, _)| d.key == "cutoff")
+                .unwrap()
+                .1,
+            default
+        );
     }
 
     #[test]

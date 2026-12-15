@@ -174,6 +174,12 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.diagnose_song" => Some(Key::AgentComparePhrases),
         "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
+        "edit_project.sound_design" => match kind {
+            Some("analyze") => Some(Key::AgentSoundMeasure),
+            Some("inspect_join") => Some(Key::AgentSoundJoin),
+            Some("preview_instrument") => Some(Key::AgentSoundPreview),
+            _ => None,
+        },
         "edit_project.plugin_state" if operation.mutating => Some(Key::AgentPluginStateWrite),
         "edit_project.plugin_state" => Some(Key::AgentPluginStateRead),
         "edit_project.set_instrument_params" => Some(Key::AgentApprovalParams),
@@ -349,6 +355,103 @@ fn performance(settings: &serde_json::Value) -> Option<String> {
     )
 }
 
+fn sound_measurement(
+    session: &auris_session::Session,
+    operation: auris_session::session::sound_design::Operation,
+    language: auris_i18n::Language,
+) -> String {
+    use auris_session::{
+        prelude::{TrackId, midi_name},
+        session::sound_design::{JoinPoint, Operation, Source},
+    };
+    let t = |key: Key| key.get(language);
+    let source = |input: Source| match input {
+        Source::File { path } => path,
+        Source::Clip {
+            clip,
+            start_seconds,
+            end_seconds,
+        } => {
+            let start = start_seconds.unwrap_or_default();
+            let end = end_seconds.map_or_else(|| "…".to_owned(), |n| n.to_string());
+            format!("{} #{clip} · {start}–{end} s", t(Key::AgentSoundClip))
+        }
+    };
+    let point = |p: JoinPoint| {
+        let mut text = source(p.source);
+        if let Some(at) = p.at_seconds {
+            text.push_str(&format!(" · +{at} s"));
+        }
+        text
+    };
+    match operation {
+        Operation::Analyze {
+            source: input,
+            compare_to,
+            profile,
+        } => {
+            let mut rows = vec![source(input)];
+            if let Some(other) = compare_to {
+                rows.push(format!(
+                    "{} · {}",
+                    t(Key::AgentSoundBaseline),
+                    source(other)
+                ));
+            }
+            if profile.is_some() {
+                rows.push(t(Key::AgentSoundProfile).into());
+            }
+            rows.join("\n")
+        }
+        Operation::InspectJoin {
+            outgoing,
+            incoming,
+            search_ms,
+        } => format!(
+            "{} → {} · ±{} ms",
+            point(outgoing),
+            point(incoming),
+            search_ms.unwrap_or(5)
+        ),
+        Operation::PreviewInstrument {
+            track,
+            pitch,
+            velocity,
+            hold_ms,
+            tail_ms,
+            edits,
+            profile,
+        } => {
+            let name = session
+                .project()
+                .track(TrackId(track))
+                .map_or("", |entry| entry.name.as_str());
+            let mut rows = vec![
+                format!(
+                    "{name} (#{track}) · {} ({pitch}) · {} {}",
+                    midi_name(i32::from(pitch)),
+                    t(Key::ToolVelocity),
+                    velocity.unwrap_or(0.8)
+                ),
+                format!(
+                    "{} ms + {} ms",
+                    hold_ms.unwrap_or(500),
+                    tail_ms.unwrap_or(1000)
+                ),
+            ];
+            rows.extend(
+                edits
+                    .into_iter()
+                    .map(|edit| format!("{} → {}", vocal_excerpt(&edit.param), edit.value)),
+            );
+            if profile.is_some() {
+                rows.push(t(Key::AgentSoundProfile).into());
+            }
+            rows.join("\n")
+        }
+    }
+}
+
 fn sample_changes(
     edit: &auris_session::session::SampleZoneEdit,
     language: auris_i18n::Language,
@@ -414,6 +517,10 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "sound_design" => {
+            let operation = serde_json::from_value(command["operation"].clone()).ok()?;
+            Some(sound_measurement(session, operation, language))
+        }
         "plugin_state" => {
             use auris_session::{
                 prelude::TrackId,
@@ -889,6 +996,36 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn sound_measurement_cards_show_both_sources_and_tentative_controls() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let card = |operation| {
+            edit_details(
+                &session,
+                &json!({"action":"sound_design","operation":operation}),
+                auris_i18n::Language::English,
+            )
+            .unwrap()
+        };
+        let clip = json!({"kind":"clip","clip":9,"start_seconds":0.5,"end_seconds":2});
+        let file = json!({"kind":"file","path":"samples/reference.wav"});
+        let compare = card(json!({"kind":"analyze","source":clip,"compare_to":file,"profile":{}}));
+        assert!(
+            compare.contains("#9")
+                && compare.contains("0.5–2 s")
+                && compare.contains("samples/reference.wav")
+        );
+        let join = card(
+            json!({"kind":"inspect_join","outgoing":{"source":file,"at_seconds":0.7},"incoming":{"source":clip},"search_ms":8}),
+        );
+        assert!(join.contains("+0.7 s") && join.contains("#9") && join.contains("±8 ms"));
+        let note = card(
+            json!({"kind":"preview_instrument","track":5,"pitch":60,"edits":[{"param":"cutoff","value":300}]}),
+        );
+        assert!(note.contains("#5") && note.contains("C4") && note.contains(r#""cutoff" → 300"#));
     }
 
     #[test]

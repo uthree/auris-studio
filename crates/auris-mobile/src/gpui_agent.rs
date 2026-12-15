@@ -553,6 +553,10 @@ impl Approval {
                     format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
                 )
             }
+            Command::SoundDesign { .. } => (
+                "measuring audio",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::PluginState { operation, .. } => (
                 if operation.is_mutating() {
                     "replacing a CLAP patch"
