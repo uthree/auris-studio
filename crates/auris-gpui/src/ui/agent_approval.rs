@@ -174,6 +174,20 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.diagnose_song" => Some(Key::AgentComparePhrases),
         "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
+        "edit_project.workspace" => Some(Key::AgentWorkspaceList),
+        "edit_project.import_audio" => Some(Key::AgentWorkspaceAudio),
+        "edit_project.import_midi" => Some(Key::AgentWorkspaceMidi),
+        "edit_project.load_sample" if command["append"] == true => Some(Key::AgentWorkspaceAppend),
+        "edit_project.load_sample" => Some(Key::AgentWorkspaceReplace),
+        "edit_project.render"
+            if command["destination"]["path"].is_string()
+                || command["destination"]["folder"].is_string() =>
+        {
+            Some(Key::AgentWorkspaceRender)
+        }
+        "edit_project.export_midi" => Some(Key::AgentWorkspaceExportMidi),
+        "edit_project.export_timeline" => Some(Key::AgentWorkspaceTimeline),
+        "edit_project.verify_render" => Some(Key::AgentWorkspaceVerify),
         "edit_project.sound_design" => match kind {
             Some("analyze") => Some(Key::AgentSoundMeasure),
             Some("inspect_join") => Some(Key::AgentSoundJoin),
@@ -517,6 +531,48 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "workspace" => Some(command["folder"].as_str().unwrap_or_default().to_owned()),
+        "import_audio" | "import_midi" => {
+            let path = command["path"].as_str()?;
+            let mut text = format!("{path} · tick {}", command["at_tick"].as_i64()?);
+            if let Some(name) = command["name"].as_str() {
+                text.push_str(&format!(" · {name}"));
+            }
+            Some(text)
+        }
+        "load_sample" => {
+            let id = auris_session::prelude::TrackId(command["track"].as_u64()?);
+            let name = &session.project().track(id)?.name;
+            let mut rows = vec![format!("{name} (#{})", id.0)];
+            for sample in command["samples"].as_array()? {
+                let mut line = sample["path"].as_str()?.to_owned();
+                if let Some(root) = sample["root_note"].as_i64() {
+                    line.push_str(&format!(" · {} {root}", t(Key::AgentSampleRoot)));
+                }
+                rows.push(line);
+            }
+            Some(rows.join("\n"))
+        }
+        "render" => {
+            let dest = &command["destination"];
+            let path = dest["path"].as_str().or_else(|| dest["folder"].as_str())?;
+            let mut text = format!("{} · {path}", dest["kind"].as_str()?);
+            if let Some(manifest) = command["analysis"]["manifest_path"].as_str() {
+                text.push_str(&format!("\n{manifest}"));
+            }
+            Some(text)
+        }
+        "export_midi" | "export_timeline" => {
+            let mut text = command["output"].as_str()?.to_owned();
+            if let Some(fps) = command["fps"].as_f64() {
+                text.push_str(&format!(" · {fps} fps"));
+            }
+            if let Some(audio) = command["audio"].as_str() {
+                text.push_str(&format!("\n{audio}"));
+            }
+            Some(text)
+        }
+        "verify_render" => Some(command["path"].as_str()?.into()),
         "sound_design" => {
             let operation = serde_json::from_value(command["operation"].clone()).ok()?;
             Some(sound_measurement(session, operation, language))
@@ -996,6 +1052,38 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn file_cards_include_secondary_inputs_and_outputs() {
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let id = session.add_default_instrument_track("Keys").unwrap();
+        let cmd = json!({"action":"render","destination":{"kind":"mix","path":"renders/mix.wav"}});
+        let op = Operation::parse("edit_project", &json!({"command":cmd})).unwrap();
+        assert!(matches!(
+            approval_summary(&op, &cmd),
+            Some(Key::AgentWorkspaceRender)
+        ));
+        let card = |cmd| edit_details(&session, &cmd, auris_i18n::Language::English).unwrap();
+        let timeline = card(
+            json!({"action":"export_timeline","output":"bars.csv","fps":30,"audio":"mix.wav"}),
+        );
+        assert!(
+            timeline.contains("bars.csv")
+                && timeline.contains("30 fps")
+                && timeline.contains("mix.wav")
+        );
+        let render = card(
+            json!({"action":"render","destination":{"kind":"stems","folder":"stems/v1"},"analysis":{"manifest_path":"info.json"}}),
+        );
+        assert!(render.contains("stems/v1") && render.contains("info.json"));
+        let samples = card(
+            json!({"action":"load_sample","track":id.0,"samples":[{"path":"a.wav"},{"path":"b.wav","root_note":48}]}),
+        );
+        for text in ["Keys", "a.wav", "b.wav", "48"] {
+            assert!(samples.contains(text));
+        }
     }
 
     #[test]

@@ -54,6 +54,14 @@ pub(crate) const TOOLS: &[&str] = &[
     "modulation_spectrum",
     "inspect_audio",
     "sound_design",
+    "workspace",
+    "import_audio",
+    "import_midi",
+    "load_sample",
+    "render",
+    "export_midi",
+    "export_timeline",
+    "verify_render",
     "listen",
     "apply_lint_fixes",
     "ignore_lint",
@@ -114,6 +122,25 @@ pub(crate) fn available(name: &str, relay: bool, dictionary: bool) -> bool {
         && (name != "lyric_accent" || dictionary)
 }
 
+pub(crate) const WORKSPACE_ONLY: &str = "Use workspace-relative paths on Android. List files with workspace. Absolute paths, URLs and parent directories are unavailable.";
+
+pub(crate) fn workspace_allowed(command: &auris_session::live_agent::Command) -> bool {
+    use auris_session::live_agent::Command;
+    match command {
+        Command::Workspace { folder } => folder
+            .as_deref()
+            .is_none_or(|name| auris_session::workspace_relative(name).is_some()),
+        Command::ImportAudio { .. }
+        | Command::ImportMidi { .. }
+        | Command::LoadSample { .. }
+        | Command::Render { .. }
+        | Command::ExportMidi { .. }
+        | Command::ExportTimeline { .. }
+        | Command::VerifyRender { .. } => command.uses_only_workspace(),
+        _ => true,
+    }
+}
+
 pub(crate) fn trace_start(operation: &Operation) -> bool {
     operation.name == "edit_project.execution_trace" && operation.confirm
 }
@@ -152,7 +179,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "For a new playable sound effect, add an instrument track, set sound_id to auris.synth.sfx, ",
         "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
         "Use existing tracks if the user asks to change their sound. ",
-        "For existing recordings read inspect_instrument.sample_map before edit_sample_map. Use zero-based zone IDs, normalized velocities and MIDI keys. Re-read after removal because indices change. Ask the user to add new recordings in Sound. ",
+        "For existing recordings read inspect_instrument.sample_map before edit_sample_map. Use zero-based zone IDs, normalized velocities and MIDI keys. Re-read after removal because indices change. Use load_sample for workspace recordings. For other recordings ask the user to add them in Sound. ",
         "Use plugin_state only for complete CLAP instrument patches. Read first, preserve the format and pass the returned revision on write. Use set_instrument_params for individual controls. ",
         "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
         "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
@@ -178,6 +205,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Use normalize_mix to finish the mix after the last fader or sound change. Omit target_lufs unless the user specifies it. Report measured values and any shortfall. ",
         "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
         "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
+        "For files use workspace to list this project's files. On Android use only workspace-relative paths, also for every sample, timeline audio and analysis manifest. Never use absolute paths or URLs. Render and export to new names. Use verify_render for a WAV. ",
         "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
         "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
         "The host enforces the selected permission mode. Reply in the user's language.",

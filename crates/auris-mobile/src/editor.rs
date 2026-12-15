@@ -2800,12 +2800,25 @@ impl Editor {
             command,
             auris_session::live_agent::Command::LintProject { audio: true, .. }
                 | auris_session::live_agent::Command::Checkpoints { .. }
+                | auris_session::live_agent::Command::ImportAudio { .. }
+                | auris_session::live_agent::Command::ImportMidi { .. }
+                | auris_session::live_agent::Command::LoadSample { .. }
+                | auris_session::live_agent::Command::Render { .. }
+                | auris_session::live_agent::Command::ExportMidi { .. }
+                | auris_session::live_agent::Command::ExportTimeline { .. }
+                | auris_session::live_agent::Command::VerifyRender { .. }
                 | auris_session::live_agent::Command::SoundDesign { .. }
                 | auris_session::live_agent::Command::NormalizeMix { .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
                 | auris_session::live_agent::Command::ModulationSpectrum { .. }
         ) {
             return Err("Unsupported Android worker operation".into());
+        }
+        if !crate::agent_modes::workspace_allowed(&command) {
+            return Err(crate::agent_modes::WORKSPACE_ONLY.into());
+        }
+        if self.session.is_recording() && command.is_mutating() {
+            return Err("Stop recording before editing the project".into());
         }
         if matches!(
             &command,
@@ -2826,8 +2839,9 @@ impl Editor {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<String, String> {
         let history = matches!(&result, auris_session::live_agent::AgentResult::History(_));
-        if history && self.session.is_recording() {
-            return Err("Agent history operation interrupted by recording.".into());
+        let file = matches!(&result, auris_session::live_agent::AgentResult::File(_));
+        if (file || history) && self.session.is_recording() {
+            return Err("Agent file operation interrupted by recording.".into());
         }
         let before = self.session.revision();
         let measurement = matches!(
@@ -2857,7 +2871,7 @@ impl Editor {
                 self.missing_assets = missing;
             }
         }
-        if !measurement && (!history || self.session.revision() != before) {
+        if !measurement && (!(history || file) || self.session.revision() != before) {
             self.problems = None;
         }
         Ok(reply)
@@ -4920,6 +4934,119 @@ mod tests {
             .unwrap();
         let id = editor.selected_clip.unwrap();
         (temp, editor, id)
+    }
+
+    #[test]
+    fn agent_workspace_round_trips_audio_midi_and_samples_inside_the_project() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.set_instrument("auris.synth.lead").unwrap();
+        editor.toggle(0, 60).unwrap();
+        let track = editor.track();
+        let flag = AtomicBool::new(false);
+        let command = |name: &str, args: &Value| {
+            assert!(crate::agent_modes::available(name, false, false));
+            auris_toolbox::live_agent::command(name, args)
+                .unwrap()
+                .unwrap()
+        };
+        let run =
+            |editor: &mut Editor, name: &str, args: Value| -> std::result::Result<Value, String> {
+                let cmd = command(name, &args);
+                let reply = if cmd.needs_worker() {
+                    let result = editor.begin_agent_job(cmd)?.run(&flag)?;
+                    editor.finish_agent_job(result, None, &flag)?
+                } else {
+                    editor.agent_command(cmd, None)?
+                };
+                Ok(serde_json::from_str(&reply).unwrap())
+            };
+        let before = editor.session.agent_document_revision().unwrap();
+        let render = json!({"destination":{"kind":"mix","path":"renders/mix.wav"}});
+        let mix = run(&mut editor, "render", render.clone()).unwrap();
+        assert_eq!(mix["files"][0]["workspace_path"], "renders/mix.wav");
+        assert!(run(&mut editor, "render", render).is_err());
+        let checked = run(
+            &mut editor,
+            "verify_render",
+            json!({"path":"renders/mix.wav"}),
+        )
+        .unwrap();
+        assert!(checked.is_object());
+        let timeline = run(
+            &mut editor,
+            "export_timeline",
+            json!({"output":"bars.json","fps":30}),
+        )
+        .unwrap();
+        assert_eq!(timeline["workspace_path"], "bars.json");
+        let midi = run(&mut editor, "export_midi", json!({"output":"idea.mid"})).unwrap();
+        assert_eq!(midi["workspace_path"], "idea.mid");
+        let listing = run(&mut editor, "workspace", json!({"folder":"renders"})).unwrap();
+        assert_eq!(listing["files"][0]["path"], "renders/mix.wav");
+        assert_eq!(editor.session.agent_document_revision().unwrap(), before);
+        for (name, args) in [
+            (
+                "import_audio",
+                json!({"path":"renders/mix.wav","at_tick":120}),
+            ),
+            ("import_midi", json!({"path":"idea.mid","at_tick":0})),
+            (
+                "load_sample",
+                json!({"track":track.0,"samples":[{"path":"renders/mix.wav","root_note":60}]}),
+            ),
+        ] {
+            run(&mut editor, name, args).unwrap();
+            if name == "load_sample" {
+                assert_eq!(editor.session.track_sample_zones(track).len(), 1);
+            } else {
+                assert!(editor.session.project().tracks.len() > 1);
+            }
+            editor.undo();
+            assert_eq!(
+                editor.session.agent_document_revision().unwrap(),
+                before,
+                "{name}"
+            );
+        }
+        for (name, args) in [
+            ("import_audio", json!({"path":"/other.wav","at_tick":0})),
+            ("export_midi", json!({"output":"../other.mid"})),
+            (
+                "export_timeline",
+                json!({"output":"ok.json","audio":"/outside.wav"}),
+            ),
+            (
+                "load_sample",
+                json!({"track":track.0,"samples":[{"path":"renders/mix.wav"},{"path":"../other.wav"}]}),
+            ),
+        ] {
+            assert!(
+                editor
+                    .begin_agent_job(command(name, &args))
+                    .err()
+                    .is_some_and(|message| message == crate::agent_modes::WORKSPACE_ONLY)
+            );
+        }
+        let cancelled = editor
+            .begin_agent_job(command("export_midi", &json!({"output":"cancelled.mid"})))
+            .unwrap()
+            .run(&flag)
+            .unwrap();
+        assert!(
+            editor
+                .finish_agent_job(cancelled, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert!(
+            !editor
+                .session
+                .workspace_folder()
+                .join("cancelled.mid")
+                .exists()
+        );
     }
 
     #[test]

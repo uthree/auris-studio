@@ -136,6 +136,7 @@ struct Approval {
     summary: String,
     command: Value,
     document: auris_session::session::AgentDocument,
+    workspace_allowed: bool,
     needs_confirmation: bool,
     details: bool,
 }
@@ -152,6 +153,7 @@ impl Approval {
             }
             return Some(Self {
                 operation,
+                workspace_allowed: true,
                 needs_confirmation: false,
                 id: event["id"].as_u64()?,
                 label: "reading a reference",
@@ -165,6 +167,7 @@ impl Approval {
             let command = event["args"].clone();
             let operation = agent_modes::production_permission(&command)?;
             return Some(Self {
+                workspace_allowed: true,
                 needs_confirmation: operation.mutating,
                 operation,
                 id: event["id"].as_u64()?,
@@ -553,6 +556,17 @@ impl Approval {
                     format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
                 )
             }
+            Command::Workspace { .. }
+            | Command::ImportAudio { .. }
+            | Command::ImportMidi { .. }
+            | Command::LoadSample { .. }
+            | Command::Render { .. }
+            | Command::ExportMidi { .. }
+            | Command::ExportTimeline { .. }
+            | Command::VerifyRender { .. } => (
+                "a project workspace operation",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::SoundDesign { .. } => (
                 "measuring audio",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
@@ -893,6 +907,7 @@ impl Approval {
             summary,
             command,
             document: editor.session().agent_document(),
+            workspace_allowed: agent_modes::workspace_allowed(&parsed),
             needs_confirmation: !matches!(
                 parsed,
                 Command::OfferChoices { .. } | Command::SuggestIssueReport { .. }
@@ -2183,6 +2198,8 @@ impl AgentPanel {
                     );
                     if let Decision::Deny(reason) = decision {
                         self.reject(editor, &event["id"], &reason)?;
+                    } else if !approval.workspace_allowed {
+                        self.reject(editor, &event["id"], agent_modes::WORKSPACE_ONLY)?;
                     } else if approval.command["action"] == "listen"
                         && self.settings.provider != Provider::Relay
                     {
