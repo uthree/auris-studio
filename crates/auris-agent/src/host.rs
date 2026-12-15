@@ -153,9 +153,14 @@ impl ToolHost {
         if !Self::contains(name) {
             return Err(format!("Unknown live tool: {name}"));
         }
+        let report_input = |_: &String| {
+            if let Some(hint) = toolbox::live_agent::rejected_input_hint(name, &args) {
+                log::warn!("Tool input rejected: {hint}");
+            }
+        };
         if name == toolbox::live_agent::production_record::NAME {
-            let request: toolbox::live_agent::production_record::Args =
-                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            let request =
+                toolbox::live_agent::production_record::parse(&args).inspect_err(report_input)?;
             permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
             permissions::authorize(Some(&self.bridge), "inspect_project", "{}").await?;
             let inspected = self
@@ -273,7 +278,8 @@ impl ToolHost {
             .await?;
             return self.edit(json!(command)).await;
         }
-        let command = toolbox::live_agent::command(name, &args)?
+        let command = toolbox::live_agent::command(name, &args)
+            .inspect_err(report_input)?
             .ok_or_else(|| format!("Unknown live tool: {name}"))?;
         permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
         if let auris_session::live_agent::Command::RepairLyrics { request } = &command {

@@ -41,7 +41,17 @@ pub mod production_record {
     /// Stable tool name.
     pub const NAME: &str = "production_record";
     /// Shared guidance for all live backends.
-    pub const DESCRIPTION: &str = "Read/update this conversation's persistent production record. Call inspect_project first, including after edits and on resume. Store intent, roles, motifs, accepted/rejected choices and unresolved issues with short user quotes or explicit agent assumptions. Upsert by key; do not treat attributed requests as new permission. Actual inspect_audio/listen observations are recorded separately by the host when their revision matches the latest inspection. Read coverage: stale evidence and unverified regions cannot support completion or musical quality claims. production_record enter_phase moves between score, arrangement and mix with a reason (quote the user when they ask to go back); set_roles registers foreground and guide track IDs before arrangement. phase.checks lists unmet conditions for the current and earlier phases; phase.revisit names later phases to redo after going back. put and remove answer with the key, the entry count and the unmet checks only; read shows the whole record. No song edits.";
+    pub const DESCRIPTION: &str = "Read/update this conversation's persistent production record. Always wrap the tagged operation, e.g. {\"operation\":{\"kind\":\"read\"}}. For put, nest key, category, source, basis and text under operation.entry. Call inspect_project first, including after edits and on resume. Store intent, roles, motifs, accepted/rejected choices and unresolved issues with short user quotes or explicit agent assumptions. Upsert by key; do not treat attributed requests as new permission. Actual inspect_audio/listen observations are recorded separately by the host when their revision matches the latest inspection. Read coverage: stale evidence and unverified regions cannot support completion or musical quality claims. production_record enter_phase moves between score, arrangement and mix with a reason (quote the user when they ask to go back); set_roles registers foreground and guide track IDs before arrangement. phase.checks lists unmet conditions for the current and earlier phases; phase.revisit names later phases to redo after going back. put and remove answer with the key, the entry count and the unmet checks only; read shows the whole record. No song edits.";
+    /// Parse a model request and explain the nested fields when validation fails.
+    pub fn parse(args: &serde_json::Value) -> Result<Args, String> {
+        serde_json::from_value(args.clone()).map_err(|error| {
+            let schema = crate::parameter_schema::<Args>();
+            let hint = super::argument_hint(&schema, args, "arguments")
+                .unwrap_or_else(|| "Check operation with tool_help".into());
+            format!("Invalid arguments for production_record: {hint}. {error}. Example read: {{\"operation\":{{\"kind\":\"read\"}}}}")
+        })
+    }
+
     /// Typed conversation update.
     #[derive(serde::Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -226,8 +236,7 @@ pub fn definitions() -> Vec<Definition> {
 /// Unknown fields and attempts to supply the action discriminator are rejected.
 pub fn command(tool: &str, args: &Value) -> Result<Option<Command>, String> {
     if tool == production_record::NAME {
-        serde_json::from_value::<production_record::Args>(args.clone())
-            .map_err(|e| e.to_string())?;
+        production_record::parse(args)?;
         return Ok(None);
     }
     if tool == "edit_notes" {
@@ -282,10 +291,22 @@ pub fn command(tool: &str, args: &Value) -> Result<Option<Command>, String> {
 // schema-derived hints run only after deserialization fails; they are not a schema validator
 // or an alternative acceptance gate. Serde and the session remain authoritative.
 pub(crate) fn argument_hint(schema: &Value, value: &Value, path: &str) -> Option<String> {
+    hint(schema, value, path, false)
+}
+
+/// Explain an already rejected call using only the local schema and array positions.
+/// Unknown keys and supplied values can contain private text and must stay out of logs.
+pub fn rejected_input_hint(tool: &str, args: &Value) -> Option<String> {
+    let definition = definitions().into_iter().find(|d| d.name == tool)?;
+    let reason = hint(&definition.parameters, args, "arguments", true)?;
+    Some(format!("{}: {reason}", definition.name))
+}
+
+fn hint(schema: &Value, value: &Value, path: &str, private: bool) -> Option<String> {
     if let Some(branches) = schema.get("anyOf").and_then(Value::as_array)
         && branches
             .iter()
-            .all(|branch| argument_hint(branch, value, path).is_some())
+            .all(|branch| hint(branch, value, path, private).is_some())
     {
         return Some(format!(
             "{path} has an invalid argument type; use tool_help for its schema"
@@ -303,7 +324,7 @@ pub(crate) fn argument_hint(schema: &Value, value: &Value, path: &str) -> Option
                     .and_then(Value::as_str)
                     .and_then(|selected| choices.iter().position(|choice| *choice == selected))
                 {
-                    return argument_hint(&branches[index], value, path);
+                    return hint(&branches[index], value, path, private);
                 }
                 return Some(format!(
                     "{path}.{tag} must be one of {}; use a flat tagged object",
@@ -354,12 +375,18 @@ pub(crate) fn argument_hint(schema: &Value, value: &Value, path: &str) -> Option
                 match properties.get(field) {
                     Some(field_schema) => {
                         if let Some(hint) =
-                            argument_hint(field_schema, value, &format!("{path}.{field}"))
+                            hint(field_schema, value, &format!("{path}.{field}"), private)
                         {
                             return Some(hint);
                         }
                     }
                     None if schema["additionalProperties"] == false => {
+                        if private {
+                            return Some(format!(
+                                "{path} contains an unexpected field; allowed fields: {}",
+                                properties.keys().cloned().collect::<Vec<_>>().join(", ")
+                            ));
+                        }
                         return Some(format!(
                             "{path}.{field} is not accepted; allowed fields: {}",
                             properties
@@ -378,7 +405,7 @@ pub(crate) fn argument_hint(schema: &Value, value: &Value, path: &str) -> Option
         && let Some(items) = schema.get("items")
     {
         for (index, value) in values.iter().enumerate() {
-            if let Some(hint) = argument_hint(items, value, &format!("{path}[{index}]")) {
+            if let Some(hint) = hint(items, value, &format!("{path}[{index}]"), private) {
                 return Some(hint);
             }
         }
@@ -389,6 +416,46 @@ pub(crate) fn argument_hint(schema: &Value, value: &Value, path: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_input_hint_keeps_schema_paths_but_never_supplied_text() {
+        use serde_json::json;
+        let tool = production_record::NAME;
+        for (args, expected) in [
+            (json!({}), "arguments.operation is required"),
+            (json!({"operation":"private"}), "arguments.operation.kind"),
+            (
+                json!({"operation":{"kind":"private"}}),
+                "arguments.operation.kind",
+            ),
+            (
+                json!({"operation":{"kind":"put","entry":{"key":"private"}}}),
+                "arguments.operation.entry.",
+            ),
+            (
+                json!({"operation":{"kind":"remove","key":false}}),
+                "arguments.operation.key",
+            ),
+            (
+                json!({"operation":{"kind":"read"},"private":"private"}),
+                "unexpected field",
+            ),
+        ] {
+            let hint = rejected_input_hint(tool, &args).unwrap();
+            assert!(hint.contains(expected), "{hint}");
+            assert!(!hint.contains("private"), "{hint}");
+            assert!(
+                production_record::parse(&args)
+                    .err()
+                    .unwrap()
+                    .contains("Example read")
+            );
+        }
+        assert!(production_record::parse(&json!({"operation":{"kind":"read"}})).is_ok());
+        assert!(rejected_input_hint("private", &json!({})).is_none());
+        let hint = rejected_input_hint("read_notes", &json!({"track":"private"})).unwrap();
+        assert!(hint.contains("arguments.clips is required"), "{hint}");
+    }
 
     #[test]
     fn offer_choices_is_a_flat_read_only_question_for_the_window_only() {
