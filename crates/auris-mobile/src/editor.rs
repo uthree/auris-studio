@@ -2828,6 +2828,15 @@ impl Editor {
         {
             self.prepare_history_restore()?;
         }
+        if let auris_session::live_agent::Command::AudioAssets {
+            operation: operation @ auris_session::session::audio_assets::Operation::Search { .. },
+        } = command
+        {
+            return self
+                .session
+                .begin_workspace_audio_search(operation)
+                .map(|job| auris_session::live_agent::AgentJob::AudioAssets(Box::new(job)));
+        }
         self.session
             .begin_agent_job(command, auris_session::Settings::default())
     }
@@ -4914,8 +4923,11 @@ mod tests {
     }
 
     fn open_editor_with_audio_clip() -> (tempfile::TempDir, Editor, ClipId) {
-        use auris_session::prelude::AudioBuffer;
+        open_editor_with_samples(vec![0; 96_000])
+    }
 
+    fn open_editor_with_samples(samples: Vec<i16>) -> (tempfile::TempDir, Editor, ClipId) {
+        use auris_session::prelude::AudioBuffer;
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("Tone.wav");
         let mut wav = hound::WavWriter::create(
@@ -4928,14 +4940,16 @@ mod tests {
             },
         )
         .unwrap();
-        for _ in 0..96_000 {
-            wav.write_sample(0i16).unwrap();
+        let mut buffer = AudioBuffer::new(1, samples.len(), 48_000.0);
+        for (sample, slot) in samples.into_iter().zip(buffer.channel_mut(0)) {
+            wav.write_sample(sample).unwrap();
+            *slot = f32::from(sample) / 32768.0;
         }
         wav.finalize().unwrap();
 
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         editor
-            .place_imported_audio(&source, AudioBuffer::new(1, 96_000, 48_000.0), Ticks::ZERO)
+            .place_imported_audio(&source, buffer, Ticks::ZERO)
             .unwrap();
         let id = editor.selected_clip.unwrap();
         (temp, editor, id)
@@ -5058,7 +5072,13 @@ mod tests {
     fn agent_audio_assets_processes_only_project_clips_and_undo_restores_source() {
         use serde_json::{Value, json};
         use std::sync::atomic::AtomicBool;
-        let (_root, mut editor, clip) = open_editor_with_audio_clip();
+        let (root, mut editor, clip) =
+            open_editor_with_samples((0..96_000).map(|i| (i % 30_000 - 15_000) as i16).collect());
+        let samples = |editor: &Editor| {
+            let id = editor.session.project().audio_clip(clip).unwrap().source;
+            editor.session.bank().get(id).unwrap().channel(0).to_vec()
+        };
+        let original = samples(&editor);
         assert!(crate::agent_modes::available("audio_assets", false, false));
         let command = |op: Value| {
             auris_toolbox::live_agent::command("audio_assets", &json!({"operation":op}))
@@ -5066,7 +5086,8 @@ mod tests {
                 .unwrap()
         };
         for op in [
-            json!({"kind":"search","query":""}),
+            json!({"kind":"search","root":"../private","query":""}),
+            json!({"kind":"search","root":"/sdcard","query":""}),
             json!({"kind":"preview_url","url":"https://example.invalid/a.wav"}),
             json!({"kind":"import_url","url":"https://example.invalid/a.wav","at_tick":0,"name":"a"}),
         ] {
@@ -5084,6 +5105,31 @@ mod tests {
             let reply = editor.finish_agent_job(prepared, None, &cancel).unwrap();
             serde_json::from_str::<Value>(&reply).unwrap()
         };
+        let path = editor
+            .session
+            .resolve_workspace_path("Drums/Kick.WAV")
+            .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(root.path().join("Tone.wav"), &path).unwrap();
+        std::fs::write(path.with_extension("txt"), "ignored").unwrap();
+        let found = run(
+            &mut editor,
+            json!({"kind":"search","query":"KICK","recursive":true}),
+        );
+        assert_eq!(found["matches_in_scan"], 1);
+        assert_eq!(found["files"][0]["path"], "Drums/Kick.WAV");
+        assert!(!found.to_string().contains("Workspace"));
+        assert_eq!(
+            run(&mut editor, json!({"kind":"search","query":""}))["matches_in_scan"],
+            0
+        );
+        assert_eq!(
+            run(
+                &mut editor,
+                json!({"kind":"search","root":"Drums","query":""})
+            )["files"],
+            found["files"]
+        );
         let inspect = json!({"kind":"inspect","clip":clip.0});
         let before = run(&mut editor, inspect.clone());
         let edit = json!({"kind":"process","clip":clip.0,"expected_revision":before["revision"],"start_seconds":0.125,"end_seconds":0.625,"reverse":true});
@@ -5110,7 +5156,13 @@ mod tests {
         let after = run(&mut editor, inspect.clone());
         assert_eq!(after["length_frames"], 24000);
         assert_ne!(before["source"], after["source"]);
+        assert!(
+            samples(&editor)
+                .iter()
+                .eq(original[6000..30000].iter().rev())
+        );
         editor.undo();
+        assert_eq!(samples(&editor), original);
         let restored = run(&mut editor, inspect);
         assert_eq!(before["source"], restored["source"]);
         assert_eq!(before["length_frames"], restored["length_frames"]);

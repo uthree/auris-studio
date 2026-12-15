@@ -189,6 +189,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.export_timeline" => Some(Key::AgentWorkspaceTimeline),
         "edit_project.verify_render" => Some(Key::AgentWorkspaceVerify),
         "edit_project.audio_assets" => match kind {
+            Some("search") => Some(Key::AgentAudioFileSearch),
             Some("inspect") => Some(Key::AgentSoundMeasure),
             Some("process") => Some(Key::ClipProcessTitle),
             _ => None,
@@ -582,6 +583,24 @@ pub(crate) fn edit_details(
             use auris_session::session::audio_assets::Operation;
             let op = &command["operation"];
             let clip = match serde_json::from_value(op.clone()).ok()? {
+                Operation::Search {
+                    root,
+                    query,
+                    recursive,
+                    ..
+                } => {
+                    let mut details = Vec::new();
+                    if let Some(folder) = root {
+                        details.push(folder);
+                    }
+                    if recursive {
+                        details.push(t(Key::AgentSearchSubfolders).to_string());
+                    }
+                    if !query.is_empty() {
+                        details.push(format!("“{query}”"));
+                    }
+                    return Some(details.join(" · "));
+                }
                 Operation::Inspect { clip } | Operation::Process { clip, .. } => clip,
                 _ => return None,
             };
@@ -1116,6 +1135,15 @@ mod tests {
         for text in ["Keys", "a.wav", "b.wav", "48"] {
             assert!(samples.contains(text));
         }
+    }
+
+    #[test]
+    fn audio_search_card_shows_the_folder_query_and_scope() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let command = json!({"action":"audio_assets","operation":{"kind":"search","root":"Drums","recursive":true,"query":"kick"}});
+        let text = edit_details(&session, &command, auris_i18n::Language::English).unwrap();
+        assert_eq!(text, "Drums · Include subfolders · “kick”");
     }
 
     #[test]

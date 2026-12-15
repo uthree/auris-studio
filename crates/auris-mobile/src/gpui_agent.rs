@@ -568,7 +568,12 @@ impl Approval {
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::AudioAssets { operation } => (
-                if operation.is_mutating() {
+                if matches!(
+                    operation,
+                    auris_session::session::audio_assets::Operation::Search { .. }
+                ) {
+                    "searching workspace audio"
+                } else if operation.is_mutating() {
                     "processing an audio clip"
                 } else {
                     "inspecting an audio clip"

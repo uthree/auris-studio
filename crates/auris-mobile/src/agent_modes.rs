@@ -130,10 +130,13 @@ pub(crate) fn workspace_allowed(command: &auris_session::live_agent::Command) ->
     match command {
         Command::AudioAssets { operation } => {
             use auris_session::session::audio_assets::Operation;
-            matches!(
-                operation,
-                Operation::Inspect { .. } | Operation::Process { .. }
-            )
+            match operation {
+                Operation::Inspect { .. } | Operation::Process { .. } => true,
+                Operation::Search { root, .. } => root
+                    .as_deref()
+                    .is_none_or(|folder| auris_session::workspace_relative(folder).is_some()),
+                _ => false,
+            }
         }
         Command::Workspace { folder } => folder
             .as_deref()
@@ -214,7 +217,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
         "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
         "For files use workspace to list this project's files. On Android use only workspace-relative paths, also for every sample, timeline audio and analysis manifest. Never use absolute paths or URLs. Render and export to new names. Use verify_render for a WAV. ",
-        "On Android audio_assets supports only inspect and process for existing audio clips. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No file searches or downloads. ",
+        "On Android audio_assets supports search by filename in the project workspace only (omit root or use a workspace-relative folder, use recursive=true for nested folders). Use the returned path with import_audio. For project clips use inspect or process. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No external folders or downloads. ",
         "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
         "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
         "The host enforces the selected permission mode. Reply in the user's language.",
