@@ -23,13 +23,26 @@ pub(super) struct Overlay {
     start: Ticks,
     notes: Vec<Note>,
     tempo: TempoMap,
+    phonemes: Vec<roll_singing::PhonemeSpan>,
     contour: PitchContour,
     spans: Vec<(Ticks, Ticks)>,
 }
 
 impl super::GridState {
-    pub(super) fn overlay(&self, editor: &Editor, clip: ClipId) -> Option<Rc<Overlay>> {
-        if self.preferences.hide_sung_pitch || !editor.is_singer() {
+    #[cfg(test)]
+    fn overlay(&self, editor: &Editor, clip: ClipId) -> Option<Rc<Overlay>> {
+        self.pitch_overlay(&self.sung_geometry(editor, clip))
+    }
+
+    pub(super) fn pitch_overlay(&self, geometry: &Option<Rc<Overlay>>) -> Option<Rc<Overlay>> {
+        geometry
+            .as_ref()
+            .filter(|_| !self.preferences.hide_sung_pitch)
+            .cloned()
+    }
+
+    pub(super) fn sung_geometry(&self, editor: &Editor, clip: ClipId) -> Option<Rc<Overlay>> {
+        if !editor.is_singer() {
             return None;
         }
         let session = editor.session();
@@ -53,6 +66,7 @@ impl super::GridState {
             start: target.start,
             notes: target.notes.clone(),
             tempo: session.project().tempo_map.clone(),
+            phonemes: roll_singing::phoneme_spans(&frames, &session.project().tempo_map),
             contour: roll_singing::sung_contour(session, track, &frames),
             spans: roll_singing::note_pitch_spans(
                 &target.notes,
@@ -66,6 +80,32 @@ impl super::GridState {
 }
 
 impl Overlay {
+    pub(super) fn paint_phonemes(
+        &self,
+        window: &mut Window,
+        cx: &mut crate::gpui::App,
+        grid: Grid<'_>,
+    ) {
+        roll_singing::paint_phoneme_spans(
+            window,
+            cx,
+            grid.area,
+            &self.phonemes,
+            &self.notes,
+            self.start,
+            f32::from(grid.row_height()),
+            |pitch| {
+                grid.pitches
+                    .iter()
+                    .position(|p| *p == pitch)
+                    .map(|row| grid.area.origin.y + grid.row_height() * row as f32)
+            },
+            |tick| grid.x(tick - self.start),
+            |_| rgb(0xffffff).into(),
+            rgb(0xc7d3e6).into(),
+        );
+    }
+
     pub(super) fn paint(&self, window: &mut Window, grid: Grid<'_>, drag: Option<&HandleDrag>) {
         let project = |tick, pitch| point(grid.x(tick - self.start), grid.run_y(pitch));
         roll_singing::paint_curve(
@@ -262,6 +302,46 @@ pub(super) fn ornament_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_pitch_keeps_timed_phonemes_and_tracks_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_singer_track("Singer").unwrap();
+        let clip = editor.roll_clip().unwrap();
+        editor.toggle_roll_note(Ticks(120), Ticks(960), 66).unwrap();
+        editor
+            .singer_session()
+            .set_note_lyric(clip, 0, "か")
+            .unwrap();
+        let mut state = super::super::GridState::default();
+        let first = state.sung_geometry(&editor, clip).unwrap();
+        assert_eq!(first.phonemes.len(), 2);
+        assert_eq!(first.phonemes[0].to, first.phonemes[1].from);
+        state.toggle_sung_pitch();
+        let hidden = state.sung_geometry(&editor, clip);
+        assert!(state.pitch_overlay(&hidden).is_none());
+        assert!(Rc::ptr_eq(&first, hidden.as_ref().unwrap()));
+        editor
+            .singer_session()
+            .set_phoneme_duration(clip, 0, 0, Some(0.150))
+            .unwrap();
+        let pinned = state.sung_geometry(&editor, clip).unwrap();
+        let consonant = &pinned.phonemes[0];
+        assert_eq!(consonant.symbol, "k");
+        let duration = pinned.tempo.ticks_to_seconds(consonant.to).0
+            - pinned.tempo.ticks_to_seconds(consonant.from).0;
+        assert!((duration - 0.150).abs() < 0.002, "{duration}");
+        assert_eq!(consonant.to, pinned.phonemes[1].from);
+        editor
+            .singer_session()
+            .set_note_lyric(clip, 0, "あ")
+            .unwrap();
+        let updated = state.sung_geometry(&editor, clip).unwrap();
+        assert_eq!(updated.phonemes.len(), 1);
+        assert_eq!(updated.phonemes[0].symbol, "a");
+    }
 
     #[test]
     fn singer_overlay_refreshes_after_a_handle_drag_and_can_be_hidden() {

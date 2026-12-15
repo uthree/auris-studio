@@ -1302,15 +1302,7 @@ pub(crate) use crate::ui::singer_schedule::SingerFailure;
 /// and in fractional pitch so a bend curve reads as the slide it is.
 pub type PitchContour = Vec<Vec<(Ticks, f32)>>;
 
-/// One phoneme's stretch of the timeline, as the model will sing it.
-pub struct PhonemeSpan {
-    /// First tick of the span.
-    pub from: Ticks,
-    /// One past the span's last tick.
-    pub to: Ticks,
-    /// The symbol the model is given for these frames.
-    pub symbol: String,
-}
+use crate::ui::roll_singing::PhonemeSpan;
 
 /// A singer track's sung pitch and phoneme cuts, folded for drawing.
 ///

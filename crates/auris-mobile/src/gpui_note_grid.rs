@@ -986,7 +986,17 @@ impl PianoRoll {
         }
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
-        let overlay = editable.then(|| self.grid.overlay(editor, clip)).flatten();
+        let geometry = editable
+            .then(|| self.grid.sung_geometry(editor, clip))
+            .flatten();
+        let overlay = self.grid.pitch_overlay(&geometry);
+        let manual = editable
+            && editor.is_singer()
+            && editor
+                .session()
+                .singer_capabilities(editor.track())
+                .is_ok_and(|c| c.manual_phonemes && c.phoneme_timing);
+        let show_static = manual && geometry.is_none();
         let hit_overlay = overlay.clone();
         let handle_drag = self.grid.sung.drag.clone();
         let local_start = start - clip_start;
@@ -1002,7 +1012,19 @@ impl PianoRoll {
                         && n.start < local_start + view_length
                         && n.start + n.length > local_start
                 })
-                .map(|(index, n)| (index, (n.lyric.clone(), n.phonemes.clone())))
+                .map(|(index, n)| {
+                    (
+                        index,
+                        (
+                            n.lyric.clone(),
+                            if show_static {
+                                n.phonemes.clone()
+                            } else {
+                                Vec::new()
+                            },
+                        ),
+                    )
+                })
                 .collect::<std::collections::HashMap<_, _>>()
         });
         let beats = musical_beats(&signatures, start, end);
@@ -1244,6 +1266,9 @@ impl PianoRoll {
                                     |at| grid.x(at),
                                 );
                             }
+                        }
+                        if manual && let Some(geometry) = &geometry {
+                            geometry.paint_phonemes(window, cx, grid);
                         }
                         if let Some(overlay) = &overlay {
                             overlay.paint(window, grid, handle_drag.as_ref());

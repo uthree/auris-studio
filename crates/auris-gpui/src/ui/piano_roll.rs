@@ -10,7 +10,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
-use crate::app::{AurisApp, Drag, OrnamentHandle, PhonemeSpan, SungGeometry};
+use crate::app::{AurisApp, Drag, OrnamentHandle, SungGeometry};
 use crate::dock::Dock;
 use crate::gestures::{EmptyPress, empty_press};
 use crate::theme::{Metrics, Theme};
@@ -83,12 +83,13 @@ impl RollTool {
     }
 }
 
-use super::roll_note::{LYRIC_PHONEME_MIN_ROW, paint_lyric};
+use super::roll_note::paint_lyric;
 #[cfg(test)]
 use super::roll_note::{MIN_VELOCITY, PIXELS_PER_VELOCITY_STEP, RESIZE_HANDLE, bar_fits};
 use super::roll_note::{
     dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
 };
+use super::roll_singing::{paint_phoneme_spans, phoneme_spans};
 
 /// How readily the roll's title gives up width beside the hint, which shrinks at weight one.
 const TITLE_SHRINK: f32 = 0.001;
@@ -249,116 +250,6 @@ use super::roll_singing::{
     note_pitch_spans, ornament_handles, paint_curve as paint_sung_curve, paint_handles,
     sung_contour,
 };
-
-/// The phoneme segmentation a singer track's frames describe: each sung span's half-open
-/// tick range and the symbol the model is given for it.
-///
-/// Run-length over the frames, silence dropped — a rest is the absence of a phoneme, not a
-/// segment called silence. Two notes singing the same vowel back to back come out as one
-/// span, and the painter clips against the notes to give each its own symbol.
-fn phoneme_spans(frames: &SingerFrames, tempo: &TempoMap) -> Vec<PhonemeSpan> {
-    let tick = |frame: usize| tempo.seconds_to_ticks(Seconds(frame as f64 * frames.hop_seconds));
-    let mut spans = Vec::new();
-    let mut start = 0usize;
-    for index in 1..=frames.phonemes.len() {
-        if index < frames.phonemes.len() && frames.phonemes[index] == frames.phonemes[start] {
-            continue;
-        }
-        let symbol = frames
-            .inventory
-            .get(frames.phonemes[start] as usize)
-            .cloned()
-            .unwrap_or_default();
-        if symbol != SILENCE {
-            spans.push(PhonemeSpan {
-                from: tick(start),
-                to: tick(index),
-                symbol,
-            });
-        }
-        start = index;
-    }
-    spans
-}
-
-/// Shortest a phoneme segment may be drawn before its symbol is left off, in pixels.
-///
-/// The divider still marks the cut: a sixty-millisecond consonant far zoomed out is a
-/// boundary worth seeing even where its symbol would smear into its neighbour's.
-const PHONEME_LABEL_MIN: f32 = 12.0;
-
-/// Draws the model's phoneme segmentation on the notes: a divider inside the note at each
-/// cut, the symbol above it where there is room.
-///
-/// This is the *timed* truth — the same frames the model is fed, so a sixty-millisecond
-/// consonant is sixty milliseconds wide however long its note holds — where the static list
-/// [`paint_lyric`] used to write only said what the phonemes were. Spans are clipped to
-/// each note, so two same-vowel notes in a row each carry their own symbol even though the
-/// frames run them together.
-#[allow(clippy::too_many_arguments)]
-fn paint_phoneme_spans(
-    window: &mut Window,
-    cx: &mut App,
-    bounds: Bounds<Pixels>,
-    spans: &[PhonemeSpan],
-    notes: &[Note],
-    clip_start: Ticks,
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    theme: &Theme,
-) {
-    // The symbols borrow the row above the note, the same bargain as the untimed list they
-    // replace: below this zoom they would read as notes, so only the dividers stay.
-    let labelled = pitch_view.row_height + 2.0 >= LYRIC_PHONEME_MIN_ROW;
-    for note in notes {
-        let from = clip_start + note.start;
-        let to = clip_start + note.end();
-        let y = bounds.origin.y + pitch_view.pitch_to_y(note.pitch);
-        if y + px(pitch_view.row_height) < bounds.origin.y
-            || y > bounds.origin.y + bounds.size.height
-        {
-            continue;
-        }
-        // The dividers stop short of the note's edges, so a cut reads as a mark on the note
-        // rather than a note ending there.
-        let row = Bounds {
-            origin: point(bounds.origin.x, y + px(3.0)),
-            size: size(
-                bounds.size.width,
-                px((pitch_view.row_height - 6.0).max(1.0)),
-            ),
-        };
-        let ink = theme.text_on(theme.velocity_color(note.velocity));
-        let faint = gpui::Hsla {
-            a: ink.a * 0.5,
-            ..ink
-        };
-        for span in spans {
-            if span.to <= from || span.from >= to {
-                continue;
-            }
-            let begin = span.from.max(from);
-            let end = span.to.min(to);
-            let x = bounds.origin.x + view.tick_to_x(begin);
-            if x < bounds.origin.x || x > bounds.origin.x + bounds.size.width {
-                continue;
-            }
-            if begin > from {
-                paint::vline(window, row, x, px(1.0), faint);
-            }
-            if labelled && f32::from(view.duration_to_width(end - begin)) >= PHONEME_LABEL_MIN {
-                paint::label(
-                    window,
-                    cx,
-                    point(x + px(2.0), y - px(11.0)),
-                    span.symbol.clone(),
-                    px(8.5),
-                    theme.text_muted,
-                );
-            }
-        }
-    }
-}
 
 /// How near a press must land to an ornament handle to take hold of it, in pixels.
 const ORNAMENT_GRAB: f32 = 6.0;
@@ -916,9 +807,11 @@ impl AurisApp {
                                                         &geometry.phonemes,
                                                         &notes,
                                                         clip_start,
-                                                        &view,
-                                                        &pitch_view,
-                                                        &theme,
+                                                        pitch_view.row_height,
+                                                        |pitch| Some(bounds.origin.y + pitch_view.pitch_to_y(pitch)),
+                                                        |tick| bounds.origin.x + view.tick_to_x(tick),
+                                                        |velocity| theme.text_on(theme.velocity_color(velocity)),
+                                                        theme.text_muted,
                                                     );
                                                 }
                                                 // The handles go with the curve they shape:

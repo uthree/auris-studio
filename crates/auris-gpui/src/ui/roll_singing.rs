@@ -278,3 +278,127 @@ pub(super) fn shape_ornament(
         ),
     }
 }
+
+/// One phoneme's stretch of the timeline, as the model will sing it.
+pub struct PhonemeSpan {
+    /// First tick of the span.
+    pub from: Ticks,
+    /// One past the span's last tick.
+    pub to: Ticks,
+    /// The symbol the model is given for these frames.
+    pub symbol: String,
+}
+
+/// The phoneme segmentation a singer track's frames describe: each sung span's half-open
+/// tick range and the symbol the model is given for it.
+///
+/// Run-length over the frames, silence dropped — a rest is the absence of a phoneme, not a
+/// segment called silence. Two notes singing the same vowel back to back come out as one
+/// span, and the painter clips against the notes to give each its own symbol.
+pub(super) fn phoneme_spans(frames: &SingerFrames, tempo: &TempoMap) -> Vec<PhonemeSpan> {
+    let tick = |frame: usize| tempo.seconds_to_ticks(Seconds(frame as f64 * frames.hop_seconds));
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for index in 1..=frames.phonemes.len() {
+        if index < frames.phonemes.len() && frames.phonemes[index] == frames.phonemes[start] {
+            continue;
+        }
+        let symbol = frames
+            .inventory
+            .get(frames.phonemes[start] as usize)
+            .cloned()
+            .unwrap_or_default();
+        if symbol != SILENCE {
+            spans.push(PhonemeSpan {
+                from: tick(start),
+                to: tick(index),
+                symbol,
+            });
+        }
+        start = index;
+    }
+    spans
+}
+
+/// Shortest a phoneme segment may be drawn before its symbol is left off, in pixels.
+///
+/// The divider still marks the cut: a sixty-millisecond consonant far zoomed out is a
+/// boundary worth seeing even where its symbol would smear into its neighbour's.
+const PHONEME_LABEL_MIN: f32 = 12.0;
+
+/// Draws the model's phoneme segmentation on the notes: a divider inside the note at each
+/// cut, the symbol above it where there is room.
+///
+/// This is the *timed* truth — the same frames the model is fed, so a sixty-millisecond
+/// consonant is sixty milliseconds wide however long its note holds — where the static list
+/// `paint_lyric` used to write only said what the phonemes were. Spans are clipped to
+/// each note, so two same-vowel notes in a row each carry their own symbol even though the
+/// frames run them together.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_phoneme_spans(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    bounds: Bounds<Pixels>,
+    spans: &[PhonemeSpan],
+    notes: &[Note],
+    clip_start: Ticks,
+    row_height: f32,
+    pitch_y: impl Fn(u8) -> Option<Pixels>,
+    tick_x: impl Fn(Ticks) -> Pixels,
+    ink_for: impl Fn(f32) -> Hsla,
+    muted: Hsla,
+) {
+    // The symbols borrow the row above the note, the same bargain as the untimed list they
+    // replace: below this zoom they would read as notes, so only the dividers stay.
+    let labelled = row_height + 2.0 >= super::roll_note::LYRIC_PHONEME_MIN_ROW;
+    for note in notes {
+        let from = clip_start + note.start;
+        let to = clip_start + note.end();
+        let Some(y) = pitch_y(note.pitch) else {
+            continue;
+        };
+        if y + px(row_height) < bounds.origin.y || y > bounds.origin.y + bounds.size.height {
+            continue;
+        }
+        // The dividers stop short of the note's edges, so a cut reads as a mark on the note
+        // rather than a note ending there.
+        let row = Bounds {
+            origin: point(bounds.origin.x, y + px(3.0)),
+            size: size(bounds.size.width, px((row_height - 6.0).max(1.0))),
+        };
+        let ink = ink_for(note.velocity);
+        let faint = gpui::Hsla {
+            a: ink.a * 0.5,
+            ..ink
+        };
+        // Frame runs are ordered and disjoint, so skip everything before this note.
+        let first = spans.partition_point(|span| span.to <= from);
+        for span in spans[first..].iter().take_while(|span| span.from < to) {
+            let begin = span.from.max(from);
+            let end = span.to.min(to);
+            let x = tick_x(begin);
+            if x < bounds.origin.x || x > bounds.origin.x + bounds.size.width {
+                continue;
+            }
+            if begin > from {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(x, row.origin.y),
+                        size: size(px(1.), row.size.height),
+                    },
+                    faint,
+                ));
+            }
+            if labelled && f32::from(tick_x(end) - x) >= PHONEME_LABEL_MIN {
+                super::canvas_text::label(
+                    window,
+                    cx,
+                    point(x + px(2.0), y - px(11.0)),
+                    span.symbol.clone(),
+                    px(8.5),
+                    muted,
+                );
+            }
+        }
+    }
+}
