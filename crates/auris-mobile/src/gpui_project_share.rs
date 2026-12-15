@@ -23,6 +23,7 @@ pub(super) struct ArchiveReview {
 }
 
 pub(super) enum FileReport {
+    Workspace,
     Archive(usize),
     Media(super::export_report::ExportReport),
 }
@@ -35,7 +36,9 @@ impl FileReport {
                     .get(ui_language())
                     .replace("{count}", &count.to_string()),
             ),
-            Self::Archive(_) if saved => Some(auris_i18n::messages::saved(ui_language(), name)),
+            Self::Workspace | Self::Archive(_) if saved => {
+                Some(auris_i18n::messages::saved(ui_language(), name))
+            }
             Self::Media(report) if saved => Some(report.saved(ui_language(), name)),
             _ => None,
         }

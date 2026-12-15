@@ -208,6 +208,9 @@ impl PianoRoll {
             Action::Video => self.video_export.close_dialog(),
             Action::Processor => self.clip_processor = None,
             Action::About | Action::License => return self.leave_about(cx),
+            Action::Projects if self.project_browser.workspace.is_some() => {
+                return self.workspace_back(cx);
+            }
             Action::Projects => return self.close_projects(cx),
             Action::GraphMenu => {
                 if let Some(flow) = &mut self.signal_flow {

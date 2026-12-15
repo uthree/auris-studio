@@ -53,6 +53,9 @@ mod startup;
 #[cfg(target_os = "android")]
 #[path = "gpui_project_share.rs"]
 mod project_share;
+#[cfg(target_os = "android")]
+#[path = "gpui_workspace.rs"]
+mod workspace;
 
 #[cfg(target_os = "android")]
 #[path = "gpui_audio_export.rs"]

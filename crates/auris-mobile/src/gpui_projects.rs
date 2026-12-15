@@ -19,6 +19,7 @@ use super::{Panel, PianoRoll, button};
 #[derive(Default)]
 pub(super) struct ProjectBrowser {
     pub(super) open: bool,
+    pub(super) workspace: Option<crate::workspace_files::Folder>,
     deleted: bool,
     selected: Option<String>,
     confirm_delete: bool,
@@ -216,6 +217,9 @@ impl PianoRoll {
         if let Some(review) = &self.project_browser.archive {
             return self.archive_review(review, cx);
         }
+        if let Some(folder) = &self.project_browser.workspace {
+            return self.workspace_panel(folder, cx);
+        }
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
         if self.startup_open || open.is_some() {
@@ -228,6 +232,10 @@ impl PianoRoll {
             );
         }
         if open.is_some() {
+            heading = heading.child(
+                button("project-workspace", Key::MobileWorkspace.get(ui_language()))
+                    .on_click(cx.listener(|v, _, _, cx| v.open_workspace(String::new(), cx))),
+            );
             heading = heading.child(button("project-history", Panel::History.label()).on_click(
                 cx.listener(|view, _, _, cx| {
                     view.close_projects(cx);
