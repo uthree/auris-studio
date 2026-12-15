@@ -258,9 +258,16 @@ pub(super) async fn complete_text(
 }
 
 pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
+    // Stream hooks can relay only the structured report, without the HTTP body.
+    let report = match &error {
+        PromptError::Report(report) => Some(report),
+        PromptError::Provider(ProviderError::Relayed(report)) => Some(report.as_ref()),
+        _ => None,
+    };
     let status = error
         .provider_response_status()
-        .map(|status| status.as_u16());
+        .map(|status| status.as_u16())
+        .or_else(|| report.and_then(|r| r.http_status));
     let body = error
         .provider_response_json()
         .ok()
@@ -270,7 +277,20 @@ pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
         .pointer("/response/error")
         .or_else(|| body.get("error"))
         .unwrap_or(&body);
-    let code = detail.get("code").and_then(Value::as_str);
+    let code = detail
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| report.and_then(|r| r.code.as_deref()));
+    let stage = match &error {
+        PromptError::Report(r) => r.kind.code(),
+        PromptError::Provider(e) => e.kind().code(),
+        PromptError::UnknownToolCall { .. } => "unknown_tool",
+        PromptError::Cancelled { .. } => "cancelled",
+        PromptError::Memory { .. } => "memory",
+        _ => "agent",
+    };
+    // The handset support log may be shared. Keep all free-form provider data out.
+    log::warn!("ChatGPT generation failed (stage={stage}, http={status:?})");
     let message = match (code, status, &error) {
         (Some("subscription_sharing_usage_limit_exceeded"), _, _) => {
             "This ChatGPT plan usage limit has been reached. Check Usage in ChatGPT settings."
@@ -312,9 +332,24 @@ pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
         (_, _, PromptError::MaxTurns { max_turns, .. }) => {
             return format!("The ChatGPT request reached the {max_turns}-turn limit.");
         }
-        (_, _, _) => "The ChatGPT request failed.",
+        (_, Some(400 | 422), _) => "ChatGPT rejected the request format.",
+        (_, Some(404), _) => "ChatGPT could not find the requested model or endpoint.",
+        (_, Some(413), _) => "The ChatGPT request was too large. Try a shorter conversation.",
+        (_, Some(429), _) => "ChatGPT rate or usage limit reached. Try again later.",
+        (_, Some(500..=599), _) => "ChatGPT service error. Try again later.",
+        _ => match stage {
+            "http" => "The ChatGPT connection failed while sending or receiving data.",
+            "timeout" => "The ChatGPT connection timed out.",
+            "request" | "url" => "Auris could not prepare the ChatGPT request.",
+            "response" | "json" => "Auris could not decode the ChatGPT response.",
+            "unknown_tool" => "ChatGPT requested an unavailable Auris tool.",
+            "tool" => "An Auris tool failed during the ChatGPT turn.",
+            "cancelled" => "The ChatGPT request was cancelled.",
+            "provider" | "provider_response" => "ChatGPT reported an error during generation.",
+            _ => "Auris could not complete the ChatGPT turn.",
+        },
     };
-    let mut diagnostic = message.to_owned();
+    let mut diagnostic = format!("{message} Stage {stage}.");
     if let Some(status) = status {
         diagnostic.push_str(&format!(" HTTP {status}."));
     }
@@ -557,6 +592,27 @@ mod tests {
             );
             assert!(request.body.get("max_output_tokens").is_none());
         }
+    }
+
+    #[test]
+    fn relayed_errors_keep_the_stage_and_status_without_exposing_private_details() {
+        use rig_core::error::{ErrorKind, ErrorReport};
+        let report = ErrorReport::new(ErrorKind::Http, format!("private prompt {TOKEN}"))
+            .with_http_status(429)
+            .with_code("rate_limit_exceeded");
+        let msg = prompt_error(PromptError::Report(report), TOKEN);
+        assert!(
+            msg.contains("Stage http.")
+                && msg.contains("HTTP 429.")
+                && msg.contains("rate_limit_exceeded"),
+            "{msg}"
+        );
+        assert!(!msg.contains(TOKEN) && !msg.contains("private prompt"));
+        let msg = prompt_error(
+            PromptError::Provider(ProviderError::Response(TOKEN.into())),
+            TOKEN,
+        );
+        assert!(msg.contains("Stage response.") && !msg.contains(TOKEN));
     }
 
     #[tokio::test]
