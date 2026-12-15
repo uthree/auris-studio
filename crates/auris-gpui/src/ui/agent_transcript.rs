@@ -50,6 +50,13 @@ impl ConversationFilter {
 use crate::gpui;
 use gpui::{AnyElement, Div, Hsla, div, prelude::*};
 
+pub(super) const ACTIVE_MENU_ID: &str = "agent-active-conversation-menu";
+pub(super) const ACTIVE_MENU_LABEL: &str = "⋯";
+
+pub(super) fn active_conversation_row() -> Div {
+    div().flex().items_center().gap_1().min_w_0()
+}
+
 /// A running turn takes precedence over the saved preview.
 pub(super) fn conversation_subtitle(
     preview: &str,

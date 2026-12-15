@@ -263,7 +263,32 @@ impl PianoRoll {
                 } else {
                     title
                 };
-                div().text_ellipsis().child(title)
+                super::agent_transcript::active_conversation_row()
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .children(
+                        (!browsing && self.agent.can_switch_conversation()).then(|| {
+                            button(
+                                super::agent_transcript::ACTIVE_MENU_ID,
+                                super::agent_transcript::ACTIVE_MENU_LABEL,
+                            )
+                            .min_w(px(44.))
+                            .min_h(px(44.))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if !view.agent.can_switch_conversation() {
+                                    return;
+                                }
+                                let history = &mut view.agent.history;
+                                let open = history.menu_id.is_none();
+                                history.close_menu();
+                                if open {
+                                    history.menu_id =
+                                        history.active.as_ref().map(|c| c.info.id.clone());
+                                }
+                                cx.notify();
+                            }))
+                        }),
+                    )
             }))
             .children((browsing && self.agent.busy).then(|| {
                 if self.agent.pending.is_some() {
@@ -275,19 +300,9 @@ impl PianoRoll {
             }))
     }
 
-    pub(super) fn render_conversation_browser(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn conversation_actions(&self, cx: &Context<Self>) -> Option<Div> {
         let history = &self.agent.history;
-        let search = super::agent_transcript::ConversationFilter::new(
-            &history.search,
-            history.archived,
-            ui_language(),
-        );
-        let rows = history
-            .rows
-            .iter()
-            .filter(|row| search.matches(row))
-            .collect::<Vec<_>>();
-        let actions = history.menu_target().map(|target| {
+        history.menu_target().map(|target| {
             let archive = !target.archived;
             let archive_id = target.id.clone();
             let delete_id = target.id.clone();
@@ -365,10 +380,29 @@ impl PianoRoll {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().truncate().child(conversation_title(target)))
+                    .children(
+                        history
+                            .browser
+                            .then(|| div().truncate().child(conversation_title(target))),
+                    )
                     .child(actions)
             }
-        });
+        })
+    }
+
+    pub(super) fn render_conversation_browser(&self, cx: &Context<Self>) -> Div {
+        let history = &self.agent.history;
+        let search = super::agent_transcript::ConversationFilter::new(
+            &history.search,
+            history.archived,
+            ui_language(),
+        );
+        let rows = history
+            .rows
+            .iter()
+            .filter(|row| search.matches(row))
+            .collect::<Vec<_>>();
+        let actions = self.conversation_actions(cx);
         div()
             .flex()
             .flex_col()

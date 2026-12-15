@@ -160,7 +160,14 @@ impl History {
     }
     pub(super) fn menu_target(&self) -> Option<&ConversationInfo> {
         let id = self.menu_id.as_ref()?;
-        self.rows.iter().find(|row| &row.id == id)
+        if self.browser {
+            self.rows.iter().find(|row| &row.id == id)
+        } else {
+            self.active
+                .as_ref()
+                .map(|c| &c.info)
+                .filter(|row| &row.id == id)
+        }
     }
 
     pub(super) fn store(&self) -> Option<&ConversationStore> {

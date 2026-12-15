@@ -1126,7 +1126,7 @@ impl AgentPanel {
         if self.midi_pending || self.midi.is_some() {
             return None;
         }
-        if self.history.browser {
+        if self.history.browser || self.history.menu_id.is_some() {
             return Some(if self.history.confirm_delete {
                 ConfirmDelete
             } else if self.history.menu_id.is_some() {
@@ -2997,6 +2997,16 @@ impl PianoRoll {
             return frame
                 .child(self.render_conversation_preview(preview, cx))
                 .children(self.render_agent_file_preview(cx));
+        }
+        if let Some(actions) = self.conversation_actions(cx) {
+            return frame.child(
+                div()
+                    .id("active-conversation-actions")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(actions),
+            );
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;

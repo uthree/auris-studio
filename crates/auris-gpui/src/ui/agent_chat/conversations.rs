@@ -1131,7 +1131,7 @@ impl AurisApp {
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.clone();
-        let mut row = div().flex().items_center().gap_1().min_w_0();
+        let mut row = crate::ui::agent_transcript::active_conversation_row();
         if let Some(info) = self
             .agent_chat
             .conversations
@@ -1142,8 +1142,8 @@ impl AurisApp {
             let id = info.id.clone();
             row = row.child(
                 button(
-                    "agent-active-conversation-menu",
-                    "⋯",
+                    crate::ui::agent_transcript::ACTIVE_MENU_ID,
+                    crate::ui::agent_transcript::ACTIVE_MENU_LABEL,
                     ButtonStyle::Ghost,
                     false,
                     theme.accent,
