@@ -617,6 +617,15 @@ fn armed(
             definition.description = "Preview then import an external piano transcription or multitrack draft. Read tool_help for draft fields. Multitrack apply requires expected_revision and preview_digest from preview.".into();
         }
         let operation_help = match definition.name.as_str() {
+            "mixer_graph" if compact_reads => Some(
+                "Read or edit mixer routing, effects, faders and sends. Read first. Fetch tool_help for mixer_graph operation arguments and stable node IDs.",
+            ),
+            "edit_clip" if compact_reads => Some(
+                "Edit one MIDI or audio clip by stable clip ID in absolute ticks. Fetch tool_help for edit_clip operation arguments.",
+            ),
+            "edit_timeline" if compact_reads => Some(
+                "Read or edit tempo, meter and style in absolute ticks. Read first. Fetch tool_help for edit_timeline operation arguments.",
+            ),
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
             ),
@@ -644,15 +653,20 @@ fn armed(
         if let Some(description) = operation_help {
             // Keep operation names in the native model's fixed context and the full contracts
             // in tool_help. The host still validates every call against the full contracts.
+            let tag = if definition.name == "mixer_graph" {
+                "action"
+            } else {
+                "kind"
+            };
             let kinds = definition.parameters["properties"]["operation"]["oneOf"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|schema| schema["properties"]["kind"]["const"].as_str())
+                .filter_map(|schema| schema["properties"][tag]["const"].as_str())
                 .collect::<Vec<_>>();
             definition.parameters["properties"]["operation"] = serde_json::json!({
-                "type":"object", "required":["kind"],
-                "properties":{"kind":{"type":"string","enum":kinds}}
+                "type":"object", "required":[tag],
+                "properties":{(tag):{"type":"string","enum":kinds}}
             });
             definition.description = description.into();
         }
@@ -2927,6 +2941,41 @@ mod tests {
             assert_eq!(result.is_ok(), ok);
             assert_eq!(result.unwrap_or_else(|e| e.to_string()), "host answer");
         }
+    }
+
+    #[tokio::test]
+    async fn ollama_lists_every_mixer_and_clip_action_while_help_keeps_the_fields() {
+        let Command::Run(options) = parse("--provider ollama --model mock", &no_env).unwrap()
+        else {
+            panic!()
+        };
+        let actual = build_agent(&options)
+            .unwrap()
+            .tool_definitions(None)
+            .await
+            .unwrap();
+        let catalog = host::ToolHost::definitions();
+        let mut saved = 0;
+        for (name, tag) in [
+            ("mixer_graph", "action"),
+            ("edit_clip", "kind"),
+            ("edit_timeline", "kind"),
+        ] {
+            let full = &catalog.iter().find(|d| d.name == name).unwrap().parameters;
+            let branches = full["properties"]["operation"]["oneOf"].as_array().unwrap();
+            let expected = branches
+                .iter()
+                .map(|b| b["properties"][tag]["const"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(expected.len() > 1);
+            let offered = actual.iter().find(|d| d.name == name).unwrap();
+            let op = &offered.parameters["properties"]["operation"];
+            assert_eq!(op["required"], serde_json::json!([tag]));
+            assert_eq!(op["properties"][tag]["enum"], serde_json::json!(expected));
+            assert!(offered.description.contains("tool_help"));
+            saved += full.to_string().len() - offered.parameters.to_string().len();
+        }
+        assert!(saved > 3000, "only {saved} schema bytes saved");
     }
 
     #[tokio::test]
