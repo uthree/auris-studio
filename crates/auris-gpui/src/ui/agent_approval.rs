@@ -188,6 +188,11 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.export_midi" => Some(Key::AgentWorkspaceExportMidi),
         "edit_project.export_timeline" => Some(Key::AgentWorkspaceTimeline),
         "edit_project.verify_render" => Some(Key::AgentWorkspaceVerify),
+        "edit_project.audio_assets" => match kind {
+            Some("inspect") => Some(Key::AgentSoundMeasure),
+            Some("process") => Some(Key::ClipProcessTitle),
+            _ => None,
+        },
         "edit_project.sound_design" => match kind {
             Some("analyze") => Some(Key::AgentSoundMeasure),
             Some("inspect_join") => Some(Key::AgentSoundJoin),
@@ -573,6 +578,33 @@ pub(crate) fn edit_details(
             Some(text)
         }
         "verify_render" => Some(command["path"].as_str()?.into()),
+        "audio_assets" => {
+            use auris_session::session::audio_assets::Operation;
+            let op = &command["operation"];
+            let clip = match serde_json::from_value(op.clone()).ok()? {
+                Operation::Inspect { clip } | Operation::Process { clip, .. } => clip,
+                _ => return None,
+            };
+            let mut lines = vec![format!("{} #{clip}", t(Key::InspectorClip))];
+            for (field, key) in [
+                ("start_seconds", Key::ClipProcessCropStart),
+                ("end_seconds", Key::ClipProcessCropEnd),
+                ("reverse", Key::ClipProcessReverse),
+                ("pitch_semitones", Key::ClipProcessPitch),
+                ("keep_length", Key::ClipProcessKeepLength),
+                ("stretch", Key::ClipProcessStretch),
+                ("fade_in_seconds", Key::ClipProcessFadeIn),
+                ("fade_out_seconds", Key::ClipProcessFadeOut),
+                ("normalize_peak_db", Key::ClipProcessPeak),
+            ] {
+                match &op[field] {
+                    serde_json::Value::Number(n) => lines.push(format!("{} {n}", t(key))),
+                    serde_json::Value::Bool(true) => lines.push(t(key).to_string()),
+                    _ => {}
+                }
+            }
+            Some(lines.join("\n"))
+        }
         "sound_design" => {
             let operation = serde_json::from_value(command["operation"].clone()).ok()?;
             Some(sound_measurement(session, operation, language))
@@ -1084,6 +1116,25 @@ mod tests {
         for text in ["Keys", "a.wav", "b.wav", "48"] {
             assert!(samples.contains(text));
         }
+    }
+
+    #[test]
+    fn audio_processing_card_names_the_clip_and_only_requested_changes() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let command = json!({"action":"audio_assets","operation":{"kind":"process","clip":12,"expected_revision":"hidden","start_seconds":0.25,"reverse":true,"normalize_peak_db":-3.5,"keep_length":false}});
+        let text = edit_details(&session, &command, auris_i18n::Language::English).unwrap();
+        for label in [
+            "#12",
+            "Crop start",
+            "0.25",
+            "Reverse",
+            "Normalize peak",
+            "-3.5",
+        ] {
+            assert!(text.contains(label), "{text}");
+        }
+        assert!(!text.contains("hidden") && !text.contains("Keep Duration"));
     }
 
     #[test]

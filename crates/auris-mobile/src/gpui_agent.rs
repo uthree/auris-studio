@@ -567,6 +567,15 @@ impl Approval {
                 "a project workspace operation",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
+            Command::AudioAssets { operation } => (
+                if operation.is_mutating() {
+                    "processing an audio clip"
+                } else {
+                    "inspecting an audio clip"
+                },
+                agent_approval::edit_details(editor.session(), &command, ui_language())
+                    .unwrap_or_default(),
+            ),
             Command::SoundDesign { .. } => (
                 "measuring audio",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,

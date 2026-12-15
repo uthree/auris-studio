@@ -2807,6 +2807,7 @@ impl Editor {
                 | auris_session::live_agent::Command::ExportMidi { .. }
                 | auris_session::live_agent::Command::ExportTimeline { .. }
                 | auris_session::live_agent::Command::VerifyRender { .. }
+                | auris_session::live_agent::Command::AudioAssets { .. }
                 | auris_session::live_agent::Command::SoundDesign { .. }
                 | auris_session::live_agent::Command::NormalizeMix { .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
@@ -2839,7 +2840,11 @@ impl Editor {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<String, String> {
         let history = matches!(&result, auris_session::live_agent::AgentResult::History(_));
-        let file = matches!(&result, auris_session::live_agent::AgentResult::File(_));
+        let file = matches!(
+            &result,
+            auris_session::live_agent::AgentResult::File(_)
+                | auris_session::live_agent::AgentResult::AudioAssets(_)
+        );
         if (file || history) && self.session.is_recording() {
             return Err("Agent file operation interrupted by recording.".into());
         }
@@ -5047,6 +5052,68 @@ mod tests {
                 .join("cancelled.mid")
                 .exists()
         );
+    }
+
+    #[test]
+    fn agent_audio_assets_processes_only_project_clips_and_undo_restores_source() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let (_root, mut editor, clip) = open_editor_with_audio_clip();
+        assert!(crate::agent_modes::available("audio_assets", false, false));
+        let command = |op: Value| {
+            auris_toolbox::live_agent::command("audio_assets", &json!({"operation":op}))
+                .unwrap()
+                .unwrap()
+        };
+        for op in [
+            json!({"kind":"search","query":""}),
+            json!({"kind":"preview_url","url":"https://example.invalid/a.wav"}),
+            json!({"kind":"import_url","url":"https://example.invalid/a.wav","at_tick":0,"name":"a"}),
+        ] {
+            assert!(
+                matches!(editor.begin_agent_job(command(op)),Err(reason) if reason == crate::agent_modes::WORKSPACE_ONLY)
+            );
+        }
+        let cancel = AtomicBool::new(false);
+        let run = |editor: &mut Editor, op| {
+            let prepared = editor
+                .begin_agent_job(command(op))
+                .unwrap()
+                .run(&cancel)
+                .unwrap();
+            let reply = editor.finish_agent_job(prepared, None, &cancel).unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        let inspect = json!({"kind":"inspect","clip":clip.0});
+        let before = run(&mut editor, inspect.clone());
+        let edit = json!({"kind":"process","clip":clip.0,"expected_revision":before["revision"],"start_seconds":0.125,"end_seconds":0.625,"reverse":true});
+        assert!(command(edit.clone()).is_mutating());
+        let prepared = editor
+            .begin_agent_job(command(edit.clone()))
+            .unwrap()
+            .run(&cancel)
+            .unwrap();
+        assert!(
+            editor
+                .finish_agent_job(prepared, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(
+            run(&mut editor, inspect.clone())["revision"],
+            before["revision"]
+        );
+        assert_eq!(
+            run(&mut editor, edit.clone())["original_source_preserved"],
+            true
+        );
+        assert!(editor.begin_agent_job(command(edit)).is_err());
+        let after = run(&mut editor, inspect.clone());
+        assert_eq!(after["length_frames"], 24000);
+        assert_ne!(before["source"], after["source"]);
+        editor.undo();
+        let restored = run(&mut editor, inspect);
+        assert_eq!(before["source"], restored["source"]);
+        assert_eq!(before["length_frames"], restored["length_frames"]);
     }
 
     #[test]
