@@ -238,61 +238,7 @@ pub(crate) fn model_key_bindings() -> [gpui::KeyBinding; 10] {
     ]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AgentPhase {
-    #[default]
-    Idle,
-    Waiting,
-    Prefill,
-    Thinking,
-    Decode,
-    Tool,
-}
-
-#[derive(Default)]
-struct SpeedMeter {
-    samples: VecDeque<(Instant, u64)>,
-}
-
-impl SpeedMeter {
-    fn record(&mut self, tokens: u64) {
-        self.record_at(Instant::now(), tokens);
-    }
-
-    fn record_at(&mut self, now: Instant, tokens: u64) {
-        self.samples.push_back((now, tokens));
-        while self
-            .samples
-            .front()
-            .is_some_and(|(at, _)| now.duration_since(*at) > Duration::from_secs(10))
-        {
-            self.samples.pop_front();
-        }
-    }
-
-    fn rate(&self) -> Option<f64> {
-        let (first, _) = self.samples.front()?;
-        let (last, _) = self.samples.back()?;
-        let span = last.duration_since(*first);
-        if span < Duration::from_millis(500) {
-            return None;
-        }
-        let tokens: u64 = self.samples.iter().skip(1).map(|(_, tokens)| tokens).sum();
-        Some(tokens as f64 / span.as_secs_f64())
-    }
-
-    fn reset(&mut self) {
-        self.samples.clear();
-    }
-}
-
-fn stream_token_estimate(text: &str) -> u64 {
-    let ascii = text.chars().filter(char::is_ascii).count();
-    let non_ascii = text.chars().count().saturating_sub(ascii);
-    u64::try_from(ascii.div_ceil(4) + non_ascii)
-        .unwrap_or(u64::MAX)
-        .max(1)
-}
+use super::agent_stream::{AgentPhase, SpeedMeter, stream_token_estimate};
 
 fn log_preview(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -650,15 +596,7 @@ pub(crate) fn parse_event(line: &str) -> Option<AgentEvent> {
             model: text("model"),
         },
         "phase" => AgentEvent::Phase {
-            phase: match parsed.get("phase")?.as_str()? {
-                "waiting" => AgentPhase::Waiting,
-                "prefill" => AgentPhase::Prefill,
-                "thinking" => AgentPhase::Thinking,
-                "decode" => AgentPhase::Decode,
-                "tool" => AgentPhase::Tool,
-                "idle" => AgentPhase::Idle,
-                _ => return None,
-            },
+            phase: AgentPhase::parse(parsed.get("phase")?.as_str()?)?,
         },
         "reasoning_delta" => AgentEvent::ReasoningDelta { text: text("text") },
         "text_delta" => AgentEvent::TextDelta { text: text("text") },
@@ -3999,14 +3937,7 @@ impl AurisApp {
         } else if self.agent_chat.controls.pending.is_some() {
             Key::AgentAwaitingApproval
         } else {
-            match self.agent_chat.phase {
-                AgentPhase::Idle => Key::AgentPhaseIdle,
-                AgentPhase::Waiting => Key::AgentPhaseWaiting,
-                AgentPhase::Prefill => Key::AgentPhasePrefill,
-                AgentPhase::Thinking => Key::AgentPhaseThinking,
-                AgentPhase::Decode => Key::AgentPhaseDecode,
-                AgentPhase::Tool => Key::AgentPhaseTool,
-            }
+            self.agent_chat.phase.key()
         };
         let active = (self.agent_chat.busy && self.agent_chat.controls.pending.is_none())
             || self.agent_chat.controls.compacting
@@ -7752,18 +7683,6 @@ mod tests {
         app.read_with(cx, |this, _| {
             assert!(this.agent_chat.tool_players.is_empty())
         });
-    }
-
-    #[test]
-    fn speed_uses_a_stable_recent_window() {
-        let mut speed = SpeedMeter::default();
-        let start = Instant::now();
-        speed.record_at(start, 50);
-        speed.record_at(start + Duration::from_secs(1), 10);
-        speed.record_at(start + Duration::from_secs(2), 10);
-        assert!((speed.rate().unwrap() - 10.0).abs() < 0.01);
-        speed.reset();
-        assert_eq!(speed.rate(), None);
     }
 
     #[test]

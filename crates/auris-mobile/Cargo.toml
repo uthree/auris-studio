@@ -49,6 +49,7 @@ tempfile.workspace = true
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
+auris-i18n.workspace = true
 auris-toolbox.workspace = true
 serde = { workspace = true, features = ["derive"] }
 url.workspace = true

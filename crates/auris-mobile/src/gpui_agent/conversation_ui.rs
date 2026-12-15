@@ -709,7 +709,7 @@ impl PianoRoll {
                         crate::agent_messages::assistant_message(
                             ("agent-message", id as usize),
                             text,
-                            self.agent.busy && !preview,
+                            self.agent.busy && !preview && self.agent.reply.current == Some(id),
                         )
                     }
                     ConversationContent::User { .. } => {

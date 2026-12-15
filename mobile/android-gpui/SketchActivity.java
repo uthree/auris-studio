@@ -69,6 +69,49 @@ public final class SketchActivity extends NativeActivity {
     private boolean outputFocusClosed;
     private boolean transportRunning;
     private boolean resumed;
+    private String agentGeneration;
+    private String workshopGeneration;
+    private String generationChannel;
+    private boolean generationStarted;
+    private boolean generationClosed;
+
+    public void setGeneration(boolean workshop, String status, String channel) {
+        runOnUiThread(() -> {
+            if (generationClosed || isFinishing() || isDestroyed()) return;
+            generationChannel = channel;
+            if (workshop) workshopGeneration = status;
+            else agentGeneration = status;
+            refreshGeneration();
+        });
+    }
+
+    private void refreshGeneration() {
+        String message = agentGeneration != null ? agentGeneration : workshopGeneration;
+        Intent service = new Intent(this, GenerationService.class);
+        if (message == null) {
+            if (generationStarted) stopService(service);
+            generationStarted = false;
+            return;
+        }
+        if (generationStarted) {
+            GenerationService.update(message);
+            return;
+        }
+        // A queued turn may begin while hidden. Retry on resume if Android disallows a start.
+        try {
+            startForegroundService(service.putExtra("status", message).putExtra("channel", generationChannel));
+            generationStarted = true;
+        } catch (IllegalStateException | SecurityException denied) {
+            Log.w("Auris", "Background generation unavailable", denied);
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && resumed && !requestingMicrophone
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedGenerationNotifications", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedGenerationNotifications", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 6174);
+        }
+    }
 
     // The window belongs to this activity. Ignore callbacks from previous focus requests.
     public synchronized void setTransportRunning(long requestId, boolean running) {
@@ -91,6 +134,7 @@ public final class SketchActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        refreshGeneration();
         updateScreenPolicy();
     }
 
@@ -992,6 +1036,9 @@ public final class SketchActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        generationClosed = true;
+        agentGeneration = workshopGeneration = null;
+        refreshGeneration();
         if (composer != null) composer.dismiss();
         updateBackTarget(0);
         synchronized (this) {

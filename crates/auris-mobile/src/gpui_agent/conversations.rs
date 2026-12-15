@@ -258,23 +258,6 @@ impl History {
             self.dirty = true;
         }
     }
-
-    pub(super) fn push_answer(&mut self, text: String, model: String) {
-        if let Some(active) = &mut self.active {
-            let messages = &active.transcript.messages;
-            let preceding = messages
-                .iter()
-                .rposition(|message| {
-                    !matches!(message.content, ConversationContent::Choices { .. })
-                })
-                .map_or(0, |index| index + 1);
-            append(active, ConversationContent::Assistant { text }, model);
-            // An early choice stays in the transcript while the model finishes its reply.
-            // Put the final assistant text above the trailing cards, retaining their identities.
-            active.transcript.messages[preceding..].rotate_right(1);
-            self.dirty = true;
-        }
-    }
 }
 
 fn open_choice_index(active: &Conversation, message: u64) -> Option<usize> {

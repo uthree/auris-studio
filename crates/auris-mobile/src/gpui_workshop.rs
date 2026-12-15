@@ -79,6 +79,7 @@ impl Audition {
 
 #[derive(Default)]
 pub(super) struct State {
+    generation: crate::gpui_android::Generation<true>,
     pub(super) open: bool,
     references: References,
     queues: std::collections::BTreeMap<String, queue::Queue>,
@@ -268,7 +269,18 @@ impl PianoRoll {
                                 clock = std::time::Instant::now();
                                 cx.notify();
                             }
+                            // A queued request may start as soon as a snapshot arrives.
+                            // Preserve the foreground service during this handoff.
                             view.poll_workshop_queue(cx);
+                            let state = &mut view.workshop;
+                            if let (Some(snapshot), Some(worker)) = (&state.snapshot, &state.worker)
+                            {
+                                if !snapshot.working.is_empty() {
+                                    state.generation.update(Some(Key::MobileWorkshopGeneration));
+                                } else if snapshot.handled >= worker.sent() {
+                                    state.generation.update(None);
+                                }
+                            }
                         })
                         .is_err()
                     {
@@ -629,6 +641,9 @@ impl PianoRoll {
         self.workshop
             .send(self.agent.workshop_route(request.command));
         if self.workshop.error.is_none() {
+            self.workshop
+                .generation
+                .update(Some(Key::MobileWorkshopGeneration));
             self.workshop
                 .history
                 .dispatched(request.thread, request.target)

@@ -954,6 +954,10 @@ impl Drop for PendingAgentJob {
 }
 
 pub(super) struct AgentPanel {
+    generation: crate::gpui_android::Generation<false>,
+    reply: crate::agent_reply::Reply,
+    phase: crate::agent_stream::AgentPhase,
+    speed: crate::agent_stream::SpeedMeter,
     tool_history: crate::agent_tool_history::ToolHistory,
     pub(crate) midi: Option<crate::agent_midi::Draft>,
     midi_pending: bool,
@@ -1024,6 +1028,10 @@ impl AgentPanel {
         Self {
             settings,
             midi: None,
+            generation: Default::default(),
+            reply: Default::default(),
+            phase: Default::default(),
+            speed: Default::default(),
             tool_history: Default::default(),
             midi_pending: false,
             midi_render: None,
@@ -1704,6 +1712,7 @@ impl AgentPanel {
             && prepared.interrupted_request.is_none())
         .then(|| prepared.prompt.clone());
         editor.begin_agent_request(&prepared.prompt);
+        self.phase = crate::agent_stream::AgentPhase::Waiting;
         self.choosing_effort = false;
         self.busy = true;
         Ok(())
@@ -1806,6 +1815,9 @@ impl AgentPanel {
 
     fn finish(&mut self, editor: &mut Editor) {
         self.tool_history = Default::default();
+        self.reply = Default::default();
+        self.phase = crate::agent_stream::AgentPhase::Idle;
+        self.speed.reset();
         if self.busy && !self.manual_compact {
             editor.end_agent_request();
         }
@@ -2070,7 +2082,35 @@ impl AgentPanel {
                 .push(row, self.settings.profile().model.clone());
             self.follow_reply();
         }
+        use crate::agent_stream::{AgentPhase, stream_token_estimate};
         match event["event"].as_str().unwrap_or_default() {
+            "phase" => {
+                if let Some(phase) = event["phase"].as_str().and_then(AgentPhase::parse) {
+                    self.phase = phase;
+                }
+            }
+            "call" => self.phase = AgentPhase::Tool,
+            "reasoning_delta" | "text_delta" => {
+                let reasoning = event["event"] == "reasoning_delta";
+                if let Some(text) = event["text"].as_str().filter(|text| !text.is_empty())
+                    && let Some(active) = &mut self.history.active
+                {
+                    self.phase = if reasoning {
+                        AgentPhase::Thinking
+                    } else {
+                        AgentPhase::Decode
+                    };
+                    self.speed.record(stream_token_estimate(text));
+                    self.reply.append(
+                        &mut active.transcript.messages,
+                        &self.settings.profile().model,
+                        text,
+                        reasoning,
+                    );
+                    self.history.dirty = true;
+                    self.follow_reply();
+                }
+            }
             "permission" => {
                 // A new request supersedes any unredeemed permission, even if denied.
                 self.approved = None;
@@ -2225,10 +2265,15 @@ impl AgentPanel {
                     .saturating_add(event["output_tokens"].as_u64().unwrap_or_default());
                 if let Some(text) = event["text"]
                     .as_str()
-                    .filter(|text| !text.trim().is_empty())
+                    .filter(|text| self.reply.needs_answer(text))
+                    && let Some(active) = &mut self.history.active
                 {
-                    self.history
-                        .push_answer(text.to_owned(), self.settings.profile().model.clone());
+                    self.reply.append(
+                        &mut active.transcript.messages,
+                        &self.settings.profile().model,
+                        text,
+                        false,
+                    );
                     self.follow_reply();
                 }
                 if let Some(active) = &mut self.history.active {
@@ -2636,6 +2681,17 @@ impl PianoRoll {
                     .update(cx, |view, cx| {
                         if let Ok(editor) = &mut view.editor {
                             view.agent.poll(editor);
+                            let agent = &mut view.agent;
+                            let state = if agent.pending.is_some() && agent.review.is_none() {
+                                Some(Key::AgentAwaitingApproval)
+                            } else if agent.busy
+                                || (agent.history.pending() && agent.generation.active())
+                            {
+                                Some(Key::MobileGeneration)
+                            } else {
+                                None
+                            };
+                            agent.generation.update(state);
                         } else {
                             if let Some(picker) = &mut view.agent.models {
                                 picker.poll();
@@ -3514,7 +3570,8 @@ impl PianoRoll {
                     .and_then(|active| self.latest_agent_button(&active.info.id, false, cx)),
             )
             .when(
-                !awaiting && (self.agent.tokens_in > 0 || self.agent.tokens_out > 0),
+                !awaiting
+                    && (self.agent.busy || self.agent.tokens_in > 0 || self.agent.tokens_out > 0),
                 |frame| {
                     let ratio = agent_usage::ratio(self.agent.tokens_in, self.agent.context_window);
                     frame.child(
@@ -3523,10 +3580,27 @@ impl PianoRoll {
                             .gap(px(6.))
                             .items_center()
                             .text_xs()
-                            .child(agent_usage::counters(
-                                self.agent.tokens_in,
-                                self.agent.tokens_out,
-                            ))
+                            .flex_wrap()
+                            .children(
+                                (self.agent.busy && !self.agent.compacting)
+                                    .then(|| self.agent.phase.key().get(ui_language())),
+                            )
+                            .children(
+                                self.agent
+                                    .speed
+                                    .rate()
+                                    .map(|rate| format!("{:>3.0} tok/s", rate.max(1.0))),
+                            )
+                            .children(
+                                (self.agent.tokens_in > 0 || self.agent.tokens_out > 0).then(
+                                    || {
+                                        agent_usage::counters(
+                                            self.agent.tokens_in,
+                                            self.agent.tokens_out,
+                                        )
+                                    },
+                                ),
+                            )
                             .children(ratio.map(|fraction| {
                                 let color = if fraction >= 0.85 {
                                     0xe06c75

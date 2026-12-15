@@ -10,6 +10,59 @@ use gpui_mobile::{
 
 use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
+/// One activity can host both an agent conversation and Workshop jobs.
+#[derive(Default)]
+pub(crate) struct Generation<const WORKSHOP: bool>(Option<auris_i18n::Key>);
+
+impl<const WORKSHOP: bool> Generation<WORKSHOP> {
+    pub(crate) fn active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn update(&mut self, status: Option<auris_i18n::Key>) {
+        use ::jni::objects::{JObject, JValue};
+        use auris_i18n::Key;
+        if self.0 == status {
+            return;
+        }
+        let lang = crate::gpui_roll::ui_language();
+        let result = jni::with_env(|env| {
+            let activity = jni::activity(env)?;
+            let channel = env
+                .new_string(Key::MobileGeneration.get(lang))
+                .map_err(|e| e.to_string())?;
+            let message = match status {
+                Some(key) => {
+                    JObject::from(env.new_string(key.get(lang)).map_err(|e| e.to_string())?)
+                }
+                None => JObject::null(),
+            };
+            env.call_method(
+                &activity,
+                jni_str!("setGeneration"),
+                jni_sig!("(ZLjava/lang/String;Ljava/lang/String;)V"),
+                &[
+                    JValue::Bool(WORKSHOP.into()),
+                    JValue::Object(&message),
+                    JValue::Object(&channel),
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => self.0 = status,
+            Err(error) => log::warn!("Generation status unavailable: {error}"),
+        }
+    }
+}
+
+impl<const WORKSHOP: bool> Drop for Generation<WORKSHOP> {
+    fn drop(&mut self) {
+        self.update(None);
+    }
+}
+
 /// Keep user-authored text out of Android clipboard preview overlays.
 pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> {
     use ::jni::objects::JValue;

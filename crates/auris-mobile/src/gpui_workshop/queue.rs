@@ -147,6 +147,9 @@ impl PianoRoll {
                     self.request_model(Ok(command));
                 } else {
                     state.send(self.agent.workshop_route(command));
+                    if state.error.is_none() {
+                        state.generation.update(Some(Key::MobileWorkshopGeneration));
+                    }
                 }
             }
         }
