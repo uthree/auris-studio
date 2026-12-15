@@ -3799,7 +3799,7 @@ impl AurisApp {
             return;
         }
         let surface = self.time_surface_at(window.mouse_position());
-        self.time_view_mut(surface).zoom_by(1.3, px(0.0));
+        self.time_view_mut(surface).zoom_step(true);
         cx.notify();
     }
 
@@ -3821,7 +3821,7 @@ impl AurisApp {
             return;
         }
         let surface = self.time_surface_at(window.mouse_position());
-        self.time_view_mut(surface).zoom_by(1.0 / 1.3, px(0.0));
+        self.time_view_mut(surface).zoom_step(false);
         cx.notify();
     }
 

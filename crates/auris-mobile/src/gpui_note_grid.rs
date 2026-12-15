@@ -473,17 +473,23 @@ impl GridState {
         None
     }
 
-    pub(super) fn forget_notes(&mut self) {
+    // Changing the time axis invalidates every in-flight pointer coordinate.
+    // Keep the selection, including the note under the first finger.
+    fn cancel_grid_gesture(&mut self) {
         self.lyric_tap = None;
         self.defer_note_actions = false;
         self.phoneme_preview = None;
-        self.selected.clear();
-        self.run_menu = None;
         self.sung.drag = None;
         self.drum_stroke = None;
         self.run_drag = None;
         self.note_drag = None;
         self.hold = None;
+    }
+
+    pub(super) fn forget_notes(&mut self) {
+        self.cancel_grid_gesture();
+        self.selected.clear();
+        self.run_menu = None;
         self.cancel_paste();
     }
 }
@@ -921,6 +927,36 @@ impl PianoRoll {
         let project_grid = editor.session().project().grid;
         let clip_origin = editor.clip_start();
         let meter = signatures.clone();
+        let zoom = (self.grid.menu == Some(RollMenu::Grid)).then(|| {
+            let step = |id: &'static str, key: Key, zoom_in| {
+                let mut next = timeline.clone();
+                next.zoom_step(zoom_in);
+                constrain_timeline(&mut next, body_width, clip_bars);
+                button(id, key.get(ui_language()))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.grid.cancel_grid_gesture();
+                        view.grid.timeline = Some((clip, next.clone()));
+                        cx.notify();
+                    }))
+            };
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .child(step("roll-zoom-out", Key::CmdZoomOut, false))
+                .child(step("roll-zoom-in", Key::CmdZoomIn, true))
+                .child(
+                    button("roll-fit-bar", Key::MobileFitBar.get(ui_language()))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.grid.cancel_grid_gesture();
+                            view.grid.bar = visible_bar;
+                            view.grid.timeline = None;
+                            cx.notify();
+                        })),
+                )
+        });
         let axis = timeline.clone();
         // Convert the song's meter origin to clip coordinates once per target.
         let snap = move |at: Ticks| {
@@ -1310,6 +1346,10 @@ impl PianoRoll {
         let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
         let grid =
             pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
+                #[cfg(target_os = "android")]
+                if view.grid.pinch_center.is_some() {
+                    return;
+                }
                 if matches!(phase, Pointer::Cancel) || !editable || !view.grid.layer.editable() {
                     view.grid.lyric_tap = None;
                     view.grid.defer_note_actions = false;
@@ -1728,6 +1768,7 @@ impl PianoRoll {
                 .when(self.grid.menu != Some(RollMenu::Edit), |tools| {
                     tools.child(self.roll_tools(
                         page_controls,
+                        zoom,
                         grid_label,
                         cell,
                         selected.clone(),
@@ -1965,6 +2006,7 @@ impl PianoRoll {
     fn roll_tools(
         &self,
         page_controls: Option<Div>,
+        zoom: Option<Div>,
         grid_label: &'static str,
         cell: Ticks,
         selected: Rc<[RollNote]>,
@@ -1992,6 +2034,7 @@ impl PianoRoll {
                         .flex()
                         .flex_wrap()
                         .gap(px(4.))
+                        .children(zoom)
                         .children(choices.map(|division| {
                             let label = super::roll_grid::grid_label(division, ui_language());
                             button(label, label)
@@ -2967,11 +3010,7 @@ fn pinch_input(
         match event.phase {
             TouchPhase::Started if area.contains(&event.position) => {
                 view.grid.pinch_center = Some(event.position.x);
-                view.grid.sung.drag = None;
-                view.grid.drum_stroke = None;
-                view.grid.run_drag = None;
-                view.grid.note_drag = None;
-                view.grid.hold.take();
+                view.grid.cancel_grid_gesture();
             }
             TouchPhase::Moved => {
                 let Some(previous) = view.grid.pinch_center.replace(event.position.x) else {
@@ -3193,6 +3232,47 @@ mod run_tests {
         assert_eq!(grid.selected, [notes[0]]);
         assert_eq!(editor.session().revision(), revision);
         assert!(grid.lyric_tap.is_none());
+    }
+
+    #[test]
+    fn zoom_cancels_pending_lyric_gestures_but_preserves_selection_and_left_edge() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_singer_track("Singer").unwrap();
+        editor.toggle_roll_note(Ticks(120), Ticks(720), 66).unwrap();
+        let note = editor.roll_notes().next().unwrap();
+        let at = point(px(80.), px(90.));
+        let mut grid = GridState {
+            selected: vec![note],
+            lyric_tap: Some((
+                note,
+                editor.session().revision(),
+                at,
+                std::time::Instant::now(),
+            )),
+            defer_note_actions: true,
+            note_drag: Some(NoteDrag {
+                origin: at,
+                current: at,
+                action: DragAction::Move(note),
+                scroll_origin: Ticks::ZERO,
+            }),
+            ..Default::default()
+        };
+        grid.cancel_grid_gesture();
+        assert!(grid.lyric_tap.is_none() && grid.note_drag.is_none() && !grid.defer_note_actions);
+        assert_eq!(grid.selected, [note]);
+        let mut axis = TimelineView {
+            pixels_per_beat: 80.,
+            scroll_ticks: Ticks(960),
+        };
+        axis.zoom_step(true);
+        assert_eq!(axis.pixels_per_beat, 104.);
+        assert_eq!(axis.scroll_ticks, Ticks(960));
+        axis.zoom_step(false);
+        assert_eq!(axis.pixels_per_beat, 80.);
+        assert_eq!(axis.scroll_ticks, Ticks(960));
     }
 
     #[test]

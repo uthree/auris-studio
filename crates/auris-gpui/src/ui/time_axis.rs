@@ -24,6 +24,11 @@ impl Default for TimelineView {
 }
 
 impl TimelineView {
+    /// Apply one zoom command while keeping the timeline's left edge fixed.
+    pub fn zoom_step(&mut self, zoom_in: bool) {
+        self.zoom_by(if zoom_in { 1.3 } else { 1.0 / 1.3 }, px(0.0));
+    }
+
     /// Narrowest a quarter note may be drawn.
     pub const MIN_PIXELS_PER_BEAT: f32 = 6.0;
     /// Widest a quarter note may be drawn.
