@@ -1492,29 +1492,29 @@ impl AurisApp {
                 // A surface of its own, as `text_panel` gives the transcript's words, but only
                 // as wide as the greeting: a heading over the composer rather than a card.
                 .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .text_center()
-                        .gap(spacing.xs)
-                        .px(spacing.xl)
-                        .py(spacing.md)
-                        .rounded(theme.atelier.shape.radius_lg)
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .child(
-                            Label::new(self.t(Key::WorkshopGreeting))
-                                .size(TextSize::XLarge)
-                                .heading_weight(),
-                        )
-                        .child(
-                            Label::new(self.t(Key::WorkshopChatHint))
-                                .size(TextSize::Small)
-                                .color(TextColor::Muted),
-                        ),
+                    super::workshop_ui::greeting(
+                        spacing.xs,
+                        |key| {
+                            div().child(
+                                Label::new(self.t(key))
+                                    .size(TextSize::XLarge)
+                                    .heading_weight(),
+                            )
+                        },
+                        |key| {
+                            div().child(
+                                Label::new(self.t(key))
+                                    .size(TextSize::Small)
+                                    .color(TextColor::Muted),
+                            )
+                        },
+                    )
+                    .px(spacing.xl)
+                    .py(spacing.md)
+                    .rounded(theme.atelier.shape.radius_lg)
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border_subtle),
                 );
             content
                 .child(div().flex_1().min_h(spacing.xl))
@@ -1778,14 +1778,10 @@ impl AurisApp {
                 })
             })
             .children(header);
-        if let Some(stage) = snapshot.progress.get(&id) {
-            let stage_label = self.t(super::workshop_ui::stage_key(stage));
-            // The composer's own words when it has said what it is doing.
-            let label = gpui::SharedString::from(
-                snapshot
-                    .status_line(id)
-                    .map_or_else(|| stage_label.to_string(), str::to_owned),
-            );
+        if let Some(activity) =
+            super::workshop_ui::candidate_activity(snapshot, id, |key| self.t(key))
+        {
+            let label = gpui::SharedString::from(activity.to_owned());
             card = card.child(
                 div()
                     .debug_selector(move || format!("song-candidate-activity-{index}"))

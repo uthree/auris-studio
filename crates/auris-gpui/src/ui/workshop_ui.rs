@@ -440,7 +440,38 @@ pub(super) fn recovery_summary(
     )
 }
 
-pub(super) fn stage_key(stage: &str) -> Key {
+/// Keep the opening prompt and instructions together on both screen sizes.
+pub(super) fn greeting(
+    gap: gpui::Pixels,
+    heading: impl FnOnce(Key) -> Div,
+    hint: impl FnOnce(Key) -> Div,
+) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_center()
+        .gap(gap)
+        .child(heading(Key::WorkshopGreeting))
+        .child(hint(Key::WorkshopChatHint))
+}
+
+/// Prefer a composer's own description while a candidate is running.
+pub(super) fn candidate_activity<'a>(
+    snapshot: &'a Snapshot,
+    id: u64,
+    translate: impl FnOnce(Key) -> &'a str,
+) -> Option<&'a str> {
+    let stage = snapshot.progress.get(&id)?;
+    Some(
+        snapshot
+            .status_line(id)
+            .unwrap_or_else(|| translate(stage_key(stage))),
+    )
+}
+
+fn stage_key(stage: &str) -> Key {
     match stage {
         "harmony" => Key::WorkshopHarmonyProgress,
         "melody" => Key::WorkshopMelodyProgress,

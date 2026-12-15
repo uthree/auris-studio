@@ -7,8 +7,8 @@ use super::workshop_ui::{attachment_label, attachment_row};
 use super::{
     PianoRoll, button,
     workshop_ui::{
-        CandidateAction, CandidateBadge, candidate_badges, impressions_key, rating_row, stage_key,
-        thread_title, visible_threads,
+        CandidateAction, CandidateBadge, candidate_activity, candidate_badges, impressions_key,
+        rating_row, thread_title, visible_threads,
     },
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
@@ -859,8 +859,17 @@ impl PianoRoll {
         if let Some(error) = &state.error {
             header = header.child(div().w_full().child(error.clone()));
         }
+        let activity = |key| {
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .text_color(rgb(0xa7d8ff))
+                .child(t(key))
+        };
         let Some(s) = &state.snapshot else {
-            return frame.child(header);
+            return frame.child(header).when(state.error.is_none(), |frame| {
+                frame.child(activity(Key::WorkshopLoadingModels))
+            });
         };
         if let Some(request) = &state.transfer {
             let target = &request.target;
@@ -973,6 +982,27 @@ impl PianoRoll {
             .gap(px(7.))
             .children(self.workshop_files(doc, pending, cx));
         let idle = !pending && !s.planning && s.progress.is_empty();
+        if s.planning {
+            header = header.child(activity(Key::WorkshopPlanning));
+        }
+        if idle && doc.messages.is_empty() && doc.rounds.is_empty() && !state.show_memory {
+            body = body.child(
+                super::workshop_ui::greeting(
+                    px(5.),
+                    |key| div().text_size(px(18.)).child(t(key)),
+                    |key| {
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(0xc1ccdf))
+                            .child(t(key))
+                    },
+                )
+                .flex_shrink_0()
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(rgb(0x29354a)),
+            );
+        }
         if idle && !doc.rounds.is_empty() {
             let thread = doc.thread_id.clone();
             body = body.child(
@@ -1514,12 +1544,8 @@ impl PianoRoll {
                 },
             ));
             let running = s.progress.contains_key(&id);
-            if let Some(stage) = s.progress.get(&id) {
-                card = card.child(
-                    s.status_line(id)
-                        .unwrap_or_else(|| t(stage_key(stage)))
-                        .to_owned(),
-                );
+            if let Some(label) = candidate_activity(s, id, |key| t(key)) {
+                card = card.child(div().text_color(rgb(0xa7d8ff)).child(label.to_owned()));
             } else if let Some(error) = &candidate.error {
                 card = card.child(error.clone());
             }
