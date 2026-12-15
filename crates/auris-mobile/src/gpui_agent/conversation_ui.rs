@@ -98,9 +98,9 @@ impl PianoRoll {
                                 return;
                             };
                             let expanded = if preview {
-                                view.agent.preview_expanded
+                                &view.agent.preview_expanded
                             } else {
-                                view.agent.expanded_message
+                                &view.agent.expanded_message
                             };
                             let text = super::agent_transcript::selection_text(
                                 &current.transcript,
@@ -630,9 +630,9 @@ impl PianoRoll {
         };
         let id = message.id;
         let expanded = if preview {
-            self.agent.preview_expanded
+            &self.agent.preview_expanded
         } else {
-            self.agent.expanded_message
+            &self.agent.expanded_message
         };
         let mut failure = None;
         let (key, text, detail) = match &message.content {
@@ -678,8 +678,9 @@ impl PianoRoll {
                 } else {
                     format!("{} {title} · {line}", tool_mark(*ok, line))
                 };
-                let body = if expanded == Some(id) {
-                    tool_details(args, detail, ui_language()).unwrap_or_else(|| line.clone())
+                let body = if expanded.contains(&id) {
+                    tool_details(args, detail, *ok, line, ui_language())
+                        .unwrap_or_else(|| line.clone())
                 } else {
                     String::new()
                 };
@@ -752,16 +753,20 @@ impl PianoRoll {
                             } else {
                                 &mut view.agent.expanded_message
                             };
-                            *expanded = (*expanded != Some(id)).then_some(id);
+                            if let Some(index) = expanded.iter().position(|&open| open == id) {
+                                expanded.remove(index);
+                            } else {
+                                expanded.push(id);
+                            }
                             cx.notify();
                         })),
                 )
                 .children(
                     failure
-                        .filter(|_| expanded != Some(id))
+                        .filter(|_| !expanded.contains(&id))
                         .map(|reason| div().min_w_0().text_color(rgb(0xffb3ac)).child(reason)),
                 )
-                .children((expanded == Some(id)).then_some(detail)),
+                .children((expanded.contains(&id)).then_some(detail)),
             None => entry
                 .child(match &message.content {
                     ConversationContent::Assistant { .. } => {

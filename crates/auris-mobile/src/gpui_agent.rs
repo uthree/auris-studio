@@ -1071,9 +1071,9 @@ pub(super) struct AgentPanel {
     transcript_window: crate::agent_limits::TranscriptWindow,
     preview_window: crate::agent_limits::TranscriptWindow,
     scroll: ScrollHandle,
-    expanded_message: Option<u64>,
+    expanded_message: Vec<u64>,
     preview_scroll: ScrollHandle,
-    preview_expanded: Option<u64>,
+    preview_expanded: Vec<u64>,
     resume_conversation: Option<String>,
 }
 
@@ -1084,7 +1084,7 @@ pub(super) enum BackTarget {
     ConfirmDelete,
     ConversationMenu,
     ConversationList,
-    PreviewDetail,
+    PreviewDetail(u64),
     ConversationPreview,
     Models,
     Help,
@@ -1094,7 +1094,7 @@ pub(super) enum BackTarget {
     Mode,
     Effort,
     ConfirmReload,
-    MessageDetail,
+    MessageDetail(u64),
 }
 
 impl AgentPanel {
@@ -1115,8 +1115,8 @@ impl AgentPanel {
             });
         }
         if self.history.preview.is_some() {
-            return Some(if self.preview_expanded.is_some() {
-                PreviewDetail
+            return Some(if let Some(&id) = self.preview_expanded.last() {
+                PreviewDetail(id)
             } else {
                 ConversationPreview
             });
@@ -1148,7 +1148,7 @@ impl AgentPanel {
         if self.choosing_provider {
             return Some(Provider);
         }
-        self.expanded_message.map(|_| MessageDetail)
+        self.expanded_message.last().copied().map(MessageDetail)
     }
 
     pub(super) fn dismiss_target(&mut self, target: BackTarget) {
@@ -1157,7 +1157,9 @@ impl AgentPanel {
             ConfirmDelete => self.history.confirm_delete = false,
             ConversationMenu => self.history.close_menu(),
             ConversationList => self.history.browser = false,
-            PreviewDetail => self.preview_expanded = None,
+            PreviewDetail(_) => {
+                self.preview_expanded.pop();
+            }
             ConversationPreview => {
                 self.history.preview = None;
                 self.history.browser = true;
@@ -1170,7 +1172,9 @@ impl AgentPanel {
             Mode => self.choosing_mode = false,
             Effort => self.choosing_effort = false,
             ConfirmReload => self.history.confirm_reload = false,
-            MessageDetail => self.expanded_message = None,
+            MessageDetail(_) => {
+                self.expanded_message.pop();
+            }
         }
     }
 
@@ -1239,9 +1243,9 @@ impl AgentPanel {
             transcript_window: Default::default(),
             preview_window: Default::default(),
             scroll: ScrollHandle::new(),
-            expanded_message: None,
+            expanded_message: Vec::new(),
             preview_scroll: ScrollHandle::new(),
-            preview_expanded: None,
+            preview_expanded: Vec::new(),
             resume_conversation: None,
         }
     }
@@ -2556,7 +2560,7 @@ impl AgentPanel {
                     }
                     self.history.preview = None;
                     self.resume_conversation = None;
-                    self.expanded_message = None;
+                    self.expanded_message.clear();
                     self.queue_paused = !self.history.queued().is_empty();
                     self.show_latest();
                     if let Some(file) = self.pending_music_attachment.take()
@@ -2758,7 +2762,7 @@ impl PianoRoll {
             self.agent.preview_scroll = ScrollHandle::new();
             self.agent.preview_scroll.scroll_to_bottom();
             self.agent.preview_window.latest();
-            self.agent.preview_expanded = None;
+            self.agent.preview_expanded.clear();
             if let Err(error) = self.agent.history.request_preview(id) {
                 self.agent.history.preview = Some(Preview::Failed(error));
             }
@@ -2832,7 +2836,7 @@ impl PianoRoll {
             self.close_agent_file_preview();
         }
         self.agent.status = self.agent.history.request(operation).err();
-        self.agent.expanded_message = None;
+        self.agent.expanded_message.clear();
         self.watch_agent_if_needed(cx);
         cx.notify();
     }

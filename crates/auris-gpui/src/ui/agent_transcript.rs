@@ -156,6 +156,13 @@ pub(super) fn tool_mark(ok: bool, line: &str) -> &'static str {
 
 /// Show which project command ran without replacing the stored wire tool name.
 pub(super) fn tool_title(name: &str, args: &str) -> String {
+    if name == "production_record"
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(args)
+        && let Some(kind @ ("read" | "put" | "remove" | "set_roles" | "enter_phase")) =
+            value["operation"]["kind"].as_str()
+    {
+        return format!("{name}.{kind}");
+    }
     if name == "edit_project"
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(args)
         && let Some(action) = value["action"]
@@ -175,13 +182,25 @@ pub(super) fn tool_title(name: &str, args: &str) -> String {
 pub(super) fn tool_details(
     args: &str,
     detail: &str,
+    ok: bool,
+    line: &str,
     language: auris_i18n::Language,
 ) -> Option<String> {
     let mut sections = Vec::new();
-    for (key, text) in [
+    let failed = is_failure(ok, line, detail);
+    let result = if failed && detail.trim().is_empty() {
+        line
+    } else {
+        detail
+    };
+    let mut fields = [
         (Key::AgentToolArguments, args),
-        (Key::AgentToolResult, detail),
-    ] {
+        (Key::AgentToolResult, result),
+    ];
+    if failed {
+        fields.reverse();
+    }
+    for (key, text) in fields {
         if !text.is_empty() {
             sections.push(format!("{}\n{text}", key.get(language)));
         }
@@ -189,10 +208,14 @@ pub(super) fn tool_details(
     (!sections.is_empty()).then(|| sections.join("\n\n"))
 }
 
+fn is_failure(ok: bool, line: &str, detail: &str) -> bool {
+    !ok && line != "stopped" && !(line.is_empty() && detail.is_empty())
+}
+
 /// The narrow layout can show a failure without expanding a potentially large payload.
 #[cfg(any(target_os = "android", test))]
 pub(super) fn failure_preview(ok: bool, line: &str, detail: &str) -> Option<String> {
-    if ok || line == "stopped" || line.is_empty() && detail.is_empty() {
+    if !is_failure(ok, line, detail) {
         return None;
     }
     let text = if detail.trim().is_empty() {
@@ -340,13 +363,13 @@ pub(super) fn saved_markdown(
 #[cfg(any(target_os = "android", test))]
 pub(super) fn selection_text(
     transcript: &auris_session::conversations::ConversationTranscript,
-    expanded: Option<u64>,
+    expanded: &[u64],
     language: auris_i18n::Language,
     answer: impl Fn(&str) -> String,
 ) -> String {
     let t = |key: Key| key.get(language);
     markdown(transcript.messages.iter().map(|message| {
-        let open = expanded == Some(message.id);
+        let open = expanded.contains(&message.id);
         match &message.content {
             Content::User { text, attachments } => {
                 let mut out = format!("{}\n{text}", t(Key::AgentTranscriptYou));
@@ -447,8 +470,20 @@ mod tests {
         }
         assert_eq!(tool_title("edit_project", "invalid"), "edit_project");
         assert_eq!(tool_title("production_record", "{}"), "production_record");
+        assert_eq!(
+            tool_title("production_record", r#"{"operation":{"kind":"put"}}"#),
+            "production_record.put"
+        );
+        assert_eq!(
+            tool_title("production_record", r#"{"operation":{"kind":"private"}}"#),
+            "production_record"
+        );
         let reason = "Invalid input\noperation.entry.key is required";
-        let full = tool_details("{}", reason, lang).unwrap();
+        for (line, detail) in [("failed", reason), (reason, " ")] {
+            let failure = tool_details("large payload", detail, false, line, lang).unwrap();
+            assert!(failure.find(reason).unwrap() < failure.find("large payload").unwrap());
+        }
+        let full = tool_details("{}", reason, true, "done", lang).unwrap();
         assert_eq!(
             full,
             format!(
@@ -463,13 +498,17 @@ mod tests {
         );
         assert!(failure_preview(true, "done", reason).is_none());
         assert!(failure_preview(false, "stopped", reason).is_none());
-        assert!(tool_details("", "", lang).is_none());
+        assert!(tool_details("", "", true, "", lang).is_none());
         let long = "音".repeat(500);
         assert_eq!(
             failure_preview(false, "failed", &long).unwrap(),
             format!("{}…", "音".repeat(480))
         );
-        assert!(tool_details("", &long, lang).unwrap().ends_with(&long));
+        assert!(
+            tool_details("", &long, false, "failed", lang)
+                .unwrap()
+                .ends_with(&long)
+        );
     }
 
     #[test]
@@ -496,6 +535,12 @@ mod tests {
                     },
                 ),
                 row(
+                    4,
+                    Content::Reasoning {
+                        text: "hidden thoughts".into(),
+                    },
+                ),
+                row(
                     3,
                     Content::Tool {
                         name: "inspect".into(),
@@ -508,17 +553,20 @@ mod tests {
             ],
             ..Default::default()
         };
-        let selection = |expanded| {
+        let selection = |expanded: &[u64]| {
             selection_text(&transcript, expanded, auris_i18n::Language::English, |s| {
                 s.replace("**", "")
             })
         };
-        let text = selection(None);
+        let text = selection(&[]);
         assert!(text.contains("**Q**\ntest.wav\n\nAgent\nA"));
         for hidden in ["private", "unsent", "args", "secret"] {
             assert!(!text.contains(hidden));
         }
-        assert!(selection(Some(3)).ends_with("args\nsecret"));
+        assert!(selection(&[3]).ends_with("args\nsecret"));
+        assert!(!selection(&[3]).contains("hidden thoughts"));
+        let both = selection(&[4, 3]);
+        assert!(both.contains("hidden thoughts") && both.contains("args\nsecret"));
     }
 
     #[test]

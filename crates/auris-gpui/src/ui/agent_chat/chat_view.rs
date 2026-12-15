@@ -302,7 +302,8 @@ impl AurisApp {
                     (line.clone(), ToolState::Failed)
                 };
                 let title = super::agent_transcript::tool_title(name, args);
-                let details = super::agent_transcript::tool_details(args, detail, language);
+                let details =
+                    super::agent_transcript::tool_details(args, detail, *ok, line, language);
                 let icon = crate::ui::icons::tool_icon(name).atelier_name();
                 if !images.is_empty() || !audio.is_empty() {
                     return self.media_tool_entry(
