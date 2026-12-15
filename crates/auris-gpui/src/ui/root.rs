@@ -371,12 +371,22 @@ impl Render for AurisApp {
 }
 
 impl AurisApp {
-    pub(super) fn export_voice_credits(&self, target: AudioExportTarget) -> Option<gpui::Div> {
-        audio_export_ui::voice_credits(&self.session, target, self.language(), |text| {
-            atelier::CopyButton::new("copy-voice-credits", text)
-                .tooltip(self.t(Key::ExportVoiceCredits))
-                .copied_label(self.t(Key::CopiedToClipboard))
-        })
+    pub(super) fn export_voice_credits(
+        &self,
+        target: AudioExportTarget,
+        format: Option<AudioExportFormat>,
+    ) -> Option<gpui::Div> {
+        audio_export_ui::voice_credits(
+            &self.session,
+            target,
+            format,
+            self.language(),
+            |id, key, text| {
+                atelier::CopyButton::new(id, text)
+                    .tooltip(self.t(key))
+                    .copied_label(self.t(Key::CopiedToClipboard))
+            },
+        )
     }
 
     pub(crate) fn modal_blocks_document_actions(&self) -> bool {
@@ -1385,7 +1395,7 @@ impl AurisApp {
                 )
             })
             .children(
-                self.export_voice_credits(dialog.target)
+                self.export_voice_credits(dialog.target, Some(dialog.settings.format))
                     .map(|credits| credits.flex_shrink_0()),
             );
 

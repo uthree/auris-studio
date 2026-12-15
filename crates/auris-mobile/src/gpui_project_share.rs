@@ -228,9 +228,11 @@ impl PianoRoll {
             );
         if let Some(credits) = &review.credits {
             body = body
-                .child(credits.panel(lang, Key::MobileZipTakeHelp, |text| {
-                    Self::copy_credit_button(text, cx)
-                }))
+                .child(
+                    credits.panel(lang, Key::MobileZipTakeHelp, |id, key, text| {
+                        Self::copy_credit_button(id, key, text, cx)
+                    }),
+                )
                 .children(self.audio_export.credit_status.clone());
         }
         let connections = review.job.voice_connection_entries();

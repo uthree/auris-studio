@@ -66,33 +66,37 @@ impl PianoRoll {
     pub(super) fn export_voice_credits(
         &self,
         target: AudioExportTarget,
+        format: Option<AudioExportFormat>,
         cx: &Context<Self>,
     ) -> Option<Div> {
         audio_export_ui::voice_credits(
             self.editor.as_ref().ok()?.session(),
             target,
+            format,
             ui_language(),
-            |text| Self::copy_credit_button(text, cx),
+            |id, key, text| Self::copy_credit_button(id, key, text, cx),
         )
     }
 
-    pub(super) fn copy_credit_button(text: String, cx: &Context<Self>) -> Stateful<Div> {
-        button(
-            "copy-voice-credits",
-            Key::ExportVoiceCredits.get(ui_language()),
-        )
-        .min_h(px(44.))
-        .h_auto()
-        .block()
-        .py_2()
-        .on_click(cx.listener(move |v, _, _, cx| {
-            v.audio_export.credit_status =
-                Some(match crate::gpui_android::copy_private_text(&text) {
-                    Ok(()) => Key::CopiedToClipboard.get(ui_language()).into(),
-                    Err(err) => err,
-                });
-            cx.notify();
-        }))
+    pub(super) fn copy_credit_button(
+        id: &'static str,
+        key: Key,
+        text: String,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button(id, key.get(ui_language()))
+            .min_h(px(44.))
+            .h_auto()
+            .block()
+            .py_2()
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.audio_export.credit_status =
+                    Some(match crate::gpui_android::copy_private_text(&text) {
+                        Ok(()) => Key::CopiedToClipboard.get(ui_language()).into(),
+                        Err(err) => err,
+                    });
+                cx.notify();
+            }))
     }
 
     pub(super) fn show_audio_export(
@@ -327,7 +331,11 @@ impl PianoRoll {
                     title,
                     confirm,
                     self.render_export_options(*request, project, cx)
-                        .children(self.export_voice_credits(request.target, cx))
+                        .children(self.export_voice_credits(
+                            request.target,
+                            Some(request.settings.format),
+                            cx,
+                        ))
                         .children(self.audio_export.credit_status.clone()),
                 )
             }

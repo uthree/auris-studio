@@ -206,11 +206,17 @@ fn credit_tracks(
 pub(crate) fn voice_credits<E: IntoElement>(
     session: &auris_session::Session,
     target: AudioExportTarget,
+    format: Option<AudioExportFormat>,
     language: Language,
-    copy: impl FnOnce(String) -> E,
+    copy: impl Fn(&'static str, Key, String) -> E,
 ) -> Option<Div> {
     let project = session.project();
-    let draft = credit_draft(credit_tracks(project, target))?;
+    let mut draft = credit_draft(credit_tracks(project, target))?;
+    if target == AudioExportTarget::Stems
+        && let Some(format) = format
+    {
+        draft.record_stems(project, format);
+    }
     let review = take_review(project, target, language);
     Some(
         draft
@@ -318,13 +324,48 @@ fn take_review(project: &Project, target: AudioExportTarget, lang: Language) -> 
 pub(crate) struct CreditDraft {
     lines: Vec<String>,
     unknown: Vec<String>,
+    by_track: Vec<(String, Option<String>)>,
 }
 
 impl CreditDraft {
     /// A project archive includes saved takes even on muted or non-solo tracks.
     #[cfg(any(test, target_os = "android"))]
     pub(crate) fn archive(project: &Project) -> Option<Self> {
-        credit_draft(&project.tracks)
+        let mut draft = credit_draft(&project.tracks)?;
+        for (index, track) in project.tracks.iter().enumerate() {
+            draft.record_track(track, format!("{} · {}", index + 1, track.name));
+        }
+        Some(draft)
+    }
+
+    fn record_stems(&mut self, project: &Project, format: AudioExportFormat) {
+        for (track, name) in auris_session::stem_files(project, format) {
+            self.record_track(track, name);
+        }
+    }
+
+    fn record_track(&mut self, track: &auris_session::prelude::Track, label: String) {
+        let Some(singer) = track.kind.as_singer().filter(|s| s.take.is_some()) else {
+            return;
+        };
+        let credit = rendered_credit(singer).map(|(backend, name)| format!("{backend}:{name}"));
+        self.by_track
+            .push((label.replace(['\r', '\n'], " "), credit));
+    }
+
+    fn track_text(&self, language: Language) -> String {
+        self.by_track
+            .iter()
+            .map(|(label, credit)| {
+                format!(
+                    "{label} — {}",
+                    credit
+                        .as_deref()
+                        .unwrap_or_else(|| Key::ExportCheckSinger.get(language))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Show known singers separately from tracks that require manual attribution.
@@ -332,9 +373,9 @@ impl CreditDraft {
         &self,
         language: Language,
         help: Key,
-        copy: impl FnOnce(String) -> E,
+        copy: impl Fn(&'static str, Key, String) -> E,
     ) -> Div {
-        let Self { lines, unknown } = self;
+        let Self { lines, unknown, .. } = self;
         let mut panel = div()
             .flex()
             .flex_col()
@@ -351,7 +392,19 @@ impl CreditDraft {
         }
         if !lines.is_empty() {
             let text = lines.join("\n");
-            panel = panel.child(div().child(text.clone())).child(copy(text));
+            panel = panel.child(div().child(text.clone())).child(copy(
+                "copy-voice-credits",
+                Key::ExportVoiceCredits,
+                text,
+            ));
+        }
+        if !self.by_track.is_empty() {
+            let text = self.track_text(language);
+            panel = panel.child(div().text_xs().child(text.clone())).child(copy(
+                "copy-track-credits",
+                Key::ExportTrackCredits,
+                text,
+            ));
         }
         panel
     }
@@ -380,7 +433,11 @@ fn credit_draft<'a>(
             unknown.push(track.name.clone());
         }
     }
-    (!lines.is_empty() || !unknown.is_empty()).then_some(CreditDraft { lines, unknown })
+    (!lines.is_empty() || !unknown.is_empty()).then_some(CreditDraft {
+        lines,
+        unknown,
+        by_track: Vec::new(),
+    })
 }
 
 // Product names in copied credits must not inherit translated setup labels.
@@ -556,6 +613,51 @@ mod tests {
     }
 
     #[test]
+    fn stem_credit_names_include_instrument_collisions_and_recorded_singers() {
+        let mut project = Project::new("Stems", 48000.0);
+        project.add_audio_track("Lead");
+        project.add_singer_track("Lead", "preview");
+        project.add_singer_track("Lead", "preview");
+        project.add_singer_track("Lead", "preview");
+        project.tracks[0].mixer.solo = true;
+        project.tracks[2].mixer.mute = true;
+        for track in &mut project.tracks[1..] {
+            let singer = track.kind.as_singer_mut().unwrap();
+            singer.take = Some(
+                serde_json::from_value(serde_json::json!({"source":11,"fingerprint":1,"seed":2}))
+                    .unwrap(),
+            );
+            let evidence = singer
+                .take
+                .as_mut()
+                .unwrap()
+                .provenance
+                .get_or_insert_with(Default::default);
+            evidence.identity.backend = "voicevox".into();
+            evidence
+                .settings
+                .insert("voicevox_style_name".into(), "Singer / Style".into());
+        }
+        let mut draft =
+            super::credit_draft(credit_tracks(&project, AudioExportTarget::Stems)).unwrap();
+        draft.record_stems(&project, super::AudioExportFormat::Flac);
+        assert_eq!(draft.lines, ["VOICEVOX:Singer"]);
+        assert_eq!(
+            draft.by_track,
+            [
+                (
+                    "Lead 2.flac".to_string(),
+                    Some("VOICEVOX:Singer".to_string())
+                ),
+                (
+                    "Lead 3.flac".to_string(),
+                    Some("VOICEVOX:Singer".to_string())
+                )
+            ]
+        );
+    }
+
+    #[test]
     fn credit_copy_excludes_preview_and_flags_unidentified_takes() {
         let mut project = Project::new("Credits", 48_000.0);
         project.add_singer_track("Legacy", "preview");
@@ -582,7 +684,7 @@ mod tests {
         evidence
             .settings
             .insert("voicevox_style_name".into(), "Singer / Style".into());
-        let super::CreditDraft { lines, unknown } =
+        let super::CreditDraft { lines, unknown, .. } =
             super::credit_draft(credit_tracks(&project, AudioExportTarget::Mix)).unwrap();
         assert_eq!(unknown, ["Legacy"]);
         assert_eq!(lines.len(), 1);
@@ -592,6 +694,10 @@ mod tests {
         assert!(super::credit_draft(credit_tracks(&project, AudioExportTarget::Mix)).is_none());
         let archive = super::CreditDraft::archive(&project).unwrap();
         project.tracks.clear();
+        assert_eq!(
+            archive.track_text(super::Language::English),
+            "1 · Legacy — Check singer manually\n3 · Lead — VOICEVOX:Singer"
+        );
         assert!(super::CreditDraft::archive(&project).is_none());
         assert_eq!(archive.lines, lines);
         assert_eq!(archive.unknown, unknown);

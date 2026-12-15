@@ -831,12 +831,26 @@ pub struct StemRenderFailure {
 /// listening this minute, and an export that obeyed it would hand over one stem of a piece with
 /// twenty.
 pub fn stem_tracks(project: &Project) -> Vec<(TrackId, String)> {
+    stem_sources(project)
+        .map(|track| (track.id, track.name.clone()))
+        .collect()
+}
+
+fn stem_sources(project: &Project) -> impl Iterator<Item = &auris_core::project::Track> {
     project
         .tracks
         .iter()
         .filter(|track| !track.mixer.mute && !matches!(track.kind, TrackKind::Bus))
-        .map(|track| (track.id, track.name.clone()))
-        .collect()
+}
+
+/// Pair each exported track with its collision-free file name in render order.
+/// Filter this iterator only after naming, since other instruments reserve names too.
+pub fn stem_files(
+    project: &Project,
+    format: AudioExportFormat,
+) -> impl Iterator<Item = (&auris_core::project::Track, String)> {
+    let mut taken = HashSet::new();
+    stem_sources(project).map(move |track| (track, stem_file_name(&track.name, format, &mut taken)))
 }
 
 /// A file name for a stem, unique within `taken`, which it is added to.
@@ -915,10 +929,8 @@ impl RenderJob {
     /// first truncating the earlier stems. This and [`Self::render_audio_stems`] deliberately use
     /// the same name generator.
     pub fn stem_paths(&self, folder: &Path, format: AudioExportFormat) -> Vec<PathBuf> {
-        let mut taken = HashSet::new();
-        stem_tracks(&self.project)
-            .into_iter()
-            .map(|(_, name)| folder.join(stem_file_name(&name, format, &mut taken)))
+        stem_files(&self.project, format)
+            .map(|(_, name)| folder.join(name))
             .collect()
     }
 

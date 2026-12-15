@@ -160,7 +160,9 @@ pub use library::{
 };
 pub use param::ParamTarget;
 pub use registry::{DEFAULT_INSTRUMENT, default_registry, plugin_catalogue, registry_with_samples};
-pub use render::{ExportSummary, RenderJob, StemRenderFailure, StemSummary, stem_tracks};
+pub use render::{
+    ExportSummary, RenderJob, StemRenderFailure, StemSummary, stem_files, stem_tracks,
+};
 pub use session::InstalledPluginFiles;
 pub use session::NoteSelectionPreview;
 pub use session::SungLine;
