@@ -356,6 +356,40 @@ mod tests {
     }
 
     #[test]
+    fn search_grant_can_be_denied_and_reset_after_reopening_settings() {
+        use crate::agent_modes::{decision, search_permission, visible_rule};
+        use auris_session::agent_policy::{Decision, OPERATIONS};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.json");
+        let reload =
+            || serde_json::from_slice::<Connection>(&std::fs::read(&path).unwrap()).unwrap();
+        let (op, _) = search_permission(&serde_json::json!({"query":"music"})).unwrap();
+        assert!(
+            OPERATIONS
+                .iter()
+                .filter(|name| visible_rule(name))
+                .any(|name| *name == op.name)
+        );
+        assert!(visible_rule("edit_project.mixer_graph.read"));
+        assert!(visible_rule("edit_project.*"));
+        assert!(!visible_rule("cli_command"));
+        assert!(!visible_rule("script_tools"));
+        Connection::default().grant(&op, &path).unwrap();
+        let mut settings = reload();
+        assert_eq!(decision(&settings.policy, &op, true), Decision::Allow);
+        settings.policy.set_rule(&op.name, Some(false)).unwrap();
+        settings.persist(&path).unwrap();
+        let mut settings = reload();
+        assert!(matches!(
+            decision(&settings.policy, &op, true),
+            Decision::Deny(_)
+        ));
+        settings.policy.set_rule(&op.name, None).unwrap();
+        settings.persist(&path).unwrap();
+        assert_eq!(decision(&reload().policy, &op, true), Decision::Ask);
+    }
+
+    #[test]
     fn persistent_grants_fail_closed_and_only_apply_to_the_requested_operation() {
         use auris_session::agent_policy::Operation;
         let dir = tempfile::tempdir().unwrap();

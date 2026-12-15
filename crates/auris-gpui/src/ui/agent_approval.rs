@@ -46,6 +46,16 @@ impl Approval {
     }
 }
 
+/// Let long operation names wrap while keeping the state button accessible.
+pub(crate) fn rule_row(label: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .flex_wrap()
+        .child(div().flex_1().min_w_0().child(label))
+}
+
 /// Shared selection and next action for a permission row.
 pub(crate) struct RuleRow {
     pub(crate) operation: &'static str,

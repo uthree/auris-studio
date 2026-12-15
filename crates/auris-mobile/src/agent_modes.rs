@@ -119,6 +119,17 @@ pub(crate) const TOOLS: &[&str] = &[
     "offer_choices",
 ];
 
+/// Rules remain editable even when the current provider or dictionary
+/// temporarily prevents a tool from running.
+pub(crate) fn visible_rule(operation: &str) -> bool {
+    if let Some(name) = operation.strip_prefix("edit_project.") {
+        let tool = name.split('.').next().unwrap_or(name);
+        matches!(tool, "*" | "inspect") || TOOLS.contains(&tool)
+    } else {
+        operation == "*" || TOOLS.contains(&operation) || reference(operation)
+    }
+}
+
 pub(crate) fn available(name: &str, relay: bool, dictionary: bool) -> bool {
     (TOOLS.contains(&name) || reference(name))
         && (name != "listen" || relay)

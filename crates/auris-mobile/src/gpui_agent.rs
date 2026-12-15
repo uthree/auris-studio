@@ -113,8 +113,6 @@ pub(super) fn copy_project_conversations(
     Ok(())
 }
 
-use crate::agent_modes::TOOLS;
-
 #[derive(Clone, Copy)]
 enum Input {
     MidiLyric,
@@ -3264,16 +3262,7 @@ impl PianoRoll {
             }
             for (index, rule) in agent_approval::rules(&settings.policy).enumerate() {
                 let operation = rule.operation;
-                if let Some(name) = operation.strip_prefix("edit_project.") {
-                    let tool = name.split('.').next().unwrap_or(name);
-                    if !matches!(tool, "*" | "inspect") && !TOOLS.contains(&tool) {
-                        continue;
-                    }
-                } else if !matches!(
-                    operation,
-                    "*" | "production_record" | "search_instruments" | "instrument_diagnostics"
-                ) && !agent_modes::reference(operation)
-                {
+                if !agent_modes::visible_rule(operation) {
                     continue;
                 }
                 let next = rule.next;
@@ -3285,39 +3274,33 @@ impl PianoRoll {
                     0x292e39
                 };
                 rows = rows.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            div().flex_1().min_w_0().text_sm().child(
-                                operation
-                                    .strip_prefix("edit_project.")
-                                    .filter(|s| *s != "*")
-                                    .unwrap_or(operation),
-                            ),
-                        )
-                        .child(
-                            button(("agent-rule", index), rule.state.get(ui_language()))
-                                .bg(rgb(color))
-                                .min_h(px(44.))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if !view.agent.busy
-                                        && view.agent.can_manage_queue()
-                                        && view.agent.showing_rules
-                                    {
-                                        let mut settings = view.agent.settings.clone();
-                                        view.agent.status = settings
-                                            .policy
-                                            .set_rule(operation, next)
-                                            .and_then(|_| view.agent.save_connection(settings))
-                                            .err();
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
+                    agent_approval::rule_row(
+                        operation
+                            .strip_prefix("edit_project.")
+                            .filter(|s| *s != "*")
+                            .unwrap_or(operation),
+                    )
+                    .flex_shrink_0()
+                    .text_sm()
+                    .child(
+                        button(("agent-rule", index), rule.state.get(ui_language()))
+                            .bg(rgb(color))
+                            .min_h(px(44.))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if !view.agent.busy
+                                    && view.agent.can_manage_queue()
+                                    && view.agent.showing_rules
+                                {
+                                    let mut settings = view.agent.settings.clone();
+                                    view.agent.status = settings
+                                        .policy
+                                        .set_rule(operation, next)
+                                        .and_then(|_| view.agent.save_connection(settings))
+                                        .err();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
                 );
             }
             let (label, next) =

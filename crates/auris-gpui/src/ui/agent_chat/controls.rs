@@ -609,33 +609,27 @@ impl AurisApp {
             deny,
         } in super::super::agent_approval::rules(&self.settings.agent.policy)
         {
-            content = content.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(div().flex_1().min_w_0().child(operation))
-                    .child(button_enabled(
-                        SharedString::from(format!("agent-rule-{operation}")),
-                        self.t(state),
-                        ButtonStyle::Normal,
-                        ButtonState::available(allow || deny, !operation_busy),
-                        if deny { theme.danger } else { theme.accent },
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let previous = this.settings.agent.clone();
-                            if this.settings.agent.policy.set_rule(operation, next).is_ok() {
-                                if this.agent_chat.controls.pending.is_some() {
-                                    this.agent_approval(Approval::Deny);
-                                }
-                                this.agent_chat.controls.permits.clear();
-                                this.save_agent_policy(previous);
+            content = content.child(super::super::agent_approval::rule_row(operation).child(
+                button_enabled(
+                    SharedString::from(format!("agent-rule-{operation}")),
+                    self.t(state),
+                    ButtonStyle::Normal,
+                    ButtonState::available(allow || deny, !operation_busy),
+                    if deny { theme.danger } else { theme.accent },
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        let previous = this.settings.agent.clone();
+                        if this.settings.agent.policy.set_rule(operation, next).is_ok() {
+                            if this.agent_chat.controls.pending.is_some() {
+                                this.agent_approval(Approval::Deny);
                             }
-                            cx.notify();
-                        }),
-                    )),
-            );
+                            this.agent_chat.controls.permits.clear();
+                            this.save_agent_policy(previous);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            ));
         }
         let percent = self.settings.agent.auto_compact_percent.unwrap_or(85);
         let (label, value) = super::super::agent_approval::compact_threshold(
