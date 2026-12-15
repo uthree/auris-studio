@@ -73,6 +73,10 @@ impl ProjectLibrary {
     pub(super) fn new(root: PathBuf, options: SessionOptions) -> Self {
         #[cfg(target_os = "android")]
         auris_session::voice_setup::set_voicevox_core_directory(root.join("VoicevoxCore"));
+        let mut options = options;
+        if let Some(path) = crate::dictionary::selected(&root.join("UserDictionaries")) {
+            options.japanese_dictionary = Some(path);
+        }
         Self { root, options }
     }
 
@@ -132,6 +136,16 @@ impl ProjectLibrary {
 
     pub(super) fn agent_settings_path(&self) -> PathBuf {
         self.root.join("AgentConnection.json")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn dictionary_shelf(&self) -> PathBuf {
+        self.root.join("UserDictionaries")
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn dictionary_preference(&mut self, folder: Option<PathBuf>) {
+        self.options.japanese_dictionary = folder;
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

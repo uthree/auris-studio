@@ -819,13 +819,13 @@ impl SettingsWindow {
                     .truncate()
                     // An empty setting is not an empty state: the shipped dictionary stands in,
                     // and the row should say which one is answering.
-                    .child(match &self.japanese_dictionary {
-                        Some(folder) => folder.display().to_string(),
-                        None => match installed_dictionary {
-                            Some(_) => self.t(Key::ValueShippedDictionary).to_string(),
-                            None => self.t(Key::ValueNotSet).to_string(),
-                        },
-                    }),
+                    .child(crate::ui::singer_labels::dictionary_label(
+                        self.japanese_dictionary
+                            .as_ref()
+                            .map(|folder| folder.display().to_string()),
+                        installed_dictionary.is_some(),
+                        self.language,
+                    )),
             )
             .child(
                 Button::new("dictionary-choose", self.t(Key::MenuChoose))

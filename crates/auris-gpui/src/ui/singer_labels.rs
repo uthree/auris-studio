@@ -3,6 +3,22 @@ use crate::gpui;
 use auris_i18n::Key;
 use auris_session::{BackendKind, SingerTakeState};
 
+pub(crate) fn dictionary_label(
+    custom: Option<String>,
+    shipped: bool,
+    language: auris_i18n::Language,
+) -> String {
+    custom.unwrap_or_else(|| {
+        if shipped {
+            Key::ValueShippedDictionary
+        } else {
+            Key::ValueNotSet
+        }
+        .get(language)
+        .to_owned()
+    })
+}
+
 pub(crate) fn backend_key(backend: BackendKind) -> Key {
     match backend {
         BackendKind::DiffSinger => Key::VoiceBackendDiffSinger,

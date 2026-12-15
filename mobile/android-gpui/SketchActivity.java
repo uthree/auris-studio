@@ -65,6 +65,7 @@ public final class SketchActivity extends NativeActivity {
     private static final int EXPORT_PROJECT = 1;
     private static final int IMPORT_VOICE = 2;
     private static final int EXPORT_AUDIO_FOLDER = 3;
+    private static final int IMPORT_DICTIONARY = 4;
     private int folderMode;
     private AudioFocusRequest outputFocus;
     private long outputFocusId;
@@ -669,6 +670,11 @@ public final class SketchActivity extends NativeActivity {
                 copyProjectToTree(folder, created);
             } else {
                 List<ProjectChild> children = projectChildren(tree, root);
+                if (mode == IMPORT_DICTIONARY) {
+                    copyDictionary(tree, folder, children);
+                    finishProjectFolder(directory, true, "");
+                    return;
+                }
                 long documents = children.stream().filter(child -> !child.directory
                     && child.name.toLowerCase(Locale.ROOT).endsWith(".auris")).count();
                 if (mode == IMPORT_VOICE) {
@@ -697,7 +703,9 @@ public final class SketchActivity extends NativeActivity {
                 }
             }
             String operation;
-            if (mode == EXPORT_AUDIO_FOLDER) {
+            if (mode == IMPORT_DICTIONARY) {
+                operation = "import naist-jdic";
+            } else if (mode == EXPORT_AUDIO_FOLDER) {
                 operation = "export audio files";
             } else if (mode == EXPORT_PROJECT) {
                 operation = "export project";
@@ -741,6 +749,34 @@ public final class SketchActivity extends NativeActivity {
             }
         }
         return files;
+    }
+
+    // Read only the compiled dictionary tables. Never recurse into unrelated folders.
+    private void copyDictionary(Uri tree, Path folder, List<ProjectChild> children) throws IOException {
+        List<String> required = java.util.Arrays.asList("char_def.bin", "dict.da", "dict.vals",
+            "dict.words", "dict.wordsidx", "matrix.mtx", "unk.bin", "metadata.json");
+        long remaining = 256L * 1024 * 1024;
+        byte[] buffer = new byte[64 * 1024];
+        for (ProjectChild child : children) {
+            if (child.directory || !required.contains(child.name)) {
+                continue;
+            }
+            Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child.id);
+            try (InputStream input = getContentResolver().openInputStream(source);
+                 OutputStream output = Files.newOutputStream(folder.resolve(child.name),
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                if (input == null) {
+                    throw new IOException("Cannot read " + child.name);
+                }
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    remaining -= count;
+                    if (remaining < 0) {
+                        throw new IOException("Dictionary exceeds 256 MiB");
+                    }
+                    output.write(buffer, 0, count);
+                }
+            }
+        }
     }
 
     private void copyProjectFromTree(Uri tree, Path folder, List<ProjectChild> children,

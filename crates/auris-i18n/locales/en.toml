@@ -1138,6 +1138,7 @@ SnapNoteLengthsNote = "Snaps a note's right edge using the piano roll's grid and
 CurrentChord = "Chord"
 JapaneseDictionaryHeading = "Japanese Dictionary"
 JapaneseDictionaryNote = "Reads kanji lyrics and the pitch accent a composed melody follows. A build ships with naist-jdic; choose a folder here only to override it, and Clear to return to the shipped one."
+ValueCustomDictionary = "Using selected dictionary"
 ValueShippedDictionary = "Shipped dictionary (naist-jdic)"
 SingerComputeHeading = "Singing Synthesis"
 SingerComputeAuto = "Auto"

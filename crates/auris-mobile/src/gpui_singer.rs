@@ -179,6 +179,7 @@ struct Work {
 
 #[derive(Default)]
 pub(super) struct SingerPanel {
+    dictionary_open: bool,
     catalogs: std::collections::HashMap<
         TrackId,
         (
@@ -239,6 +240,7 @@ impl SingerPanel {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.dictionary_open = false;
         self.portraits.invalidate();
         self.icons.invalidate();
         self.auto = Default::default();
@@ -266,17 +268,48 @@ impl SingerPanel {
             |info| info.name.clone(),
         );
         let lang = ui_language();
-        let dictionary = if session.japanese_dictionary().is_some() {
-            Key::ValueShippedDictionary
-        } else {
-            Key::ValueNotSet
-        };
+        let active = session.japanese_dictionary();
+        let custom = active.is_some_and(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("custom-"))
+        });
+        let label = singer_labels::dictionary_label(
+            custom.then(|| Key::ValueCustomDictionary.get(lang).to_owned()),
+            active.is_some(),
+            lang,
+        );
         let content = content
-            .child(format!(
-                "{} · {}",
-                Key::JapaneseDictionaryHeading.get(lang),
-                dictionary.get(lang)
-            ))
+            .child(
+                button(
+                    "dictionary-toggle",
+                    format!("{} · {label}", Key::JapaneseDictionaryHeading.get(lang)),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.singer.dictionary_open = !view.singer.dictionary_open;
+                    cx.notify();
+                })),
+            )
+            .when(self.dictionary_open, |content| {
+                content.child(Key::JapaneseDictionaryNote.get(lang)).child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(
+                            button("dictionary-choose", Key::MenuChoose.get(lang)).on_click(
+                                cx.listener(|view, _, _, cx| view.choose_dictionary(false, cx)),
+                            ),
+                        )
+                        .when(custom, |row| {
+                            row.child(
+                                button("dictionary-clear", Key::MenuClear.get(lang)).on_click(
+                                    cx.listener(|view, _, _, cx| view.choose_dictionary(true, cx)),
+                                ),
+                            )
+                        }),
+                )
+            })
             .child(Key::SingerVoiceLabel.get(lang));
         if let Some(work) = &self.work {
             let cancelled = work.cancelled.load(Ordering::Relaxed);
@@ -989,6 +1022,61 @@ impl PianoRoll {
             });
         })
         .detach();
+    }
+
+    fn choose_dictionary(&mut self, clear: bool, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            if view.document_transfer.is_some() || view.singer.busy() || view.agent.busy {
+                return Err("Finish the current request first".into());
+            }
+            let root = view.project_library()?.dictionary_shelf();
+            let selection = if clear {
+                None
+            } else {
+                let staging = crate::dictionary::stage(&root)?;
+                let receiver = crate::gpui_project_picker::request_dictionary(staging.path())?;
+                Some((staging, receiver))
+            };
+            view.document_transfer = Some(Key::JapaneseDictionaryHeading.get(ui_language()));
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |view, cx| {
+                let result = async {
+                    let staging = if let Some((dir, reply)) = selection {
+                        if !crate::gpui_project_picker::picked_folder(&executor, reply).await? {
+                            return Ok(None);
+                        }
+                        Some(dir)
+                    } else {
+                        None
+                    };
+                    executor
+                        .spawn(async move {
+                            let shipped = auris_session::library::installed_dictionary();
+                            crate::dictionary::select(&root, staging, shipped.as_deref()).map(Some)
+                        })
+                        .await
+                }
+                .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.document_transfer = None;
+                    view.report_project_operation(cx, |view, _| {
+                        if let Some((custom, loaded)) = result? {
+                            view.projects
+                                .as_mut()
+                                .ok_or("Project storage unavailable")?
+                                .dictionary_preference(custom);
+                            let editor =
+                                view.editor.as_mut().map_err(|_| "Open a project first")?;
+                            editor.singer_session().apply_prepared_dictionary(loaded);
+                            view.singer.dictionary_open = false;
+                        }
+                        Ok(())
+                    });
+                });
+            })
+            .detach();
+            Ok(())
+        });
     }
 
     fn show_singer_voices(&mut self, cx: &mut Context<Self>) {

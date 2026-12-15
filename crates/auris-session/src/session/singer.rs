@@ -239,7 +239,26 @@ fn voice_entry_for_access<'a>(
     .map_err(SessionError::from)
 }
 
+/// A compiled dictionary prepared away from the editor thread.
+pub struct PreparedDictionary(Option<JapaneseDictionary>);
+
+impl PreparedDictionary {
+    /// Read the selected directory or prepare the kana-only fallback.
+    pub fn load(folder: Option<&Path>) -> Result<Self, SessionError> {
+        let dictionary = folder.map(JapaneseDictionary::load).transpose()?;
+        if let Some(loaded) = &dictionary {
+            loaded.phonemes("歌")?;
+        }
+        Ok(Self(dictionary))
+    }
+}
+
 impl Session {
+    /// Replace the dictionary without doing file I/O or modifying saved lyrics.
+    pub fn apply_prepared_dictionary(&mut self, prepared: PreparedDictionary) {
+        self.japanese = prepared.0;
+    }
+
     /// Reads model-specific capabilities from the immutable cache, with cold format defaults.
     fn capabilities_for_singer(&self, singer: &auris_core::SingerTrack) -> VoiceCapabilities {
         let Some(voice) = &singer.voice else {

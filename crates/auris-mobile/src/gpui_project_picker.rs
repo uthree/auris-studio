@@ -54,6 +54,12 @@ pub(super) fn request(
     request_folder(directory, i32::from(export))
 }
 
+pub(super) fn request_dictionary(
+    directory: &Path,
+) -> Result<mpsc::Receiver<TransferResult>, String> {
+    request_folder(directory, 4)
+}
+
 pub(super) fn request_voice(directory: &Path) -> Result<mpsc::Receiver<TransferResult>, String> {
     request_folder(directory, 2)
 }

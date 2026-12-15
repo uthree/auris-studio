@@ -62,9 +62,103 @@ pub(super) fn install<R: io::Read>(
     Ok(true)
 }
 
+/// Use only direct children of the private dictionary shelf. A preference can never name
+/// an arbitrary folder on the device, even if a backup contains a damaged marker.
+pub(super) fn selected(root: &Path) -> Option<std::path::PathBuf> {
+    let name = fs::read_to_string(root.join("selected")).ok()?;
+    let suffix = name.strip_prefix("custom-")?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let folder = root.join(name);
+    folder.symlink_metadata().ok()?.is_dir().then_some(folder)
+}
+
+pub(super) fn stage(root: &Path) -> io::Result<tempfile::TempDir> {
+    fs::create_dir_all(root)?;
+    tempfile::Builder::new().prefix("custom-").tempdir_in(root)
+}
+
+/// Commit the selection only after loading has succeeded.
+pub(super) fn select(
+    root: &Path,
+    staging: Option<tempfile::TempDir>,
+    shipped: Option<&Path>,
+) -> Result<
+    (
+        Option<std::path::PathBuf>,
+        auris_session::session::PreparedDictionary,
+    ),
+    String,
+> {
+    let folder = staging.as_ref().map(|s| s.path());
+    if let Some(path) = folder {
+        for name in FILES.lines() {
+            if !path
+                .join(name)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+            {
+                return Err(format!("Incomplete naist-jdic: {name}"));
+            }
+        }
+    }
+    let prepared = auris_session::session::PreparedDictionary::load(folder.or(shipped))
+        .map_err(|error| error.to_string())?;
+    let marker = folder
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let old = selected(root);
+    auris_session::settings::write_file_atomic(&root.join("selected"), marker.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let custom = staging.map(tempfile::TempDir::keep);
+    if let Some(previous) = old
+        && Some(&previous) != custom.as_ref()
+    {
+        let _ = fs::remove_dir_all(previous);
+    }
+    Ok((custom, prepared))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dictionary_override_is_private_validated_and_reversible() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("selected"), "custom-../other").unwrap();
+        assert!(selected(root).is_none());
+        let bad = stage(root).unwrap();
+        assert!(select(root, Some(bad), None).is_err());
+        assert!(selected(root).is_none());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Dictionary/naist-jdic");
+        if !fixture.join("metadata.json").is_file() {
+            return;
+        }
+        let candidate = stage(root).unwrap();
+        for name in FILES.lines() {
+            fs::copy(fixture.join(name), candidate.path().join(name)).unwrap();
+        }
+        let (custom, prepared) = select(root, Some(candidate), None).unwrap();
+        assert_eq!(selected(root), custom);
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        session.apply_prepared_dictionary(prepared);
+        assert_eq!(session.japanese_dictionary(), custom.as_deref());
+        assert!(select(root, Some(stage(root).unwrap()), None).is_err());
+        assert_eq!(selected(root), custom);
+        let mut options = auris_session::SessionOptions::headless();
+        options.japanese_dictionary = selected(root);
+        let reopened = auris_session::Session::new(options).unwrap();
+        assert_eq!(reopened.japanese_dictionary(), custom.as_deref());
+        let (_, fallback) = select(root, None, Some(&fixture)).unwrap();
+        session.apply_prepared_dictionary(fallback);
+        assert!(selected(root).is_none());
+        assert_eq!(session.japanese_dictionary(), Some(fixture.as_path()));
+    }
+
     #[test]
     fn incomplete_assets_are_not_published_and_an_installed_copy_is_reused() {
         let temp = tempfile::tempdir().unwrap();

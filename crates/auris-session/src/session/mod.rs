@@ -194,7 +194,7 @@ pub use recognition::{
 };
 pub use rhythm::{RhythmGrid, RhythmRow};
 pub use singer::{
-    MIN_PHONEME_SECONDS, PREVIEW_NOTE_SECONDS, SingPlan, SingerFramesExportJob,
+    MIN_PHONEME_SECONDS, PREVIEW_NOTE_SECONDS, PreparedDictionary, SingPlan, SingerFramesExportJob,
     SingerFramesExportResult, SingerLandingJob, SingerLandingResult, SingerTakeState,
     SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, SungPreviewJob,
     take_fingerprint,
@@ -299,6 +299,9 @@ pub struct SessionOptions {
     /// handed to [`Session::set_japanese_dictionary`](crate::Session::set_japanese_dictionary)
     /// always wins over the shipped one.
     pub shipped_dictionary: bool,
+    /// Preferred compiled Japanese dictionary. A missing or damaged copy falls back to the
+    /// installed dictionary when enabled and otherwise leaves kana input available.
+    pub japanese_dictionary: Option<PathBuf>,
     /// The user's own plugin folders and files, beside the standard ones for this platform.
     ///
     /// A document's CLAP or VST3 plugin is loaded only from a plugin folder; anything else stays
@@ -346,6 +349,7 @@ impl Default for SessionOptions {
             autosave_interval: AUTOSAVE_INTERVAL,
             recovery_directory: None,
             shipped_dictionary: true,
+            japanese_dictionary: None,
             plugin_paths: Vec::new(),
             bundled_clap_files: Vec::new(),
             bundled_vst3_files: Vec::new(),
@@ -372,6 +376,7 @@ impl SessionOptions {
             voice_timbres: None,
             autosave: false,
             shipped_dictionary: false,
+            japanese_dictionary: None,
             master_limiter: false,
             ..Self::default()
         }
@@ -1039,6 +1044,11 @@ impl Session {
         session.hosted.load_bundled(&options.bundled_clap_files);
         session.vst3.load_bundled(&options.bundled_vst3_files);
         session.install_library_fonts();
+        if let Some(path) = options.japanese_dictionary
+            && let Err(error) = session.set_japanese_dictionary(Some(&path))
+        {
+            log::warn!("Could not load the preferred Japanese dictionary: {error}");
+        }
         session.install_shipped_dictionary();
         session.rebuild_graph();
         Ok(session)
