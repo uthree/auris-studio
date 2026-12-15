@@ -19,6 +19,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
     accepted: jboolean,
     text: JString<'local>,
 ) {
+    mobile_jni::set_live_input_overlay(false);
     env.with_env(|env| -> jni::errors::Result<()> {
         let text = text.try_to_string(env)?;
         if let Some(sender) = PENDING
@@ -43,6 +44,40 @@ pub(super) fn request_text(
 
 pub(super) fn request_secret(title: &str) -> Result<mpsc::Receiver<Option<String>>, String> {
     request(title, "", false, true, None)
+}
+
+// Keep only the latest IME edit. Final values still travel through PENDING.
+static SEARCH_PREVIEW: Mutex<Option<String>> = Mutex::new(None);
+
+pub(super) fn take_search_preview() -> Option<String> {
+    SEARCH_PREVIEW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_previewSearch<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let text = text.try_to_string(env)?;
+        *SEARCH_PREVIEW
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(text);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+pub(super) fn focus_search(
+    hint: &str,
+    current: &str,
+    close: &str,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(hint, current, false, false, Some((close, "[]")))
 }
 
 pub(super) fn focus_composer(
@@ -77,17 +112,22 @@ fn request(
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
             if let Some((action, commands)) = composer_action {
+                let search = !multiline;
+                if search {
+                    let _ = take_search_preview();
+                    mobile_jni::set_live_input_overlay(true);
+                }
                 let commands = env.new_string(commands)?;
                 let action = env.new_string(action)?;
                 env.call_method(
                     &activity,
                     jni_str!("focusComposer"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"),
                     &[
                         JValue::Object(&title),
                         JValue::Object(&value),
                         JValue::Object(&action),
-                        JValue::Object(&commands),
+                        JValue::Object(&commands),JValue::Bool(search),
                     ],
                 )?;
                 return Ok(());
@@ -108,6 +148,7 @@ fn request(
         request(env).map_err(|error| error.to_string())
     });
     if let Err(error) = result {
+        mobile_jni::set_live_input_overlay(false);
         PENDING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

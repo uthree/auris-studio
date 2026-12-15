@@ -113,14 +113,15 @@ impl Conversations {
         (self.pending.is_some() && self.retry.as_ref().is_some_and(changes))
             || self.queued.iter().any(changes)
     }
-    fn filtered(&self) -> Vec<&ConversationInfo> {
-        let query = self.search.content().trim().to_lowercase();
+    fn filtered(&self, lang: auris_i18n::Language) -> Vec<&ConversationInfo> {
+        let query = crate::ui::agent_transcript::ConversationFilter::new(
+            self.search.content(),
+            self.archived,
+            lang,
+        );
         self.list
             .iter()
-            .filter(|c| {
-                c.archived == self.archived
-                    && (query.is_empty() || c.title.to_lowercase().contains(&query))
-            })
+            .filter(|info| query.matches(info))
             .collect()
     }
 }
@@ -722,7 +723,7 @@ impl AurisApp {
         if self.agent_chat.conversations.search.marked().is_some() {
             return false;
         }
-        let list = self.agent_chat.conversations.filtered();
+        let list = self.agent_chat.conversations.filtered(self.language());
         let len = list.len();
         let selected = list
             .iter()
@@ -954,7 +955,7 @@ impl AurisApp {
             let infos: Vec<_> = self
                 .agent_chat
                 .conversations
-                .filtered()
+                .filtered(self.language())
                 .into_iter()
                 .cloned()
                 .collect();
@@ -1273,13 +1274,7 @@ impl AgentChat {
     }
 }
 
-fn conversation_title(info: &ConversationInfo, language: auris_i18n::Language) -> String {
-    if info.title.is_empty() {
-        Key::AgentUntitledConversation.get(language).into()
-    } else {
-        info.title.clone()
-    }
-}
+use crate::ui::agent_transcript::conversation_title;
 
 use crate::ui::history_ui::relative_time;
 
@@ -1951,12 +1946,18 @@ mod tests {
         click("agent-conversations", cx);
         paint(&app, cx);
         assert!(app.read_with(cx, |this, _| {
-            this.agent_chat.conversations.filtered().is_empty()
+            this.agent_chat
+                .conversations
+                .filtered(this.language())
+                .is_empty()
         }));
         click("agent-conversations-archived", cx);
         paint(&app, cx);
         app.read_with(cx, |this, _| {
-            assert_eq!(this.agent_chat.conversations.filtered()[0].id, id);
+            assert_eq!(
+                this.agent_chat.conversations.filtered(this.language())[0].id,
+                id
+            );
             assert_eq!(this.project(), &score);
         });
     }

@@ -277,14 +277,15 @@ impl PianoRoll {
 
     pub(super) fn render_conversation_browser(&self, cx: &Context<Self>) -> Div {
         let history = &self.agent.history;
-        let search = history.search.to_lowercase();
+        let search = super::agent_transcript::ConversationFilter::new(
+            &history.search,
+            history.archived,
+            ui_language(),
+        );
         let rows = history
             .rows
             .iter()
-            .filter(|row| {
-                row.archived == history.archived
-                    && conversation_title(row).to_lowercase().contains(&search)
-            })
+            .filter(|row| search.matches(row))
             .collect::<Vec<_>>();
         let actions = history.active.as_ref().map(|active| {
             let archive = !active.info.archived;
@@ -389,21 +390,15 @@ impl PianoRoll {
                             view.agent.history.confirm_delete = false;
                             cx.notify();
                         }))
-                    }))
-                    .child(
-                        button(
-                            "agent-search-history",
-                            if history.search.is_empty() {
-                                Key::AgentSearchConversations.get(ui_language()).to_owned()
-                            } else {
-                                history.search.clone()
-                            },
-                        )
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.agent_input(Input::Search, cx)),
-                        ),
-                    ),
+                    })),
             )
+            .child(super::search_field(
+                "agent-search-history",
+                Key::AgentSearchConversations,
+                &history.search,
+                Input::Search,
+                cx,
+            ))
             .child(
                 div()
                     .id("agent-conversation-list")
@@ -414,7 +409,7 @@ impl PianoRoll {
                     .flex_col()
                     .gap(px(4.))
                     .children(rows.is_empty().then(|| {
-                        if search.is_empty() {
+                        if history.search.is_empty() {
                             Key::AgentNoConversations
                         } else {
                             Key::AgentNoMatchingConversations
@@ -900,9 +895,5 @@ impl PianoRoll {
     }
 }
 fn conversation_title(info: &ConversationInfo) -> String {
-    if info.title.is_empty() {
-        Key::AgentUntitledConversation.get(ui_language()).into()
-    } else {
-        info.title.clone()
-    }
+    super::agent_transcript::conversation_title(info, ui_language())
 }

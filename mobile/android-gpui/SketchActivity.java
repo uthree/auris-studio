@@ -44,6 +44,7 @@ public final class SketchActivity extends NativeActivity {
         System.loadLibrary("auris_mobile");
     }
 
+    private static native void previewSearch(String value);
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
@@ -824,7 +825,7 @@ public final class SketchActivity extends NativeActivity {
     // separate input connection so Japanese composition and selection stay native.
     private android.widget.PopupWindow composer;
 
-    public void focusComposer(String hint, String current, String action, String commands) {
+    public void focusComposer(String hint, String current, String action, String commands, boolean search) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || composer != null) {
                 finishTextInput(false, "");
@@ -838,8 +839,14 @@ public final class SketchActivity extends NativeActivity {
             row.setBackgroundColor(0xff171b24);
             EditText input = new EditText(this);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-            input.setMinLines(2);
-            input.setMaxLines(4);
+            if (search) {
+                input.setSingleLine(true);
+                input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+                input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            } else {
+                input.setMinLines(2);
+                input.setMaxLines(4);
+            }
             input.setTextSize(16);
             input.setHint(hint);
             input.setTextColor(0xffe0e8f5);
@@ -905,6 +912,10 @@ public final class SketchActivity extends NativeActivity {
                 }
 
                 public void afterTextChanged(android.text.Editable s) {
+                    if (search) {
+                        previewSearch(s.toString());
+                        return;
+                    }
                     String prefix = s.toString();
                     int count = 0;
                     if (prefix.startsWith("/")) {
@@ -932,6 +943,13 @@ public final class SketchActivity extends NativeActivity {
             };
             input.addTextChangedListener(filter);
             filter.afterTextChanged(input.getText());
+            if (search) {
+                input.setOnEditorActionListener((v, id, event) -> {
+                    if (id != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+                    bar.dismiss();
+                    return true;
+                });
+            }
             composer = bar;
             bar.setOutsideTouchable(true);
             bar.setTouchModal(false);
@@ -946,7 +964,7 @@ public final class SketchActivity extends NativeActivity {
             });
             bar.setOnDismissListener(() -> {
                 composer = null;
-                finishTextInput(true, (submitted[0] ? "S" : "D") + input.getText().toString());
+                finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());
             });
             bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
             input.requestFocus();

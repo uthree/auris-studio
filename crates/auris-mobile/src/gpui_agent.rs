@@ -1401,11 +1401,15 @@ impl AgentPanel {
                     .as_str(),
             ),
         };
-        let receiver = request_text(
-            title,
-            current,
-            matches!(input, Input::EditQueued(_) | Input::SystemPrompt),
-        )?;
+        let receiver = if matches!(input, Input::Search | Input::ModelSearch) {
+            crate::gpui_text_input::focus_search(title, current, Key::Close.get(ui_language()))?
+        } else {
+            request_text(
+                title,
+                current,
+                matches!(input, Input::EditQueued(_) | Input::SystemPrompt),
+            )?
+        };
         self.input = Some((input, receiver));
         self.status = None;
         Ok(())
@@ -2397,6 +2401,12 @@ impl AgentPanel {
     }
 
     fn poll_connection_input(&mut self) {
+        if let Some((input @ (Input::Search | Input::ModelSearch), _)) = &self.input
+            && let Some(value) = crate::gpui_text_input::take_search_preview()
+            && let Err(error) = self.apply_input(*input, &value)
+        {
+            self.status = Some(error);
+        }
         if let Some((input, receiver)) = &self.input {
             let input = *input;
             match receiver.try_recv() {
@@ -3885,6 +3895,46 @@ impl PianoRoll {
                 },
             )
     }
+}
+
+fn search_field(
+    id: &'static str,
+    hint: Key,
+    query: &str,
+    input: Input,
+    cx: &Context<PianoRoll>,
+) -> crate::gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(6.))
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .rounded(px(14.))
+                .p(px(10.))
+                .bg(rgb(0x252e40))
+                .text_color(rgb(if query.is_empty() { 0xa8b5c9 } else { 0xe0e8f5 }))
+                .child(div().truncate().child(if query.is_empty() {
+                    hint.get(ui_language()).to_owned()
+                } else {
+                    query.to_owned()
+                }))
+                .on_click(cx.listener(move |view, _, _, cx| view.agent_input(input, cx))),
+        )
+        .children((!query.is_empty()).then(|| {
+            button("agent-clear-query", "×")
+                .min_w(px(44.))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Err(error) = view.agent.apply_input(input, "") {
+                        view.agent.status = Some(error);
+                    }
+                    cx.notify();
+                }))
+        }))
 }
 
 pub(crate) fn inline_composer(

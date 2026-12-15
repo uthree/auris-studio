@@ -182,11 +182,6 @@ impl PianoRoll {
                         ),
                     )
                     .child(
-                        button("model-search", Key::MobileModelSearch.get(lang)).on_click(
-                            cx.listener(|view, _, _, cx| view.agent_input(Input::ModelSearch, cx)),
-                        ),
-                    )
-                    .child(
                         button("model-manual", Key::MobileModelManual.get(lang)).on_click(
                             cx.listener(|view, _, _, cx| {
                                 view.agent.models = None;
@@ -196,16 +191,13 @@ impl PianoRoll {
                     ),
             )
             .child(div().text_sm().child(settings.profile().server.clone()))
-            .children((!picker.query.is_empty()).then(|| {
-                button("model-clear", format!("{} ×", picker.query)).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        if let Some(picker) = &mut view.agent.models {
-                            picker.search("");
-                        }
-                        cx.notify();
-                    },
-                ))
-            }))
+            .child(super::search_field(
+                "model-search",
+                Key::MobileModelSearch,
+                &picker.query,
+                Input::ModelSearch,
+                cx,
+            ))
             .children(self.agent.status.clone())
             .child(list)
     }

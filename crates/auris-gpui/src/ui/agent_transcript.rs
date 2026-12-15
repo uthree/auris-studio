@@ -2,6 +2,50 @@
 use auris_i18n::Key;
 use auris_session::conversations::ConversationContent as Content;
 
+use auris_session::conversations::ConversationInfo;
+
+/// The same title is shown and searched on both platforms.
+pub(super) fn conversation_title(
+    info: &ConversationInfo,
+    language: auris_i18n::Language,
+) -> String {
+    if info.title.is_empty() {
+        Key::AgentUntitledConversation.get(language).into()
+    } else {
+        info.title.clone()
+    }
+}
+
+/// Normalize the query once for the full conversation list.
+pub(super) struct ConversationFilter {
+    query: String,
+    archived: bool,
+    lang: auris_i18n::Language,
+}
+impl ConversationFilter {
+    pub(super) fn new(text: &str, archived: bool, lang: auris_i18n::Language) -> Self {
+        Self {
+            query: text.trim().to_lowercase(),
+            archived,
+            lang,
+        }
+    }
+    pub(super) fn matches(&self, info: &ConversationInfo) -> bool {
+        self.includes(&info.title, info.archived)
+    }
+    fn includes(&self, title: &str, archived: bool) -> bool {
+        if archived != self.archived {
+            return false;
+        }
+        let title = if title.is_empty() {
+            Key::AgentUntitledConversation.get(self.lang)
+        } else {
+            title
+        };
+        self.query.is_empty() || title.to_lowercase().contains(&self.query)
+    }
+}
+
 /// Identify each half of the audio comparison in either agent panel.
 pub(super) fn audition_label(label: &str) -> Option<Key> {
     match label {
@@ -271,6 +315,19 @@ pub(super) fn selection_text(
 mod tests {
     use super::*;
     use auris_session::conversations::{ConversationMessage, ConversationTranscript};
+
+    #[test]
+    fn search_matches_the_displayed_title_in_the_selected_history_tab() {
+        let lang = auris_i18n::Language::Japanese;
+        let filter = ConversationFilter::new("  Demo 曲 ", false, lang);
+        assert!(filter.includes("New DEMO 曲", false));
+        assert!(!filter.includes("New DEMO 曲", true));
+        assert!(!filter.includes("New DEMO", false));
+        let untitled =
+            ConversationFilter::new(Key::AgentUntitledConversation.get(lang), true, lang);
+        assert!(untitled.includes("", true));
+        assert!(ConversationFilter::new("   ", true, lang).includes("歌", true));
+    }
 
     #[test]
     fn tool_cards_distinguish_arguments_from_failure_reasons() {

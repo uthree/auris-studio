@@ -68,6 +68,14 @@ thread_local! {
 /// with NativeActivity the system splash handles this automatically.
 pub static NATIVE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
+static LIVE_INPUT_OVERLAY: AtomicBool = AtomicBool::new(false);
+
+/// Keep the surface updating behind a focused in-app input popup.
+/// Activity pause and surface teardown still suspend rendering normally.
+pub fn set_live_input_overlay(visible: bool) {
+    LIVE_INPUT_OVERLAY.store(visible, Ordering::Release);
+}
+
 // Deferred lifecycle flags.
 //
 // We must NOT call `win.set_active()` or `platform.did_enter_background()`
@@ -1060,6 +1068,7 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
         }
 
         MainEvent::TerminateWindow { .. } => {
+            set_live_input_overlay(false);
             log::info!("MainEvent::TerminateWindow");
             // Defer to after poll_events to avoid deadlock with state lock.
             TERM_WINDOW_PENDING.set(true);
@@ -1078,7 +1087,9 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
 
         MainEvent::LostFocus => {
             log::info!("MainEvent::LostFocus");
-            PAUSE_PENDING.set(true);
+            if !LIVE_INPUT_OVERLAY.load(Ordering::Acquire) {
+                PAUSE_PENDING.set(true);
+            }
         }
 
         MainEvent::Resume { .. } => {
