@@ -83,6 +83,7 @@ impl RollTool {
     }
 }
 
+use super::roll_note::{LYRIC_PHONEME_MIN_ROW, paint_lyric};
 #[cfg(test)]
 use super::roll_note::{MIN_VELOCITY, PIXELS_PER_VELOCITY_STEP, RESIZE_HANDLE, bar_fits};
 use super::roll_note::{
@@ -2535,64 +2536,6 @@ fn paint_velocity_tag(
     );
 }
 
-/// Shortest a row may be for a note to carry its lyric, in pixels.
-///
-/// Below this the word is a smear over the grid; the roll still shows the melody, and zooming
-/// in is how the words come back.
-const LYRIC_MIN_ROW: f32 = 11.0;
-
-/// Shortest a row may be for the phonemes to be written above the note.
-///
-/// Taller than [`LYRIC_MIN_ROW`], because the phonemes borrow the row above: at a zoom where
-/// rows are thin, a symbol between two notes reads as a note.
-const LYRIC_PHONEME_MIN_ROW: f32 = 15.0;
-
-/// Draws what a note sings: the lyric on the note, the phonemes in the row above it.
-///
-/// The lyric gets the contrast the velocity bar would have had — the two want the same spot,
-/// and on a singer track the word is the thing being edited. The phonemes are the model's
-/// truth, dimmer and smaller, so a hand-corrected reading is visible without being shouted.
-fn paint_lyric(
-    window: &mut Window,
-    cx: &mut App,
-    note_bounds: Bounds<Pixels>,
-    note: &Note,
-    theme: &Theme,
-    timed: bool,
-    fill: gpui::Hsla,
-) {
-    let row = f32::from(note_bounds.size.height);
-    if row >= LYRIC_MIN_ROW && !note.lyric.is_empty() {
-        let size = px((row - 4.0).clamp(8.0, 11.0));
-        paint::label(
-            window,
-            cx,
-            point(
-                note_bounds.origin.x + px(3.0),
-                note_bounds.origin.y + (note_bounds.size.height - size * paint::LINE_HEIGHT) / 2.0,
-            ),
-            note.lyric.clone(),
-            size,
-            theme.text_on(fill),
-        );
-    }
-    // The untimed list yields to the timed segmentation — the same symbols drawn where
-    // their frames actually fall — so it is only written when no frames are around to say.
-    if !timed && row + 2.0 >= LYRIC_PHONEME_MIN_ROW && !note.phonemes.is_empty() {
-        paint::label(
-            window,
-            cx,
-            point(
-                note_bounds.origin.x + px(3.0),
-                note_bounds.origin.y - px(11.0),
-            ),
-            note.phonemes.join(" "),
-            px(8.5),
-            theme.text_muted,
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_notes(
     window: &mut Window,
@@ -2636,12 +2579,16 @@ fn paint_notes(
         };
         paint_note_body(window, note_bounds, fill);
         // The word and the bar want the same pixels; on a singer track the word wins.
-        if lyrics {
-            paint_lyric(window, cx, note_bounds, note, theme, timed_phonemes, fill);
-        }
-        if !(lyrics
-            && !note.lyric.is_empty()
-            && f32::from(note_bounds.size.height) >= LYRIC_MIN_ROW)
+        if !lyrics
+            || !paint_lyric(
+                window,
+                cx,
+                note_bounds,
+                &note.lyric,
+                &note.phonemes,
+                timed_phonemes,
+                (theme.text_on(fill), theme.text_muted),
+            )
         {
             paint_velocity_bar(
                 window,

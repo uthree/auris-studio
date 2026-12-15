@@ -127,7 +127,7 @@ impl PianoRoll {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |area, (), window, _| {
+                    move |area, (), window, cx| {
                         let grid = Grid {
                             area,
                             start,
@@ -176,15 +176,17 @@ impl PianoRoll {
                                 }
                                 paint_note(
                                     window,
+                                    cx,
                                     grid,
                                     note,
                                     member || Some(note.index) == selected,
                                     false,
+                                    None,
                                 );
                             }
                         }
                         if let Some(note) = pending {
-                            paint_note(window, grid, note, true, false);
+                            paint_note(window, cx, grid, note, true, false, None);
                         }
                     },
                 )

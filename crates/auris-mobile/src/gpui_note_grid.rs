@@ -990,6 +990,21 @@ impl PianoRoll {
         let hit_overlay = overlay.clone();
         let handle_drag = self.grid.sung.drag.clone();
         let local_start = start - clip_start;
+        // Index by storage order so a drag preview keeps the source note's words.
+        let lyrics = (editable && editor.is_singer()).then(|| {
+            editor
+                .session()
+                .midi_clip(clip)
+                .into_iter()
+                .flat_map(|clip| clip.notes.iter().enumerate())
+                .filter(|(_, n)| {
+                    (!n.lyric.is_empty() || !n.phonemes.is_empty())
+                        && n.start < local_start + view_length
+                        && n.start + n.length > local_start
+                })
+                .map(|(index, n)| (index, (n.lyric.clone(), n.phonemes.clone())))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
         let beats = musical_beats(&signatures, start, end);
         let drawn_beats = beats.clone();
         let playhead = self.playhead.map(|position| position - clip_start);
@@ -1052,7 +1067,7 @@ impl PianoRoll {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |area, (), window, _| {
+                    move |area, (), window, cx| {
                         let grid = Grid {
                             area,
                             start: local_start,
@@ -1164,7 +1179,15 @@ impl PianoRoll {
                                 if drum {
                                     draw_hit(window, visible, chosen)
                                 } else {
-                                    paint_note(window, grid, visible, chosen, outside_scale);
+                                    paint_note(
+                                        window,
+                                        cx,
+                                        grid,
+                                        visible,
+                                        chosen,
+                                        outside_scale,
+                                        lyrics.as_ref().and_then(|words| words.get(&note.index)),
+                                    );
                                 }
                             }
                         }
@@ -1200,7 +1223,7 @@ impl PianoRoll {
                                 } else if drum {
                                     draw_hit(window, visible, false)
                                 } else {
-                                    paint_note(window, grid, visible, false, false);
+                                    paint_note(window, cx, grid, visible, false, false, None);
                                 }
                             }
                             if let (Some(bend), Some(&top_pitch)) =
@@ -3000,10 +3023,12 @@ fn paint_grid(
 
 fn paint_note(
     window: &mut Window,
+    cx: &mut crate::gpui::App,
     grid: Grid<'_>,
     note: RollNote,
     selected: bool,
     outside_scale: bool,
+    words: Option<&(String, Vec<String>)>,
 ) {
     if let Some(bounds) = grid.note_bounds(note)
         && bounds.origin.x < grid.area.origin.x + grid.area.size.width
@@ -3032,7 +3057,25 @@ fn paint_note(
                 .border_color(marker),
             );
         }
-        paint_velocity_bar(window, bounds, note.velocity, rgb(0x171b24).into());
+        let labelled = words.is_some_and(|(lyric, phonemes)| {
+            let ink = if selected && bounds.size.width > px(24.) {
+                0x171b24
+            } else {
+                0xffffff
+            };
+            super::roll_note::paint_lyric(
+                window,
+                cx,
+                bounds,
+                lyric,
+                phonemes,
+                false,
+                (rgb(ink).into(), rgb(0xc7d3e6).into()),
+            )
+        });
+        if !labelled {
+            paint_velocity_bar(window, bounds, note.velocity, rgb(0x171b24).into());
+        }
     }
 }
 
