@@ -402,3 +402,36 @@ pub(super) fn paint_phoneme_spans(
         }
     }
 }
+
+/// Which phoneme boundary of `note` a press `at` seconds along the timeline takes hold of.
+///
+/// The answer is the phoneme whose *end* sits within `slack` — the one whose width the drag
+/// will pin — and where that phoneme begins, in timeline seconds. Only boundaries strictly
+/// inside the note answer: its edges belong to the resize and move gestures, and a note
+/// singing a single phoneme has no cut to move.
+pub(super) fn grabbed_phoneme_boundary(
+    note: &Note,
+    start_seconds: f64,
+    end_seconds: f64,
+    at_seconds: f64,
+    slack_seconds: f64,
+    widths: Option<&ConsonantWidths>,
+) -> Option<(usize, f64)> {
+    if note.phonemes.len() < 2 {
+        return None;
+    }
+    let length = (end_seconds - start_seconds).max(0.0);
+    let layout = phoneme_layout(&note.phonemes, &note.phoneme_seconds, length, widths);
+    layout
+        .iter()
+        .take(layout.len().saturating_sub(1))
+        .enumerate()
+        .filter(|(_, (_, to))| *to > 0.0 && *to < length)
+        .filter(|(_, (_, to))| (start_seconds + to - at_seconds).abs() <= slack_seconds)
+        .min_by(|(_, (_, a)), (_, (_, b))| {
+            (start_seconds + a - at_seconds)
+                .abs()
+                .total_cmp(&(start_seconds + b - at_seconds).abs())
+        })
+        .map(|(index, (from, _))| (index, start_seconds + from))
+}

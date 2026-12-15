@@ -167,6 +167,116 @@ impl Overlay {
     }
 }
 
+/// A pending boundary pin. Only release writes the session.
+#[derive(Clone, Copy)]
+pub(super) struct Boundary {
+    revision: u64,
+    index: usize,
+    from: f64,
+    limit: f64,
+}
+
+impl Boundary {
+    pub(super) fn grab(
+        editor: &Editor,
+        note: RollNote,
+        grid: Grid<'_>,
+        x: Pixels,
+        touch: bool,
+    ) -> Option<Self> {
+        let session = editor.session();
+        let clip = session.midi_clip(note.clip)?;
+        let target = clip.notes.get(note.index)?;
+        let reach = px(if touch { 7. } else { 2.5 });
+        // Leave room to move even a densely segmented note by its head.
+        if x - grid.x(note.start) <= reach || grid.x(note.start + note.length) - x <= reach {
+            return None;
+        }
+        let widths = session
+            .project()
+            .track(editor.track())?
+            .kind
+            .as_singer()?
+            .voice
+            .as_ref()
+            .and_then(|v| v.consonants.as_ref());
+        let seconds = |tick| {
+            session
+                .project()
+                .tempo_map
+                .ticks_to_seconds(clip.start + tick)
+                .0
+        };
+        let at = seconds(grid.tick(x));
+        let end = seconds(target.end());
+        let slack = (seconds(grid.tick(x + reach)) - at)
+            .abs()
+            .max((at - seconds(grid.tick(x - reach))).abs());
+        let (index, from) = roll_singing::grabbed_phoneme_boundary(
+            target,
+            seconds(note.start),
+            end,
+            at,
+            slack,
+            widths,
+        )?;
+        Some(Self {
+            revision: session.revision(),
+            index,
+            from,
+            limit: auris_session::Session::phoneme_duration_limit(end - from),
+        })
+    }
+
+    fn duration(self, tempo: &TempoMap, tick: Ticks) -> f64 {
+        (tempo.ticks_to_seconds(tick).0 - self.from)
+            .clamp(auris_session::MIN_PHONEME_SECONDS, self.limit)
+    }
+
+    pub(super) fn paint(
+        self,
+        window: &mut Window,
+        grid: Grid<'_>,
+        geometry: &Overlay,
+        note: RollNote,
+        x: Pixels,
+    ) {
+        let Some(bounds) = grid.note_bounds(note) else {
+            return;
+        };
+        let duration = self.duration(&geometry.tempo, geometry.start + grid.tick(x));
+        let tick = geometry
+            .tempo
+            .seconds_to_ticks(auris_session::prelude::Seconds(self.from + duration));
+        window.paint_quad(fill(
+            Bounds {
+                origin: point(grid.x(tick - geometry.start) - px(1.), bounds.origin.y),
+                size: size(px(2.), bounds.size.height),
+            },
+            rgb(0xffce78),
+        ));
+    }
+
+    pub(super) fn commit(self, editor: &mut Editor, note: RollNote, tick: Ticks) -> Result<()> {
+        if editor.session().revision() != self.revision
+            || editor.roll_notes().nth(note.index) != Some(note)
+        {
+            return Err("The singer clip changed".into());
+        }
+        let duration = self.duration(
+            &editor.session().project().tempo_map,
+            editor.clip_start() + tick,
+        );
+        editor.singer_session().set_phoneme_duration(
+            note.clip,
+            note.index,
+            self.index,
+            Some(duration),
+        )?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct HandleDrag {
     clip: ClipId,
@@ -302,6 +412,53 @@ pub(super) fn ornament_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundary_drag_preserves_note_edges_and_undo_and_rejects_stale_pins() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_singer_track("Singer").unwrap();
+        let clip = editor.roll_clip().unwrap();
+        editor.toggle_roll_note(Ticks(120), Ticks(720), 66).unwrap();
+        editor
+            .singer_session()
+            .set_note_lyric(clip, 0, "か")
+            .unwrap();
+        let note = editor.roll_notes().next().unwrap();
+        let grid = Grid {
+            area: Bounds {
+                origin: point(px(42.), px(70.)),
+                size: size(px(480.), px(240.)),
+            },
+            start: Ticks(0),
+            length: Ticks(960),
+            snap: &|_| crate::gpui_roll::roll_grid::NoteSnap {
+                grid: Ticks(120),
+                origin: Ticks::ZERO,
+                relative: false,
+            },
+            snap_ends: true,
+            pitches: &[71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60],
+        };
+        let session = editor.session();
+        let tempo = &session.project().tempo_map;
+        let start = tempo.ticks_to_seconds(note.start).0;
+        let cut = session.phoneme_boundaries(clip, 0)[0].0;
+        let tick =
+            |seconds| tempo.seconds_to_ticks(auris_session::prelude::Seconds(start + seconds));
+        let target = tick(0.150);
+        let grab = |x| Boundary::grab(&editor, note, grid, x, true);
+        assert!(grab(grid.x(note.start)).is_none());
+        assert!(grab(grid.x(note.start + note.length)).is_none());
+        let boundary = grab(grid.x(tick(cut)) + px(1.)).unwrap();
+        boundary.commit(&mut editor, note, target).unwrap();
+        assert!((editor.session().phoneme_boundaries(clip, 0)[0].0 - 0.150).abs() < 0.002);
+        assert_eq!(editor.roll_notes().next(), Some(note));
+        assert!(boundary.commit(&mut editor, note, target).is_err());
+        editor.undo();
+        assert_eq!(editor.session().phoneme_boundaries(clip, 0)[0].0, cut);
+    }
 
     #[test]
     fn hidden_pitch_keeps_timed_phonemes_and_tracks_edits() {

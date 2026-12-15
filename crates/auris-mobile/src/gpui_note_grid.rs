@@ -505,6 +505,7 @@ enum DragAction {
     Move(RollNote),
     Resize(RollNote),
     Velocity(RollNote),
+    Phoneme(RollNote, sung::Boundary),
 }
 
 impl NoteDrag {
@@ -521,7 +522,11 @@ impl NoteDrag {
         let travel = Ticks((travel * grid.length.raw() as f32).round() as i64);
         let delta = |edge| (grid.snap)(edge + travel).delta(edge, travel);
         match self.action {
-            DragAction::Create | DragAction::Paste | DragAction::Band | DragAction::Pan => None,
+            DragAction::Phoneme(..)
+            | DragAction::Create
+            | DragAction::Paste
+            | DragAction::Band
+            | DragAction::Pan => None,
             DragAction::Move(note) => Some((
                 note,
                 RollEdit::Move {
@@ -997,6 +1002,7 @@ impl PianoRoll {
                 .singer_capabilities(editor.track())
                 .is_ok_and(|c| c.manual_phonemes && c.phoneme_timing);
         let show_static = manual && geometry.is_none();
+        let timed = manual && geometry.is_some();
         let hit_overlay = overlay.clone();
         let handle_drag = self.grid.sung.drag.clone();
         let local_start = start - clip_start;
@@ -1269,6 +1275,12 @@ impl PianoRoll {
                         }
                         if manual && let Some(geometry) = &geometry {
                             geometry.paint_phonemes(window, cx, grid);
+                            if let Some(drag) = drag
+                                && let DragAction::Phoneme(note, boundary) = drag.action
+                                && drag.moved()
+                            {
+                                boundary.paint(window, grid, geometry, note, drag.current.x);
+                            }
                         }
                         if let Some(overlay) = &overlay {
                             overlay.paint(window, grid, handle_drag.as_ref());
@@ -1458,6 +1470,17 @@ impl PianoRoll {
                         }
                         let action =
                             grid.note_action(held, position, view.grid.velocity, drum, clip_length);
+                        let action = if timed
+                            && view.grid.selected.len() == 1
+                            && let DragAction::Move(note) = action
+                            && let Ok(editor) = &view.editor
+                            && let Some(boundary) =
+                                sung::Boundary::grab(editor, note, grid, position.x, touch)
+                        {
+                            DragAction::Phoneme(note, boundary)
+                        } else {
+                            action
+                        };
                         view.grid.note_drag = Some(NoteDrag {
                             origin: position,
                             current: position,
@@ -1486,6 +1509,12 @@ impl PianoRoll {
                         };
                         drag.current = position;
                         if drag.moved() {
+                            if let DragAction::Phoneme(note, _) = drag.action {
+                                let delta = drag.current - drag.origin;
+                                if delta.y.abs() > delta.x.abs() {
+                                    drag.action = DragAction::Move(note);
+                                }
+                            }
                             view.grid.hold.take();
                             if matches!(drag.action, DragAction::Create) {
                                 drag.action = if touch {
@@ -1516,6 +1545,21 @@ impl PianoRoll {
                             return;
                         };
                         drag.current = position;
+                        if let DragAction::Phoneme(note, boundary) = drag.action {
+                            let delta = drag.current - drag.origin;
+                            if delta.x.abs() >= px(3.) && delta.x.abs() >= delta.y.abs() {
+                                view.grid.lyric_tap = None;
+                                view.grid.defer_note_actions = false;
+                                view.edit(
+                                    |editor| boundary.commit(editor, note, grid.tick(position.x)),
+                                    cx,
+                                );
+                                cx.notify();
+                                return;
+                            }
+                            // Tapping a divider is still a note audition or lyric double tap.
+                            drag.action = DragAction::Move(note);
+                        }
                         #[cfg(target_os = "android")]
                         // GPUI can deliver a tap through its synthesized mouse events.
                         if let Ok(editor) = &view.editor
