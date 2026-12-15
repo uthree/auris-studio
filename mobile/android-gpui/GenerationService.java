@@ -18,6 +18,8 @@ import android.os.Looper;
 public final class GenerationService extends Service {
     private static final String CHANNEL = "auris-generation";
     private static final String FAILURE_CHANNEL = "auris-generation-failure";
+    private static final String APPROVAL_CHANNEL = "auris-generation-approval";
+    private static final int APPROVAL_ID = 1107;
     private static final int ID = 1104;
     private static final int FAILURE_ID_AGENT = 1105;
     private static final int FAILURE_ID_WORKSHOP = 1106;
@@ -43,6 +45,33 @@ public final class GenerationService extends Service {
         Intent intent = new Intent(context, SketchActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static void clearApproval(Context context) {
+        context.getSystemService(NotificationManager.class).cancel(APPROVAL_ID);
+    }
+
+    // Neither the user's prompt nor any model-supplied tool fields cross this boundary.
+    static void notifyApproval(Context context, String title, String details, String channel) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) return;
+        try {
+            manager.createNotificationChannel(new NotificationChannel(
+                    APPROVAL_CHANNEL, channel, NotificationManager.IMPORTANCE_DEFAULT));
+            manager.notify(APPROVAL_ID, new Notification.Builder(context, APPROVAL_CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title)
+                    .setContentText(details)
+                    .setStyle(new Notification.BigTextStyle().bigText(details))
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
+                    .setCategory(Notification.CATEGORY_REMINDER)
+                    .setContentIntent(openApp(context, APPROVAL_ID))
+                    .build());
+        } catch (SecurityException denied) {
+            // Permission can change between checking it and posting the notification.
+        }
     }
 
     static void notifyFailure(Context context, boolean workshop, String title, String details, String channel) {

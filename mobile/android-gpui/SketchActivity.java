@@ -91,12 +91,42 @@ public final class SketchActivity extends NativeActivity {
     private boolean requestingGenerationNotifications;
     private final Runnable[] pendingGenerationFailures = new Runnable[2];
 
-    public void setGeneration(boolean workshop, String status, String channel) {
+    private boolean hidden;
+    private String approvalDetails;
+    private String approvalChannel;
+
+    @Override protected void onStart() {
+        super.onStart();
+        hidden = false;
+        GenerationService.clearApproval(this);
+    }
+
+    @Override protected void onStop() {
+        hidden = true;
+        showPendingApproval();
+        super.onStop();
+    }
+
+    private void showPendingApproval() {
+        if (hidden && approvalDetails != null && agentGeneration != null
+                && !generationClosed && !isFinishing() && !isChangingConfigurations()) {
+            GenerationService.notifyApproval(this, agentGeneration, approvalDetails, approvalChannel);
+        }
+    }
+
+    public void setGeneration(boolean workshop, String status, String channel,
+                              String approval, String approvalLabel) {
         runOnUiThread(() -> {
             if (generationClosed || isFinishing() || isDestroyed()) return;
             generationChannel = channel;
             if (workshop) workshopGeneration = status;
-            else agentGeneration = status;
+            else {
+                agentGeneration = status;
+                if (approvalDetails != null && approval == null) GenerationService.clearApproval(this);
+                approvalDetails = approval;
+                approvalChannel = approvalLabel;
+                showPendingApproval();
+            }
             refreshGeneration();
         });
     }
@@ -370,6 +400,7 @@ public final class SketchActivity extends NativeActivity {
         if (request == GENERATION_PERMISSION) {
             requestingGenerationNotifications = false;
             boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) showPendingApproval();
             for (int i = 0; i < pendingGenerationFailures.length; i++) {
                 Runnable pending = pendingGenerationFailures[i];
                 pendingGenerationFailures[i] = null;
@@ -1139,6 +1170,7 @@ public final class SketchActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         generationClosed = true;
+        GenerationService.clearApproval(this);
         signInStatus = agentGeneration = workshopGeneration = null;
         refreshGeneration();
         if (composer != null) composer.dismiss();

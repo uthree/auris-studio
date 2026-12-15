@@ -142,6 +142,7 @@ IssueTemplate = "Steps to reproduce:\n\nExpected behavior:\n\nActual behavior:\n
 IssuePrivacy = "Supporting context is excluded by default. Review and edit each excerpt locally, then explicitly allow it for this draft only. It may contain private information; automatic redaction is incomplete. No project files or audio are attached."
 MobileGeneration = "AI generation in progress"
 MobileWorkshopGeneration = "AI Workshop is generating music"
+MobileApprovalDetails = "Open the agent panel in Auris Studio to review the requested action."
 MobileGenerationFailureChannel = "AI generation failures"
 MobileAgentGenerationFailed = "AI Agent request failed"
 MobileWorkshopGenerationFailed = "AI Workshop generation failed"

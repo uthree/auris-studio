@@ -12,7 +12,13 @@ use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
 /// One activity can host both an agent conversation and Workshop jobs.
 #[derive(Default)]
-pub(crate) struct Generation<const WORKSHOP: bool>(Option<String>);
+pub(crate) struct Generation<const WORKSHOP: bool>(Option<(String, bool)>);
+
+impl Generation<false> {
+    pub(crate) fn update_agent(&mut self, status: Option<(String, bool)>) {
+        self.publish(status);
+    }
+}
 
 impl<const WORKSHOP: bool> Generation<WORKSHOP> {
     pub(crate) fn active(&self) -> bool {
@@ -20,6 +26,10 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
     }
 
     pub(crate) fn update(&mut self, status: Option<String>) {
+        self.publish(status.map(|text| (text, false)));
+    }
+
+    fn publish(&mut self, status: Option<(String, bool)>) {
         use ::jni::objects::{JObject, JValue};
         use auris_i18n::Key;
         if self.0 == status {
@@ -32,17 +42,32 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
                 .new_string(Key::MobileGeneration.get(lang))
                 .map_err(|e| e.to_string())?;
             let message = match &status {
-                Some(text) => JObject::from(env.new_string(text).map_err(|e| e.to_string())?),
+                Some((text, _)) => JObject::from(env.new_string(text).map_err(|e| e.to_string())?),
                 None => JObject::null(),
+            };
+            let approval_channel = env
+                .new_string(Key::AgentAwaitingApproval.get(lang))
+                .map_err(|e| e.to_string())?;
+            let approval = if matches!(&status, Some((_, true))) {
+                JObject::from(
+                    env.new_string(Key::MobileApprovalDetails.get(lang))
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                JObject::null()
             };
             env.call_method(
                 &activity,
                 jni_str!("setGeneration"),
-                jni_sig!("(ZLjava/lang/String;Ljava/lang/String;)V"),
+                jni_sig!(
+                    "(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+                ),
                 &[
                     JValue::Bool(WORKSHOP.into()),
                     JValue::Object(&message),
                     JValue::Object(&channel),
+                    JValue::Object(&approval),
+                    JValue::Object(&approval_channel),
                 ],
             )
             .map(|_| ())

@@ -142,6 +142,7 @@ IssueTemplate = "再現手順：\n\n期待した動作：\n\n実際の動作：\
 IssuePrivacy = "補助情報は初期状態では含めません。各内容をこの端末で確認・編集し、今回の下書きに含めてよいものだけ許可してください。個人情報を含む可能性があり、自動の伏せ字処理では取り切れません。プロジェクトや音声ファイルは添付しません。"
 MobileGeneration = "AI 生成中"
 MobileWorkshopGeneration = "AIワークショップで生成中"
+MobileApprovalDetails = "Auris Studioのエージェントパネルで操作内容を確認してください。"
 MobileGenerationFailureChannel = "AI生成の失敗"
 MobileAgentGenerationFailed = "AIエージェントの依頼に失敗しました"
 MobileWorkshopGenerationFailed = "AIワークショップの生成に失敗しました"

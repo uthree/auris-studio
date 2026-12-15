@@ -2050,7 +2050,7 @@ impl AgentPanel {
         Ok(())
     }
 
-    fn generation_status(&self) -> Option<String> {
+    fn generation_status(&self) -> Option<(String, bool)> {
         use crate::agent_stream::AgentPhase;
 
         let stage = if self.stop_requested {
@@ -2071,18 +2071,22 @@ impl AgentPanel {
             return None;
         };
         let lang = ui_language();
+        let waiting = matches!(stage, Key::AgentAwaitingApproval);
         let stage = stage.get(lang);
         let completed = self.tool_history.completed();
-        Some(if completed > 0 {
-            format!(
-                "{stage} · {}",
-                Key::MobileGenerationToolsCompleted
-                    .get(lang)
-                    .replace("{count}", &completed.to_string())
-            )
-        } else {
-            stage.into()
-        })
+        Some((
+            if completed > 0 {
+                format!(
+                    "{stage} · {}",
+                    Key::MobileGenerationToolsCompleted
+                        .get(lang)
+                        .replace("{count}", &completed.to_string())
+                )
+            } else {
+                stage.into()
+            },
+            waiting,
+        ))
     }
 
     fn finish(&mut self, editor: &mut Editor) {
@@ -3027,7 +3031,7 @@ impl PianoRoll {
                             view.agent.poll(editor);
                             let agent = &mut view.agent;
                             let status = agent.generation_status();
-                            agent.generation.update(status);
+                            agent.generation.update_agent(status);
                         } else {
                             if let Some(picker) = &mut view.agent.models {
                                 picker.poll();
