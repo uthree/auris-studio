@@ -156,7 +156,7 @@ impl PianoRoll {
             let name = export_name(editor.document(), "auris.zip");
             let copy_dir = tempfile::tempdir()?;
             let job = editor.prepare_project_copy(copy_dir.path())?;
-            let credits = CreditDraft::archive(editor.project(), ui_language());
+            let credits = CreditDraft::archive(editor.project());
             view.audio_export.credit_status = None;
             let review = ArchiveReview {
                 credits,
