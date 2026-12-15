@@ -582,6 +582,13 @@ impl PianoRoll {
             ConversationContent::User { attachments, .. } => attachments.as_slice(),
             _ => &[],
         };
+        let id = message.id;
+        let expanded = if preview {
+            self.agent.preview_expanded
+        } else {
+            self.agent.expanded_message
+        };
+        let mut failure = None;
         let (key, text, detail) = match &message.content {
             ConversationContent::User { text, .. } => {
                 (Some(Key::AgentTranscriptYou), text.clone(), None)
@@ -609,31 +616,32 @@ impl PianoRoll {
                 line,
                 detail,
                 ok,
-            } => (
-                Some(if *ok {
-                    Key::AgentTranscriptTool
-                } else {
+            } => {
+                use super::agent_transcript::{
+                    failure_preview, tool_details, tool_mark, tool_title,
+                };
+                let title = tool_title(name, args);
+                failure = failure_preview(*ok, line, detail);
+                let key = if failure.is_some() {
                     Key::AgentTranscriptError
-                }),
-                format!(
-                    "{} {name} · {line}",
-                    // The Android UI font lacks the desktop ballot X.
-                    match super::agent_transcript::tool_mark(*ok, line) {
-                        "✗" => "×",
-                        mark => mark,
-                    }
-                ),
-                Some(format!("{args}\n{detail}")),
-            ),
+                } else {
+                    Key::AgentTranscriptTool
+                };
+                let text = if failure.is_some() {
+                    format!("× {title}")
+                } else {
+                    format!("{} {title} · {line}", tool_mark(*ok, line))
+                };
+                let body = if expanded == Some(id) {
+                    tool_details(args, detail, ui_language()).unwrap_or_else(|| line.clone())
+                } else {
+                    String::new()
+                };
+                (Some(key), text, Some(body))
+            }
             ConversationContent::Choices { .. } => {
                 unreachable!("choice cards use their own layout")
             }
-        };
-        let id = message.id;
-        let expanded = if preview {
-            self.agent.preview_expanded
-        } else {
-            self.agent.expanded_message
         };
         let entry = div()
             .flex()
@@ -701,6 +709,11 @@ impl PianoRoll {
                             *expanded = (*expanded != Some(id)).then_some(id);
                             cx.notify();
                         })),
+                )
+                .children(
+                    failure
+                        .filter(|_| expanded != Some(id))
+                        .map(|reason| div().min_w_0().text_color(rgb(0xffb3ac)).child(reason)),
                 )
                 .children((expanded == Some(id)).then_some(detail)),
             None => entry

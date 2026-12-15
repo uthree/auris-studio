@@ -1,4 +1,4 @@
-//! Shared Markdown for clipboard copies of conversation messages.
+//! Shared tool presentation and Markdown for conversation messages.
 use auris_i18n::Key;
 use auris_session::conversations::ConversationContent as Content;
 
@@ -22,6 +22,60 @@ pub(super) fn tool_mark(ok: bool, line: &str) -> &'static str {
     } else {
         "✗"
     }
+}
+
+/// Show which project command ran without replacing the stored wire tool name.
+pub(super) fn tool_title(name: &str, args: &str) -> String {
+    if name == "edit_project"
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(args)
+        && let Some(action) = value["action"]
+            .as_str()
+            .or_else(|| value["command"]["action"].as_str())
+        && (1..=64).contains(&action.len())
+        && action
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("{name}.{action}");
+    }
+    name.to_owned()
+}
+
+/// The expanded card keeps the original input and response separate.
+pub(super) fn tool_details(
+    args: &str,
+    detail: &str,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    let mut sections = Vec::new();
+    for (key, text) in [
+        (Key::AgentToolArguments, args),
+        (Key::AgentToolResult, detail),
+    ] {
+        if !text.is_empty() {
+            sections.push(format!("{}\n{text}", key.get(language)));
+        }
+    }
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+/// The narrow layout can show a failure without expanding a potentially large payload.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn failure_preview(ok: bool, line: &str, detail: &str) -> Option<String> {
+    if ok || line == "stopped" || line.is_empty() && detail.is_empty() {
+        return None;
+    }
+    let text = if detail.trim().is_empty() {
+        line
+    } else {
+        detail.trim()
+    };
+    let mut chars = text.chars();
+    let mut preview: String = chars.by_ref().take(480).collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    Some(preview)
 }
 
 /// One entry of a transcript, headed by who or what said it.
@@ -217,6 +271,45 @@ pub(super) fn selection_text(
 mod tests {
     use super::*;
     use auris_session::conversations::{ConversationMessage, ConversationTranscript};
+
+    #[test]
+    fn tool_cards_distinguish_arguments_from_failure_reasons() {
+        let lang = auris_i18n::Language::English;
+        for args in [
+            r#"{"action":"import_audio"}"#,
+            r#"{"command":{"action":"import_audio"}}"#,
+        ] {
+            assert_eq!(
+                tool_title("edit_project", args),
+                "edit_project.import_audio"
+            );
+        }
+        assert_eq!(tool_title("edit_project", "invalid"), "edit_project");
+        assert_eq!(tool_title("production_record", "{}"), "production_record");
+        let reason = "Invalid input\noperation.entry.key is required";
+        let full = tool_details("{}", reason, lang).unwrap();
+        assert_eq!(
+            full,
+            format!(
+                "{}\n{{}}\n\n{}\n{reason}",
+                Key::AgentToolArguments.get(lang),
+                Key::AgentToolResult.get(lang)
+            )
+        );
+        assert_eq!(
+            failure_preview(false, "Invalid input", reason).as_deref(),
+            Some(reason)
+        );
+        assert!(failure_preview(true, "done", reason).is_none());
+        assert!(failure_preview(false, "stopped", reason).is_none());
+        assert!(tool_details("", "", lang).is_none());
+        let long = "音".repeat(500);
+        assert_eq!(
+            failure_preview(false, "failed", &long).unwrap(),
+            format!("{}…", "音".repeat(480))
+        );
+        assert!(tool_details("", &long, lang).unwrap().ends_with(&long));
+    }
 
     #[test]
     fn selection_keeps_literal_questions_and_omits_folded_tool_data() {
