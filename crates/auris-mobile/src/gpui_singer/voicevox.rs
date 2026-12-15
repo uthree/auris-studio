@@ -337,59 +337,79 @@ impl Styles {
             return pane.child(Key::VoiceSetupChecking.get(ui_language()));
         };
         let connection = Arc::clone(&self.connection);
-        pane.children(self.policy.render(&connection.url, ui_language()))
-            .child(
-                div()
-                    .id("voicevox-track-styles")
-                    .max_h(px(300.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .children(choices.iter().enumerate().map(|(index, (choice, style))| {
-                        let snapshot = Arc::clone(&connection);
-                        let selected = choice.clone();
-                        let style = style.clone();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .child(
-                                button(("voicevox-track-style", index), choice.name.clone())
-                                    .when(
-                                        super::singer_labels::style_selected(choice, &connection),
-                                        |row| row.bg(crate::gpui::rgb(0x246562)),
-                                    )
-                                    .flex_shrink_0()
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.singer.menu = Menu::Hidden;
-                                        view.edit(
-                                            |editor| {
-                                                if editor.track() == track {
-                                                    editor.singer_session().set_voicevox_speaker(
-                                                        track, &snapshot, &selected,
-                                                    )?;
-                                                }
-                                                Ok(())
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                button(
-                                    ("voicevox-style-policy", index),
-                                    Key::VoicePolicyOpen.get(ui_language()),
-                                )
-                                .min_h(px(44.))
-                                .on_click(
-                                    cx.listener(move |v, _, _, cx| {
-                                        read_policy(v, style.clone(), cx)
-                                    }),
-                                ),
-                            )
-                    })),
+        pane.child(
+            button(
+                "voicevox-reload-styles",
+                Key::VoiceSetupLoadSingers.get(ui_language()),
             )
+            .min_h(px(44.))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.load_voicevox_styles(track, cx);
+            })),
+        )
+        .children(self.policy.render(&connection.url, ui_language()))
+        .child(
+            div()
+                .id("voicevox-track-styles")
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(choices.iter().enumerate().map(|(index, (choice, style))| {
+                    let snapshot = Arc::clone(&connection);
+                    let selected = choice.clone();
+                    let style = style.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .child(
+                            button(("voicevox-track-style", index), choice.name.clone())
+                                .when(
+                                    super::singer_labels::style_selected(choice, &connection),
+                                    |row| row.bg(crate::gpui::rgb(0x246562)),
+                                )
+                                .flex_shrink_0()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.singer.menu = Menu::Hidden;
+                                    let mut updated = None;
+                                    view.edit(
+                                        |editor| {
+                                            if editor.track() == track {
+                                                editor.singer_session().set_voicevox_speaker(
+                                                    track, &snapshot, &selected,
+                                                )?;
+                                                updated = editor
+                                                    .session()
+                                                    .singer_voicevox_connection(track)
+                                                    .ok();
+                                            }
+                                            Ok(())
+                                        },
+                                        cx,
+                                    );
+                                    if let Some(updated) = updated
+                                        && let Some((known, _)) =
+                                            view.singer.catalogs.get_mut(&track)
+                                        && Arc::ptr_eq(known, &snapshot)
+                                    {
+                                        *known = Arc::new(updated);
+                                    }
+                                })),
+                        )
+                        .child(
+                            button(
+                                ("voicevox-style-policy", index),
+                                Key::VoicePolicyOpen.get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| read_policy(v, style.clone(), cx)),
+                            ),
+                        )
+                })),
+        )
     }
 }
 
@@ -685,6 +705,7 @@ impl PianoRoll {
         };
         let identity = Arc::new(());
         let url = connection.url.clone();
+        self.singer.catalogs.remove(&track);
         self.singer.menu = Menu::VoicevoxStyles(Box::new(Styles {
             track,
             connection: Arc::new(connection),
@@ -721,6 +742,9 @@ impl PianoRoll {
                                 })
                                 .collect(),
                         );
+                        view.singer
+                            .catalogs
+                            .insert(track, (Arc::clone(&styles.connection), catalog));
                         cx.notify();
                     }
                     Err(error) => {

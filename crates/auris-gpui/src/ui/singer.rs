@@ -275,21 +275,7 @@ impl AurisApp {
     fn live_voicevox_speaker_label(&self, track: TrackId) -> Option<String> {
         let (connection, catalog) = self.voicevox_catalogs.get(&track)?;
         let info = self.session.singer_voice_info(track).ok()??;
-        if info.path != connection.path || info.speaker.as_deref() != Some(&connection.speaker) {
-            return None;
-        }
-        if !catalog
-            .query
-            .iter()
-            .any(|style| style.id == connection.query_style_id)
-        {
-            return None;
-        }
-        catalog
-            .decode
-            .iter()
-            .find(|style| style.id == connection.decode_style_id)
-            .map(|style| style.label())
+        labels::live_speaker(&info, connection, catalog)
     }
 
     /// Opens saved speakers immediately, then asks a VOICEVOX Engine for its current choices.
@@ -492,6 +478,60 @@ mod tests {
     use crate::harness::{choose, click, paint, with_a_singer_clip};
     use crate::ui::context_menu::MenuEntry;
     use gpui::px;
+
+    #[gpui::test]
+    fn live_style_names_follow_engine_ids_without_changing_saved_speakers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = voicevox_test_file();
+        let (app, cx, track, _) = with_a_singer_clip(cx);
+        app.update(cx, |this, _| {
+            this.session.set_singer_voice(track, Some(&path)).unwrap();
+            this.session
+                .set_singer_speaker(track, Some("Warm"))
+                .unwrap();
+            let connection = this.session.singer_voicevox_connection(track).unwrap();
+            let style = |id| auris_session::VoicevoxStyle {
+                id,
+                singer: "Singer".into(),
+                name: "Live".into(),
+            };
+            let mut catalog = auris_session::VoicevoxCatalog {
+                version: "test".into(),
+                query: vec![],
+                decode: vec![style(connection.decode_style_id)],
+            };
+            let info = this.session.singer_voice_info(track).unwrap().unwrap();
+            assert!(labels::live_speaker(&info, &connection, &catalog).is_none());
+            catalog.query.push(style(connection.query_style_id));
+            assert_eq!(
+                labels::live_speaker(&info, &connection, &catalog).as_deref(),
+                Some("Singer / Live")
+            );
+            this.voicevox_catalogs.insert(track, (connection, catalog));
+            assert_eq!(
+                this.singer_voice_label(track).as_deref(),
+                Some("Test Voice · Singer / Live")
+            );
+            assert_eq!(
+                this.session
+                    .singer_voice_info(track)
+                    .unwrap()
+                    .unwrap()
+                    .speaker
+                    .as_deref(),
+                Some("Warm")
+            );
+            this.session
+                .set_singer_speaker(track, Some("Clear"))
+                .unwrap();
+            assert_eq!(
+                this.singer_voice_label(track).as_deref(),
+                Some("Test Voice · Clear")
+            );
+        });
+        let _ = std::fs::remove_file(path);
+    }
 
     #[gpui::test]
     fn the_inspector_keeps_the_speaker_visible_and_selects_it_by_name(

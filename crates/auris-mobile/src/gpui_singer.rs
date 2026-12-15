@@ -158,6 +158,13 @@ struct Work {
 
 #[derive(Default)]
 pub(super) struct SingerPanel {
+    catalogs: std::collections::HashMap<
+        TrackId,
+        (
+            Arc<auris_session::VoicevoxConnection>,
+            auris_session::VoicevoxCatalog,
+        ),
+    >,
     portraits: artwork::ArtworkCache<4>,
     icons: artwork::ArtworkCache<256>,
     auto: crate::auto_sing::AutoSing,
@@ -214,6 +221,7 @@ impl SingerPanel {
         self.portraits.invalidate();
         self.icons.invalidate();
         self.auto = Default::default();
+        self.catalogs.clear();
         self.failures.clear();
         self.timer = None;
         if let Some(work) = &self.work {
@@ -401,9 +409,13 @@ impl SingerPanel {
 
         let revision = session.revision();
         let badge = self.take_state(editor, track);
-        let speaker = info
-            .speaker
-            .clone()
+        let speaker = self
+            .catalogs
+            .get(&track)
+            .and_then(|(connection, catalog)| {
+                singer_labels::live_speaker(&info, connection, catalog)
+            })
+            .or_else(|| info.speaker.clone())
             .unwrap_or_else(|| Key::SingerDefaultSpeaker.get(ui_language()).to_string());
         let content = content
             .child(singer_labels::backend_key(info.backend).get(ui_language()))

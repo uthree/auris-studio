@@ -90,6 +90,28 @@ pub(crate) fn voice_selected(
     current.is_some_and(|info| voice.is_selected(&info.path, info.speaker.as_deref()))
 }
 
+/// Resolve an old connection label only when both style IDs exist on this Engine.
+pub(crate) fn live_speaker(
+    info: &auris_session::SingerVoiceInfo,
+    connection: &auris_session::VoicevoxConnection,
+    catalog: &auris_session::VoicevoxCatalog,
+) -> Option<String> {
+    if info.path != connection.path
+        || info.speaker.as_deref() != Some(&connection.speaker)
+        || !catalog
+            .query
+            .iter()
+            .any(|style| style.id == connection.query_style_id)
+    {
+        return None;
+    }
+    catalog
+        .decode
+        .iter()
+        .find(|style| style.id == connection.decode_style_id)
+        .map(|style| style.label())
+}
+
 pub(crate) fn style_selected(
     choice: &auris_session::VoicevoxSpeakerChoice,
     connection: &auris_session::VoicevoxConnection,
