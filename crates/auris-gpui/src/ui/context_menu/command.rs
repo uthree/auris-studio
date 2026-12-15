@@ -1890,6 +1890,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn clip_split_from_an_outside_clip_still_cuts_the_other_selected_source(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx, first, second) = two_selected_clips(cx);
+        app.update(cx, |this, _| {
+            let at = Ticks(CLIP_LENGTH.raw() / 2);
+            this.session.resize_clip_window(first, at).unwrap();
+            let can_split = crate::ui::track_edits::can_split;
+            assert!(!can_split(this.project(), &[first], at));
+            assert!(can_split(
+                this.project(),
+                &this.clips_for_command(first),
+                at
+            ));
+            this.split_clips_for_command(first, at);
+            assert_eq!(this.selected_clips.len(), 1);
+            assert_eq!(this.clip_extent(first), Some((Ticks::ZERO, at)));
+            assert_eq!(this.clip_extent(second), Some((Ticks::ZERO, at)));
+            assert_eq!(
+                this.clip_extent(*this.selected_clips.first().unwrap()),
+                Some((at, CLIP_LENGTH))
+            );
+        });
+    }
+
+    #[gpui::test]
     fn clip_split_from_a_selected_clip_applies_to_the_whole_selection(cx: &mut TestAppContext) {
         let (app, cx, first, second) = two_selected_clips(cx);
         app.update(cx, |this, _| {

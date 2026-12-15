@@ -457,11 +457,12 @@ impl Session {
         // The split is attempted before any history is recorded. A position outside the clip
         // leaves the document untouched, and an undo step that undoes nothing visible is worse
         // than no step at all.
-        let before = self.project.clone();
+        // The outer transaction already owns the undo snapshot for a batch.
+        let before = self.transaction.is_none().then(|| self.project.clone());
         let Some(right) = self.project.split_clip(clip, at) else {
             return Err(SessionError::CannotSplit(clip.0));
         };
-        if self.transaction.is_none() {
+        if let Some(before) = before {
             self.history.push(Edit::SplitClip, &before);
         }
         // The halves of a generated clip keep its recipe, and their notes are the machine's own

@@ -1150,15 +1150,11 @@ pub(super) fn clip_actions(
                                 let control = button(key, label.get(ui_language()))
                                     .when(active, |b| b.bg(rgb(0x26635f)));
                                 if let BatchClipEdit::Split(at) = action
-                                    && !selected.iter().any(|&clip| {
-                                        let session = editor.session();
-                                        session
-                                            .clip_start(clip)
-                                            .zip(session.clip_content_length(clip))
-                                            .is_some_and(|(start, len)| {
-                                                start < at && at < start + len
-                                            })
-                                    })
+                                    && !super::track_edits::can_split(
+                                        editor.project(),
+                                        selected,
+                                        at,
+                                    )
                                 {
                                     return control.opacity(0.5);
                                 }
@@ -1261,7 +1257,7 @@ pub(super) fn clip_actions(
             );
     }
     let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
-    let can_split = clip.start < cursor && cursor < clip.start + clip.content_length;
+    let can_split = super::track_edits::can_split(editor.project(), &[id], cursor);
     let split = button("clip-split", Key::MenuSplitAtPlayhead.get(ui_language()));
     let split = if can_split {
         split.on_click(cx.listener(move |view, _, _, cx| {

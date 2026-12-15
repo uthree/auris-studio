@@ -22,18 +22,8 @@ fn prompt_number(value: impl std::fmt::Display) -> String {
     value.to_string()
 }
 
-/// Whether a clip running from `start` to `end` can be cut at `playhead`.
-///
-/// Strictly inside, both ends: a cut on either edge makes an empty clip and leaves the other
-/// exactly as it was, which is a command that appears to do nothing.
-///
-/// Free-standing because the window cannot check it. A headless session's playhead is an atomic
-/// the *audio thread* writes and there is no audio thread, so a seek is invisible to a test that
-/// drives the window — see the harness in `src/harness.rs`, which is a test build only.
-/// The rule is worth more than the line it takes.
-pub fn splittable(playhead: Ticks, start: Ticks, end: Ticks) -> bool {
-    playhead > start && playhead < end
-}
+#[cfg(test)]
+use crate::ui::track_edits::splittable;
 
 impl AurisApp {
     /// The menu for a clip in the arrangement.
@@ -48,9 +38,11 @@ impl AurisApp {
                 .to_string()
         };
         let playhead = self.playhead_ticks();
-        let splittable = self
-            .clip_extent(clip)
-            .is_some_and(|(start, end)| splittable(playhead, start, end));
+        let splittable = crate::ui::track_edits::can_split(
+            self.project(),
+            &self.clips_for_command(clip),
+            playhead,
+        );
         let is_midi = self.session.midi_clip(clip).is_some();
         let audio = AudioClipOptions::read(&self.session, clip);
         let can_fade_in = audio.as_ref().is_some_and(|clip| clip.fade_in.is_some());

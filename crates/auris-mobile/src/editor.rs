@@ -4304,6 +4304,78 @@ mod tests {
     }
 
     #[test]
+    fn mixed_clip_batch_preserves_audio_frames_selection_and_undo() {
+        let (_temp, mut editor, audio) = open_editor_with_audio_clip();
+        editor.add_track(false).unwrap();
+        let midi = editor.clip().unwrap().id;
+        editor.select_clip(audio).unwrap();
+        let select = |editor: &mut Editor| {
+            editor.begin_clip_selection(audio).unwrap();
+            editor.toggle_clip_target(audio, midi).unwrap();
+        };
+        let before = editor.session.project().clone();
+        select(&mut editor);
+        editor
+            .edit_selected_clips(audio, BatchClipEdit::Mute(true))
+            .unwrap();
+        assert!(editor.session.project().audio_clip(audio).unwrap().muted);
+        assert!(editor.session.project().midi_clip(midi).unwrap().1.muted);
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.toggle_clip_loop(audio).unwrap();
+        let looped = editor.session.project().clone();
+        select(&mut editor);
+        editor
+            .edit_selected_clips(audio, BatchClipEdit::Loop)
+            .unwrap();
+        assert!(!editor.session.clip_is_looped(audio));
+        assert!(editor.session.clip_is_looped(midi));
+        editor.undo();
+        assert_eq!(editor.session.project(), &looped);
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        select(&mut editor);
+        editor
+            .edit_selected_clips(audio, BatchClipEdit::Split(Ticks::QUARTER))
+            .unwrap();
+        let rights = editor
+            .clip_selection(editor.selected_clip.unwrap())
+            .unwrap();
+        assert_eq!(rights.len(), 2);
+        let project = editor.session.project();
+        let left = project.audio_clip(audio).unwrap();
+        let right = project.audio_clip(rights[0]).unwrap();
+        assert_eq!(right.offset_frames, left.offset_frames + left.length_frames);
+        assert_eq!(left.length_frames + right.length_frames, 96_000);
+        assert_eq!(right.start, Ticks::QUARTER);
+        assert_eq!(project.midi_clip(rights[1]).unwrap().1.start, right.start);
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn mixed_clip_batch_failure_restores_earlier_changes() {
+        let (_temp, mut editor, audio) = open_editor_with_audio_clip();
+        let before = editor.session.project().clone();
+        let missing = ClipId(999999);
+        let ids = [audio, missing];
+        assert!(editor.session.set_clips_muted(&ids, true).is_err());
+        assert_eq!(editor.session.project(), &before);
+        assert!(editor.session.toggle_clip_loops(&ids).is_err());
+        assert_eq!(editor.session.project(), &before);
+        assert!(editor.session.split_clips(&ids, Ticks::QUARTER).is_err());
+        assert_eq!(editor.session.project(), &before);
+        editor.begin_clip_selection(audio).unwrap();
+        editor.toggle_clip_target(audio, missing).unwrap();
+        assert!(
+            editor
+                .edit_selected_clips(audio, BatchClipEdit::Split(Ticks::QUARTER))
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
     fn batch_clip_mute_loop_and_split_keep_selection_and_undo_once() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
