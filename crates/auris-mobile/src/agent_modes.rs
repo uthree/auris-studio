@@ -72,6 +72,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "edit_recipe",
     "set_drum_assignment",
     "inspect_instrument",
+    "plugin_state",
     "edit_sample_map",
     "set_instrument_params",
     "inspect_performance",
@@ -151,6 +152,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
         "Use existing tracks if the user asks to change their sound. ",
         "For existing recordings read inspect_instrument.sample_map before edit_sample_map. Use zero-based zone IDs, normalized velocities and MIDI keys. Re-read after removal because indices change. Ask the user to add new recordings in Sound. ",
+        "Use plugin_state only for complete CLAP instrument patches. Read first, preserve the format and pass the returned revision on write. Use set_instrument_params for individual controls. ",
         "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
         "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
         "For non-destructive playing changes inspect_performance before and after set_performance. ",
@@ -325,6 +327,35 @@ mod tests {
             editor.session().agent_document_revision().unwrap(),
             composed
         );
+    }
+
+    #[test]
+    fn plugin_state_uses_the_live_catalog_and_obeys_read_only_and_denials() {
+        assert!(available("plugin_state", false, false));
+        assert!(
+            auris_toolbox::live_agent::definitions()
+                .iter()
+                .any(|d| d.name == "plugin_state")
+        );
+        let operation = |op| {
+            Operation::parse(
+                "edit_project",
+                &json!({"command":{"action":"plugin_state","track":1,"operation":op}}),
+            )
+            .unwrap()
+        };
+        let read = operation(json!({"kind":"read"}));
+        let write = operation(
+            json!({"kind":"write","expected_revision":"abc","encoding":"utf8","state":"test"}),
+        );
+        let mut policy = Policy {
+            mode: Mode::ReadOnly,
+            ..Default::default()
+        };
+        assert_eq!(decision(&policy, &read, true), Decision::Ask);
+        assert!(matches!(decision(&policy, &write, true), Decision::Deny(_)));
+        policy.set_rule(&read.name, Some(false)).unwrap();
+        assert!(matches!(decision(&policy, &read, true), Decision::Deny(_)));
     }
 
     #[test]

@@ -553,6 +553,14 @@ impl Approval {
                     format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
                 )
             }
+            Command::PluginState { operation, .. } => (
+                if operation.is_mutating() {
+                    "replacing a CLAP patch"
+                } else {
+                    "reading a CLAP patch"
+                },
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::EditSampleMap { .. } => (
                 "editing sample zones",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,

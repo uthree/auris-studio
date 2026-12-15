@@ -174,6 +174,8 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.diagnose_song" => Some(Key::AgentComparePhrases),
         "edit_project.inspect" => Some(Key::AgentApprovalReadProject),
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
+        "edit_project.plugin_state" if operation.mutating => Some(Key::AgentPluginStateWrite),
+        "edit_project.plugin_state" => Some(Key::AgentPluginStateRead),
         "edit_project.set_instrument_params" => Some(Key::AgentApprovalParams),
         "edit_project.inspect_performance" => Some(Key::AgentApprovalInspectPerformance),
         "edit_project.set_performance" => Some(Key::AgentApprovalPerformance),
@@ -412,6 +414,29 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "plugin_state" => {
+            use auris_session::{
+                prelude::TrackId,
+                session::plugin_state::{StateEncoding, decode_state},
+            };
+            let id = TrackId(command["track"].as_u64()?);
+            let track = session.project().track(id)?;
+            let instrument = track.kind.as_instrument()?;
+            let name = session
+                .hosted_instrument_name(id)
+                .unwrap_or(&instrument.instrument_id);
+            let mut label = format!("{} (#{}) · {name}", track.name, id.0);
+            let op = &command["operation"];
+            if op["kind"] == "write" {
+                let encoding: StateEncoding =
+                    serde_json::from_value(op["encoding"].clone()).ok()?;
+                label.push_str(&format!(" · {}", op["encoding"].as_str()?));
+                if let Ok(bytes) = decode_state(encoding, op["state"].as_str()?) {
+                    label.push_str(&format!(" · {} B", bytes.len()));
+                }
+            }
+            Some(label)
+        }
         "edit_sample_map" => {
             use auris_session::prelude::TrackId;
             let id = TrackId(command["track"].as_u64()?);
@@ -864,6 +889,33 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn plugin_approval_distinguishes_read_and_replace_without_printing_patch_contents() {
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let id = session.add_default_instrument_track("Keys").unwrap();
+        let card = |operation| {
+            let cmd = json!({"action":"plugin_state","track":id.0,"operation":operation});
+            let op = Operation::parse("edit_project", &json!({"command":cmd})).unwrap();
+            let text = edit_details(&session, &cmd, auris_i18n::Language::English).unwrap();
+            assert!(text.contains("Keys"));
+            (approval_summary(&op, &cmd), text)
+        };
+        assert!(matches!(
+            card(json!({"kind":"read"})).0,
+            Some(Key::AgentPluginStateRead)
+        ));
+        for (encoding, state, size) in
+            [("utf8", "private patch", "13 B"), ("base64", "AAEC", "3 B")]
+        {
+            let (key, text) = card(
+                json!({"kind":"write","expected_revision":"abc","encoding":encoding,"state":state}),
+            );
+            assert!(matches!(key, Some(Key::AgentPluginStateWrite)));
+            assert!(text.contains(size) && text.contains(encoding) && !text.contains(state));
+        }
     }
 
     #[test]

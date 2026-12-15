@@ -799,6 +799,33 @@ mod tests {
 
         let library = ProjectLibrary::new(app.path().to_owned(), options.clone());
         let mut mobile = library.install_import(file.parent().unwrap()).unwrap();
+        // An absent desktop plugin can supply its saved patch for inspection,
+        // but a changed patch must never be committed without a live instance.
+        let patch = |operation| {
+            auris_toolbox::live_agent::command(
+                "plugin_state",
+                &serde_json::json!({"track":synth.0,"operation":operation}),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let read = mobile
+            .agent_command(patch(serde_json::json!({"kind":"read"})), None)
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(report["state"], "opaque synth patch");
+        assert_eq!(report["plugin"], "missing.synth");
+        let before = mobile.session().revision();
+        let write = patch(
+            serde_json::json!({"kind":"write","encoding":"utf8","expected_revision":report["revision"],"state":"new patch"}),
+        );
+        assert!(
+            mobile
+                .agent_command(write, None)
+                .unwrap_err()
+                .contains("not loaded")
+        );
+        assert_eq!(mobile.session().revision(), before);
         mobile.rename_track(editable, "Edited on mobile").unwrap();
         mobile.save().unwrap();
         let mut mobile = Editor::open_document(mobile.document(), options.clone()).unwrap();
