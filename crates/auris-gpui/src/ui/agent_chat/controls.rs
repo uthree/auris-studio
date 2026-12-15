@@ -707,9 +707,7 @@ impl AurisApp {
                 ButtonStyle::Ghost,
                 Approval::Always,
             ));
-        // Tables and commands in arguments line up only in a fixed-width face; one line per
-        // div, because a div's text collapses the newlines.
-        let arguments = serde_json::to_string_pretty(&pending.args).unwrap_or_default();
+        // Tables and commands in arguments line up only in a fixed-width face.
         let mono = {
             use gpui_component::ActiveTheme as _;
             cx.theme().mono_font_family.clone()
@@ -729,30 +727,20 @@ impl AurisApp {
             .text_color(theme.text_muted)
             .child(
                 super::super::agent_approval::approval_heading(
+                    &self.project().name,
                     &pending.operation,
                     &pending.args["command"],
                     |key| self.t(key),
                 )
                 .text_color(theme.text),
             )
-            .child(format!(
-                "{} — {}",
-                self.project().name,
-                pending.operation.name
-            ))
             .children(
                 super::super::agent_approval::edit_details(
                     &self.session,
                     &pending.args["command"],
                     self.language(),
                 )
-                .map(|summary| {
-                    div()
-                        .id("agent-vocal-details")
-                        .max_h_32()
-                        .overflow_y_scroll()
-                        .child(summary)
-                }),
+                .map(|text| super::super::agent_approval::approval_description(pending.id, text)),
             )
             .when(self.agent_chat.controls.review.is_some(), |this| {
                 this.child(self.t(Key::AgentReviewing))
@@ -782,12 +770,9 @@ impl AurisApp {
                     .bg(theme.surface_sunken)
                     .font_family(mono)
                     .text_color(theme.text)
-                    .children(
-                        arguments
-                            .lines()
-                            .map(|line| div().child(line.to_string()))
-                            .collect::<Vec<_>>(),
-                    ),
+                    .child(super::super::agent_approval::approval_arguments(
+                        &pending.args,
+                    )),
             )
             .child(
                 self.t(Key::AgentApprovalKeys)
@@ -1265,6 +1250,8 @@ mod tests {
             cx.debug_bounds("agent-approval-summary").is_some(),
             "removing a track is described, not only named"
         );
+        assert!(cx.debug_bounds("agent-approval-target").is_some());
+        assert!(cx.debug_bounds("agent-approval-details").is_some());
         let once = cx.debug_bounds("agent-allow-once").unwrap();
         let deny = cx.debug_bounds("agent-deny").unwrap();
         assert!(once.left() < deny.left(), "allowing once leads");

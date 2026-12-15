@@ -3526,9 +3526,11 @@ impl PianoRoll {
                     .as_ref()
                     .filter(|approval| approval.details)
                     .map(|approval| {
-                        div().flex_shrink_0().p(px(8.)).bg(rgb(0x292e39)).child(
-                            serde_json::to_string_pretty(&approval.command).unwrap_or_default(),
-                        )
+                        div()
+                            .flex_shrink_0()
+                            .p(px(8.))
+                            .bg(rgb(0x292e39))
+                            .child(agent_approval::approval_arguments(&approval.command))
                     }),
             );
         let approval = self.agent.pending.as_ref().map(|approval| {
@@ -3559,18 +3561,19 @@ impl PianoRoll {
                 .p(px(8.))
                 .bg(rgb(0x292e39))
                 .child(agent_approval::approval_heading(
+                    self.editor
+                        .as_ref()
+                        .map(|editor| editor.project().name.as_str())
+                        .unwrap_or_default(),
                     &approval.operation,
                     &approval.command,
                     |key| key.get(ui_language()),
                 ))
                 .when(!approval.summary.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .id(("approval-description", approval.id as usize))
-                            .max_h(px(120.))
-                            .overflow_y_scroll()
-                            .child(approval.summary.clone()),
-                    )
+                    card.child(agent_approval::approval_description(
+                        approval.id,
+                        approval.summary.clone(),
+                    ))
                 })
                 .child(
                     div()
@@ -3603,17 +3606,7 @@ impl PianoRoll {
                     approval.details
                         && self.agent.path.is_some()
                         && !agent_modes::trace_start(&approval.operation),
-                    |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(div().text_sm().child(approval.operation.name.clone()))
-                                .child(respond(Answer::Always)),
-                        )
-                    },
+                    |card| card.child(div().flex().child(respond(Answer::Always))),
                 )
         });
         let attach_selection = || {

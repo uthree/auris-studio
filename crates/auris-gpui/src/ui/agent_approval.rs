@@ -1055,7 +1055,9 @@ pub(crate) fn vocal_details(
     Some(lines.join("\n"))
 }
 
+/// Keep the project and tool visible even when the arguments are collapsed.
 pub(crate) fn approval_heading(
+    project: &str,
     operation: &Operation,
     command: &serde_json::Value,
     t: impl Fn(Key) -> &'static str,
@@ -1079,6 +1081,37 @@ pub(crate) fn approval_heading(
                     .child(t(summary)),
             )
         })
+        .child(
+            div()
+                .id("agent-approval-target")
+                .debug_selector(|| "agent-approval-target".into())
+                .text_xs()
+                .child(format!("{project} — {}", operation.name)),
+        )
+}
+
+/// Keep line breaks on both GPUI backends. The parent owns scrolling so the
+/// handset can expand long arguments inside its existing transcript.
+pub(crate) fn approval_arguments(args: &serde_json::Value) -> Div {
+    let text = serde_json::to_string_pretty(args).unwrap_or_default();
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .min_w_0()
+        .text_xs()
+        .children(
+            text.lines()
+                .map(|line| div().flex_shrink_0().child(line.to_owned())),
+        )
+}
+
+pub(crate) fn approval_description(id: u64, text: String) -> gpui::Stateful<Div> {
+    div()
+        .id(("agent-approval-description", id as usize))
+        .max_h_32()
+        .overflow_y_scroll()
+        .child(text)
 }
 
 #[cfg(test)]
