@@ -10,6 +10,22 @@ use gpui_mobile::{
 
 use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
+// The Android main thread cannot mutate GPUI state directly. The agent watcher
+// drains this navigation request on its next poll, after processing worker events.
+static OPEN_APPROVAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_showPendingAgentApproval(
+    _env: ::jni::EnvUnowned<'_>,
+    _class: ::jni::objects::JClass<'_>,
+) {
+    OPEN_APPROVAL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn take_approval_navigation() -> bool {
+    OPEN_APPROVAL.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One activity can host both an agent conversation and Workshop jobs.
 #[derive(Default)]
 pub(crate) struct Generation<const WORKSHOP: bool>(Option<(String, bool)>);

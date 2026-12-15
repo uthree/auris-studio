@@ -3020,6 +3020,27 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(crate) fn focus_agent_approval(&mut self) -> bool {
+        // Keep modal editors and transfers intact. A notification is only a
+        // shortcut to an existing request, never a decision or project switch.
+        if self.agent.pending.is_none()
+            || self.agent.review.is_some()
+            || self.agent.stop_requested
+            || self.agent.midi.is_some()
+            || self.agent.midi_pending
+        {
+            return false;
+        }
+        self.close_agent_file_preview();
+        self.agent.history.browser = false;
+        self.agent.history.close_menu();
+        self.agent.history.preview = None;
+        self.agent.expanded_message.clear();
+        self.agent.choosing_provider = false;
+        self.agent.show_latest();
+        true
+    }
+
     fn watch_agent(&self, cx: &mut Context<Self>) -> Task<()> {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -3032,6 +3053,9 @@ impl PianoRoll {
                             let agent = &mut view.agent;
                             let status = agent.generation_status();
                             agent.generation.update_agent(status);
+                            if crate::gpui_android::take_approval_navigation() {
+                                view.reveal_pending_approval(cx);
+                            }
                         } else {
                             if let Some(picker) = &mut view.agent.models {
                                 picker.poll();

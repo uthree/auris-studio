@@ -454,6 +454,22 @@ pub(super) struct PianoRoll {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(crate) fn reveal_pending_approval(&mut self, cx: &mut Context<Self>) {
+        if self.startup_open
+            || self.document_transfer.is_some()
+            || self.project_browser.open
+            || self.project_browser.about.is_some()
+            || self.workshop.open
+            || self.clip_processor.is_some()
+        {
+            return;
+        }
+        if self.focus_agent_approval() {
+            self.show_panel(Panel::Agent, cx);
+        }
+    }
+
     pub(super) fn new(
         editor: Result<Editor>,
         #[cfg(target_os = "android")] projects: Option<crate::projects::ProjectLibrary>,

@@ -51,6 +51,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishMicrophonePermission(boolean granted);
     private static native void loseOutputFocus(long requestId);
     private static native void receiveViewedProject(String uri);
+    private static native void showPendingAgentApproval();
 
     private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
@@ -272,6 +273,11 @@ public final class SketchActivity extends NativeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // A cold launch has no live worker. Navigation never approves a tool.
+        if (GenerationService.OPEN_APPROVAL.equals(intent.getAction())) {
+            if (approvalDetails != null && !generationClosed) showPendingAgentApproval();
+            return;
+        }
         viewProject(intent);
     }
 
