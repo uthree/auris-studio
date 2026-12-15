@@ -85,6 +85,7 @@ impl PianoRoll {
 
     #[cfg(target_os = "android")]
     pub(crate) fn stop_reference_audio(&mut self) {
+        self.agent.midi_render = None;
         self.audio.stop_reference_audio();
     }
 
@@ -191,6 +192,10 @@ impl PianoRoll {
             return;
         }
         self.release_audition();
+        #[cfg(target_os = "android")]
+        {
+            self.agent.midi_render = None;
+        }
         self.audio.stop_reference_audio();
         let playhead = self.playhead;
         self.message = match self.start_output(|editor| {
@@ -255,6 +260,10 @@ impl PianoRoll {
     }
 
     fn finish_transport(&mut self, keep_output: bool) -> Result<()> {
+        #[cfg(target_os = "android")]
+        {
+            self.agent.midi_render = None;
+        }
         let was_playing = self.audio.playing;
         self.audio.set_playing(false);
         // Keep the focus request alive until the actual stream has closed.

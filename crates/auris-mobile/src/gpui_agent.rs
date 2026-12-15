@@ -956,6 +956,7 @@ impl Drop for PendingAgentJob {
 pub(super) struct AgentPanel {
     midi: Option<crate::agent_midi::Draft>,
     midi_pending: bool,
+    pub(crate) midi_render: Option<Task<()>>,
     job: Option<PendingAgentJob>,
     auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
@@ -1023,6 +1024,7 @@ impl AgentPanel {
             settings,
             midi: None,
             midi_pending: false,
+            midi_render: None,
             job: None,
             auditions: Default::default(),
             pending_problem: None,

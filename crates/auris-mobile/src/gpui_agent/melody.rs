@@ -57,7 +57,62 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn toggle_melody_preview(&mut self, cx: &mut Context<Self>) {
+        if self.agent.midi_render.is_some() || self.reference_audio().is_some() {
+            self.stop_reference_audio();
+            cx.notify();
+            return;
+        }
+        let Some(draft) = &self.agent.midi else {
+            return;
+        };
+        let Ok(editor) = &self.editor else { return };
+        if editor.session().is_playing() || editor.session().is_recording() {
+            return;
+        }
+        let rate = editor.session().sample_rate();
+        let from = auris_session::prelude::Ticks(draft.start);
+        let mut score = MidiReference::new(
+            String::new(),
+            draft.score.tempo_map.clone(),
+            draft.score.signatures.clone(),
+        );
+        score.source_origin_ticks = draft.score.source_origin_ticks;
+        score.tracks[0] = draft.score.tracks[draft.track].clone();
+        self.agent.status = None;
+        self.agent.midi_render = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    score
+                        .audition_part(0, from, rate)
+                        .map(std::sync::Arc::new)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.agent.midi_render = None;
+                if view.agent.midi.is_some()
+                    && view
+                        .editor
+                        .as_ref()
+                        .is_ok_and(|e| !e.session().is_playing() && !e.session().is_recording())
+                {
+                    match result {
+                        Ok(audio) => {
+                            view.toggle_reference_audio(audio, Default::default(), cx);
+                        }
+                        Err(error) => view.agent.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn finish_melody(&mut self, cx: &mut Context<Self>) {
+        self.stop_reference_audio();
         let Some(draft) = self.agent.midi.take() else {
             return;
         };
@@ -111,6 +166,7 @@ impl PianoRoll {
         let lang = ui_language();
         let act = |action| {
             cx.listener(move |view, _, _, cx| {
+                view.stop_reference_audio();
                 if let Some(draft) = &mut view.agent.midi {
                     draft.apply(action);
                 }
@@ -165,6 +221,12 @@ impl PianoRoll {
             }
             grid = grid.child(line);
         }
+        let previewing = self.agent.midi_render.is_some() || self.reference_audio().is_some();
+        let can_preview = d.notes().iter().any(|n| n.start.0 >= d.start)
+            && self
+                .editor
+                .as_ref()
+                .is_ok_and(|e| !e.session().is_recording() && !e.session().is_playing());
         let mut body = div()
             .id("melody-editor")
             .flex_1()
@@ -228,6 +290,7 @@ impl PianoRoll {
                         .child(
                             button("melody-lyric", Key::AgentMidiLyric.get(lang)).on_click(
                                 cx.listener(|view, _, _, cx| {
+                                    view.stop_reference_audio();
                                     view.agent_input(Input::MidiLyric, cx)
                                 }),
                             ),
@@ -247,12 +310,27 @@ impl PianoRoll {
                     .child(
                         button("melody-cancel", Key::Cancel.get(lang)).on_click(cx.listener(
                             |view, _, _, cx| {
+                                view.stop_reference_audio();
                                 view.agent.midi = None;
                                 view.agent.status = None;
                                 cx.notify();
                             },
                         )),
                     )
+                    .when(previewing || can_preview, |row| {
+                        row.child(
+                            button(
+                                "melody-preview",
+                                if previewing {
+                                    Key::AgentMidiStop
+                                } else {
+                                    Key::PreviewPlay
+                                }
+                                .get(lang),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle_melody_preview(cx))),
+                        )
+                    })
                     .child(button("melody-undo", Key::CmdUndo.get(lang)).on_click(act(Undo)))
                     .when(d.score.tracks.iter().any(|t| !t.notes.is_empty()), |row| {
                         row.child(
