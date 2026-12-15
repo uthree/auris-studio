@@ -92,6 +92,7 @@ pub(crate) mod attachment_preview;
 mod attachments;
 mod melody;
 pub(crate) use attachments::pick_reference;
+mod chatgpt;
 mod connection;
 mod conversation_ui;
 mod conversations;
@@ -1057,6 +1058,7 @@ pub(super) struct AgentPanel {
     auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
     settings: Connection,
+    chat_session: Option<connection::ChatSession>,
     choosing_provider: bool,
     models: Option<model_picker::Picker>,
     choosing_mode: bool,
@@ -1102,6 +1104,7 @@ pub(super) struct AgentPanel {
 /// close the parent screen after the current one has already disappeared.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BackTarget {
+    ChatAccount,
     ConfirmDelete,
     ConversationMenu,
     ConversationList,
@@ -1143,6 +1146,9 @@ impl AgentPanel {
             });
         }
         if !self.busy {
+            if self.chat_session.is_some() {
+                return Some(ChatAccount);
+            }
             if self.models.is_some() {
                 return Some(Models);
             }
@@ -1185,6 +1191,7 @@ impl AgentPanel {
                 self.history.preview = None;
                 self.history.browser = true;
             }
+            ChatAccount => self.chat_session = None,
             Models => self.models = None,
             Help => self.showing_help = false,
             ToolLimit => self.expanded_tool_limit = None,
@@ -1229,6 +1236,7 @@ impl AgentPanel {
             job: None,
             auditions: Default::default(),
             pending_problem: None,
+            chat_session: None,
             choosing_provider: false,
             models: None,
             choosing_mode: false,
@@ -1790,10 +1798,10 @@ impl AgentPanel {
         &self,
         command: auris_agent::workshop::Command,
     ) -> Result<auris_agent::workshop::Command, String> {
-        if matches!(self.settings.provider, Provider::Relay) {
-            command.via_relay(self.settings.credential()?)
-        } else {
-            Ok(command)
+        match self.settings.provider {
+            Provider::ChatGpt => command.via_chatgpt(self.settings.chatgpt_token()?),
+            Provider::Relay => command.via_relay(self.settings.credential()?),
+            Provider::Ollama => Ok(command),
         }
     }
 
@@ -1810,7 +1818,7 @@ impl AgentPanel {
         let language = ui_language().code();
         match self.settings.provider {
             Provider::Ollama => DiagnosisJob::start(prefs, body, language),
-            Provider::Relay => {
+            Provider::Relay | Provider::ChatGpt => {
                 DiagnosisJob::start_relay(prefs, self.settings.credential()?, body, language)
             }
         }
@@ -1826,7 +1834,7 @@ impl AgentPanel {
         let prefs = self.preferences();
         match self.settings.provider {
             Provider::Ollama => TimbreNamer::start(prefs, clusters, language),
-            Provider::Relay => {
+            Provider::Relay | Provider::ChatGpt => {
                 TimbreNamer::start_relay(prefs, self.settings.credential()?, clusters, language)
             }
         }
@@ -1839,6 +1847,9 @@ impl AgentPanel {
     ) -> Result<Worker, String> {
         match self.settings.provider {
             Provider::Ollama => Worker::spawn_conversation(prefs, memory),
+            Provider::ChatGpt => {
+                Worker::spawn_chatgpt_conversation(prefs, memory, self.settings.chatgpt_token()?)
+            }
             Provider::Relay => {
                 Worker::spawn_relay_conversation(prefs, memory, self.settings.credential()?)
             }
@@ -2230,7 +2241,7 @@ impl AgentPanel {
                 args,
                 None,
             ),
-            Provider::Relay => auris_agent::approval_review::start_relay(
+            Provider::Relay | Provider::ChatGpt => auris_agent::approval_review::start_relay(
                 self.preferences(),
                 self.settings.credential()?,
                 request,
@@ -2932,12 +2943,16 @@ impl PianoRoll {
                             }
                             view.agent.poll_connection_input();
                         }
+                        if view.agent.chat_waiting() {
+                            view.agent.read_chat_session("status");
+                        }
                         cx.notify();
                         if view
                             .agent
                             .models
                             .as_ref()
                             .is_some_and(|picker| picker.loading())
+                            || view.agent.chat_waiting()
                             || view.agent.input.is_some()
                             || view.agent.attachment_picker.is_some()
                             || view.agent.busy
@@ -3010,6 +3025,9 @@ impl PianoRoll {
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;
+        if let Some(session) = &self.agent.chat_session {
+            return frame.child(self.chat_account(session, cx));
+        }
         if let Some(picker) = &self.agent.models
             && !self.agent.busy
         {
@@ -3473,6 +3491,11 @@ impl PianoRoll {
                                 },
                             ),
                         ]
+                        .into_iter()
+                        .filter(|(_, input, _)| {
+                            settings.provider != Provider::ChatGpt
+                                || !matches!(input, Input::Server)
+                        })
                         .map(|(id, input, label)| {
                             button(id, label).on_click(cx.listener(move |view, _, _, cx| {
                                 if matches!(input, Input::Model) {
@@ -3483,6 +3506,10 @@ impl PianoRoll {
                             }))
                         }),
                     )
+                    .children((settings.provider == Provider::ChatGpt).then(|| {
+                        button("agent-chatgpt", Key::ChatGptAccount.get(ui_language()))
+                            .on_click(cx.listener(|view, _, _, cx| view.chat_action("status", cx)))
+                    }))
                     .children((settings.provider == Provider::Relay).then(|| {
                         button("agent-relay-token", Key::AgentRelayToken.get(ui_language()))
                             .on_click(
@@ -3563,13 +3590,17 @@ impl PianoRoll {
             .children((self.agent.choosing_mode && !self.agent.busy).then(|| mode_buttons()))
             .children(self.agent.choosing_provider.then(|| {
                 div().flex().flex_wrap().gap(px(6.)).children(
-                    [Provider::Ollama, Provider::Relay]
+                    [Provider::Ollama, Provider::ChatGpt, Provider::Relay]
                         .into_iter()
                         .enumerate()
                         .map(|(index, provider)| {
                             button(("agent-provider-option", index), provider.label()).on_click(
                                 cx.listener(move |view, _, _, cx| {
                                     view.agent.status = view.agent.select_provider(provider).err();
+                                    if provider == Provider::ChatGpt && view.agent.status.is_none()
+                                    {
+                                        view.chat_action("status", cx);
+                                    }
                                     cx.notify();
                                 }),
                             )

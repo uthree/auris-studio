@@ -200,7 +200,18 @@ impl Backend {
         prefs: &auris_session::AgentPreferences,
         credential: Option<String>,
     ) -> Result<Self, String> {
+        if prefs.provider == "chatgpt" {
+            let token = credential.ok_or("Sign in with ChatGPT to use this connection.")?;
+            return Self::for_chatgpt(prefs, token);
+        }
         Self::relay_options(prefs, credential, false).map(Self::Rig)
+    }
+
+    pub(crate) fn for_chatgpt(
+        prefs: &auris_session::AgentPreferences,
+        access_token: String,
+    ) -> Result<Self, String> {
+        chatgpt::options(prefs, access_token).map(Self::Rig)
     }
 
     pub(crate) fn relay_options(
@@ -230,7 +241,7 @@ impl Backend {
             _ => return Err("Expected agent settings".into()),
         };
         options.url = Some(endpoint.to_string());
-        options.key = credential;
+        options.key = credential.map(Secret::from);
         options.relay = true;
         Ok(options)
     }

@@ -774,6 +774,11 @@ public final class SketchActivity extends NativeActivity {
         throw new IOException("Android could not read the exported file name");
     }
 
+    /** Starts ChatGPT account operations and returns the current nonblocking session snapshot. */
+    public String chatGpt(String action) {
+        return ChatGptAuth.run(this, action);
+    }
+
     public String readAgentCredential(String endpoint) {
         return AgentCredentials.read(this, endpoint);
     }

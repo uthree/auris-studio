@@ -50,8 +50,9 @@ pub(crate) enum Route {
     Configured,
     Relay {
         endpoint: String,
-        credential: Option<String>,
+        credential: Option<rig_core::wire::Secret>,
     },
+    ChatGpt(rig_core::wire::Secret),
 }
 
 impl Route {
@@ -61,10 +62,17 @@ impl Route {
             Self::Relay {
                 endpoint,
                 credential,
-            } if endpoint == &prefs.url => {
-                crate::Worker::spawn_isolated_relay(prefs, credential.clone())
+            } if prefs.provider == "openai" && endpoint == &prefs.url => {
+                crate::Worker::spawn_isolated_relay(
+                    prefs,
+                    credential.as_ref().map(|secret| secret.expose().to_owned()),
+                )
             }
             Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+            Self::ChatGpt(token) if prefs.provider == "chatgpt" => {
+                crate::Worker::spawn_isolated_relay(prefs, Some(token.expose().to_owned()))
+            }
+            Self::ChatGpt(_) => Err("Workshop ChatGPT connection changed.".into()),
         }
     }
     fn summary(
@@ -82,42 +90,67 @@ impl Route {
             Self::Relay {
                 endpoint,
                 credential,
-            } if endpoint == &prefs.url => crate::completion::start_relay(
+            } if prefs.provider == "openai" && endpoint == &prefs.url => {
+                crate::completion::start_relay(
+                    prefs,
+                    credential.as_ref().map(|secret| secret.expose().to_owned()),
+                    instructions,
+                    input,
+                    max_tokens,
+                    timeout,
+                )
+            }
+            Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+            Self::ChatGpt(token) if prefs.provider == "chatgpt" => crate::completion::start_relay(
                 prefs,
-                credential.clone(),
+                Some(token.expose().to_owned()),
                 instructions,
                 input,
                 max_tokens,
                 timeout,
             ),
-            Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+            Self::ChatGpt(_) => Err("Workshop ChatGPT connection changed.".into()),
         }
     }
 }
 
 impl Command {
-    /// Bind a single generation request and its follow-up jobs to an explicit relay.
+    /// Bind a generation request and its follow-up jobs to a specific relay.
     /// Even an anonymous relay must bypass ambient provider credentials.
     pub fn via_relay(self, credential: Option<String>) -> Result<Self, String> {
-        let prefs = match &self {
+        let prefs = self.model_preferences()?;
+        crate::backends::Backend::relay_options(prefs, credential.clone(), false)?;
+        let route = Route::Relay {
+            endpoint: prefs.url.clone(),
+            credential: credential.map(rig_core::wire::Secret::from),
+        };
+        Ok(self.with_connection(route))
+    }
+
+    /// Bind a generation request and its follow-up jobs to a signed-in ChatGPT connection.
+    pub fn via_chatgpt(self, access_token: String) -> Result<Self, String> {
+        crate::backends::Backend::for_chatgpt(self.model_preferences()?, access_token.clone())?;
+        Ok(self.with_connection(Route::ChatGpt(access_token.into())))
+    }
+
+    fn model_preferences(&self) -> Result<&AgentPreferences, String> {
+        match self {
             Self::Send(_, prefs, _)
             | Self::AnswerChoice(_, _, _, prefs)
             | Self::SendTo(_, _, prefs, _)
             | Self::QueuedTo(_, _, prefs, _)
             | Self::Select(_, prefs, _)
             | Self::Recover(_, prefs)
-            | Self::Retry(_, prefs) => prefs,
-            _ => return Err("Expected a Workshop model request".into()),
-        };
-        crate::backends::Backend::for_relay(prefs, credential.clone())?;
-        let route = Route::Relay {
-            endpoint: prefs.url.clone(),
-            credential,
-        };
-        Ok(Self::ViaRelay(RelayCommand {
+            | Self::Retry(_, prefs) => Ok(prefs),
+            _ => Err("Expected a Workshop model request".into()),
+        }
+    }
+
+    fn with_connection(self, route: Route) -> Self {
+        Self::ViaRelay(RelayCommand {
             command: Box::new(self),
             route,
-        }))
+        })
     }
 }
 
@@ -143,7 +176,7 @@ impl QueuedBrief {
 
 /// Commands accepted by the background workshop owner.
 pub enum Command {
-    /// An endpoint-bound request created by [Command::via_relay].
+    /// A request bound by [Command::via_relay] or [Command::via_chatgpt].
     ViaRelay(RelayCommand),
     /// Create an independent song conversation. Work in the one being left carries on.
     NewThread,

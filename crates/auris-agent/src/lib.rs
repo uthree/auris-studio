@@ -50,6 +50,7 @@ use rig_core::message::ToolResultContent;
 use rig_core::providers::ollama;
 use rig_core::providers::openai::{OpenAIConfig, Route};
 use rig_core::streaming::{Item, StreamEvent};
+use rig_core::wire::Secret;
 
 /// Which API dialect the model is spoken to in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,8 @@ enum Provider {
     /// The OpenAI chat-completions dialect — OpenAI itself, or anything compatible
     /// (LM Studio, vLLM, OpenRouter, a proxied Ollama) behind `--url`.
     OpenAi,
+    /// A signed-in user's ChatGPT plan, via the public Responses endpoint.
+    ChatGpt,
 }
 
 /// Everything the command line decided.
@@ -83,7 +86,7 @@ struct Options {
     /// The model to ask for, in the provider's own naming.
     model: String,
     /// The bearer key or relay credential, resolved before the worker starts.
-    key: Option<String>,
+    key: Option<Secret>,
     /// Keep all requests on the explicit relay URL and do not discover another endpoint.
     relay: bool,
     /// The model-call budget for one prompt, counting every turn of the tool loop.
@@ -121,6 +124,7 @@ fn provider_named(name: &str) -> Result<Provider, String> {
     match name {
         "" | "ollama" => Ok(Provider::Ollama),
         "openai" => Ok(Provider::OpenAi),
+        "chatgpt" => Err("Sign in with ChatGPT to use this connection.".into()),
         other => Err(format!(
             "the provider is 'ollama' or 'openai' (any OpenAI-compatible API), not '{other}'"
         )),
@@ -243,7 +247,7 @@ fn parse_args(
         })?),
         None => match provider {
             Provider::OpenAi if url.as_deref().is_none_or(is_openai) => env("OPENAI_API_KEY"),
-            Provider::OpenAi | Provider::Ollama => None,
+            Provider::OpenAi | Provider::Ollama | Provider::ChatGpt => None,
         },
     };
 
@@ -291,7 +295,7 @@ fn parse_args(
         provider,
         url,
         model,
-        key,
+        key: key.map(Secret::from),
         relay: false,
         max_turns,
         tool_failure_limit: prefs.tool_failure_limit(),
@@ -433,6 +437,7 @@ pub use worker::{
     load_history_background,
 };
 mod backends;
+mod chatgpt;
 mod compaction;
 mod host;
 mod live_mcp;
@@ -749,6 +754,7 @@ fn build_with(
 ) -> Result<Agent, String> {
     let key = options.key.clone().unwrap_or_default();
     match options.provider {
+        Provider::ChatGpt => chatgpt::builder(options).map(armed),
         Provider::Ollama => {
             let config = ollama::OllamaConfig::new().with_api_key(key);
             let config = options
@@ -865,7 +871,7 @@ async fn list_models_with_client(
                 async move {
                     let request = match key.is_empty() {
                         true => request,
-                        false => request.bearer_auth(key),
+                        false => request.bearer_auth(key.expose()),
                     };
                     request
                         .send()
@@ -897,8 +903,8 @@ async fn list_models_with_client(
                 if window.is_none() {
                     let http = http.clone();
                     let base = base.to_string();
-                    let key = key.clone();
                     let name = name.to_string();
+                    let key = key.clone();
                     details.spawn(async move {
                         let request = http
                             .post(format!("{base}/api/show"))
@@ -906,7 +912,7 @@ async fn list_models_with_client(
                         let request = if key.is_empty() {
                             request
                         } else {
-                            request.bearer_auth(key)
+                            request.bearer_auth(key.expose())
                         };
                         let shown = tokio::time::timeout(MODEL_DETAIL_PATIENCE, async {
                             request
@@ -946,6 +952,7 @@ async fn list_models_with_client(
             }
             models
         }
+        Provider::ChatGpt => return Err("Use the signed-in ChatGPT model catalog.".into()),
         Provider::OpenAi => {
             let base = options
                 .url
@@ -954,7 +961,7 @@ async fn list_models_with_client(
                 .trim_end_matches('/');
             let mut request = http.get(format!("{base}/models"));
             if !key.is_empty() {
-                request = request.bearer_auth(key);
+                request = request.bearer_auth(key.expose());
             }
             let list: serde_json::Value = request
                 .send()
@@ -1150,6 +1157,13 @@ fn framed_message_with_limits(
 /// says it in this program's own words, at the moment the attachment is asked for.
 fn check_attachments(provider: Provider, audio: &[String]) -> Result<(), String> {
     match provider {
+        Provider::ChatGpt
+            if audio.iter().any(|path| {
+                attachment_kind(std::path::Path::new(path)) == Some(AttachmentKind::Audio)
+            }) =>
+        {
+            Err("The ChatGPT Responses connection does not accept audio attachments.".into())
+        }
         Provider::Ollama
             if audio.iter().any(|path| {
                 attachment_kind(std::path::Path::new(path)) == Some(AttachmentKind::Audio)
@@ -1261,16 +1275,18 @@ impl AgentHook for Reporter {
 
 /// Independent model, context and tool-failure budgets for one user turn.
 #[derive(Clone, Copy)]
-struct TurnLimits {
+struct TurnLimits<'a> {
+    chatgpt_token: Option<&'a str>,
     max_turns: usize,
     context_tokens: Option<u32>,
     output_tokens: u32,
     tool_failures: usize,
 }
 
-impl From<&Options> for TurnLimits {
-    fn from(options: &Options) -> Self {
+impl<'a> From<&'a Options> for TurnLimits<'a> {
+    fn from(options: &'a Options) -> Self {
         Self {
+            chatgpt_token: chatgpt::token(options),
             max_turns: options.max_turns,
             context_tokens: options.context_limit(),
             output_tokens: options.output_tokens,
@@ -1284,7 +1300,7 @@ async fn converse_with_bridge(
     agent: &Agent,
     prompt: Message,
     mut history: Vec<Message>,
-    limits: TurnLimits,
+    limits: TurnLimits<'_>,
     bridge: Option<Bridge>,
 ) -> Result<(String, Vec<Message>, rig::completion::Usage, u64), String> {
     let mut guard = runtime::Guard::new(agent, limits.context_tokens, limits.output_tokens).await?;
@@ -1316,10 +1332,20 @@ async fn converse_with_bridge(
     let mut reasoning_delta_seen = false;
     let mut context_tokens = 0;
     loop {
-        let item =
-            runtime::await_active(async { stream.next().await.transpose() }, activity.clone())
-                .await?
-                .ok_or_else(|| "model stream ended without a final response".to_string())?;
+        let item = runtime::await_active(
+            async {
+                stream.next().await.transpose().map_err(|error| {
+                    if let Some(token) = limits.chatgpt_token {
+                        chatgpt::prompt_error(error, token)
+                    } else {
+                        error.to_string()
+                    }
+                })
+            },
+            activity.clone(),
+        )
+        .await?
+        .ok_or_else(|| "model stream ended without a final response".to_string())?;
         *activity.lock().unwrap() = (std::time::Instant::now(), 0);
         match item {
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
@@ -1425,6 +1451,7 @@ async fn json_conversation(
         "provider": match options.provider {
             Provider::Ollama => "ollama",
             Provider::OpenAi => "openai",
+            Provider::ChatGpt => "chatgpt",
         },
         "model": options.model,
         "context_window": options.context_limit(),
@@ -1585,6 +1612,7 @@ async fn converse(
         prompt,
         history,
         TurnLimits {
+            chatgpt_token: None,
             max_turns,
             context_tokens: context,
             output_tokens: 4096,
@@ -1817,7 +1845,7 @@ mod tests {
         let Command::Run(options) = parse("--model m --api-key-env MY_KEY", &env).unwrap() else {
             panic!("a named key that exists runs");
         };
-        assert_eq!(options.key.as_deref(), Some("secret"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("secret"));
 
         let missing = parse("--model m --api-key-env NOT_SET", &env).unwrap_err();
         assert!(missing.contains("NOT_SET"), "{missing}");
@@ -1828,7 +1856,7 @@ mod tests {
         else {
             panic!("openai with the conventional key runs");
         };
-        assert_eq!(options.key.as_deref(), Some("sk-x"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("sk-x"));
         let Command::Run(options) = parse("--model m", &convention).unwrap() else {
             panic!("ollama ignores the OpenAI convention");
         };
@@ -1842,7 +1870,7 @@ mod tests {
         .unwrap() else {
             panic!("openai at its own address runs");
         };
-        assert_eq!(options.key.as_deref(), Some("sk-x"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("sk-x"));
         for url in [
             "http://192.168.1.20:8080/v1",
             "https://api.openai.com.example.net/v1",
@@ -1876,7 +1904,7 @@ mod tests {
         assert_eq!(options.provider, Provider::OpenAi);
         assert_eq!(options.model, "saved-model");
         assert_eq!(options.url.as_deref(), Some("http://saved:1234/v1"));
-        assert_eq!(options.key.as_deref(), Some("from-saved"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("from-saved"));
 
         // A flag beats the preference, field by field.
         let Command::Run(options) =
@@ -2670,7 +2698,7 @@ mod tests {
             fast_mode: false,
             url: Some(url),
             model: "mock".to_string(),
-            key: Some("test-key".to_string()),
+            key: Some(Secret::from("test-key")),
             relay: false,
             max_turns: 5,
             tool_failure_limit: 5,
@@ -2761,7 +2789,7 @@ mod tests {
             fast_mode: false,
             url: Some(url),
             model: "mock".to_string(),
-            key: Some("test-key".to_string()),
+            key: Some(Secret::from("test-key")),
             relay: false,
             max_turns: 5,
             tool_failure_limit: 5,

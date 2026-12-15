@@ -21,7 +21,7 @@ use std::time::Instant;
 /// effort dropped for this run rather than failing every request. That holds behind the
 /// OpenAI-compatible dialect too, where the same server answers.
 pub(super) async fn preflight(options: &mut Options) -> Result<bool, String> {
-    if options.relay {
+    if options.relay || options.provider == Provider::ChatGpt {
         return Ok(true);
     }
     if options.provider != Provider::Ollama {
@@ -43,7 +43,7 @@ pub(super) async fn preflight(options: &mut Options) -> Result<bool, String> {
         .timeout(MODEL_LIST_PATIENCE)
         .json(&serde_json::json!({"model":options.model}));
     if let Some(key) = &options.key {
-        request = request.bearer_auth(key);
+        request = request.bearer_auth(key.expose());
     }
     let shown: serde_json::Value = request
         .send()
@@ -90,7 +90,7 @@ async fn ollama_show(origin: &str, options: &Options) -> Option<serde_json::Valu
         .timeout(MODEL_LIST_PATIENCE)
         .json(&serde_json::json!({"model":options.model}));
     if let Some(key) = &options.key {
-        request = request.bearer_auth(key);
+        request = request.bearer_auth(key.expose());
     }
     request
         .send()

@@ -1,0 +1,573 @@
+//! ChatGPT plan inference over the public Responses API.
+
+use super::*;
+use rig::completion::PromptError;
+use rig_core::driver::Model;
+use rig_core::error::{EncodeError, ProviderError};
+use rig_core::http_client::DynHttpClient;
+use rig_core::operation::Completion;
+use rig_core::providers::openai::responses_api::{
+    streaming::{ResponsesDecoder, ResponsesEvent},
+    wire::Responses,
+};
+use rig_core::wire::{
+    Body, Decoder, Descriptor, Encoded, Flow, Mode, Out, Wire, WireEvent, WireFrame,
+};
+use serde_json::{Value, json};
+
+const BASE: &str = "https://api.openai.com/v1";
+const NAMESPACE: &str = "auris";
+const INCOMPLETE: &str = "The ChatGPT response was incomplete.";
+
+pub(super) fn options(
+    prefs: &auris_session::AgentPreferences,
+    access_token: String,
+) -> Result<Options, String> {
+    if !matches!(prefs.backend.as_str(), "" | "rig") || prefs.provider != "chatgpt" {
+        return Err("Expected a ChatGPT connection.".into());
+    }
+    if access_token.is_empty() || !access_token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("Sign in with ChatGPT to use this connection.".into());
+    }
+    let mut prefs = prefs.clone();
+    // The ordinary settings parser supplies the shared tool limits. No saved URL or
+    // environment key participates in this route.
+    prefs.provider = "openai".into();
+    prefs.url.clear();
+    prefs.api_key_env.clear();
+    prefs.fast_mode = false;
+    let Command::Run(mut options) = parse_command(&[], &|_| None, &prefs)? else {
+        return Err("Expected ChatGPT model settings.".into());
+    };
+    options.provider = Provider::ChatGpt;
+    options.key = Some(Secret::from(access_token));
+    Ok(options)
+}
+
+pub(super) fn token(options: &Options) -> Option<&str> {
+    (options.provider == Provider::ChatGpt)
+        .then_some(options.key.as_ref())
+        .flatten()
+        .map(Secret::expose)
+}
+
+pub(super) fn builder(options: &Options) -> Result<AgentBuilder, String> {
+    builder_at(options, BASE)
+}
+
+fn builder_at(options: &Options, base: &str) -> Result<AgentBuilder, String> {
+    let key = options
+        .key
+        .clone()
+        .filter(|key| !key.is_empty())
+        .ok_or("Sign in with ChatGPT to use this connection.")?;
+    let provider = OpenAIConfig::new(key).with_base_url(base);
+    let model = Model::new(
+        PlanResponses(Responses::new(provider, &options.model)),
+        DynHttpClient::new(relay_client()?),
+    );
+    // Rig uses this value to serialize replayed tool calls and encrypted reasoning
+    // as self-contained input items.
+    Ok(AgentBuilder::new(model).additional_params(json!({"store": false})))
+}
+
+#[derive(Clone)]
+struct PlanResponses(Responses);
+
+impl Wire for PlanResponses {
+    type Op = Completion;
+    type Payload = Encoded;
+    type Frame = WireFrame;
+    type Event = ResponsesEvent;
+    type Decoder<'id> = PlanDecoder;
+    type Reassembler = <Responses as Wire>::Reassembler;
+
+    fn describe(&self) -> Descriptor<'_> {
+        self.0.describe()
+    }
+
+    fn encode(
+        &self,
+        request: rig_core::completion::CompletionRequest,
+        mode: Mode,
+    ) -> Result<Encoded, EncodeError> {
+        if !matches!(mode, Mode::Streaming) {
+            return Err(EncodeError::request(
+                "ChatGPT inference requires streaming.",
+            ));
+        }
+        let mut encoded = self.0.encode(request, mode)?;
+        if let Some(auth) = encoded
+            .request
+            .headers_mut()
+            .get_mut(reqwest::header::AUTHORIZATION)
+        {
+            auth.set_sensitive(true);
+        }
+        let Body::Bytes(bytes) = encoded.request.body_mut() else {
+            return Err(EncodeError::request("Expected a ChatGPT JSON request."));
+        };
+        let mut body = serde_json::from_slice(bytes)?;
+        shape_request(&mut body)?;
+        *bytes = serde_json::to_vec(&body)?;
+        Ok(encoded)
+    }
+
+    fn decoder<'id>(&self) -> Self::Decoder<'id> {
+        PlanDecoder(self.0.decoder())
+    }
+}
+
+fn shape_request(body: &mut Value) -> Result<(), EncodeError> {
+    let fields = body
+        .as_object_mut()
+        .ok_or_else(|| EncodeError::request("Expected a ChatGPT request object."))?;
+    for field in [
+        "background",
+        "conversation",
+        "max_output_tokens",
+        "max_tool_calls",
+        "metadata",
+        "moderation",
+        "multi_agent",
+        "previous_response_id",
+        "prompt",
+        "prompt_cache_retention",
+        "safety_identifier",
+        "temperature",
+        "top_logprobs",
+        "top_p",
+        "truncation",
+        "user",
+    ] {
+        fields.remove(field);
+    }
+    fields.insert("store".into(), Value::Bool(false));
+    fields.insert("stream".into(), Value::Bool(true));
+    let input = fields
+        .get_mut("input")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| EncodeError::request("Expected an array of ChatGPT input items."))?;
+    let mut calls = std::collections::HashMap::new();
+    for item in input {
+        if item["role"] == "system" {
+            item["role"] = json!("developer");
+        }
+        if item["type"] == "function_call" {
+            item["namespace"] = json!(NAMESPACE);
+            if let (Some(id), Some(name)) = (item["call_id"].as_str(), item["name"].as_str()) {
+                calls.insert(id.to_owned(), name.to_owned());
+            }
+        } else if item["type"] == "function_call_output"
+            && let Some(name) = item["call_id"].as_str().and_then(|id| calls.get(id))
+        {
+            item["namespace"] = json!(NAMESPACE);
+            item["name"] = json!(name);
+        }
+    }
+    if let Some(Value::Array(tools)) = fields.get_mut("tools") {
+        if tools.iter().any(|tool| tool["type"] != "function") {
+            return Err(EncodeError::request("Expected only Auris function tools."));
+        }
+        if !tools.is_empty() {
+            *tools = vec![json!({
+                "type": "namespace",
+                "name": NAMESPACE,
+                "description": "Auris Studio project and music production tools.",
+                "tools": std::mem::take(tools),
+            })];
+        }
+    }
+    Ok(())
+}
+
+struct PlanDecoder(ResponsesDecoder);
+
+impl<'id> Decoder<'id, Completion> for PlanDecoder {
+    type Event = ResponsesEvent;
+
+    fn classify(&self, frame: WireFrame) -> WireEvent<Self::Event> {
+        self.0.classify(frame)
+    }
+
+    fn decode(
+        &mut self,
+        event: Self::Event,
+        out: Out<'id, Completion>,
+    ) -> Result<Flow, ProviderError> {
+        // Rig also supports gateway-style unary bodies and incomplete responses. For
+        // ChatGPT, only a real completed event can commit a turn or dispatch its tools.
+        match &event {
+            ResponsesEvent::Whole(_) => return Err(ProviderError::Truncated),
+            ResponsesEvent::Frame { kind, .. } if kind == "response.incomplete" => {
+                return Err(ProviderError::Response(INCOMPLETE.into()));
+            }
+            ResponsesEvent::Frame { kind, frame, .. }
+                if kind == "response.completed" && frame["response"]["status"] != "completed" =>
+            {
+                return Err(ProviderError::Truncated);
+            }
+            ResponsesEvent::Frame { kind, frame, .. } if kind == "response.completed" => {
+                for item in frame["response"]["output"].as_array().into_iter().flatten() {
+                    check_namespace(item)?;
+                }
+            }
+            ResponsesEvent::Frame { kind, frame, .. }
+                if matches!(
+                    kind.as_str(),
+                    "response.output_item.added" | "response.output_item.done"
+                ) =>
+            {
+                check_namespace(&frame["item"])?;
+            }
+            _ => {}
+        }
+        // Responses returns the leaf function name in name and its namespace separately.
+        // Rig dispatches by name and carries the call id through to the result.
+        self.0.decode(event, out)
+    }
+}
+
+fn check_namespace(item: &Value) -> Result<(), ProviderError> {
+    if item["type"] == "function_call"
+        && item["namespace"]
+            .as_str()
+            .is_some_and(|namespace| namespace != NAMESPACE)
+    {
+        return Err(ProviderError::Response(
+            "Unexpected ChatGPT tool namespace.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn complete_text(
+    agent: &Agent,
+    input: &str,
+    token: &str,
+) -> Result<String, String> {
+    let mut stream = agent.prompt(input).stream();
+    while let Some(item) = stream.next().await {
+        if let MultiTurnStreamItem::FinalResponse(response) =
+            item.map_err(|error| prompt_error(error, token))?
+        {
+            return Ok(response.output());
+        }
+    }
+    Err("The ChatGPT stream ended before the response completed.".into())
+}
+
+pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
+    let status = error
+        .provider_response_status()
+        .map(|status| status.as_u16());
+    let body = error
+        .provider_response_json()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let detail = body
+        .pointer("/response/error")
+        .or_else(|| body.get("error"))
+        .unwrap_or(&body);
+    let code = detail.get("code").and_then(Value::as_str);
+    let message = match (code, status, &error) {
+        (Some("subscription_sharing_usage_limit_exceeded"), _, _) => {
+            "This ChatGPT plan usage limit has been reached. Check Usage in ChatGPT settings."
+        }
+        (Some("subscription_sharing_user_not_eligible"), _, _) => {
+            "ChatGPT plan usage is unavailable for this account or workspace."
+        }
+        (
+            Some(
+                "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable",
+            ),
+            _,
+            _,
+        )
+        | (_, Some(503), _) => "ChatGPT plan usage is temporarily unavailable. Try again later.",
+        (Some("subscription_sharing_unsupported_capability"), _, _) => {
+            "This ChatGPT connection does not support a requested capability."
+        }
+        (_, Some(401), _) | (Some("subscription_sharing_invalid_user"), _, _) => {
+            "ChatGPT rejected this sign-in. Check the selected account and its plan permission."
+        }
+        (_, Some(403), _) => {
+            "ChatGPT plan usage was denied for this connection. Check its permissions and availability."
+        }
+        (_, _, PromptError::Provider(ProviderError::Truncated)) => {
+            "The ChatGPT stream ended before the response completed."
+        }
+        (_, _, PromptError::Provider(ProviderError::Response(reason))) if reason == INCOMPLETE => {
+            INCOMPLETE
+        }
+        (_, _, PromptError::Report(report)) if report.message.ends_with(INCOMPLETE) => INCOMPLETE,
+        (_, _, PromptError::Report(report))
+            if report
+                .message
+                .ends_with("the reply ended before the provider ended it") =>
+        {
+            "The ChatGPT stream ended before the response completed."
+        }
+        (_, _, PromptError::MaxTurns { max_turns, .. }) => {
+            return format!("The ChatGPT request reached the {max_turns}-turn limit.");
+        }
+        (_, _, _) => "The ChatGPT request failed.",
+    };
+    let mut diagnostic = message.to_owned();
+    if let Some(status) = status {
+        diagnostic.push_str(&format!(" HTTP {status}."));
+    }
+    // Provider replies can echo credentials. Only surface bounded diagnostic identifiers.
+    for (label, value) in [
+        ("Code", code),
+        ("Parameter", detail.get("param").and_then(Value::as_str)),
+        ("Request ID", error.provider_request_id()),
+    ] {
+        if let Some(value) = value.filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && !value.contains(token)
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-[]".contains(&byte))
+        }) {
+            diagnostic.push_str(&format!(" {label} {value}."));
+        }
+    }
+    diagnostic
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        body::Bytes,
+        http::{HeaderMap, StatusCode, Uri, header},
+        response::Response,
+    };
+    use std::{collections::VecDeque, sync::Mutex};
+
+    const TOKEN: &str = "mock-chatgpt-access-token";
+
+    #[derive(Debug)]
+    struct Captured {
+        uri: Uri,
+        headers: HeaderMap,
+        body: Value,
+    }
+
+    async fn mock(
+        responses: Vec<Response<String>>,
+    ) -> (String, std::sync::Arc<Mutex<Vec<Captured>>>) {
+        let captured = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let replies = std::sync::Arc::new(Mutex::new(VecDeque::from(responses)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let log = captured.clone();
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
+            let log = log.clone();
+            let replies = replies.clone();
+            async move {
+                log.lock().unwrap().push(Captured {
+                    uri,
+                    headers,
+                    body: serde_json::from_slice(&body).unwrap_or_default(),
+                });
+                replies.lock().unwrap().pop_front().unwrap()
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, captured)
+    }
+
+    fn prefs() -> auris_session::AgentPreferences {
+        auris_session::AgentPreferences {
+            backend: "rig".into(),
+            provider: "chatgpt".into(),
+            model: "mock-chatgpt".into(),
+            url: "https://example.invalid/custom".into(),
+            api_key_env: "SAFETY_DO_NOT_READ".into(),
+            ..Default::default()
+        }
+    }
+
+    fn sse(events: &[Value]) -> Response<String> {
+        let body = events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .body(body)
+            .unwrap()
+    }
+
+    fn completed(items: Vec<Value>) -> Value {
+        json!({
+            "type": "response.completed",
+            "response": {"id": "resp_mock", "status": "completed", "output": items}
+        })
+    }
+
+    fn answer(text: &str) -> Value {
+        json!({
+            "type": "message", "id": "msg_mock", "status": "completed", "role": "assistant",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        })
+    }
+
+    #[test]
+    fn options_keep_oauth_credentials_off_configured_routes() {
+        let prefs = prefs();
+        let options = options(&prefs, TOKEN.into()).unwrap();
+        assert_eq!(options.provider, Provider::ChatGpt);
+        assert_eq!(options.url, None);
+        assert_eq!(options.model, "mock-chatgpt");
+        assert!(!format!("{options:?}").contains(TOKEN));
+        assert!(parse_command(&[], &|_| panic!("ambient key"), &prefs).is_err());
+        let retry = || workshop::Command::Retry(1, Box::new(prefs.clone()));
+        assert!(retry().via_relay(Some(TOKEN.into())).is_err());
+        assert!(retry().via_chatgpt(TOKEN.into()).is_ok());
+        let mut prefs = prefs;
+        prefs.provider = "openai".into();
+        assert!(
+            workshop::Command::Retry(1, Box::new(prefs))
+                .via_chatgpt(TOKEN.into())
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn streams_namespaced_calls_and_replays_the_result_without_storage() {
+        let (base, captured) = mock(vec![
+            sse(&[completed(vec![json!({
+                "type": "function_call", "id": "fc_mock", "call_id": "call_mock",
+                "namespace": "auris", "name": "capabilities", "arguments": "{}",
+                "status": "completed",
+            })])]),
+            sse(&[completed(vec![answer("Ready")])]),
+        ])
+        .await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = armed(builder_at(&options, &base).unwrap(), None, "Guide", false);
+
+        let result = converse_with_bridge(
+            &agent,
+            Message::user("Inspect capabilities."),
+            Vec::new(),
+            (&options).into(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.0, "Ready");
+
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in &*requests {
+            assert_eq!(request.uri.path(), "/v1/responses");
+            assert_eq!(
+                request.headers[header::AUTHORIZATION],
+                format!("Bearer {TOKEN}")
+            );
+            let body = &request.body;
+            assert!(!body.to_string().contains(TOKEN));
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            assert!(body.get("max_output_tokens").is_none());
+            assert!(body.get("previous_response_id").is_none());
+            assert_eq!(body["tools"][0]["type"], "namespace");
+            assert_eq!(body["tools"][0]["name"], "auris");
+            assert!(
+                body["tools"][0]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == "capabilities")
+            );
+            assert!(
+                body["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item["role"] != "system")
+            );
+        }
+        let input = requests[1].body["input"].as_array().unwrap();
+        let call = input
+            .iter()
+            .find(|item| item["type"] == "function_call")
+            .unwrap();
+        let output = input
+            .iter()
+            .find(|item| item["type"] == "function_call_output")
+            .unwrap();
+        assert_eq!(call["namespace"], "auris");
+        assert_eq!(output["namespace"], "auris");
+        assert_eq!(call["call_id"], "call_mock");
+        assert_eq!(output["call_id"], call["call_id"]);
+        assert_eq!(output["name"], "capabilities");
+    }
+
+    #[tokio::test]
+    async fn text_jobs_require_a_completed_event_and_conceal_echoed_credentials() {
+        let (base, captured) = mock(vec![
+            sse(&[completed(vec![answer("Done")])]),
+            sse(&[json!({"type":"response.output_text.delta","delta":"partial"})]),
+            sse(&[json!({"type":"response.incomplete","response":{"status":"incomplete"}})]),
+            sse(&[json!({
+                "type":"response.failed",
+                "response":{"status":"failed","error":{
+                    "code":"subscription_sharing_usage_limit_exceeded","message":TOKEN,"param":TOKEN
+                }}
+            })]),
+            sse(&[json!({"object":"response","id":"r","status":"completed","output":[answer("Done")]})]),
+        ])
+        .await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = builder_at(&options, &base).unwrap().max_tokens(128).build();
+
+        assert_eq!(complete_text(&agent, "one", TOKEN).await.unwrap(), "Done");
+        for input in ["truncated", "incomplete"] {
+            let message = complete_text(&agent, input, TOKEN).await.unwrap_err();
+            assert!(message.contains("complet"), "{message}");
+        }
+        let failure = complete_text(&agent, "limited", TOKEN).await.unwrap_err();
+        assert!(
+            failure.contains("subscription_sharing_usage_limit_exceeded"),
+            "{failure}"
+        );
+        assert!(!failure.contains(TOKEN), "{failure}");
+        assert!(complete_text(&agent, "unary", TOKEN).await.is_err());
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for request in &*requests {
+            assert!(
+                !request.body["tools"]
+                    .as_array()
+                    .is_some_and(|tools| !tools.is_empty())
+            );
+            assert!(request.body.get("max_output_tokens").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_redirects_without_sending_the_bearer_again() {
+        let redirect = Response::builder()
+            .status(StatusCode::TEMPORARY_REDIRECT)
+            .header(header::LOCATION, "/alternate")
+            .body(String::new())
+            .unwrap();
+        let (base, captured) = mock(vec![
+            redirect,
+            sse(&[completed(vec![answer("unexpected")])]),
+        ])
+        .await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = builder_at(&options, &base).unwrap().build();
+        assert!(complete_text(&agent, "hello", TOKEN).await.is_err());
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+}

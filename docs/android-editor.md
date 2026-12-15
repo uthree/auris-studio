@@ -264,14 +264,33 @@ The track and master meters use the same dBFS scale and audio engine
 readings as the desktop. A clip indicator stays lit until you tap
 **Clear clip indicators**.
 
-The Android **Agent** panel runs the same background model worker
-as the desktop. Set an HTTP Ollama URL reachable from the device and a
-model installed on that server, then choose **Write message**. Android's
-text dialog handles input and IME composition. The panel presents separate
-approvals for project inspection, note reads, and note edits; a denied
-request returns to the worker without touching the sketch. Connection
-settings stay in the app's files directory and the conversation lasts for
-the current session.
+The Android **Agent** panel runs the same background model worker as the
+desktop. Choose a provider and a model, then enter a message in the composer.
+For Ollama, enter a server URL reachable from the device. The OpenAI-compatible
+relay has a separate endpoint and credential. The current permission policy
+applies to project inspection, note reads and edits across providers.
+
+### ChatGPT plan usage (preview)
+
+In **Agent**, choose **Provider** > **ChatGPT** > **Continue with ChatGPT**.
+Complete consent in the system browser on the same device, return to Auris,
+then choose a model from the account's catalog. Open **ChatGPT account** to
+refresh the catalog, choose a saved registration, add another account or sign
+out. The browser returns to a temporary loopback listener on this device.
+Keep Auris running during sign-in. If Android ends the process, start again.
+
+Eligible requests use the selected account's [ChatGPT plan allowance](https://chatgpt.com/settings/usage).
+They send conversation context and authorized tool results directly to
+OpenAI. No PC, relay or API key is required for this provider. The account
+must grant plan usage. A denied or expired grant cannot fall back to another
+provider. Android Keystore protects the saved credentials. The project and
+agent profiles contain no OAuth tokens.
+
+The [OpenAI preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+requires streamed Responses requests with storage disabled. Audio input and
+the listening tool are unavailable on this route. For a first test, open a
+disposable sketch, enable manual approvals, ask for one note and verify both
+denial and Undo before using an existing song.
 
 On the Android 14 x86-64 emulator, a local Ollama-compatible fixture asked
 to inspect the project, read its notes, and insert a note. The sketch stayed

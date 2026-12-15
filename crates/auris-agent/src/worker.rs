@@ -696,7 +696,7 @@ impl Worker {
         Self::spawn_at(prefs, backend, None, true, None, None)
     }
 
-    /// Resume a conversation through an explicitly configured OpenAI-compatible relay.
+    /// Resume a conversation through the selected OpenAI-compatible relay or ChatGPT account.
     /// The relay credential comes from the host and is confined to that HTTPS endpoint.
     /// HTTP is accepted on loopback when there is no credential.
     pub fn spawn_relay_conversation(
@@ -705,6 +705,17 @@ impl Worker {
         credential: Option<String>,
     ) -> Result<Self, String> {
         let backend = backends::Backend::for_relay(&prefs, credential)?;
+        Self::spawn_with_backend(prefs, backend, history)
+    }
+
+    /// Resume a conversation using a host-supplied ChatGPT OAuth access token in memory.
+    /// Requests use the public Responses API for the selected account's model.
+    pub fn spawn_chatgpt_conversation(
+        prefs: auris_session::AgentPreferences,
+        history: HistorySnapshot,
+        access_token: String,
+    ) -> Result<Self, String> {
+        let backend = backends::Backend::for_chatgpt(&prefs, access_token)?;
         Self::spawn_with_backend(prefs, backend, history)
     }
 

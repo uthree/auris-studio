@@ -15,6 +15,25 @@ impl Picker {
     pub(super) fn fetch(&mut self, agent: &AgentPanel) {
         let settings = &agent.settings;
         let credential = match settings.provider {
+            Provider::ChatGpt => {
+                match Connection::chatgpt("status") {
+                    Ok(session) if session.status == "ready" => {
+                        self.models = session
+                            .models
+                            .into_iter()
+                            .map(|name| ModelOption {
+                                display_name: session.model_labels.get(&name).cloned(),
+                                name,
+                                ..Default::default()
+                            })
+                            .collect();
+                        self.matches = model_search::matches(&self.query, &self.models);
+                    }
+                    Ok(_) => self.error = Some(Key::ChatGptRequired.get(ui_language()).into()),
+                    Err(error) => self.error = Some(error),
+                }
+                return;
+            }
             Provider::Ollama => Ok(None),
             Provider::Relay => settings.credential(),
         };
@@ -176,19 +195,24 @@ impl PianoRoll {
                         button("model-refresh", Key::AgentModelsFetch.get(lang)).on_click(
                             cx.listener(|view, _, _, cx| {
                                 if !view.agent.models.as_ref().is_some_and(Picker::loading) {
-                                    view.fetch_models(cx);
+                                    if view.agent.settings.provider == Provider::ChatGpt {
+                                        view.agent.models = None;
+                                        view.chat_action("refresh", cx);
+                                    } else {
+                                        view.fetch_models(cx);
+                                    }
                                 }
                             }),
                         ),
                     )
-                    .child(
+                    .children((settings.provider != Provider::ChatGpt).then(|| {
                         button("model-manual", Key::MobileModelManual.get(lang)).on_click(
                             cx.listener(|view, _, _, cx| {
                                 view.agent.models = None;
                                 view.agent_input(Input::Model, cx);
                             }),
-                        ),
-                    ),
+                        )
+                    })),
             )
             .child(div().text_sm().child(settings.profile().server.clone()))
             .child(super::search_field(

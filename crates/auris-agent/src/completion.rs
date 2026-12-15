@@ -178,6 +178,9 @@ async fn prompt_rig(
             .max_tokens(max_tokens)
             .build()
     })?;
+    if let Some(token) = chatgpt::token(&options) {
+        return chatgpt::complete_text(&agent, input, token).await;
+    }
     agent
         .prompt(input)
         .add_hook(CompleteResponse)

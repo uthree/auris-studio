@@ -19,6 +19,8 @@ pub(super) enum Provider {
     #[default]
     Ollama,
     Relay,
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
 }
 
 impl Provider {
@@ -26,6 +28,7 @@ impl Provider {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Ollama => "Ollama",
+            Self::ChatGpt => "ChatGPT",
             Self::Relay => Key::AgentRelayProvider.get(ui_language()),
         }
     }
@@ -34,6 +37,7 @@ impl Provider {
         match self {
             Self::Ollama => "ollama",
             Self::Relay => "openai",
+            Self::ChatGpt => "chatgpt",
         }
     }
 }
@@ -70,6 +74,8 @@ pub(super) struct Connection {
     ollama: Profile,
     #[serde(default)]
     relay: Profile,
+    #[serde(default)]
+    chatgpt: Profile,
 }
 
 impl Connection {
@@ -120,6 +126,7 @@ impl Default for Connection {
                 effort: Default::default(),
             },
             relay: Profile::default(),
+            chatgpt: Profile::default(),
         }
     }
 }
@@ -129,7 +136,11 @@ impl Connection {
         let profile = self.profile();
         auris_session::AgentPreferences {
             provider: self.provider.dialect().into(),
-            url: profile.server.clone(),
+            url: if self.provider == Provider::ChatGpt {
+                "https://api.openai.com/v1".into()
+            } else {
+                profile.server.clone()
+            },
             model: profile.model.clone(),
             effort: profile.effort,
             max_tool_calls: self.max_tool_calls,
@@ -179,6 +190,7 @@ impl Connection {
         match self.provider {
             Provider::Ollama => &self.ollama,
             Provider::Relay => &self.relay,
+            Provider::ChatGpt => &self.chatgpt,
         }
     }
 
@@ -186,6 +198,7 @@ impl Connection {
         match self.provider {
             Provider::Ollama => &mut self.ollama,
             Provider::Relay => &mut self.relay,
+            Provider::ChatGpt => &mut self.chatgpt,
         }
     }
 }
@@ -194,8 +207,13 @@ impl Connection {
 impl Connection {
     pub(super) fn check_ready(&self) -> Result<(), String> {
         let profile = self.profile();
-        if profile.model.is_empty() || profile.server.is_empty() {
+        if profile.model.is_empty()
+            || (self.provider != Provider::ChatGpt && profile.server.is_empty())
+        {
             return Err(Key::AgentConnectionIncomplete.get(ui_language()).into());
+        }
+        if self.provider == Provider::ChatGpt {
+            self.chatgpt_session("status")?;
         }
         if self.provider == Provider::Relay {
             auris_agent::relay_url(&profile.server, false)?;
@@ -205,6 +223,7 @@ impl Connection {
 
     pub(super) fn set_server(&mut self, value: &str) -> Result<(), String> {
         let server = match self.provider {
+            Provider::ChatGpt => return Err("ChatGPT uses a fixed endpoint.".into()),
             Provider::Relay => auris_agent::relay_url(value, false)?.to_string(),
             Provider::Ollama => {
                 let url = url::Url::parse(value).map_err(|_| "Enter a valid Ollama server URL.")?;
@@ -226,8 +245,7 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn credential(&self) -> Result<Option<String>, String> {
-        let endpoint = &self.profile().server;
+    fn bridge(chatgpt: bool, endpoint: &str) -> Result<Option<String>, String> {
         mobile_jni::with_env(|env| {
             let activity = mobile_jni::activity(env)?;
             let result = (|| -> jni::errors::Result<_> {
@@ -235,7 +253,11 @@ impl Connection {
                 let returned = env
                     .call_method(
                         &activity,
-                        jni_str!("readAgentCredential"),
+                        if chatgpt {
+                            jni_str!("chatGpt")
+                        } else {
+                            jni_str!("readAgentCredential")
+                        },
                         jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
                         &[JValue::Object(&endpoint)],
                     )?
@@ -249,12 +271,55 @@ impl Connection {
             })();
             result.map_err(|_| {
                 env.exception_clear();
-                Key::AgentRelayTokenReadFailed.get(ui_language()).into()
+                if chatgpt {
+                    Key::ChatGptRequired
+                } else {
+                    Key::AgentRelayTokenReadFailed
+                }
+                .get(ui_language())
+                .into()
             })
         })
     }
 
+    pub(super) fn chatgpt(action: &str) -> Result<ChatSession, String> {
+        let json = Self::bridge(true, action)?.ok_or("ChatGPT unavailable")?;
+        serde_json::from_str(&json).map_err(|_| "Invalid ChatGPT session response".into())
+    }
+
+    fn chatgpt_session(&self, action: &str) -> Result<ChatSession, String> {
+        let session = Self::chatgpt(action)?;
+        if session.status == "ready" && session.models.contains(&self.profile().model) {
+            return Ok(session);
+        }
+        Err(if session.status == "busy" {
+            Key::ChatGptWaiting.get(ui_language()).into()
+        } else if session.message.is_empty() {
+            Key::ChatGptRequired.get(ui_language()).into()
+        } else {
+            session.message
+        })
+    }
+
+    pub(super) fn chatgpt_token(&self) -> Result<String, String> {
+        self.chatgpt_session("token")?
+            .token
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| Key::ChatGptRequired.get(ui_language()).into())
+    }
+
+    pub(super) fn credential(&self) -> Result<Option<String>, String> {
+        match self.provider {
+            Provider::ChatGpt => self.chatgpt_token().map(Some),
+            Provider::Relay => Self::bridge(false, &self.profile().server),
+            Provider::Ollama => Ok(None),
+        }
+    }
+
     pub(super) fn write_credential(&self, value: &str) -> Result<(), String> {
+        if self.provider != Provider::Relay {
+            return Err("Relay credentials require a relay.".into());
+        }
         let endpoint = &self.profile().server;
         auris_agent::relay_url(endpoint, !value.is_empty())?;
         if value.len() > 4096 || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -281,8 +346,45 @@ impl Connection {
     }
 }
 
+#[cfg(target_os = "android")]
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ChatSession {
+    pub(super) status: String,
+    pub(super) message: String,
+    pub(super) account: String,
+    pub(super) accounts: Vec<ChatAccount>,
+    pub(super) models: Vec<String>,
+    pub(super) model_labels: std::collections::HashMap<String, String>,
+    pub(super) token: Option<String>,
+}
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+pub(super) struct ChatAccount {
+    pub(super) id: String,
+    pub(super) label: String,
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chatgpt_profile_is_isolated_and_cannot_redirect_credentials() {
+        let mut settings: Connection =
+            serde_json::from_str(r#"{"server":"http://localhost","model":"local"}"#).unwrap();
+        settings.provider = Provider::ChatGpt;
+        assert!(settings.profile().model.is_empty());
+        settings.profile_mut().model = "example".into();
+        settings.profile_mut().server = "https://example.org".into();
+        let prefs = settings.preferences();
+        assert_eq!(prefs.url, "https://api.openai.com/v1");
+        assert_eq!(prefs.provider, "chatgpt");
+        let mut restored: Connection =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.profile().model, "example");
+        restored.provider = Provider::Ollama;
+        assert_eq!(restored.profile().model, "local");
+    }
+
     use super::*;
     use auris_session::agent_policy::Mode;
 
