@@ -422,6 +422,14 @@ impl Approval {
             Command::SuggestIssueReport { .. } => ("offering an issue draft", String::new()),
             Command::OfferChoices { .. } => ("showing choices", String::new()),
             Command::EditNotes { edits, .. } => ("editing notes", note_edit_summary(edits)),
+            Command::SetupTracks { .. }
+            | Command::SetHarmony { .. }
+            | Command::GeneratePhrases { .. }
+            | Command::EditClips { .. }
+            | Command::WriteLyricsBatch { .. } => (
+                "editing multiple project items",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::AddTrack { name, kind } => (
                 "adding a track",
                 format!(
@@ -1933,7 +1941,12 @@ impl AgentPanel {
         if answer != Answer::Deny {
             if !pending.document.matches(editor.session())
                 || matches!(
-                    self.turn_policy().decide(&pending.operation),
+                    agent_modes::command_decision(
+                        &self.turn_policy(),
+                        &pending.operation,
+                        pending.needs_confirmation,
+                        &pending.command
+                    ),
                     auris_session::agent_policy::Decision::Deny(_)
                 )
             {
@@ -2278,10 +2291,11 @@ impl AgentPanel {
             return Ok(());
         };
         if !pending.document.matches(editor.session())
-            || agent_modes::decision(
+            || agent_modes::command_decision(
                 &self.turn_policy(),
                 &pending.operation,
                 pending.needs_confirmation,
+                &pending.command,
             ) != auris_session::agent_policy::Decision::Review
         {
             self.pending = None;
@@ -2361,10 +2375,11 @@ impl AgentPanel {
                 self.approved = None;
                 if let Some(approval) = Approval::from_event(&event, editor) {
                     use auris_session::agent_policy::Decision;
-                    let decision = agent_modes::decision(
+                    let decision = agent_modes::command_decision(
                         &self.turn_policy(),
                         &approval.operation,
                         approval.needs_confirmation,
+                        &approval.command,
                     );
                     if let Decision::Deny(reason) = decision {
                         self.reject(editor, &event["id"], &reason)?;

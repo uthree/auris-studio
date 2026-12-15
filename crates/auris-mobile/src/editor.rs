@@ -3022,6 +3022,13 @@ impl Editor {
         command: auris_session::live_agent::Command,
         lock: Option<&auris_session::phase::Lock>,
     ) -> std::result::Result<String, String> {
+        if let auris_session::live_agent::Command::SetupTracks { tracks } = &command {
+            for sound in tracks.iter().filter_map(|track| track.sound_id.as_deref()) {
+                if !self.session.registry().has_instrument(sound) {
+                    self.session.portable_sound_label(sound)?;
+                }
+            }
+        }
         if let auris_session::live_agent::Command::SetInstrument { instrument, .. } = &command
             && !self.session.registry().has_instrument(instrument)
         {
@@ -6462,6 +6469,100 @@ mod tests {
         assert_eq!(editor.project().midi_clip(id), before.midi_clip(id));
         editor.undo();
         assert_eq!(editor.project(), &before);
+    }
+
+    #[test]
+    fn agent_batches_create_a_score_and_roll_back_invalid_edits() {
+        use serde_json::{Value, json};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let before = editor.session.project().clone();
+        let run = |editor: &mut Editor, name: &str, args: Value| {
+            let command = auris_toolbox::live_agent::command(name, &args)
+                .unwrap()
+                .unwrap();
+            editor.agent_command(command, None)
+        };
+        editor.begin_agent_request("Set up the score");
+        assert!(run(&mut editor,"setup_tracks",json!({"tracks":[{"kind":"singer","name":"Voice"},{"kind":"instrument","name":"Lead","sound_id":"not-a-portable-sound"}]})).is_err());
+        assert_eq!(editor.session.project(), &before);
+        let result=run(&mut editor,"setup_tracks",json!({"tracks":[{"kind":"singer","name":"Voice","clips":[{"name":"Verse","start_bar":1,"bars":2}]},{"kind":"instrument","name":"Lead"}]})).unwrap();
+        let tracks = serde_json::from_str::<Value>(&result).unwrap()["tracks"].clone();
+        let clip = tracks[0]["clips"][0]["clip"].as_u64().unwrap();
+        let lead = tracks[1]["track"].as_u64().unwrap();
+        editor.end_agent_request();
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        let ready = editor.session.project().clone();
+        let rename = json!({"clip":clip,"operation":{"kind":"rename","name":"Opening"}});
+        assert!(run(&mut editor,"edit_clips",json!({"operations":[rename,{"clip":999999,"operation":{"kind":"rename","name":"Invalid"}}]})).is_err());
+        assert_eq!(editor.session.project(), &ready);
+        run(&mut editor, "edit_clips", json!({"operations":[rename]})).unwrap();
+        assert_eq!(
+            editor
+                .session
+                .project()
+                .midi_clip(auris_session::prelude::ClipId(clip))
+                .unwrap()
+                .1
+                .name,
+            "Opening"
+        );
+        run(&mut editor,"set_harmony",json!({"key":"C major","sections":[{"start_bar":1,"bars":2,"section":"Verse","chords":["I","V"]}]})).unwrap();
+        let result = run(
+            &mut editor,
+            "generate_phrases",
+            json!({"phrases":[{"track":lead,"start_bar":1,"bars":2,"part":"lead","seed":7}]}),
+        )
+        .unwrap();
+        let generated = serde_json::from_str::<Value>(&result).unwrap();
+        assert_eq!(generated["clips"][0]["track"], lead);
+        assert!(generated["clips"][0]["notes"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn agent_lyric_batches_reject_partial_updates_and_undo_together() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_singer_track("Lead").unwrap();
+        for step in 0..4 {
+            editor.toggle(step * 4, 60 + step).unwrap();
+        }
+        let clip = editor.clip().unwrap().id.0;
+        let before = editor.session.project().clone();
+        let write = |editor: &mut Editor, second: u64| {
+            let cmd = auris_toolbox::live_agent::command(
+                "write_lyrics_batch",
+                &json!({"writes":[
+                    {"clip":clip,"text":"月","reading":"つき","from":0},
+                    {"clip":second,"text":"空","reading":"そら","from":2}
+                ]}),
+            )
+            .unwrap()
+            .unwrap();
+            editor.agent_command(cmd, None)
+        };
+        assert!(write(&mut editor, 999999).is_err());
+        assert_eq!(editor.session.project(), &before);
+        write(&mut editor, clip).unwrap();
+        assert_eq!(
+            editor
+                .clip()
+                .unwrap()
+                .notes
+                .iter()
+                .map(|note| note.lyric.as_str())
+                .collect::<String>(),
+            "つきそら"
+        );
+        assert_eq!(
+            editor.session.project().lyrics.text_at(Ticks::ZERO),
+            Some("月")
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
     }
 
     #[test]

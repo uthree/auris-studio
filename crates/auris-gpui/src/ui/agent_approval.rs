@@ -166,6 +166,18 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
             matches!(kind, Some("remove_meter" | "remove_tempo" | "set_style"))
         }
         "edit_project.edit_clip" => kind == Some("join"),
+        "edit_project.edit_clips" => command["operations"]
+            .as_array()
+            .is_some_and(|ops| ops.iter().any(|op| op["operation"]["kind"] == "join")),
+        "edit_project.set_harmony" => command["sections"].as_array().is_some_and(|items| {
+            items.iter().any(|entry| {
+                entry.as_object().is_some_and(|fields| {
+                    fields
+                        .iter()
+                        .any(|(key, value)| key.starts_with("clear_") && value == true)
+                })
+            })
+        }),
         _ => false,
     };
     match operation.name.as_str() {
@@ -544,6 +556,139 @@ fn sample_changes(
     changes.join(" · ")
 }
 
+/// Summarize every target in the same order as the atomic session command.
+fn batch_details(
+    session: &auris_session::Session,
+    command: &serde_json::Value,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    use auris_session::prelude::TrackId;
+    let t = |key: Key| key.get(language);
+    let span = |item: &serde_json::Value| -> Option<String> {
+        Some(format!(
+            "{} · {}",
+            t(Key::HistoryBar).replace("{bar}", &item["start_bar"].as_u64()?.to_string()),
+            t(Key::AgentCueBars).replace("{count}", &item["bars"].as_u64()?.to_string())
+        ))
+    };
+    let (field, max) = match command["action"].as_str()? {
+        "setup_tracks" => ("tracks", 16),
+        "set_harmony" => ("sections", 32),
+        "generate_phrases" => ("phrases", 64),
+        "edit_clips" => ("operations", 32),
+        "write_lyrics_batch" => ("writes", 16),
+        _ => return None,
+    };
+    let entries = command[field].as_array()?;
+    if !(1..=max).contains(&entries.len()) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(key) = command["key"].as_str() {
+        lines.push(vocal_excerpt(key));
+    }
+    for (index, item) in entries.iter().enumerate() {
+        let line = match field {
+            "writes" => {
+                let mut single = item.clone();
+                single["action"] = "write_lyrics".into();
+                vocal_details(session, &single, t)?
+            }
+            "tracks" => {
+                let kind = match item["kind"].as_str()? {
+                    "instrument" => Key::TrackKindInstrument,
+                    "drum" => Key::TrackKindDrum,
+                    "singer" => Key::TrackKindSinger,
+                    "audio" => Key::TrackKindAudio,
+                    "bus" => Key::TrackKindBus,
+                    _ => return None,
+                };
+                let mut text = format!("+ {} · {}", t(kind), vocal_excerpt(item["name"].as_str()?));
+                if let Some(sound) = item["sound_id"].as_str() {
+                    text.push_str(&format!(" · {}", vocal_excerpt(sound)));
+                }
+                match &item["drum_assignments"] {
+                    serde_json::Value::Array(items) => {
+                        for assignment in items {
+                            text.push_str(&format!(
+                                " · {} → {}",
+                                assignment["role"].as_str()?,
+                                assignment["note"].as_u64()?
+                            ));
+                        }
+                    }
+                    serde_json::Value::Object(items) => {
+                        for (role, note) in items {
+                            text.push_str(&format!(" · {role} → {note}"));
+                        }
+                    }
+                    _ => {}
+                }
+                for clip in item["clips"].as_array().into_iter().flatten() {
+                    text.push_str(&format!(
+                        "\n  {} · {}",
+                        vocal_excerpt(clip["name"].as_str()?),
+                        span(clip)?
+                    ));
+                    if let Some(beats) = clip["pickup_beats"].as_f64() {
+                        text.push_str(&format!(" · −{beats} {}", t(Key::AgentMidiBeats)));
+                    }
+                }
+                text
+            }
+            "phrases" => {
+                let id = item["track"].as_u64()?;
+                let name = session
+                    .project()
+                    .track(TrackId(id))
+                    .map(|tr| vocal_excerpt(&tr.name))
+                    .unwrap_or_default();
+                format!(
+                    "#{id} {name} · {} · {}",
+                    vocal_excerpt(item["part"].as_str()?),
+                    span(item)?
+                )
+            }
+            "operations" => {
+                let id = item["clip"].as_u64()?;
+                let op = &item["operation"];
+                let mut text = format!("{} #{id}", t(Key::InspectorClip));
+                if let Some((_, clip)) = session
+                    .project()
+                    .midi_clip(auris_session::prelude::ClipId(id))
+                {
+                    text.push_str(&format!(" · {}", vocal_excerpt(&clip.name)));
+                }
+                text.push_str(&format!(" · {}", op["kind"].as_str()?));
+                for (key, value) in op.as_object()? {
+                    if key != "kind" && !value.is_null() {
+                        text.push_str(&format!(" · {key}={value}"));
+                    }
+                }
+                text
+            }
+            "sections" => {
+                let mut text = span(item)?;
+                for (field, label) in [
+                    ("section", Key::HistorySections),
+                    ("key", Key::HistoryKey),
+                    ("chords", Key::WorkshopChords),
+                ] {
+                    if item[format!("clear_{field}")] == true {
+                        text.push_str(&format!(" · {} {}", t(Key::MenuClear), t(label)));
+                    } else if !item[field].is_null() {
+                        text.push_str(&format!(" · {} {}", t(label), item[field]));
+                    }
+                }
+                text
+            }
+            _ => return None,
+        };
+        lines.push(format!("{}. {line}", index + 1));
+    }
+    Some(lines.join("\n"))
+}
+
 /// Show all affected targets without changing the command submitted for approval.
 pub(crate) fn edit_details(
     session: &auris_session::Session,
@@ -552,6 +697,8 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "setup_tracks" | "set_harmony" | "generate_phrases" | "edit_clips"
+        | "write_lyrics_batch" => batch_details(session, command, language),
         "workspace" => Some(command["folder"].as_str().unwrap_or_default().to_owned()),
         "import_transcription" => {
             let draft = &command["draft"];
@@ -1258,6 +1405,32 @@ mod tests {
         let command = json!({"action":"audio_assets","operation":{"kind":"search","root":"Drums","recursive":true,"query":"kick"}});
         let text = edit_details(&session, &command, auris_i18n::Language::English).unwrap();
         assert_eq!(text, "Drums · Include subfolders · “kick”");
+    }
+
+    #[test]
+    fn batch_cards_show_every_target_and_keep_readings_separate() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let card = |cmd| edit_details(&session, &cmd, auris_i18n::Language::English).unwrap();
+        let lyrics = card(
+            json!({"action":"write_lyrics_batch","writes":[{"clip":3,"text":"Moon","reading":"moon"},{"clip":7,"text":"Sun","reading":"sun"}]}),
+        );
+        for word in ["#3", "#7", "Moon", "moon", "Sun", "sun"] {
+            assert!(lyrics.contains(word), "{lyrics}");
+        }
+        let setup = card(
+            json!({"action":"setup_tracks","tracks":[{"name":"Lead","kind":"instrument","sound_id":"tone","drum_assignments":[]},{"name":"Choir","kind":"singer","clips":[{"name":"Verse","start_bar":3,"bars":4}]}]}),
+        );
+        assert!(!setup.contains("[]"));
+        let harmony = card(
+            json!({"action":"set_harmony","sections":[{"start_bar":1,"bars":4,"section":"Verse","key":"C major","clear_chords":true}]}),
+        );
+        for word in ["Verse", "C major", "Clear", "Chords"] {
+            assert!(harmony.contains(word), "{harmony}");
+        }
+        for word in ["Lead", "tone", "Choir", "Verse", "3", "4"] {
+            assert!(setup.contains(word), "{setup}");
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub(crate) fn consume_edit(
     if !grant.document.matches(session) {
         return Err("The project changed while this operation was awaiting approval. Inspect it again before editing.".into());
     }
-    if let Decision::Deny(reason) = policy.decide(&grant.operation) {
+    if let Decision::Deny(reason) = command_decision(policy, &grant.operation, false, command) {
         return Err(reason);
     }
     Ok(())
@@ -72,6 +72,11 @@ pub(crate) const TOOLS: &[&str] = &[
     "read_notes",
     "edit_notes",
     "add_track",
+    "setup_tracks",
+    "set_harmony",
+    "generate_phrases",
+    "edit_clips",
+    "write_lyrics_batch",
     "rename_track",
     "remove_track",
     "search_instruments",
@@ -210,6 +215,53 @@ pub(crate) fn trace_start(operation: &Operation) -> bool {
 
 /// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
 /// Denials, including read-only restrictions, always take precedence.
+/// A batch permission must not override an explicit denial for a constituent edit.
+pub(crate) fn command_decision(
+    policy: &Policy,
+    operation: &Operation,
+    confirm: bool,
+    command: &serde_json::Value,
+) -> Decision {
+    let mut parts = Vec::new();
+    match operation.name.as_str() {
+        "edit_project.setup_tracks" => {
+            parts.push("add_track");
+            for track in command["tracks"].as_array().into_iter().flatten() {
+                if track["sound_id"].is_string() {
+                    parts.push("set_instrument");
+                }
+                if track["clips"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+                {
+                    parts.push("add_clip");
+                }
+                if !track["drum_assignments"].is_null()
+                    && track["drum_assignments"] != serde_json::json!([])
+                {
+                    parts.push("set_drum_assignment");
+                }
+            }
+        }
+        "edit_project.set_harmony" => parts.push("edit_harmony"),
+        "edit_project.generate_phrases" => parts.push("generate_phrase"),
+        "edit_project.edit_clips" => parts.push("edit_clip"),
+        "edit_project.write_lyrics_batch" => parts.push("write_lyrics"),
+        _ => {}
+    }
+    for part in parts {
+        let child = Operation {
+            name: format!("edit_project.{part}"),
+            mutating: true,
+            confirm: true,
+        };
+        if let denied @ Decision::Deny(_) = policy.decide(&child) {
+            return denied;
+        }
+    }
+    decision(policy, operation, confirm)
+}
+
 pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
     // Search queries and page visits are separate disclosures. A broad device
     // grant cannot opt out of inspecting either destination.
@@ -234,6 +286,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Android session instructions: Inspect the project before editing. ",
         "For a reported problem use lint_project, apply_lint_fixes only for the requested current ids, then lint again. ",
         "Pass audio=true to measure sound. Only use ignore_lint if asked to ignore a finding, with the user’s reason. ",
+        "For multiple targets use setup_tracks with initial clips, set_harmony for sections, generate_phrases, edit_clips, or write_lyrics_batch. Each batch applies atomically. ",
         "Use inline edit_notes with its expected revision. ",
         "Use suggest_harmony to propose chords from pitched melody clips. ",
         "Use layer to add, read, shape or detach a layer. Edit notes on its source while linked. ",
@@ -534,6 +587,78 @@ mod tests {
             editor.session().agent_document_revision().unwrap(),
             composed
         );
+    }
+
+    #[test]
+    fn batches_obey_individual_denials_even_in_bypass_mode() {
+        for (batch, child, args) in [
+            (
+                "setup_tracks",
+                "add_track",
+                json!({"tracks":[{"kind":"instrument","name":"Lead"}]}),
+            ),
+            (
+                "setup_tracks",
+                "add_clip",
+                json!({"tracks":[{"kind":"singer","name":"V","clips":[{"name":"Verse","start_bar":1,"bars":1}]}]}),
+            ),
+            (
+                "setup_tracks",
+                "set_instrument",
+                json!({"tracks":[{"kind":"instrument","name":"I","sound_id":"x"}]}),
+            ),
+            (
+                "setup_tracks",
+                "set_drum_assignment",
+                json!({"tracks":[{"kind":"drum","name":"D","drum_assignments":{"kick":36}}]}),
+            ),
+            (
+                "write_lyrics_batch",
+                "write_lyrics",
+                json!({"writes":[{"clip":1,"text":"moon"}]}),
+            ),
+            (
+                "generate_phrases",
+                "generate_phrase",
+                json!({"phrases":[{"track":1,"start_bar":1,"bars":1,"part":"lead"}]}),
+            ),
+            (
+                "edit_clips",
+                "edit_clip",
+                json!({"operations":[{"clip":1,"operation":{"kind":"rename","name":"Sky"}}]}),
+            ),
+            (
+                "set_harmony",
+                "edit_harmony",
+                json!({"sections":[{"start_bar":1,"bars":1,"section":"A"}]}),
+            ),
+        ] {
+            assert!(available(batch, false, false));
+            let mut command = args;
+            command["action"] = batch.into();
+            let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            assert!(op.mutating && visible_rule(&op.name));
+            let mut policy = Policy {
+                mode: Mode::ReadOnly,
+                ..Default::default()
+            };
+            assert!(matches!(
+                command_decision(&policy, &op, true, &command),
+                Decision::Deny(_)
+            ));
+            policy.mode = Mode::Bypass;
+            assert_eq!(
+                command_decision(&policy, &op, true, &command),
+                Decision::Allow
+            );
+            policy
+                .set_rule(&format!("edit_project.{child}"), Some(false))
+                .unwrap();
+            assert!(matches!(
+                command_decision(&policy, &op, true, &command),
+                Decision::Deny(_)
+            ));
+        }
     }
 
     #[test]
