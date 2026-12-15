@@ -31,6 +31,8 @@ use super::{PianoRoll, button, singer_labels};
 mod diff;
 #[path = "../../auris-gpui/src/ui/diffsinger_form.rs"]
 mod diffsinger_form;
+#[path = "gpui_singer/finder.rs"]
+mod finder;
 #[path = "gpui_singer/leap.rs"]
 mod leap;
 #[path = "gpui_singer/voicevox.rs"]
@@ -44,6 +46,7 @@ enum Menu {
     #[default]
     Hidden,
     Voices(Vec<auris_session::ShelfVoice>),
+    Finder(Box<finder::Finder>),
     Speakers,
     #[cfg(target_os = "android")]
     CoreModels(TrackId, bool),
@@ -62,6 +65,7 @@ pub(super) struct BackTarget(TrackId, Surface);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
+    Finder,
     Voices,
     Speakers,
     Portrait,
@@ -87,6 +91,7 @@ impl PianoRoll {
         }
         let track = editor.track();
         let surface = match &self.singer.menu {
+            Menu::Finder(finder) if finder.track == track => Surface::Finder,
             Menu::Voices(_) => Surface::Voices,
             Menu::Speakers => Surface::Speakers,
             Menu::Portrait(..) => Surface::Portrait,
@@ -123,7 +128,9 @@ impl PianoRoll {
         self.singer.menu = match surface {
             Surface::Saving => return,
             Surface::DeleteCore => Menu::CoreModels(track, false),
-            Surface::Core | Surface::Diff | Surface::Leap => Menu::Voices(self.voice_choices()),
+            Surface::Finder | Surface::Core | Surface::Diff | Surface::Leap => {
+                Menu::Voices(self.voice_choices())
+            }
             Surface::Styles => Menu::Speakers,
             Surface::Policy(_)
             | Surface::Melody
@@ -228,7 +235,7 @@ impl SingerPanel {
 
     #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
-        self.work.is_some()
+        self.work.is_some() || matches!(self.menu, Menu::Finder(_))
     }
 
     pub(super) fn cancel(&mut self) {
@@ -618,6 +625,13 @@ impl SingerPanel {
                 .flex_col()
                 .gap(px(6.))
                 .child(messages::voice_target(ui_language(), target))
+                .child(
+                    button("find-singing-voices", Key::VoiceMap.get(ui_language()))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.open_voice_finder(track, false, cx)
+                        })),
+                )
                 .children(core_button(track, cx))
                 .children(voices.iter().enumerate().map(|(index, voice)| {
                     let path = voice.path.clone();

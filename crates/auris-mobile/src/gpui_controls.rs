@@ -343,6 +343,9 @@ impl PianoRoll {
                 if self.panel == Panel::TrackColor {
                     self.timbre_colours.cancel();
                 }
+                if self.panel == Panel::Sound {
+                    self.close_voice_finder();
+                }
                 if self.panel == Panel::TimbreMap {
                     self.close_timbre_finder();
                 }
@@ -375,6 +378,12 @@ impl PianoRoll {
     }
 
     pub(super) fn controls(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Sound
+            && let Some(finder) = self.render_voice_finder(cx)
+        {
+            return finder;
+        }
         if self.panel == Panel::Problems {
             return self.render_problems(cx).into_any_element();
         }

@@ -44,7 +44,7 @@ pub(crate) fn plot_data(positions: &[[f64; 3]]) -> (Vec<[f32; 3]>, f32) {
 
 // The touch renderer uses the same axes, box proportions and view as Atelier's desktop plot.
 #[cfg(any(target_os = "android", test))]
-pub(super) struct Projection {
+pub(crate) struct Projection {
     azimuth: (f32, f32),
     elevation: (f32, f32),
     extent: f32,
@@ -57,7 +57,7 @@ impl Projection {
     const Z_ASPECT: f32 = 0.75;
     const MARGIN: f32 = 44.;
 
-    pub(super) fn new(view: TimbreView, extent: f32, width: f32, height: f32) -> Self {
+    pub(crate) fn new(view: TimbreView, extent: f32, width: f32, height: f32) -> Self {
         let mut camera = Self {
             azimuth: view.azimuth.to_radians().sin_cos(),
             elevation: view.elevation.to_radians().sin_cos(),
@@ -82,7 +82,7 @@ impl Projection {
         camera
     }
 
-    pub(super) fn corners(&self) -> [[f32; 3]; 8] {
+    pub(crate) fn corners(&self) -> [[f32; 3]; 8] {
         std::array::from_fn(|i| {
             std::array::from_fn(|axis| {
                 if i & (1 << axis) == 0 {
@@ -110,7 +110,7 @@ impl Projection {
         ]
     }
 
-    pub(super) fn project(&self, at: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn project(&self, at: [f32; 3]) -> [f32; 3] {
         let [x, y, depth] = self.view(at);
         [
             self.origin[0] + x * self.scale,

@@ -392,9 +392,7 @@ impl Session {
                         Catalog::Settings(settings) => {
                             self.voice_map_job_for_automatic_access(&settings, refresh)
                         }
-                        Catalog::Installed(voices) => {
-                            self.voice_map_for_entries(voices, refresh, true)
-                        }
+                        Catalog::Installed(voices) => self.catalog_voice_map_job(voices, refresh),
                     }),
                     request: Box::new(VoiceRequest {
                         name,

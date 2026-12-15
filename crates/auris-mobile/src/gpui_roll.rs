@@ -322,6 +322,9 @@ pub(crate) mod track_edits;
 #[path = "gpui_transport.rs"]
 mod transport;
 #[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/voice_finder.rs"]
+mod voice_finder;
+#[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/voice_policy.rs"]
 mod voice_policy;
 #[cfg(target_os = "android")]

@@ -1,5 +1,8 @@
 use super::*;
 use crate::harness::{click, open, paint};
+use crate::ui::voice_finder::{RANGE_LIMITS, axis_percent, target_value};
+use auris_session::voice_ranges::RangeFit;
+use auris_session::voice_timbres::VoiceTargets;
 use auris_session::voice_timbres::{ALGORITHM, StoredDescriptors, VoicePoint, VoiceTimbreEntry};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::path::{Path, PathBuf};
@@ -306,7 +309,7 @@ fn the_track_melody_orders_voices_by_whether_they_sing_it_and_edits_nothing(
     app.read_with(&utility, |this, _| {
         assert_eq!(this.voice_range_span(), Some((67, 79)));
         let map = this.voice_map.map.as_ref().unwrap();
-        let fits = this.voice_range_fits(map, (67, 79));
+        let fits = voice_range_fits(&this.session, map, (67, 79));
         let mut rows = voice_rows(map, None, &VoiceTargets::default());
         rank_by_range(&mut rows, &fits);
         let names: Vec<_> = rows.iter().map(|(i, _)| map.points()[*i].name()).collect();

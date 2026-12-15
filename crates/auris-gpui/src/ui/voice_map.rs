@@ -17,162 +17,127 @@ use atelier::{
     Segment, SegmentedControl, StatusBar, TextColor, TextSize,
 };
 use auris_i18n::Key;
-use auris_session::voice_ranges::{RangeFit, RangeScanReport, range_fit, range_offset};
-use auris_session::voice_timbres::{PREVIEW_PITCH, VoiceMap, VoiceMapControl, VoiceTargets};
-use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
+use auris_session::voice_ranges::RangeScanReport;
+use auris_session::voice_timbres::{PREVIEW_PITCH, VoiceMap, VoiceMapControl};
+use gpui::{
+    AnyElement, App, Context, IntoElement, SharedString, WeakEntity, Window, div, prelude::*,
+};
 
 use super::timbre_map::plot::{TimbreView, plot_data};
 
-/// The three axes, in the map's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VoiceAxis {
-    Brightness,
-    Breathiness,
-    Depth,
+use super::voice_finder::{
+    self, KeyboardControls, RangeControls, RangeFits, VoiceFinderAction, VoiceFinderButton,
+    VoiceFinderButtonKind, VoiceFinderControls, VoiceFinderRow, VoiceFinderText, VoiceRows,
+    axis_summary, initial_manual_range, rank_by_range, step_range, voice_group_name,
+    voice_range_fits, voice_range_text, voice_rows, voice_targets,
+};
+
+struct DesktopVoiceFinderControls<'a> {
+    theme: &'a atelier::Theme,
+    entity: WeakEntity<AurisApp>,
 }
 
-impl VoiceAxis {
-    pub(crate) const ALL: [Self; 3] = [Self::Brightness, Self::Breathiness, Self::Depth];
-
-    fn label(self) -> Key {
-        match self {
-            Self::Brightness => Key::VoiceAxisBrightness,
-            Self::Breathiness => Key::VoiceAxisBreathiness,
-            Self::Depth => Key::VoiceAxisDepth,
+impl DesktopVoiceFinderControls<'_> {
+    fn handler<E>(
+        &self,
+        action: impl Fn(&E) -> VoiceFinderAction + 'static,
+    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+        let entity = self.entity.clone();
+        move |event, _, cx| {
+            if let Some(entity) = entity.upgrade() {
+                entity.update(cx, |app, cx| {
+                    app.handle_voice_finder_action(action(event), cx)
+                });
+            }
         }
     }
 
-    /// The low, middle and high choices, in the control's order after "Any".
-    fn choices(self) -> [Key; 3] {
-        match self {
-            Self::Brightness => [
-                Key::VoiceTargetDark,
-                Key::VoiceTargetMiddle,
-                Key::VoiceTargetBright,
-            ],
-            Self::Breathiness => [
-                Key::VoiceTargetClean,
-                Key::VoiceTargetMiddle,
-                Key::VoiceTargetBreathy,
-            ],
-            Self::Depth => [
-                Key::VoiceTargetLight,
-                Key::VoiceTargetMiddle,
-                Key::VoiceTargetDeep,
-            ],
+    fn label(text: String, style: VoiceFinderText) -> Label {
+        let label = Label::new(text);
+        match style {
+            VoiceFinderText::Caption => label.size(TextSize::XSmall).color(TextColor::Muted),
+            VoiceFinderText::Text => label.size(TextSize::Small),
+            VoiceFinderText::Pitch => label.mono().size(TextSize::Small),
+            VoiceFinderText::Distance => {
+                label.mono().size(TextSize::XSmall).color(TextColor::Muted)
+            }
+            VoiceFinderText::Danger => label.size(TextSize::XSmall).color(TextColor::Danger),
+        }
+    }
+}
+
+impl VoiceFinderControls for DesktopVoiceFinderControls<'_> {
+    fn text(&self, text: String, style: VoiceFinderText) -> AnyElement {
+        Self::label(text, style).into_any_element()
+    }
+
+    fn segments(
+        &self,
+        id: SharedString,
+        choices: &[&'static str],
+        selected: usize,
+        action: impl Fn(usize) -> VoiceFinderAction + 'static,
+    ) -> AnyElement {
+        SegmentedControl::new(
+            id,
+            choices.iter().map(|label| Segment::label(*label)),
+            selected,
+        )
+        .size(ControlSize::Small)
+        .on_select(self.handler(move |choice| action(*choice)))
+        .into_any_element()
+    }
+
+    fn button(&self, button: VoiceFinderButton, action: VoiceFinderAction) -> AnyElement {
+        let element = match button.kind {
+            VoiceFinderButtonKind::Plain => Button::new(button.id, button.label),
+            VoiceFinderButtonKind::Ghost => Button::new(button.id, button.label).ghost(),
+            VoiceFinderButtonKind::ArrowDown => {
+                Button::icon_only(button.id, IconName::ChevronDown).ghost()
+            }
+            VoiceFinderButtonKind::ArrowUp => {
+                Button::icon_only(button.id, IconName::ChevronUp).ghost()
+            }
+            VoiceFinderButtonKind::Chip => {
+                Button::new(button.id, button.label).icon_after(IconName::Close)
+            }
+        }
+        .size(ControlSize::Small)
+        .disabled(!button.enabled)
+        .on_click(self.handler(move |_| action));
+        match button.tooltip {
+            Some(tooltip) => element.tooltip(tooltip).into_any_element(),
+            None => element.into_any_element(),
         }
     }
 
-    fn index(self) -> usize {
-        self as usize
+    fn piano(&self, enabled: bool, pressed: Option<u8>) -> AnyElement {
+        atelier::PianoKeyboard::octave("voice-key")
+            .pressed(pressed)
+            .disabled(!enabled)
+            .on_press(self.handler(|pitch| VoiceFinderAction::Preview(*pitch)))
+            .into_any_element()
     }
-}
 
-/// The target a choice stands for, on the session's 0..1 scale: 0 is "Any".
-pub(crate) fn target_value(choice: usize) -> Option<f64> {
-    match choice {
-        1 => Some(0.15),
-        2 => Some(0.5),
-        3 => Some(0.85),
-        _ => None,
+    fn progress(&self, ratio: f32) -> AnyElement {
+        ProgressBar::new(ratio).into_any_element()
     }
-}
 
-/// The choices, one per axis, as the session's targets.
-pub(crate) fn voice_targets(choices: [usize; 3]) -> VoiceTargets {
-    VoiceTargets {
-        brightness: target_value(choices[0]),
-        breathiness: target_value(choices[1]),
-        depth: target_value(choices[2]),
-    }
-}
-
-/// How many neighbours "Find Similar Voices" lists.
-const SIMILAR: usize = 12;
-
-/// The rows the list shows, each with the distance that ranked it when something did: every
-/// voice in map order; the neighbours of `similar_to`, nearest first; or, with targets, those
-/// voices (all of them, or the neighbours) ordered by distance from the targets.
-pub(crate) fn voice_rows(
-    map: &VoiceMap,
-    similar_to: Option<usize>,
-    targets: &VoiceTargets,
-) -> Vec<(usize, Option<f64>)> {
-    let neighbours = similar_to
-        .filter(|anchor| *anchor < map.points().len())
-        .map(|anchor| map.nearest(anchor, SIMILAR));
-    if targets.is_empty() {
-        return match neighbours {
-            Some(neighbours) => neighbours.into_iter().map(|(i, d)| (i, Some(d))).collect(),
-            None => (0..map.points().len()).map(|i| (i, None)).collect(),
-        };
-    }
-    map.search(targets)
-        .into_iter()
-        .filter(|(i, _)| {
-            neighbours
-                .as_ref()
-                .is_none_or(|neighbours| neighbours.iter().any(|(n, _)| n == i))
-        })
-        .map(|(i, d)| (i, Some(d)))
-        .collect()
-}
-
-/// How each mapped voice holds the melody the list is narrowed to: its fit and how far the
-/// melody's middle sits from the middle of where the voice is comfortable.
-pub(crate) type RangeFits = [(RangeFit, Option<f64>)];
-
-/// Orders `rows` by how each voice holds a melody: comfortable first, then usable, then not
-/// measured, and out of range last. Rows something already ranked keep that order within a
-/// tier; otherwise a tier is ordered by how centred the melody sits in the voice.
-pub(crate) fn rank_by_range(rows: &mut [(usize, Option<f64>)], fits: &RangeFits) {
-    let ranked = rows.iter().any(|(_, distance)| distance.is_some());
-    rows.sort_by(|a, b| {
-        let (fit_a, offset_a) = fits[a.0];
-        let (fit_b, offset_b) = fits[b.0];
-        let tier = fit_a.cmp(&fit_b);
-        if ranked {
-            return tier;
+    fn row(&self, id: SharedString, row: VoiceFinderRow) -> AnyElement {
+        let index = row.index;
+        let element = ListItem::new(id, row.name)
+            .selected(row.selected)
+            .icon(IconName::Mic)
+            .icon_color(self.theme.categorical(row.group))
+            .description(row.description)
+            .on_click(self.handler(move |_| VoiceFinderAction::Select(index)));
+        match row.trailing {
+            Some((text, style)) => element
+                .trailing(Self::label(text, style))
+                .into_any_element(),
+            None => element.into_any_element(),
         }
-        let offset = |offset: Option<f64>| offset.unwrap_or(f64::INFINITY);
-        tier.then(offset(offset_a).total_cmp(&offset(offset_b)))
-    });
-}
-
-/// The lowest and highest note the manual range may name: the span ranges are measured over.
-const RANGE_LIMITS: (u8, u8) = (36, 96);
-
-/// The manual range after one step of its low (`low`) or high end by `delta` semitones, kept
-/// inside [`RANGE_LIMITS`] and never crossing the other end.
-pub(crate) fn step_range(span: (u8, u8), low: bool, delta: i8) -> (u8, u8) {
-    let moved = |pitch: u8| {
-        (i16::from(pitch) + i16::from(delta))
-            .clamp(i16::from(RANGE_LIMITS.0), i16::from(RANGE_LIMITS.1)) as u8
-    };
-    if low {
-        (moved(span.0).min(span.1), span.1)
-    } else {
-        (span.0, moved(span.1).max(span.0))
     }
-}
-
-fn fit_label(fit: RangeFit) -> Key {
-    match fit {
-        RangeFit::Comfortable => Key::VoiceRangeFits,
-        RangeFit::Usable => Key::VoiceRangeEdge,
-        RangeFit::Unmeasured => Key::VoiceRangeUnmeasured,
-        RangeFit::Outside => Key::VoiceRangeOutside,
-    }
-}
-
-/// An axis value, −1..1, as the percentage the window shows (0 % the low end).
-pub(crate) fn axis_percent(value: f64) -> f64 {
-    ((value + 1.0) / 2.0 * 100.0).clamp(0.0, 100.0)
-}
-
-/// A MIDI pitch in scientific notation.
-fn pitch_name(pitch: u8) -> String {
-    super::timeline::pitch_name(pitch)
 }
 
 #[derive(Default)]
@@ -426,109 +391,37 @@ impl AurisApp {
         );
     }
 
-    /// A group's name: the voice nearest its centre.
-    fn voice_group_name(&self, map: &VoiceMap, group: usize) -> String {
-        map.cluster_summaries()
-            .iter()
-            .find(|summary| summary.id == group)
-            .and_then(|summary| map.points().get(summary.representative()))
-            .map(|point| {
-                self.t(Key::VoiceMapGroupLike)
-                    .replace("{name}", point.name())
-            })
-            .unwrap_or_default()
-    }
-
-    fn render_voice_targets(&self, cx: &mut Context<Self>) -> AnyElement {
-        let spacing = self.theme.atelier.spacing;
-        let mut column = div().flex().flex_col().gap(spacing.xs);
-        for axis in VoiceAxis::ALL {
-            let choices = axis.choices();
-            column = column.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(spacing.xs)
-                    .child(
-                        Label::new(self.t(axis.label()))
-                            .size(TextSize::XSmall)
-                            .color(TextColor::Muted),
-                    )
-                    .child(
-                        SegmentedControl::new(
-                            SharedString::from(format!("voice-target-{axis:?}")),
-                            [
-                                Segment::label(self.t(Key::EnvelopeAny)),
-                                Segment::label(self.t(choices[0])),
-                                Segment::label(self.t(choices[1])),
-                                Segment::label(self.t(choices[2])),
-                            ],
-                            self.voice_map.targets[axis.index()],
-                        )
-                        .size(ControlSize::Small)
-                        .on_select(cx.listener(
-                            move |this, choice: &usize, _, cx| {
-                                this.voice_map.targets[axis.index()] = *choice;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            );
+    fn voice_finder_controls(&self, cx: &Context<Self>) -> DesktopVoiceFinderControls<'_> {
+        DesktopVoiceFinderControls {
+            theme: &self.theme.atelier,
+            entity: cx.entity().downgrade(),
         }
-        column.into_any_element()
     }
 
-    fn render_voice_keyboard(&self, cx: &mut Context<Self>) -> AnyElement {
-        let spacing = self.theme.atelier.spacing;
-        let enabled = self.voice_map.selected.is_some();
-        let keyboard = atelier::PianoKeyboard::octave("voice-key")
-            .pressed(self.voice_map.preview.pitch)
-            .disabled(!enabled)
-            .on_press(cx.listener(|this, pitch: &u8, _, cx| {
-                this.preview_voice_note(*pitch, cx);
-                cx.notify();
-            }));
-        div()
-            .flex()
-            .flex_col()
-            .gap(spacing.sm)
-            .flex_shrink_0()
-            .child(Label::new(self.t(Key::VoiceMapKeyboard)).size(TextSize::Small))
-            .child(keyboard)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(spacing.sm)
-                    .child(
-                        Button::new("voice-replay", self.t(Key::TimbreMapReplay))
-                            .size(ControlSize::Small)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.preview_voice_note(PREVIEW_PITCH, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("voice-stop", self.t(Key::TimbreMapStop))
-                            .size(ControlSize::Small)
-                            .ghost()
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.voice_map.preview.stop();
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.voice_map.preview.cancelled.is_some(), |row| {
-                        row.child(
-                            Label::new(self.t(Key::VoiceMapSinging))
-                                .size(TextSize::XSmall)
-                                .color(TextColor::Muted),
-                        )
-                    }),
-            )
-            .into_any_element()
+    fn handle_voice_finder_action(&mut self, action: VoiceFinderAction, cx: &mut Context<Self>) {
+        match action {
+            VoiceFinderAction::Target(axis, choice) => self.voice_map.targets[axis] = choice,
+            VoiceFinderAction::RangeSource(source) => {
+                if source == 2 && self.voice_map.manual == (0, 0) {
+                    self.voice_map.manual = initial_manual_range(
+                        self.voice_map.manual,
+                        self.singer_target()
+                            .and_then(|track| self.session.singer_melody_span(track)),
+                    );
+                }
+                self.voice_map.range_source = source;
+            }
+            VoiceFinderAction::StepRange(low, delta) => {
+                self.voice_map.manual = step_range(self.voice_map.manual, low, delta);
+            }
+            VoiceFinderAction::MeasureRanges => self.measure_voice_ranges(cx),
+            VoiceFinderAction::CancelRangeScan => self.voice_map.cancel_range_scan(),
+            VoiceFinderAction::ClearSimilar => self.voice_map.similar_to = None,
+            VoiceFinderAction::Select(index) => self.select_voice(index, cx),
+            VoiceFinderAction::Preview(pitch) => self.preview_voice_note(pitch, cx),
+            VoiceFinderAction::StopPreview => self.voice_map.preview.stop(),
+        }
+        cx.notify();
     }
 
     fn render_voice_figure(
@@ -546,13 +439,10 @@ impl AurisApp {
             .map(|p| [p.axes.brightness, p.axes.breathiness, p.axes.depth])
             .collect();
         let (positions, extent) = plot_data(&positions);
+        let [brightness, breathiness, depth] = voice_finder::voice_axis_labels(self.language());
         let mut plot = Plot3d::new()
             .id("voice-plot-content")
-            .labels(
-                self.t(Key::VoiceAxisBrightness),
-                self.t(Key::VoiceAxisBreathiness),
-                self.t(Key::VoiceAxisDepth),
-            )
+            .labels(brightness, breathiness, depth)
             .x_range(-extent, extent)
             .y_range(-extent, extent)
             .z_range(-extent, extent)
@@ -633,7 +523,7 @@ impl AurisApp {
             well = well.tooltip(crate::ui::tooltip::text_tip(format!(
                 "{} · {}",
                 map.points()[index].name(),
-                self.voice_group_name(map, map.clusters()[index])
+                voice_group_name(self.language(), map, map.clusters()[index])
             )));
         }
         let views = SegmentedControl::new(
@@ -726,7 +616,7 @@ impl AurisApp {
                     )
                     .child(
                         div().min_w_0().truncate().child(
-                            Label::new(self.voice_group_name(map, summary.id))
+                            Label::new(voice_group_name(self.language(), map, summary.id))
                                 .size(TextSize::XSmall)
                                 .color(TextColor::Muted),
                         ),
@@ -765,47 +655,14 @@ impl AurisApp {
             .into_any_element()
     }
 
-    /// The melody the list is narrowed to: the singer track's notes, the span typed in, or
-    /// nothing.
+    /// The melody the list is narrowed to.
     fn voice_range_span(&self) -> Option<(u8, u8)> {
-        match self.voice_map.range_source {
-            1 => self
-                .singer_target()
-                .and_then(|track| self.session.singer_melody_span(track)),
-            2 => Some(self.voice_map.manual),
-            _ => None,
-        }
-    }
-
-    /// How each mapped voice holds `span`, read from the installation's range book.
-    fn voice_range_fits(&self, map: &VoiceMap, span: (u8, u8)) -> Vec<(RangeFit, Option<f64>)> {
-        map.points()
-            .iter()
-            .map(|point| {
-                let range = self
-                    .session
-                    .voice_range(&point.entry.voice, Some(&point.entry.speaker))
-                    .map(|entry| &entry.range);
-                (range_fit(range, span), range_offset(range, span))
-            })
-            .collect()
-    }
-
-    /// Where a speaker is comfortable, as a row or the inspector says it.
-    fn voice_range_text(&self, voice: &std::path::Path, speaker: &str) -> String {
-        let range = self
-            .session
-            .voice_range(voice, Some(speaker))
-            .and_then(|entry| entry.range.comfortable.or(entry.range.usable));
-        match range {
-            Some((low, high)) => format!(
-                "{} {}–{}",
-                self.t(Key::VoiceMapRange),
-                pitch_name(low),
-                pitch_name(high)
-            ),
-            None => self.t(Key::VoiceMapNoRange).to_owned(),
-        }
+        let source = self.voice_map.range_source;
+        let track_span = (source == 1)
+            .then(|| self.singer_target())
+            .flatten()
+            .and_then(|track| self.session.singer_melody_span(track));
+        voice_finder::range_span(source, track_span, self.voice_map.manual)
     }
 
     /// Measures the range of every mapped speaker not yet measured, on a worker.
@@ -859,216 +716,41 @@ impl AurisApp {
         .detach();
     }
 
-    /// The range condition: where the melody comes from, its span, and the measurement the
-    /// voices not yet measured need before the list can say whether they sing it.
-    fn render_voice_range(
-        &self,
-        map: &VoiceMap,
-        fits: Option<&RangeFits>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let spacing = self.theme.atelier.spacing;
-        let muted = |text: String| {
-            Label::new(text)
-                .size(TextSize::XSmall)
-                .color(TextColor::Muted)
-        };
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(spacing.xs)
-            .child(muted(self.t(Key::VoiceRangeLabel).to_owned()))
-            .child(
-                SegmentedControl::new(
-                    "voice-range-source",
-                    [
-                        Segment::label(self.t(Key::EnvelopeAny)),
-                        Segment::label(self.t(Key::VoiceRangeFromTrack)),
-                        Segment::label(self.t(Key::VoiceRangeManual)),
-                    ],
-                    self.voice_map.range_source,
-                )
-                .size(ControlSize::Small)
-                .on_select(cx.listener(|this, choice: &usize, _, cx| {
-                    if *choice == 2 && this.voice_map.manual == (0, 0) {
-                        this.voice_map.manual = this
-                            .singer_target()
-                            .and_then(|track| this.session.singer_melody_span(track))
-                            .unwrap_or((60, 72));
-                    }
-                    this.voice_map.range_source = *choice;
-                    cx.notify();
-                })),
-            );
-        match self.voice_map.range_source {
-            1 => {
-                let target = self.singer_target();
-                let line = match (target, self.voice_range_span()) {
-                    (Some(track), Some((low, high))) => format!(
-                        "{} {}–{}",
-                        self.project()
-                            .track(track)
-                            .map(|track| track.name.as_str())
-                            .unwrap_or_default(),
-                        pitch_name(low),
-                        pitch_name(high)
-                    ),
-                    (Some(_), None) => self.t(Key::VoiceRangeNoNotes).to_owned(),
-                    (None, _) => self.t(Key::SingerSelectTrack).to_owned(),
-                };
-                column = column.child(muted(line));
-            }
-            2 => {
-                let (low, high) = self.voice_map.manual;
-                let mut row = div().flex().flex_wrap().items_center().gap(spacing.xs);
-                for (is_low, label, pitch) in [
-                    (true, Key::VoiceRangeLowest, low),
-                    (false, Key::VoiceRangeHighest, high),
-                ] {
-                    let side = if is_low { "low" } else { "high" };
-                    row = row
-                        .child(muted(self.t(label).to_owned()))
-                        .child(
-                            Button::icon_only(
-                                SharedString::from(format!("voice-range-{side}-down")),
-                                IconName::ChevronDown,
-                            )
-                            .ghost()
-                            .size(ControlSize::Small)
-                            .tooltip(self.t(Key::VoiceRangeDown))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.voice_map.manual =
-                                        step_range(this.voice_map.manual, is_low, -1);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(Label::new(pitch_name(pitch)).mono().size(TextSize::Small))
-                        .child(
-                            Button::icon_only(
-                                SharedString::from(format!("voice-range-{side}-up")),
-                                IconName::ChevronUp,
-                            )
-                            .ghost()
-                            .size(ControlSize::Small)
-                            .tooltip(self.t(Key::VoiceRangeUp))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.voice_map.manual =
-                                        step_range(this.voice_map.manual, is_low, 1);
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                }
-                column = column.child(row);
-            }
-            _ => {}
-        }
-        if let Some(control) = &self.voice_map.range_scan {
-            column = column
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(spacing.sm)
-                        .child(div().w(gpui::rems(6.)).child(ProgressBar::new(
-                            control.completed() as f32 / control.total().max(1) as f32,
-                        )))
-                        .child(muted(format!(
-                            "{} {}/{}",
-                            self.t(Key::VoiceRangeMeasuring),
-                            control.completed(),
-                            control.total()
-                        )))
-                        .child(
-                            Button::new("voice-range-cancel", self.t(Key::Cancel))
-                                .ghost()
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.voice_map.cancel_range_scan();
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                // Measuring costs tens of seconds a speaker; say so for as long as it runs.
-                .child(muted(self.t(Key::VoiceRangeSlow).to_owned()));
-        } else if let Some(fits) = fits {
-            let unmeasured = fits
-                .iter()
-                .filter(|(fit, _)| *fit == RangeFit::Unmeasured)
-                .count()
-                .min(map.points().len());
-            if unmeasured > 0 {
-                column = column
-                    .child(muted(
-                        self.t(Key::VoiceRangeUnmeasuredCount)
-                            .replace("{count}", &unmeasured.to_string()),
-                    ))
-                    .child(
-                        Button::new(
-                            "voice-range-measure",
-                            self.t(Key::VoiceRangeMeasure)
-                                .replace("{count}", &unmeasured.to_string()),
-                        )
-                        .size(ControlSize::Small)
-                        .tooltip(self.t(Key::VoiceRangeSlow))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.measure_voice_ranges(cx);
-                            cx.notify();
-                        })),
-                    );
-            }
-        }
-        if let Some(report) = &self.voice_map.range_report {
-            if let Some(error) = &report.unsaved {
-                column = column.child(
-                    Label::new(format!("! {error}"))
-                        .size(TextSize::XSmall)
-                        .color(TextColor::Danger),
-                );
-            }
-            for failure in report.failures.iter().take(3) {
-                let who = match &failure.speaker {
-                    Some(speaker) => format!("{} / {speaker}", failure.voice),
-                    None => failure.voice.clone(),
-                };
-                column = column.child(muted(format!("{who}: {}", failure.reason)));
-            }
-        }
-        column.into_any_element()
-    }
-
     fn render_voice_finder(
         &self,
         map: &VoiceMap,
-        rows: Vec<(usize, Option<f64>)>,
+        rows: &[(usize, Option<f64>)],
+        span: Option<(u8, u8)>,
         fits: Option<&RangeFits>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let spacing = self.theme.atelier.spacing;
-        let range_section = self.render_voice_range(map, fits, cx);
-        let mut chips = div().flex().flex_wrap().gap(spacing.xs);
-        if let Some(anchor) = self.voice_map.similar_to.and_then(|i| map.points().get(i)) {
-            chips = chips.child(
-                Button::new(
-                    "voice-similar-chip",
-                    format!("{}: {}", self.t(Key::VoiceMapNearest), anchor.name()),
-                )
-                .icon_after(IconName::Close)
-                .size(ControlSize::Small)
-                .tooltip(self.t(Key::TimbreRemoveCondition))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.voice_map.similar_to = None;
-                    cx.notify();
-                })),
-            );
-        }
-        let list_id = if self.voice_map.similar_to.is_some() {
-            "voice-neighbors"
-        } else {
-            "voice-all"
+        let controls = self.voice_finder_controls(cx);
+        let language = self.language();
+        let target = self.singer_target();
+        let similar_to = self.voice_map.similar_to;
+        let list_id = voice_finder::voice_list_id(similar_to);
+        let range = RangeControls {
+            source: self.voice_map.range_source,
+            manual: self.voice_map.manual,
+            track: target.map(|track| {
+                self.project()
+                    .track(track)
+                    .map(|track| track.name.as_str())
+                    .unwrap_or_default()
+            }),
+            track_span: span,
+            scan: self.voice_map.range_scan.as_deref(),
+            report: self.voice_map.range_report.as_ref(),
+            fits,
+        };
+        let voices = VoiceRows {
+            session: &self.session,
+            map,
+            rows,
+            fits,
+            selected: self.voice_map.selected,
+            similar_to,
         };
         div()
             .id("voice-finder")
@@ -1079,9 +761,18 @@ impl AurisApp {
             .min_w_0()
             .min_h_0()
             .child(SectionHeader::new(self.t(Key::VoiceMapVoices)))
-            .child(self.render_voice_targets(cx))
-            .child(range_section)
-            .child(chips)
+            .child(voice_finder::render_targets(
+                &controls,
+                language,
+                self.voice_map.targets,
+                spacing.xs,
+            ))
+            .child(voice_finder::render_range(
+                &controls, language, &range, spacing.xs,
+            ))
+            .child(div().flex().flex_wrap().gap(spacing.xs).children(
+                voice_finder::render_similarity_chip(&controls, language, map, similar_to),
+            ))
             .child(
                 div()
                     .id(list_id)
@@ -1090,47 +781,7 @@ impl AurisApp {
                     .min_h(gpui::rems(10.))
                     .p(spacing.xs)
                     .overflow_y_scroll()
-                    .children(rows.into_iter().map(|(i, distance)| {
-                        let point = &map.points()[i];
-                        let group = map.clusters()[i];
-                        let mut row = ListItem::new(
-                            SharedString::from(format!("{list_id}-{i}")),
-                            point.name().to_owned(),
-                        )
-                        .selected(self.voice_map.selected == Some(i))
-                        .icon(IconName::Mic)
-                        .icon_color(self.theme.atelier.categorical(group))
-                        .description(match fits {
-                            Some(_) => format!(
-                                "{} · {}",
-                                point.entry.voice_name,
-                                self.voice_range_text(&point.entry.voice, &point.entry.speaker)
-                            ),
-                            None => point.entry.voice_name.clone(),
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_voice(i, cx);
-                            cx.notify();
-                        }));
-                        if let Some((fit, _)) = fits.and_then(|fits| fits.get(i)) {
-                            row = row.trailing(
-                                Label::new(self.t(fit_label(*fit)))
-                                    .size(TextSize::XSmall)
-                                    .color(match fit {
-                                        RangeFit::Outside => TextColor::Danger,
-                                        _ => TextColor::Muted,
-                                    }),
-                            );
-                        } else if let Some(distance) = distance {
-                            row = row.trailing(
-                                Label::new(format!("{distance:.2}"))
-                                    .mono()
-                                    .size(TextSize::XSmall)
-                                    .color(TextColor::Muted),
-                            );
-                        }
-                        row
-                    })),
+                    .children(voice_finder::render_rows(&controls, language, &voices)),
             )
     }
 
@@ -1159,11 +810,6 @@ impl AurisApp {
                 |p| p.name().to_owned(),
             )));
         if let Some((index, point)) = shown.zip(point) {
-            let axes = point.axes;
-            let range = self
-                .session
-                .voice_range(&point.entry.voice, Some(&point.entry.speaker))
-                .and_then(|entry| entry.range.comfortable.or(entry.range.usable));
             inspector = inspector
                 .child(
                     Label::new(point.entry.voice_name.clone())
@@ -1171,33 +817,26 @@ impl AurisApp {
                         .color(TextColor::Muted),
                 )
                 .child(
-                    Label::new(self.voice_group_name(map, map.clusters()[index]))
-                        .size(TextSize::XSmall)
-                        .color(TextColor::Muted),
-                )
-                .child(
-                    Label::new(format!(
-                        "{} {:.0}% · {} {:.0}% · {} {:.0}%",
-                        self.t(Key::VoiceAxisBrightness),
-                        axis_percent(axes.brightness),
-                        self.t(Key::VoiceAxisBreathiness),
-                        axis_percent(axes.breathiness),
-                        self.t(Key::VoiceAxisDepth),
-                        axis_percent(axes.depth),
+                    Label::new(voice_group_name(
+                        self.language(),
+                        map,
+                        map.clusters()[index],
                     ))
                     .size(TextSize::XSmall)
                     .color(TextColor::Muted),
                 )
                 .child(
-                    Label::new(match range {
-                        Some((low, high)) => format!(
-                            "{} {}–{}",
-                            self.t(Key::VoiceMapRange),
-                            pitch_name(low),
-                            pitch_name(high)
-                        ),
-                        None => self.t(Key::VoiceMapNoRange).to_owned(),
-                    })
+                    Label::new(axis_summary(self.language(), point))
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Muted),
+                )
+                .child(
+                    Label::new(voice_range_text(
+                        &self.session,
+                        self.language(),
+                        &point.entry.voice,
+                        &point.entry.speaker,
+                    ))
                     .size(TextSize::XSmall)
                     .color(TextColor::Muted),
                 );
@@ -1206,7 +845,16 @@ impl AurisApp {
             .map(|track| auris_i18n::messages::voice_target(self.language(), &track.name))
             .unwrap_or_else(|| self.t(Key::SingerSelectTrack).to_string());
         inspector
-            .child(self.render_voice_keyboard(cx))
+            .child(voice_finder::render_keyboard(
+                &self.voice_finder_controls(cx),
+                self.language(),
+                &KeyboardControls {
+                    enabled: shown.is_some(),
+                    pressed: self.voice_map.preview.pitch,
+                    singing: self.voice_map.preview.cancelled.is_some(),
+                },
+                spacing.sm,
+            ))
             .child(
                 Button::new("voice-use", self.t(Key::VoiceMapUse))
                     .primary()
@@ -1261,13 +909,13 @@ impl AurisApp {
                 let targets = voice_targets(self.voice_map.targets);
                 let mut rows = voice_rows(map, self.voice_map.similar_to, &targets);
                 let span = self.voice_range_span();
-                let fits = span.map(|span| self.voice_range_fits(map, span));
+                let fits = span.map(|span| voice_range_fits(&self.session, map, span));
                 if let Some(fits) = &fits {
                     rank_by_range(&mut rows, fits);
                 }
                 let ranked = !targets.is_empty() || fits.is_some();
                 let figure = self.render_voice_figure(map, &rows, ranked, cx);
-                let finder = self.render_voice_finder(map, rows, fits.as_deref(), cx);
+                let finder = self.render_voice_finder(map, &rows, span, fits.as_deref(), cx);
                 let inspector = self.render_voice_inspector(map, cx);
                 let width = window.viewport_size().width;
                 let body = div()

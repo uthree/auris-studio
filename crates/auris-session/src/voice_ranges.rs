@@ -331,6 +331,7 @@ pub(crate) struct RangeScanVoice {
 /// Every speaker a range scan measures, captured on the session thread for a worker.
 pub struct VoiceRangeScanJob {
     pub(crate) voices: Vec<RangeScanVoice>,
+    pub(crate) retain_models: bool,
 }
 
 /// What a finished range scan left behind, once the session has kept it.
@@ -424,7 +425,9 @@ impl VoiceRangeScanJob {
                     }),
                 }
             }
-            result.loaded.push(loaded);
+            if self.retain_models {
+                result.loaded.push(loaded);
+            }
             if result.cancelled {
                 break;
             }

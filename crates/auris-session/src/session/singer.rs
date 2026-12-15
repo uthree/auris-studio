@@ -149,7 +149,7 @@ pub struct SingerFramesExportResult {
 pub struct SingerVoiceLoadJob {
     owner: Arc<auris_core::PluginRegistry>,
     revision: u64,
-    generation: u64,
+    generation: Option<u64>,
     path: PathBuf,
     acceleration: auris_singer::Acceleration,
     access: VoicePathAccess,
@@ -160,7 +160,7 @@ pub struct SingerVoiceLoadJob {
 pub struct SingerVoiceLoadResult {
     owner: Arc<auris_core::PluginRegistry>,
     revision: u64,
-    generation: u64,
+    generation: Option<u64>,
     path: PathBuf,
     acceleration: auris_singer::Acceleration,
     access: VoicePathAccess,
@@ -1384,11 +1384,7 @@ impl Session {
         &mut self,
         result: SingerVoiceLoadResult,
     ) -> Option<SingerVoiceLoadResult> {
-        if !Arc::ptr_eq(&self.registry, &result.owner)
-            || self.revision != result.revision
-            || self.acceleration != result.acceleration
-            || self.voice_load_generations.get(&result.path).copied() != Some(result.generation)
-        {
+        if !self.voice_load_is_current(&result) {
             return None;
         }
         if result.loaded.stamp.is_some() {
@@ -1396,6 +1392,15 @@ impl Session {
                 .insert(result.path.clone(), result.loaded.clone());
         }
         Some(result)
+    }
+
+    fn voice_load_is_current(&self, result: &SingerVoiceLoadResult) -> bool {
+        Arc::ptr_eq(&self.registry, &result.owner)
+            && self.revision == result.revision
+            && self.acceleration == result.acceleration
+            && result.generation.is_some_and(|generation| {
+                self.voice_load_generations.get(&result.path).copied() == Some(generation)
+            })
     }
 
     /// Detaches other resident voice models so a memory-constrained frontend can release them
@@ -1417,19 +1422,34 @@ impl Session {
         file: &Path,
         access: VoicePathAccess,
     ) -> SingerVoiceLoadJob {
-        let generation = self
+        let generation = *self
             .voice_load_generations
             .entry(file.to_path_buf())
             .and_modify(|generation| *generation = generation.wrapping_add(1))
             .or_insert(1);
+        self.capture_singer_voice_load(file, access, Some(generation))
+    }
+
+    // Catalog scans open and release each model on their worker. They neither hold the cache
+    // alive nor supersede a load that can return a lease to the session.
+    pub(super) fn begin_catalog_scan_voice_load(&self, file: &Path) -> SingerVoiceLoadJob {
+        self.capture_singer_voice_load(file, VoicePathAccess::Automatic, None)
+    }
+
+    fn capture_singer_voice_load(
+        &self,
+        file: &Path,
+        access: VoicePathAccess,
+        generation: Option<u64>,
+    ) -> SingerVoiceLoadJob {
         SingerVoiceLoadJob {
             owner: Arc::clone(&self.registry),
             revision: self.revision,
-            generation: *generation,
+            generation,
             path: file.to_path_buf(),
             acceleration: self.acceleration,
             access,
-            cached: self.voices.get(file).cloned(),
+            cached: generation.and_then(|_| self.voices.get(file).cloned()),
         }
     }
 
@@ -1480,12 +1500,7 @@ impl Session {
         speaker: Option<&str>,
     ) -> Result<(), SessionError> {
         self.require_singer(track)?;
-        if !Arc::ptr_eq(&self.registry, &voice_load.owner)
-            || self.revision != voice_load.revision
-            || self.acceleration != voice_load.acceleration
-            || self.voice_load_generations.get(&voice_load.path).copied()
-                != Some(voice_load.generation)
-        {
+        if !self.voice_load_is_current(voice_load) {
             return Err(auris_singer::SingError::Cancelled.into());
         }
         voice_load.speaker_id(speaker)?;
@@ -1896,11 +1911,7 @@ impl Session {
         seed: Option<u64>,
         voice_load: &SingerVoiceLoadResult,
     ) -> Result<SingPlan, SessionError> {
-        if !Arc::ptr_eq(&self.registry, &voice_load.owner)
-            || self.revision != voice_load.revision
-            || self.acceleration != voice_load.acceleration
-            || self.voice_load_generations.get(&voice_load.path).copied()
-                != Some(voice_load.generation)
+        if !self.voice_load_is_current(voice_load)
             || matches!(voice_load.access, VoicePathAccess::Automatic)
                 && !voice_load.loaded.automatic_access_safe
         {
@@ -2732,6 +2743,10 @@ fn loaded_voice(model: VoiceModel, stamp: Option<VoiceStamp>) -> LoadedVoice {
 }
 
 impl SingerVoiceLoadJob {
+    pub(crate) fn entry_path(&self) -> Result<Cow<'_, Path>, SessionError> {
+        voice_entry_for_access(&self.path, self.access)
+    }
+
     /// Loads or revalidates the captured voice without blocking the session thread.
     pub fn run(
         self,

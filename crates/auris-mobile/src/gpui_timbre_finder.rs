@@ -20,7 +20,7 @@ mod labels;
 #[path = "gpui_timbre_metadata.rs"]
 mod metadata;
 #[path = "../../auris-gpui/src/ui/timbre_plot.rs"]
-mod plot;
+pub(super) mod plot;
 #[path = "../../auris-gpui/src/ui/timbre_search.rs"]
 mod search;
 #[path = "gpui_timbre_plot.rs"]
