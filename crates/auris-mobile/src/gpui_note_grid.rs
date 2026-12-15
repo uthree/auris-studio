@@ -823,7 +823,13 @@ impl PianoRoll {
             return div();
         };
         let drum = editor.is_drum();
-        let key_width = px(if drum { 93. } else { 39. });
+        let key_width = px(if drum {
+            93.
+        } else if editor.session().tuning().is_standard() {
+            39.
+        } else {
+            78.
+        });
         // Reserve the same space for painting, hit testing and timeline zoom.
         let rail = compact && width >= px(500.);
         let rail_width = px(224.);
@@ -881,7 +887,13 @@ impl PianoRoll {
         let page_controls = if drum {
             (pages > 1).then(|| drum_page_controls(editor.track(), page, pages, cx))
         } else {
-            Some(Self::octave_controls(octave, cx))
+            let page_label = if editor.session().tuning().is_twelve_tone() {
+                format!("{} {octave}", Key::MidiOctave.get(ui_language()))
+            } else {
+                // Twelve keys per page need not span one sounding octave.
+                format!("{}–{}", rows.last().unwrap().pitch, rows[0].pitch)
+            };
+            Some(Self::octave_controls(octave, page_label, cx))
         };
         let rows: Vec<_> = rows.into_iter().skip(page * 12).take(12).collect();
         let editable = self.grid.layer.editable();
@@ -938,7 +950,10 @@ impl PianoRoll {
         let playhead = self.playhead.map(|position| position - clip_start);
         let pitches: Rc<[u8]> = rows.iter().map(|row| row.pitch).collect::<Vec<_>>().into();
         let row_count = rows.len();
-        let dark: Vec<_> = rows.iter().map(|row| row.dark).collect();
+        let shading: Vec<_> = rows
+            .iter()
+            .map(|row| (row.dark, row.period_start))
+            .collect();
         let hit_pitches = pitches.clone();
         let hit_notes = notes.clone();
         let stroke = self
@@ -1001,7 +1016,7 @@ impl PianoRoll {
                             snap_ends,
                             pitches: &pitches,
                         };
-                        paint_grid(window, grid, &dark, &drawn_beats, clip_start, playhead);
+                        paint_grid(window, grid, &shading, &drawn_beats, clip_start, playhead);
                         if !lines.is_empty() {
                             let accent = rgb(0x64c8ff).into();
                             super::roll_glissando::paint_runs(
@@ -1611,7 +1626,7 @@ impl PianoRoll {
         }
     }
 
-    fn octave_controls(octave: i8, cx: &Context<Self>) -> Div {
+    fn octave_controls(octave: i8, page_label: String, cx: &Context<Self>) -> Div {
         let shift = |id, label, target| {
             let available = ROLL_OCTAVES.contains(&target);
             button(id, label)
@@ -1631,12 +1646,7 @@ impl PianoRoll {
             .gap(px(6.))
             .flex_shrink_0()
             .child(shift("octave-down", "−", octave - 1))
-            .child(
-                div()
-                    .min_w(px(65.))
-                    .text_center()
-                    .child(format!("{} {octave}", Key::MidiOctave.get(ui_language()))),
-            )
+            .child(div().min_w(px(65.)).text_center().child(page_label))
             .child(shift("octave-up", "+", octave + 1))
     }
 
@@ -2833,12 +2843,12 @@ fn pinch_surface(
 fn paint_grid(
     window: &mut Window,
     grid: Grid<'_>,
-    dark: &[bool],
+    shading: &[(bool, bool)],
     beats: &[Beat],
     clip_start: Ticks,
     playhead: Option<Ticks>,
 ) {
-    for (row, black_key) in dark.iter().enumerate() {
+    for (row, &(black_key, period_start)) in shading.iter().enumerate() {
         let y = grid.area.origin.y + grid.row_height() * row as f32;
         let area = Bounds {
             origin: point(grid.area.origin.x, y),
@@ -2847,10 +2857,17 @@ fn paint_grid(
                 (grid.row_height() - px(1.)).max(px(0.)),
             ),
         };
-        window.paint_quad(fill(
-            area,
-            rgb(if *black_key { 0x292e39 } else { 0x343b49 }),
-        ));
+        window.paint_quad(fill(area, rgb(if black_key { 0x292e39 } else { 0x343b49 })));
+        if period_start {
+            let height = px(2.).min(grid.row_height());
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(grid.area.origin.x, y + grid.row_height() - height),
+                    size: size(grid.area.size.width, height),
+                },
+                rgb(0x75859c),
+            ));
+        }
     }
     let start = grid.start;
     let mut line = |position, width, color| {

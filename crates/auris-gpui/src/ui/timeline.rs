@@ -156,15 +156,7 @@ impl PitchView {
     }
 }
 
-/// `true` when `pitch` is a black key, used to tint alternating rows.
-pub fn is_black_key(pitch: u8) -> bool {
-    matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
-}
-
-/// Scientific pitch name for a MIDI note, e.g. 60 is `C4`.
-pub fn pitch_name(pitch: u8) -> String {
-    auris_session::prelude::midi_name(i32::from(pitch))
-}
+pub use super::key_face::{is_black_key, pitch_name};
 
 #[cfg(test)]
 mod tests {

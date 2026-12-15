@@ -72,7 +72,12 @@ fn reference_pan(
 impl PianoRoll {
     pub(crate) fn reference_grid(&self, d: &Draft, cx: &Context<Self>) -> Div {
         let pitches: [u8; 12] = std::array::from_fn(|i| d.low + 11 - i as u8);
-        let dark = pitches.map(|p| matches!(p % 12, 1 | 3 | 6 | 8 | 10));
+        // A reference is standalone MIDI, independent of the open project's tuning.
+        let tuning = auris_session::prelude::Tuning::standard();
+        let shading = pitches.map(|p| {
+            let face = crate::editor::key_face::key_face(&tuning, p);
+            (face.black, face.period_start)
+        });
         let start = Ticks(d.start);
         let length = Ticks(d.span);
         let snap = NoteSnap {
@@ -131,7 +136,7 @@ impl PianoRoll {
                             snap_ends: true,
                             pitches: &pitches,
                         };
-                        paint_grid(window, grid, &dark, &beats, Ticks::ZERO, None);
+                        paint_grid(window, grid, &shading, &beats, Ticks::ZERO, None);
                         if let Some(g) = drag
                             && matches!(g.action, DragAction::Band)
                             && g.moved()

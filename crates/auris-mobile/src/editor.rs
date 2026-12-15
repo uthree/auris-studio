@@ -28,6 +28,10 @@ mod audio_check;
 #[path = "agent_analysis.rs"]
 pub(super) mod agent_analysis;
 
+#[path = "../../auris-gpui/src/ui/key_face.rs"]
+#[allow(dead_code)] // The mobile keyboard only builds faces for the visible page.
+pub(super) mod key_face;
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
@@ -46,6 +50,9 @@ pub(super) struct Row {
     pub(super) label: String,
     /// Shaded like a black key.
     pub(super) dark: bool,
+    /// The tuning's period boundary, independent of the visible MIDI page.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) period_start: bool,
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) lane: Option<(u64, String)>,
 }
@@ -649,14 +656,20 @@ impl Editor {
         if self.is_drum() {
             return self.drum_rows();
         }
+        let tuning = self.session.tuning();
         pitches
             .rev()
-            .map(|pitch| Row {
-                pitch,
-                label: midi_name(i32::from(pitch)),
-                dark: matches!(pitch % 12, 1 | 3 | 6 | 8 | 10),
-                #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
-                lane: None,
+            .map(|pitch| {
+                let face = key_face::key_face(tuning, pitch);
+                Row {
+                    pitch,
+                    label: key_face::sounding_name(tuning, pitch),
+                    dark: face.black,
+                    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+                    period_start: face.period_start,
+                    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+                    lane: None,
+                }
             })
             .collect()
     }
@@ -678,6 +691,8 @@ impl Editor {
                     midi_name(i32::from(lane.note))
                 },
                 dark: false,
+                #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+                period_start: false,
             })
             .collect()
     }
@@ -4743,6 +4758,31 @@ mod tests {
         editor.save().unwrap();
         let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         assert_eq!(reopened.timeline_end(), start + Ticks::QUARTER);
+    }
+
+    #[test]
+    fn tuning_changes_key_faces_without_remapping_note_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let normal = editor.octave_rows(4);
+        assert!(normal[10].dark);
+        editor
+            .session
+            .set_tuning_preset(auris_session::prelude::TuningPreset::Edo(31))
+            .unwrap();
+        let rows = editor.octave_rows(4);
+        assert_eq!(rows[10].pitch, 61);
+        assert_eq!(rows[10].label, "C4 +39¢");
+        assert!(!rows[10].dark);
+        assert!(rows[11].period_start);
+        assert!(!editor.octave_rows(5)[11].period_start);
+        editor
+            .toggle_roll_note(Ticks::ZERO, Ticks(STEP_TICKS), rows[10].pitch)
+            .unwrap();
+        assert!(editor.notes().eq([(0, 61)]));
+        editor.undo();
+        editor.undo();
+        assert_eq!(editor.octave_rows(4)[10].label, normal[10].label);
     }
 
     #[test]
