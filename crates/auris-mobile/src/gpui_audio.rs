@@ -23,8 +23,22 @@ const POLL_INTERVAL: Duration = Duration::from_millis(33);
 const AUDITION_LENGTH: Duration = Duration::from_millis(220);
 const AUDITION_TAIL: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Sounding {
+    Note(TrackId, u8),
+    Selection,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StopReason {
+    Explicit,
+    #[cfg(target_os = "android")]
+    KeepOutput,
+    Idle,
+}
+
 struct Audition {
-    note: Option<(TrackId, u8)>,
+    sounding: Option<Sounding>,
     release_at: Instant,
 }
 
@@ -60,7 +74,12 @@ impl AudioState {
     }
 
     pub(super) fn sounding(&self, track: TrackId, pitch: u8) -> bool {
-        self.audition.as_ref().and_then(|preview| preview.note) == Some((track, pitch))
+        self.audition.as_ref().and_then(|preview| preview.sounding)
+            == Some(Sounding::Note(track, pitch))
+    }
+
+    pub(super) fn previewing_selection(&self) -> bool {
+        self.audition.as_ref().and_then(|preview| preview.sounding) == Some(Sounding::Selection)
     }
 
     #[cfg(target_os = "android")]
@@ -211,8 +230,27 @@ impl PianoRoll {
         match self.start_output(|editor| editor.audition_note(pitch, velocity)) {
             Ok(track) => {
                 self.audio.audition = Some(Audition {
-                    note: Some((track, pitch)),
+                    sounding: Some(Sounding::Note(track, pitch)),
                     release_at: Instant::now() + AUDITION_LENGTH,
+                });
+                self.ensure_audio_poll(cx);
+            }
+            Err(error) => self.message = Some(error.to_string().into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn audition_selection(
+        &mut self,
+        notes: &[crate::editor::RollNote],
+        cx: &mut Context<Self>,
+    ) {
+        self.release_audition();
+        match self.start_output(|editor| editor.audition_selection(notes)) {
+            Ok(duration) => {
+                self.audio.audition = Some(Audition {
+                    sounding: Some(Sounding::Selection),
+                    release_at: Instant::now() + duration,
                 });
                 self.ensure_audio_poll(cx);
             }
@@ -260,7 +298,7 @@ impl PianoRoll {
     pub(super) fn stop_transport(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "android")]
         if self.keeps_output_open() {
-            if let Err(error) = self.finish_transport(true) {
+            if let Err(error) = self.finish_transport(StopReason::KeepOutput) {
                 self.message = Some(error.to_string().into());
             }
             cx.notify();
@@ -280,17 +318,20 @@ impl PianoRoll {
             .audio
             .audition
             .as_mut()
-            .and_then(|preview| preview.note.take());
-        if let Some((track, pitch)) = note
+            .and_then(|preview| preview.sounding.take());
+        if let Some(active) = note
             && let Ok(editor) = &mut self.editor
         {
-            editor.release_note(track, pitch);
+            match active {
+                Sounding::Note(track, pitch) => editor.release_note(track, pitch),
+                Sounding::Selection => editor.release_selection(),
+            }
         }
         note.is_some()
     }
 
     pub(super) fn suspend_audio(&mut self) -> Result<()> {
-        self.finish_transport(false)
+        self.finish_transport(StopReason::Explicit)
     }
 
     #[cfg(target_os = "android")]
@@ -300,7 +341,11 @@ impl PianoRoll {
         self.suspend_audio()
     }
 
-    fn finish_transport(&mut self, keep_output: bool) -> Result<()> {
+    fn finish_transport(&mut self, reason: StopReason) -> Result<()> {
+        #[cfg(target_os = "android")]
+        let keep_output = reason == StopReason::KeepOutput;
+        #[cfg(not(target_os = "android"))]
+        let keep_output = false;
         #[cfg(target_os = "android")]
         {
             self.agent.midi_render = None;
@@ -317,7 +362,11 @@ impl PianoRoll {
         if !keep_output {
             self.audio.poll.take();
         }
-        self.release_audition();
+        // Releasing an idle stream must not cancel a cold model still warming
+        // the cache. Explicit stops and focus loss always cancel pending taps.
+        if reason != StopReason::Idle {
+            self.release_audition();
+        }
         self.audio.audition = None;
         self.audio.stop_reference_audio();
 
@@ -475,7 +524,10 @@ impl PianoRoll {
         let idle = idle && !self.keeps_output_open();
         if idle {
             self.detach_poll();
-            self.stop_audio(cx);
+            if let Err(error) = self.finish_transport(StopReason::Idle) {
+                self.message = Some(error.to_string().into());
+            }
+            cx.notify();
             return false;
         }
         if repaint {

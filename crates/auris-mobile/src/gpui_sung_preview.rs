@@ -169,7 +169,7 @@ impl PianoRoll {
         }) {
             Ok(()) => {
                 self.audio.audition = Some(Audition {
-                    note: Some((track, pitch)),
+                    sounding: Some(super::Sounding::Note(track, pitch)),
                     release_at: Instant::now() + duration,
                 });
                 self.ensure_audio_poll(cx);

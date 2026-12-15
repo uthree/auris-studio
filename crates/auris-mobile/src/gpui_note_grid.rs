@@ -2296,9 +2296,10 @@ impl PianoRoll {
         drum: bool,
         cx: &mut Context<Self>,
     ) {
+        let is_move = matches!(operation, RollEdit::Move { .. });
+        let group = self.grid.selected.len() > 1 && self.grid.selected.contains(&note);
         if let RollEdit::Move { delta, pitch } = operation
-            && self.grid.selected.len() > 1
-            && self.grid.selected.contains(&note)
+            && group
         {
             let selected = self.grid.selected.clone();
             let pitch = if drum {
@@ -2311,6 +2312,18 @@ impl PianoRoll {
             self.edit(|editor| editor.edit_roll_note(note, operation), cx);
         }
         self.refresh_selected_notes();
+        if is_move && self.message.is_none() {
+            if group {
+                self.audition_selection(&self.grid.selected.clone(), cx);
+            } else if let Some(current) = self
+                .editor
+                .as_ref()
+                .ok()
+                .and_then(|editor| editor.roll_notes().nth(note.index))
+            {
+                self.audition_roll_note(current, AUDITION_VELOCITY, cx);
+            }
+        }
     }
 
     fn refresh_selected_notes(&mut self) {
@@ -2524,6 +2537,30 @@ impl PianoRoll {
                     )
                     .child(undo)
                     .child(redo)
+                    .when(
+                        selected.len() > 1 || self.audio.previewing_selection(),
+                        |row| {
+                            let stop = self.audio.previewing_selection();
+                            let label = if stop {
+                                Key::TimbreMapStop
+                            } else {
+                                Key::PhysicalAudition
+                            };
+                            let notes = selected.clone();
+                            row.child(
+                                button("audition-selection", label.get(ui_language())).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        if view.audio.previewing_selection() {
+                                            view.release_audition();
+                                            cx.notify();
+                                        } else if !stop {
+                                            view.audition_selection(&notes, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                        },
+                    )
                     .children(lyric)
                     .when(
                         selected.len() == 1

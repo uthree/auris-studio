@@ -813,6 +813,18 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn roll_preview(
+        &self,
+        notes: &[RollNote],
+    ) -> Result<auris_session::NoteSelectionPreview> {
+        let clip = self.roll_selection_clip(notes)?;
+        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
+        self.session
+            .note_selection_preview(clip, &indices)
+            .ok_or_else(|| "Select notes to preview".into())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     fn roll_selection_clip(&self, notes: &[RollNote]) -> Result<ClipId> {
         let clip = notes.first().ok_or("Select at least one note")?.clip;
         let active: Vec<_> = self.roll_notes().collect();
@@ -3682,6 +3694,30 @@ impl Editor {
         feature = "gpui-desktop-probe",
         all(target_os = "android", feature = "gpui-experiment")
     ))]
+    pub(super) fn audition_selection(&mut self, notes: &[RollNote]) -> Result<std::time::Duration> {
+        self.roll_selection_clip(notes)?;
+        self.start_audio()?;
+        // The output may have reopened at a different device rate.
+        let preview = self.roll_preview(notes)?;
+        let duration = std::time::Duration::from_secs_f64(
+            preview.duration_frames() as f64 / self.session.sample_rate(),
+        );
+        self.session.play_note_selection_preview(&preview);
+        Ok(duration)
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn release_selection(&mut self) {
+        self.session.stop_note_selection_preview();
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
     pub(super) fn audition_note(&mut self, pitch: u8, velocity: f32) -> Result<TrackId> {
         let track = self.track();
         self.start_audio()?;
@@ -4794,6 +4830,14 @@ mod tests {
             .move_roll_notes(&notes, Ticks::ZERO - BAR, 70)
             .unwrap();
         assert!(editor.notes().eq([(0, 123), (2, 127)]));
+        assert!(editor.roll_preview(&notes).is_err());
+        let moved: Vec<_> = editor.roll_notes().collect();
+        let before = editor.session.revision();
+        let preview = editor.roll_preview(&moved).unwrap();
+        assert_eq!(preview.notes[0].pitch, 123);
+        assert_eq!(preview.notes[1].pitch, 127);
+        assert_eq!(preview.notes[1].start, cell * 2);
+        assert_eq!(editor.session.revision(), before);
         editor.undo();
         assert!(editor.roll_notes().eq(notes));
     }
