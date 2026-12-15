@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+#[path = "gpui_reference_grid.rs"]
+mod reference_grid;
 #[path = "gpui_sung_pitch.rs"]
 mod sung;
 use super::roll_drum::{HIT_WIDTH, paint_hit, paint_step, stroke_cell, stroke_cells, swept};
@@ -439,7 +442,7 @@ impl GridState {
 }
 
 #[derive(Clone, Copy)]
-struct NoteDrag {
+pub(crate) struct NoteDrag {
     origin: Point<Pixels>,
     current: Point<Pixels>,
     action: DragAction,
@@ -519,6 +522,27 @@ fn tick_in_bar(area: Bounds<Pixels>, x: Pixels, length: Ticks) -> Ticks {
 }
 
 impl Grid<'_> {
+    fn note_action(
+        self,
+        held: Option<RollNote>,
+        position: Point<Pixels>,
+        velocity: bool,
+        drum: bool,
+        clip_length: Ticks,
+    ) -> DragAction {
+        held.map_or(DragAction::Create, |note| {
+            if velocity {
+                DragAction::Velocity(note)
+            } else {
+                let end = self.x((note.start + note.length).min(clip_length));
+                if !drum && position.x >= end - px(resize_grab(end - self.x(note.start))) {
+                    DragAction::Resize(note)
+                } else {
+                    DragAction::Move(note)
+                }
+            }
+        })
+    }
     fn run_y(self, pitch: f32) -> Pixels {
         self.area.origin.y
             + self.row_height()
@@ -1310,20 +1334,8 @@ impl PianoRoll {
                         {
                             view.grid.selected = vec![note];
                         }
-                        let action = held.map_or(DragAction::Create, |note| {
-                            if view.grid.velocity {
-                                DragAction::Velocity(note)
-                            } else {
-                                let end = grid.x((note.start + note.length).min(clip_length));
-                                if !drum
-                                    && position.x >= end - px(resize_grab(end - grid.x(note.start)))
-                                {
-                                    DragAction::Resize(note)
-                                } else {
-                                    DragAction::Move(note)
-                                }
-                            }
-                        });
+                        let action =
+                            grid.note_action(held, position, view.grid.velocity, drum, clip_length);
                         view.grid.note_drag = Some(NoteDrag {
                             origin: position,
                             current: position,

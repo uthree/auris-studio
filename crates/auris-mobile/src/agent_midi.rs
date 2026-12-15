@@ -10,7 +10,6 @@ pub(super) const PAGE: i64 = STEP * 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
-    Cell(u8, i64),
     Page(i64),
     Octave(i16),
     Part(isize),
@@ -33,6 +32,11 @@ pub(super) struct Draft {
     pub selected: Option<usize>,
     pub low: u8,
     pub start: i64,
+    pub step: i64,
+    #[cfg(target_os = "android")]
+    pub velocity: bool,
+    #[cfg(target_os = "android")]
+    pub drag: Option<crate::gpui_roll::NoteDrag>,
     undo: Vec<(usize, Change)>,
 }
 
@@ -46,6 +50,11 @@ impl Draft {
             selected: None,
             low: 60,
             start: 0,
+            step: STEP,
+            #[cfg(target_os = "android")]
+            velocity: false,
+            #[cfg(target_os = "android")]
+            drag: None,
             undo: vec![],
         };
         draft.first();
@@ -116,7 +125,52 @@ impl Draft {
             n.phoneme_seconds.clear();
         }
     }
+    /// Commit one completed gesture, retaining lyrics and performance data.
+    pub fn commit_note(&mut self, edit: crate::editor::RollNote) {
+        let i = edit.index;
+        if i > self.notes().len()
+            || edit.length.0 <= 0
+            || edit.start.0 < 0
+            || edit.start.0 + edit.length.0 > Ticks::QUARTER.0 * 1_000_000
+        {
+            return;
+        }
+        let mut note = if let Some(n) = self.notes().get(i) {
+            n.clone()
+        } else {
+            if self
+                .score
+                .tracks
+                .iter()
+                .map(|t| t.notes.len())
+                .sum::<usize>()
+                >= MAX_REFERENCE_NOTES
+            {
+                return;
+            }
+            Note::new(edit.pitch, edit.start, edit.length)
+        };
+        note.start = edit.start;
+        note.length = edit.length;
+        note.pitch = edit.pitch;
+        note.velocity = edit.velocity;
+        self.selected = Some(i);
+        if self.notes().get(i) == Some(&note) {
+            return;
+        }
+        self.remember(i, false);
+        let notes = &mut self.score.tracks[self.track].notes;
+        if i == notes.len() {
+            notes.push(note);
+        } else {
+            notes[i] = note;
+        }
+    }
     pub fn apply(&mut self, action: Action) {
+        #[cfg(target_os = "android")]
+        {
+            self.drag = None;
+        }
         use Action::*;
         match action {
             Page(d) => {
@@ -133,37 +187,6 @@ impl Draft {
                     .saturating_add_signed(d)
                     .min(self.score.tracks.len() - 1);
                 self.first();
-            }
-            Cell(p, t) => {
-                let hit = self
-                    .notes()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| {
-                        n.pitch == p && n.start.0 < t + STEP && n.start.0 + n.length.0 > t
-                    })
-                    .min_by_key(|(_, n)| n.start.0.abs_diff(t))
-                    .map(|(i, _)| i);
-                if hit.is_some() {
-                    self.selected = hit;
-                    return;
-                }
-                if self
-                    .score
-                    .tracks
-                    .iter()
-                    .map(|t| t.notes.len())
-                    .sum::<usize>()
-                    >= MAX_REFERENCE_NOTES
-                {
-                    return;
-                }
-                let i = self.notes().len();
-                self.remember(i, false);
-                self.score.tracks[self.track]
-                    .notes
-                    .push(Note::new(p, Ticks(t), Ticks(STEP)));
-                self.selected = Some(i);
             }
             Undo => {
                 if let Some((track, change)) = self.undo.pop() {
@@ -198,10 +221,10 @@ impl Draft {
                 let end = Ticks::QUARTER.0 * 1_000_000;
                 match action {
                     Pitch(d) => n.pitch = (n.pitch as i16 + d).clamp(0, 127) as u8,
-                    Move(d) => n.start.0 = (n.start.0 + d * STEP).clamp(0, end - n.length.0),
+                    Move(d) => n.start.0 = (n.start.0 + d * self.step).clamp(0, end - n.length.0),
                     Length(d) => {
-                        n.length.0 =
-                            (n.length.0 + d * STEP).clamp(STEP.min(n.length.0), end - n.start.0)
+                        n.length.0 = (n.length.0 + d * self.step)
+                            .clamp(self.step.min(n.length.0), end - n.start.0)
                     }
                     Delete => {
                         notes.remove(i);
@@ -218,6 +241,44 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::{Action::*, *};
+    fn draw(d: &mut Draft, pitch: u8, tick: i64) {
+        d.commit_note(crate::editor::RollNote {
+            clip: auris_session::prelude::ClipId(0),
+            index: d.notes().len(),
+            pitch,
+            start: Ticks(tick),
+            length: Ticks(d.step),
+            velocity: 0.8,
+        });
+    }
+    #[test]
+    fn drag_preserves_lyrics_and_unsnapped_timing_and_undo() {
+        let mut d = Draft::new(
+            MidiReference::new("part".into(), Default::default(), Default::default()),
+            "chat".into(),
+            None,
+        );
+        draw(&mut d, 60, 33);
+        d.lyric("あ");
+        let before = d.score.clone();
+        let edit = crate::editor::RollNote {
+            clip: auris_session::prelude::ClipId(0),
+            index: 0,
+            pitch: 62,
+            start: Ticks(33 + STEP),
+            length: Ticks(STEP * 3),
+            velocity: 0.42,
+        };
+        d.commit_note(edit);
+        d.commit_note(edit);
+        let n = d.current().unwrap();
+        assert_eq!(
+            (n.start.0, n.pitch, n.length.0, n.velocity, n.lyric.as_str()),
+            (33 + STEP, 62, STEP * 3, 0.42, "あ")
+        );
+        d.apply(Undo);
+        assert_eq!(d.score, before);
+    }
     #[test]
     fn recording_merges_as_one_undo_and_rejects_invalid_notes() {
         let mut d = Draft::new(
@@ -225,7 +286,7 @@ mod tests {
             "chat".into(),
             None,
         );
-        d.apply(Cell(60, 0));
+        draw(&mut d, 60, 0);
         let before = d.score.clone();
         let mut notes = d.notes().to_vec();
         notes.push(Note::new(64, Ticks(STEP), Ticks(STEP)));
@@ -284,17 +345,18 @@ mod tests {
         part.channel = 9;
         score.tracks.push(part);
         let mut d = Draft::new(score, "chat".into(), None);
-        d.apply(Cell(60, 0));
+        draw(&mut d, 60, 0);
         d.lyric("あ");
         d.apply(Length(1));
-        d.apply(Cell(60, STEP));
+
         assert_eq!(d.notes().len(), 1);
         d.apply(Pitch(2));
         d.apply(Move(1));
         d.apply(Part(1));
         d.apply(Page(1));
         d.apply(Octave(1));
-        d.apply(Cell(d.low, d.start));
+        let (p, t) = (d.low, d.start);
+        draw(&mut d, p, t);
         d.apply(Delete);
         d.apply(Undo);
         assert_eq!(d.current().unwrap().start.0, PAGE);

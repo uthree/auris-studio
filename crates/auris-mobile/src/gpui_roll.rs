@@ -223,6 +223,8 @@ mod music_analysis;
 mod music_analysis_ui;
 #[path = "gpui_note_grid.rs"]
 mod note_grid;
+#[cfg(target_os = "android")]
+pub(crate) use note_grid::NoteDrag;
 #[path = "../../auris-gpui/src/ui/param_widget.rs"]
 mod param_widget;
 #[path = "gpui_part.rs"]

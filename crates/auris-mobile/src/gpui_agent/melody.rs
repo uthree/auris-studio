@@ -174,53 +174,7 @@ impl PianoRoll {
             })
         };
         let row = || div().flex().flex_wrap().items_center().gap(px(4.));
-        let mut grid = div().flex().flex_col().gap(px(1.));
-        let mut cells = [[None; 8]; 12];
-        for (i, n) in d.notes().iter().enumerate() {
-            if !(d.low..=d.low + 11).contains(&n.pitch)
-                || n.start.0 >= d.start + 8 * STEP
-                || n.start.0 + n.length.0 <= d.start
-            {
-                continue;
-            }
-            for (col, slot) in cells[(n.pitch - d.low) as usize].iter_mut().enumerate() {
-                let t = d.start + col as i64 * STEP;
-                if n.start.0 < t + STEP
-                    && n.start.0 + n.length.0 > t
-                    && (slot.is_none() || *slot != d.selected)
-                {
-                    *slot = Some(i);
-                }
-            }
-        }
-        for r in (0..12).rev() {
-            let pitch = d.low + r as u8;
-            let mut line = div().flex().gap(px(1.)).items_center().child(
-                div()
-                    .w(px(40.))
-                    .text_sm()
-                    .child(midi_name(i32::from(pitch))),
-            );
-            for c in 0..8 {
-                let color = match cells[r][c] {
-                    Some(i) if Some(i) == d.selected => 0xffbf66,
-                    Some(_) => 0x53bfb3,
-                    None if c % 4 == 0 => 0x354760,
-                    None if matches!(pitch % 12, 1 | 3 | 6 | 8 | 10) => 0x202733,
-                    None => 0x2b3545,
-                };
-                line = line.child(
-                    div()
-                        .id(("melody-cell", r * 8 + c))
-                        .flex_1()
-                        .h(px(26.))
-                        .rounded_sm()
-                        .bg(rgb(color))
-                        .on_click(act(Cell(pitch, d.start + c as i64 * STEP))),
-                );
-            }
-            grid = grid.child(line);
-        }
+        let grid = self.reference_grid(d, cx);
         let previewing = self.agent.midi_render.is_some() || self.reference_audio().is_some();
         let can_preview = d.notes().iter().any(|n| n.start.0 >= d.start)
             && self
