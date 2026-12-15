@@ -4,6 +4,29 @@ use auris_session::conversations::ConversationContent;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Observe wire events before policy or local history deduplication. The session
+/// owns consent, retention, and cancellation of unresolved identities.
+pub(crate) fn trace(session: &auris_session::Session, event: &Value) {
+    use crate::agent_tool_events::{origin, trace_permission, trace_tool};
+    let tool = event["tool"].as_str().unwrap_or_default();
+    match event["event"].as_str() {
+        Some("call" | "trace_call") => trace_tool(session, &call_id(event, tool), tool, None),
+        Some("result" | "trace_result") => trace_tool(
+            session,
+            &call_id(event, tool),
+            tool,
+            Some(event["ok"] == true),
+        ),
+        Some("permission") => {
+            if let Some(id) = event["id"].as_u64() {
+                trace_permission(session, id, origin(event), tool, &event["args"]);
+            }
+        }
+        Some("ended" | "error") => session.cancel_execution_calls(),
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ToolHistory {
     calls: HashMap<String, (String, String)>,
@@ -78,6 +101,64 @@ impl ToolHistory {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn trace_controls_use_the_catalog_and_match_calls_without_retaining_arguments() {
+        use auris_toolbox::live_agent::{command, definitions};
+        assert!(crate::agent_modes::available(
+            "execution_trace",
+            false,
+            false
+        ));
+        assert!(definitions().iter().any(|d| d.name == "execution_trace"));
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = crate::editor::Editor::open(
+            root.path(),
+            auris_session::prelude::SessionOptions::headless(),
+        )
+        .unwrap();
+        let control = |editor: &mut crate::editor::Editor, kind: &str| {
+            let cmd = command("execution_trace", &json!({"operation":{"kind":kind}}))
+                .unwrap()
+                .unwrap();
+            let reply = editor.agent_command(cmd, None).unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        let call = json!({"event":"call","tool":"edit_project","call_id":"a","args":{"text":"private-test"}});
+        trace(editor.session(), &call);
+        assert_eq!(control(&mut editor, "read")["enabled"], false);
+        control(&mut editor, "start");
+        let session = editor.session();
+        trace(session, &call);
+        trace(
+            session,
+            &json!({"event":"permission","id":4,"tool":"edit_project","origin":{"kind":"tool_call","call_id":"a","tool":"edit_project"},"args":{"command":{"action":"inspect"}}}),
+        );
+        session.record_permission_outcome(4, "denied").unwrap();
+        trace(
+            session,
+            &json!({"event":"result","tool":"edit_project","call_id":"a","ok":false,"text":"private-test"}),
+        );
+        trace(
+            session,
+            &json!({"event":"trace_call","tool":"inspect_project","call_id":"b"}),
+        );
+        trace(session, &json!({"event":"ended"}));
+        let report = control(&mut editor, "read");
+        assert!(!report.to_string().contains("private-test"));
+        let events = report["events"].as_array().unwrap();
+        for (id, outcome) in [("a", "denied"), ("a", "failed"), ("b", "cancelled")] {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e["call_id"] == id && e["outcome"] == outcome)
+                    .count(),
+                1
+            );
+        }
+        control(&mut editor, "stop");
+        assert_eq!(control(&mut editor, "read")["enabled"], false);
+    }
 
     #[test]
     fn rejected_and_invalid_calls_survive_parallel_edits_without_duplicate_cards() {

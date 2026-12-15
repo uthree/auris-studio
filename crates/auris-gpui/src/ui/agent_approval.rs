@@ -131,6 +131,14 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
     // whether this operation requires a decision.
     let edit = &command["operation"];
     let kind = edit["kind"].as_str();
+    if operation.name == "edit_project.execution_trace" {
+        return match kind {
+            Some("start") => Some(Key::AgentTraceStart),
+            Some("read") => Some(Key::AgentTraceRead),
+            Some("stop") => Some(Key::AgentTraceStop),
+            _ => None,
+        };
+    }
     let replaces = match operation.name.as_str() {
         "edit_project.edit_recipe" => matches!(kind, Some("patch" | "regenerate")),
         "edit_project.set_drum_assignment" => {

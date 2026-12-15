@@ -549,14 +549,7 @@ pub(crate) fn parse_event(line: &str) -> Option<AgentEvent> {
         },
         "ended" => AgentEvent::Ended,
         "permission" => AgentEvent::Permission {
-            origin: parsed
-                .get("origin")
-                .and_then(|origin| serde_json::from_value(origin.clone()).ok())
-                .unwrap_or_else(
-                    || auris_session::execution_trace::PermissionOrigin::Independent {
-                        source: "legacy_transport".into(),
-                    },
-                ),
+            origin: super::agent_tool_events::origin(&parsed),
             id: parsed.get("id")?.as_u64()?,
             tool: text("tool"),
             args: parsed.get("args")?.clone(),

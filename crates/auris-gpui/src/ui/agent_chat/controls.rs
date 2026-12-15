@@ -110,43 +110,23 @@ impl AurisApp {
     }
     /// Observe the same parsed events used by the desktop polling path before policy/execution.
     pub(super) fn observe_agent_trace_event(&self, event: &AgentEvent) {
+        use crate::ui::agent_tool_events::{trace_permission, trace_tool};
         match event {
             AgentEvent::Trace { call_id, tool, ok } => {
-                if let Some(ok) = ok {
-                    let _ = self.session.record_execution_outcome(
-                        call_id,
-                        tool,
-                        if *ok { "success" } else { "failed" },
-                    );
-                } else {
-                    let _ = self.session.record_execution_call(call_id, tool);
-                }
+                trace_tool(&self.session, call_id, tool, *ok)
             }
             AgentEvent::Call { call_id, tool, .. } => {
-                let _ = self.session.record_execution_call(call_id, tool);
+                trace_tool(&self.session, call_id, tool, None)
             }
             AgentEvent::Result {
                 call_id, tool, ok, ..
-            } => {
-                let _ = self.session.record_execution_outcome(
-                    call_id,
-                    tool,
-                    if *ok { "success" } else { "failed" },
-                );
-            }
+            } => trace_tool(&self.session, call_id, tool, Some(*ok)),
             AgentEvent::Permission {
                 id,
                 origin,
                 tool,
                 args,
-            } => {
-                let operation = Operation::parse(tool, args)
-                    .map(|operation| operation.name)
-                    .unwrap_or_else(|_| tool.clone());
-                let _ = self
-                    .session
-                    .record_permission_request(*id, origin.clone(), &operation);
-            }
+            } => trace_permission(&self.session, *id, origin.clone(), tool, args),
             AgentEvent::Ended | AgentEvent::Error { .. } => self.session.cancel_execution_calls(),
             _ => {}
         }

@@ -188,6 +188,19 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::ExecutionTrace { operation } => {
+                use auris_session::execution_trace::TraceOperation;
+                let label = match operation {
+                    TraceOperation::Start => {
+                        "recording tool outcomes and permission decisions for this session"
+                    }
+                    TraceOperation::Read { .. } => {
+                        "reading the recorded tool and permission history"
+                    }
+                    TraceOperation::Stop => "stopping tool and permission recording",
+                };
+                (label, String::new())
+            }
             Command::NormalizeMix {
                 target_lufs,
                 ceiling_db,
@@ -1725,8 +1738,12 @@ impl AgentPanel {
             .send(&message.to_string())
     }
 
-    fn reject(&self, id: &Value, reason: &str) -> Result<(), String> {
-        self.send(json!({"event":"permission_result", "id":id, "ok":false, "reason":reason}))
+    fn reject(&self, editor: &Editor, id: &Value, reason: &str) -> Result<(), String> {
+        self.send(json!({"event":"permission_result", "id":id, "ok":false, "reason":reason}))?;
+        if let Some(id) = id.as_u64() {
+            let _ = editor.session().record_permission_outcome(id, "denied");
+        }
+        Ok(())
     }
 
     fn decide(&mut self, id: u64, answer: Answer, editor: &Editor) -> Result<(), String> {
@@ -1746,6 +1763,7 @@ impl AgentPanel {
             {
                 self.pending = None;
                 return self.reject(
+                    editor,
                     &json!(id),
                     "The project or permission policy changed. Request fresh approval.",
                 );
@@ -1765,9 +1783,13 @@ impl AgentPanel {
         }
         let approval = self.pending.take().expect("matching approval");
         if answer != Answer::Deny {
-            self.allow(approval)?;
+            self.allow(editor, approval)?;
         } else {
-            self.reject(&json!(approval.id), "The user declined this operation.")?;
+            self.reject(
+                editor,
+                &json!(approval.id),
+                "The user declined this operation.",
+            )?;
             self.history.push(
                 ConversationContent::Status {
                     text: if ui_language() == auris_i18n::Language::English {
@@ -1799,8 +1821,11 @@ impl AgentPanel {
         Ok(())
     }
 
-    fn allow(&mut self, approval: Approval) -> Result<(), String> {
+    fn allow(&mut self, editor: &Editor, approval: Approval) -> Result<(), String> {
         self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
+        let _ = editor
+            .session()
+            .record_permission_outcome(approval.id, "allowed");
         // Only edit_project sends a follow-up edit event. A production record
         // update must never grant permission to execute a document command.
         self.approved = (approval.operation.name != "production_record"
@@ -1814,6 +1839,7 @@ impl AgentPanel {
     }
 
     fn finish(&mut self, editor: &mut Editor) {
+        editor.session().cancel_execution_calls();
         self.tool_history = Default::default();
         self.reply = Default::default();
         self.phase = crate::agent_stream::AgentPhase::Idle;
@@ -2047,6 +2073,7 @@ impl AgentPanel {
         {
             self.pending = None;
             return self.reject(
+                editor,
                 &json!(id),
                 "The project or permission mode changed during review.",
             );
@@ -2071,12 +2098,17 @@ impl AgentPanel {
             Verdict::Ask => Ok(()),
             Verdict::Deny => {
                 self.pending = None;
-                self.reject(&json!(id), "Independent review denied this operation.")
+                self.reject(
+                    editor,
+                    &json!(id),
+                    "Independent review denied this operation.",
+                )
             }
         }
     }
 
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
+        crate::agent_tool_history::trace(editor.session(), &event);
         if let Some(row) = self.tool_history.observe(&event) {
             self.history
                 .push(row, self.settings.profile().model.clone());
@@ -2122,11 +2154,15 @@ impl AgentPanel {
                         approval.needs_confirmation,
                     );
                     if let Decision::Deny(reason) = decision {
-                        self.reject(&event["id"], &reason)?;
+                        self.reject(editor, &event["id"], &reason)?;
                     } else if approval.command["action"] == "listen"
                         && self.settings.provider != Provider::Relay
                     {
-                        self.reject(&event["id"], "Listening requires an audio-capable relay.")?;
+                        self.reject(
+                            editor,
+                            &event["id"],
+                            "Listening requires an audio-capable relay.",
+                        )?;
                     } else if decision != Decision::Allow {
                         if decision == Decision::Review {
                             match self.start_review(&approval, event["args"].clone()) {
@@ -2144,10 +2180,11 @@ impl AgentPanel {
                         self.pending = Some(approval);
                         self.follow_reply();
                     } else {
-                        self.allow(approval)?;
+                        self.allow(editor, approval)?;
                     }
                 } else {
                     self.reject(
+                        editor,
                         &event["id"],
                         "This tool is unavailable in the Android sketch editor.",
                     )?;
@@ -3503,17 +3540,22 @@ impl PianoRoll {
                             })),
                         ),
                 )
-                .when(approval.details && self.agent.path.is_some(), |card| {
-                    card.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(div().text_sm().child(approval.operation.name.clone()))
-                            .child(respond(Answer::Always)),
-                    )
-                })
+                .when(
+                    approval.details
+                        && self.agent.path.is_some()
+                        && !agent_modes::trace_start(&approval.operation),
+                    |card| {
+                        card.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().text_sm().child(approval.operation.name.clone()))
+                                .child(respond(Answer::Always)),
+                        )
+                    },
+                )
         });
         let attach_selection = || {
             self.agent.can_compose().then(|| {

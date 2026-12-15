@@ -46,6 +46,7 @@ pub(crate) fn reference(name: &str) -> bool {
 pub(crate) const TOOLS: &[&str] = &[
     "inspect_project",
     "production_record",
+    "execution_trace",
     "lint_project",
     "modulation_spectrum",
     "inspect_audio",
@@ -107,9 +108,20 @@ pub(crate) fn available(name: &str, relay: bool, dictionary: bool) -> bool {
         && (name != "lyric_accent" || dictionary)
 }
 
+pub(crate) fn trace_start(operation: &Operation) -> bool {
+    operation.name == "edit_project.execution_trace" && operation.confirm
+}
+
 /// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
 /// Denials, including read-only restrictions, always take precedence.
 pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
+    // Starting collection requires direct consent, even under broad grants.
+    if trace_start(operation) {
+        return match policy.decide(operation) {
+            denied @ Decision::Deny(_) => denied,
+            _ => Decision::Ask,
+        };
+    }
     let mut operation = operation.clone();
     operation.confirm |= confirm;
     policy.decide(&operation)
@@ -255,6 +267,22 @@ mod tests {
         assert!(text.contains("Remote VOICEVOX requires manual confirmation"));
         assert!(text.ends_with(instruction(Mode::ReadOnly)));
         assert!(!text.ends_with(instruction(Mode::Bypass)));
+    }
+
+    #[test]
+    fn trace_start_requires_consent_even_under_bypass_and_respects_denials() {
+        let op = Operation::parse(
+            "edit_project",
+            &json!({"command":{"action":"execution_trace","operation":{"kind":"start"}}}),
+        )
+        .unwrap();
+        let mut policy = Policy {
+            mode: Mode::Bypass,
+            ..Default::default()
+        };
+        assert_eq!(decision(&policy, &op, true), Decision::Ask);
+        policy.set_rule(&op.name, Some(false)).unwrap();
+        assert!(matches!(decision(&policy, &op, true), Decision::Deny(_)));
     }
 
     #[test]
