@@ -263,6 +263,9 @@ impl Default for RollPreferences {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+const LYRIC_TAP_INTERVAL: Duration = Duration::from_millis(350);
+
 pub(super) struct GridState {
     layer: ScoreLayer,
     playback: std::cell::RefCell<Option<ScorePreview>>,
@@ -281,6 +284,8 @@ pub(super) struct GridState {
     selected: Vec<RollNote>,
     paste_into: Option<ClipId>,
     note_drag: Option<NoteDrag>,
+    defer_note_actions: bool,
+    lyric_tap: Option<(RollNote, u64, Point<Pixels>, std::time::Instant)>,
     hold: Option<Task<()>>,
     ruler_gesture: RulerGesture,
     timeline: Option<(ClipId, TimelineView)>,
@@ -308,6 +313,8 @@ impl Default for GridState {
             selected: Vec::new(),
             paste_into: None,
             note_drag: None,
+            defer_note_actions: false,
+            lyric_tap: None,
             hold: None,
             ruler_gesture: RulerGesture::default(),
             timeline: None,
@@ -435,7 +442,40 @@ impl GridState {
         self.paste_into = None;
     }
 
+    // Recognize completed taps only. A second press may still become a resize or a band.
+    #[cfg(any(target_os = "android", test))]
+    fn lyric_double_tap(
+        &mut self,
+        editor: &Editor,
+        drag: NoteDrag,
+        now: std::time::Instant,
+    ) -> Option<RollNote> {
+        let previous = self.lyric_tap.take();
+        let (DragAction::Move(note) | DragAction::Resize(note)) = drag.action else {
+            return None;
+        };
+        if drag.moved() || !editor.is_singer() || editor.roll_notes().nth(note.index) != Some(note)
+        {
+            return None;
+        }
+        let revision = editor.session().revision();
+        if let Some((last, version, point, time)) = previous
+            && last == note
+            && version == revision
+            && now.duration_since(time) <= LYRIC_TAP_INTERVAL
+            && (point.x - drag.current.x).abs() <= px(20.)
+            && (point.y - drag.current.y).abs() <= px(20.)
+        {
+            self.selected = vec![note];
+            return Some(note);
+        }
+        self.lyric_tap = Some((note, revision, drag.current, now));
+        None
+    }
+
     pub(super) fn forget_notes(&mut self) {
+        self.lyric_tap = None;
+        self.defer_note_actions = false;
         self.phoneme_preview = None;
         self.selected.clear();
         self.run_menu = None;
@@ -1210,6 +1250,10 @@ impl PianoRoll {
         let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
         let grid =
             pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
+                if matches!(phase, Pointer::Cancel) || !editable || !view.grid.layer.editable() {
+                    view.grid.lyric_tap = None;
+                    view.grid.defer_note_actions = false;
+                }
                 if !editable || !view.grid.layer.editable() {
                     return;
                 }
@@ -1244,6 +1288,8 @@ impl PianoRoll {
                         .and_then(|overlay| overlay.grab(grid, position, touch));
                 }
                 if let Some(mut drag) = view.grid.sung.drag.take() {
+                    view.grid.lyric_tap = None;
+                    view.grid.defer_note_actions = false;
                     drag.current = position;
                     match phase {
                         Pointer::Cancel => {}
@@ -1352,6 +1398,14 @@ impl PianoRoll {
                         if let Some(note) = held
                             && !view.grid.selected.contains(&note)
                         {
+                            // Adding lyric buttons above the roll moves the note under the
+                            // finger. Keep the grid still until the second tap has landed.
+                            #[cfg(target_os = "android")]
+                            {
+                                view.grid.defer_note_actions = view.grid.selected.is_empty()
+                                    && !view.grid.velocity
+                                    && view.editor.as_ref().is_ok_and(Editor::is_singer);
+                            }
                             view.grid.selected = vec![note];
                         }
                         let action =
@@ -1414,6 +1468,38 @@ impl PianoRoll {
                             return;
                         };
                         drag.current = position;
+                        #[cfg(target_os = "android")]
+                        // GPUI can deliver a tap through its synthesized mouse events.
+                        if let Ok(editor) = &view.editor
+                            && let Some(note) =
+                                view.grid
+                                    .lyric_double_tap(editor, drag, std::time::Instant::now())
+                        {
+                            view.grid.defer_note_actions = false;
+                            view.edit_note_lyric(note, cx);
+                            cx.notify();
+                            return;
+                        }
+                        #[cfg(target_os = "android")]
+                        if view.grid.defer_note_actions {
+                            if let Some(pending) = view.grid.lyric_tap {
+                                let executor = cx.background_executor().clone();
+                                cx.spawn(async move |view, cx| {
+                                    executor.timer(LYRIC_TAP_INTERVAL).await;
+                                    let _ = view.update(cx, |view, cx| {
+                                        if view.grid.lyric_tap == Some(pending)
+                                            && view.grid.note_drag.is_none()
+                                        {
+                                            view.grid.defer_note_actions = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .detach();
+                            } else {
+                                view.grid.defer_note_actions = false;
+                            }
+                        }
                         if matches!(drag.action, DragAction::Paste) {
                             if !drag.moved()
                                 && (Ticks::ZERO..clip_length).contains(&grid.tick(position.x))
@@ -2363,6 +2449,11 @@ impl PianoRoll {
         selected: Rc<[RollNote]>,
         cx: &Context<Self>,
     ) -> Div {
+        let selected = if self.grid.defer_note_actions {
+            Rc::from([])
+        } else {
+            selected
+        };
         let step = |label, target| {
             button(label, label).on_click(cx.listener(move |view, _, _, cx| {
                 view.grid.bar = target;
@@ -2948,6 +3039,49 @@ fn paint_note(
 #[cfg(test)]
 mod run_tests {
     use super::*;
+
+    #[test]
+    fn double_tap_only_edits_the_same_sung_note_without_travel() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        let mut grid = GridState::default();
+        let at = std::time::Instant::now();
+        let tap = |action| NoteDrag {
+            origin: point(px(10.), px(10.)),
+            current: point(px(10.), px(10.)),
+            action,
+            scroll_origin: Ticks::ZERO,
+        };
+        editor.toggle_roll_note(Ticks(120), Ticks(240), 65).unwrap();
+        let ordinary = tap(DragAction::Move(editor.roll_notes().next().unwrap()));
+        for _ in 0..2 {
+            assert!(grid.lyric_double_tap(&editor, ordinary, at).is_none());
+        }
+        editor.add_singer_track("Singer").unwrap();
+        editor.toggle_roll_note(Ticks(120), Ticks(240), 65).unwrap();
+        editor.toggle_roll_note(Ticks(600), Ticks(240), 67).unwrap();
+        let notes = editor.roll_notes().collect::<Vec<_>>();
+        let first = tap(DragAction::Move(notes[0]));
+        let second = tap(DragAction::Resize(notes[1]));
+        let moved = NoteDrag {
+            current: point(px(18.), px(10.)),
+            ..second
+        };
+        for drag in [first, second, moved, second, tap(DragAction::Band), first] {
+            assert!(grid.lyric_double_tap(&editor, drag, at).is_none());
+        }
+        let later = at + Duration::from_millis(500);
+        assert!(grid.lyric_double_tap(&editor, first, later).is_none());
+        let revision = editor.session().revision();
+        assert_eq!(
+            grid.lyric_double_tap(&editor, first, later + Duration::from_millis(150)),
+            Some(notes[0])
+        );
+        assert_eq!(grid.selected, [notes[0]]);
+        assert_eq!(editor.session().revision(), revision);
+        assert!(grid.lyric_tap.is_none());
+    }
 
     #[test]
     fn snap_preferences_survive_score_changes_and_restart_without_gesture_state() {

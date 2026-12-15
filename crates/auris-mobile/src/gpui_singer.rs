@@ -1632,6 +1632,10 @@ impl PianoRoll {
         );
     }
 
+    pub(super) fn edit_note_lyric(&mut self, note: RollNote, cx: &mut Context<Self>) {
+        self.edit_singer_lyrics(vec![note], LyricField::Note, cx);
+    }
+
     fn edit_singer_lyrics(
         &mut self,
         notes: Vec<RollNote>,
@@ -1747,7 +1751,7 @@ impl PianoRoll {
                                 &std::collections::BTreeSet::from([index]),
                                 index,
                             );
-                            view.edit_singer_lyrics(vec![note], LyricField::Note, cx);
+                            view.edit_note_lyric(note, cx);
                         }
                     }
                 }
@@ -1790,9 +1794,8 @@ pub(super) fn lyric_button(
             .flex_wrap()
             .gap(px(6.))
             .children(phoneme_note.filter(|_| single).map(|note| {
-                button("singer-lyric", Key::MenuEditLyric.get(ui_language())).on_click(cx.listener(
-                    move |view, _, _, cx| view.edit_singer_lyrics(vec![note], LyricField::Note, cx),
-                ))
+                button("singer-lyric", Key::MenuEditLyric.get(ui_language()))
+                    .on_click(cx.listener(move |view, _, _, cx| view.edit_note_lyric(note, cx)))
             }))
             .child(
                 button("singer-lyrics", Key::MenuWriteLyrics.get(ui_language())).on_click(
