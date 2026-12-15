@@ -165,6 +165,9 @@ impl AurisApp {
                 .child(div().flex_1().min_w_0().child(state))
                 .into_any_element(),
         );
+        if let Some(row) = labels::take_voice_row(self.project(), track, self.language()) {
+            rows.push(row.text_color(theme.text_muted).into_any_element());
+        }
         if info.is_some() && !rendering && !queued {
             rows.push(
                 button(

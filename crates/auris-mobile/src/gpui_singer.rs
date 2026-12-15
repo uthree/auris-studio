@@ -289,6 +289,11 @@ impl SingerPanel {
                     ),
                 }),
         );
+        let content = content.children(singer_labels::take_voice_row(
+            session.project(),
+            track,
+            lang,
+        ));
         let frames = button("export-singer-frames", Key::CmdExportSingerFrames.get(lang))
             .h_auto()
             .min_h(px(44.))

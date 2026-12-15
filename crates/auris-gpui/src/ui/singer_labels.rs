@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+use crate::gpui;
 use auris_i18n::Key;
 use auris_session::{BackendKind, SingerTakeState};
 
@@ -94,4 +96,22 @@ pub(crate) fn style_selected(
 ) -> bool {
     choice.query_style_id == connection.query_style_id
         && choice.decode_style_id == connection.decode_style_id
+}
+
+pub(crate) fn take_voice_row(
+    project: &auris_session::prelude::Project,
+    track: auris_session::prelude::TrackId,
+    lang: auris_i18n::Language,
+) -> Option<gpui::Div> {
+    use gpui::prelude::*;
+    let singer = project.track(track)?.kind.as_singer()?;
+    let note = super::audio_export_ui::take_voice_note(singer, lang)?;
+    Some(
+        gpui::div()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .text_sm()
+            .child(note),
+    )
 }

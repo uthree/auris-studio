@@ -219,6 +219,36 @@ pub(crate) fn voice_credits<E: IntoElement>(
     )
 }
 
+// Read only the stored performance. Loading a model or contacting an Engine
+// from a redraw would make this depend on which libraries are available.
+pub(crate) fn take_voice_note(
+    singer: &auris_session::prelude::SingerTrack,
+    lang: Language,
+) -> Option<String> {
+    let (backend, credit) = rendered_credit(singer)?;
+    // Credits omit the VOICEVOX style. Here a change of style matters.
+    let style = rendered_voicevox_style(singer);
+    let name = style.unwrap_or(&credit);
+    let captured = || format!("{} {backend}:{name}", Key::ExportTakeVoice.get(lang));
+    let Some(voice) = &singer.voice else {
+        return Some(captured());
+    };
+    let selected = match voice.speaker.as_deref() {
+        Some(speaker) if style.is_some() && !speaker.is_empty() => speaker.to_owned(),
+        Some(speaker) if !speaker.is_empty() && speaker != voice.name => {
+            format!("{} ({speaker})", voice.name)
+        }
+        _ => voice.name.clone(),
+    };
+    (name != selected).then(|| {
+        format!(
+            "{} · {} {selected}",
+            captured(),
+            Key::ExportSelectedVoice.get(lang)
+        )
+    })
+}
+
 // A take starts at timeline zero. Its stored length can prove it ended
 // before a cut, but does not tell us about silence or downstream effect tails.
 // Keep these hints separate from the text copied to the clipboard.
@@ -254,29 +284,8 @@ fn take_review(project: &Project, target: AudioExportTarget, lang: Language) -> 
         let Some(take) = &singer.take else {
             continue;
         };
-        if let (Some((backend, name)), Some(voice)) = (rendered_credit(singer), &singer.voice) {
-            // The VOICEVOX credit omits the style, but the comparison must
-            // retain it: two performances of the same character may differ.
-            let style = rendered_voicevox_style(singer);
-            let name = style.unwrap_or(&name);
-            let selected = match voice.speaker.as_deref() {
-                Some(speaker) if style.is_some() && !speaker.is_empty() => speaker.to_owned(),
-                Some(speaker) if !speaker.is_empty() && speaker != voice.name => {
-                    format!("{} ({speaker})", voice.name)
-                }
-                _ => voice.name.clone(),
-            };
-            if name != selected {
-                review.push(format!(
-                    "{} · {} {}:{} · {} {}",
-                    track.name,
-                    Key::ExportTakeVoice.get(lang),
-                    backend,
-                    name,
-                    Key::ExportSelectedVoice.get(lang),
-                    selected
-                ));
-            }
+        if let Some(note) = take_voice_note(singer, lang) {
+            review.push(format!("{} · {note}", track.name));
         }
         if cuts.is_empty() {
             continue;
@@ -605,6 +614,12 @@ mod tests {
             .settings
             .insert("voicevox_style_name".into(), "四国めたん / ノーマル".into());
         assert_eq!(rendered_voicevox_credit(&singer), Some("四国めたん"));
+        let lang = super::Language::Japanese;
+        let note = super::take_voice_note(&singer, lang).unwrap();
+        assert!(note.contains("四国めたん / ノーマル"));
+        assert!(!note.contains(super::Key::ExportSelectedVoice.get(lang)));
+        singer.take = None;
+        assert_eq!(super::take_voice_note(&singer, lang), None);
     }
 
     #[test]
