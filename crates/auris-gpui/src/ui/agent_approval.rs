@@ -140,6 +140,9 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         };
     }
     let replaces = match operation.name.as_str() {
+        "edit_project.edit_sample_map" => command["remove"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty()),
         "edit_project.edit_recipe" => matches!(kind, Some("patch" | "regenerate")),
         "edit_project.set_drum_assignment" => {
             command["remove"] == true || command["remap_clips"] == true
@@ -344,6 +347,63 @@ fn performance(settings: &serde_json::Value) -> Option<String> {
     )
 }
 
+fn sample_changes(
+    edit: &auris_session::session::SampleZoneEdit,
+    language: auris_i18n::Language,
+) -> String {
+    use auris_session::prelude::midi_name;
+    let t = |key: Key| key.get(language);
+    let mut changes = Vec::new();
+    for (key, value) in [
+        (Key::AgentSampleRoot, edit.root_note),
+        (Key::AgentSampleKeyLow, edit.low_key),
+        (Key::AgentSampleKeyHigh, edit.high_key),
+    ] {
+        if let Some(note) = value {
+            changes.push(format!(
+                "{} {} ({note})",
+                t(key),
+                midi_name(i32::from(note))
+            ));
+        }
+    }
+    if edit.auto_keys == Some(true) {
+        changes.push(t(Key::AgentSampleAuto).into());
+    }
+    if edit.detect_pitch == Some(true) {
+        changes.push(t(Key::SamplerDetectPitch).into());
+    }
+    for (key, value) in [
+        (Key::AgentSampleSoft, edit.low_velocity),
+        (Key::AgentSampleHard, edit.high_velocity),
+    ] {
+        if let Some(v) = value {
+            changes.push(format!("{} {v}", t(key)));
+        }
+    }
+    if let Some(tune) = edit.tune {
+        changes.push(format!("{} {tune:+} st", t(Key::DrumPadTune)));
+    }
+    if let Some(gain) = edit.gain_db {
+        changes.push(format!("{} {gain:+} dB", t(Key::DrumPadLevel)));
+    }
+    if let Some(one_shot) = edit.one_shot {
+        changes.push(format!(
+            "{} {}",
+            if one_shot { "☑" } else { "☐" },
+            t(Key::DrumPadOneShot)
+        ));
+    }
+    if let Some(group) = edit.choke_group {
+        changes.push(if group == 0 {
+            t(Key::DrumPadChokeNone).into()
+        } else {
+            format!("{} {group}", t(Key::DrumPadChoke))
+        });
+    }
+    changes.join(" · ")
+}
+
 /// Show all affected targets without changing the command submitted for approval.
 pub(crate) fn edit_details(
     session: &auris_session::Session,
@@ -352,6 +412,41 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "edit_sample_map" => {
+            use auris_session::prelude::TrackId;
+            let id = TrackId(command["track"].as_u64()?);
+            let map = session.track_sample_map(id);
+            let track = session.project().track(id)?;
+            let mut rows = vec![format!(
+                "{} (#{}) · {}",
+                track.name,
+                id.0,
+                t(Key::SamplerSamples)
+            )];
+            let label = |index: usize| {
+                map.get(index).map_or_else(
+                    || format!("#{index}"),
+                    |zone| format!("#{index} {}", vocal_excerpt(&zone.name)),
+                )
+            };
+            for item in command["edits"].as_array().into_iter().flatten() {
+                let edit: auris_session::session::SampleZoneEdit =
+                    serde_json::from_value(item.clone()).ok()?;
+                rows.push(format!(
+                    "{} · {}",
+                    label(edit.zone),
+                    sample_changes(&edit, language)
+                ));
+            }
+            for item in command["remove"].as_array().into_iter().flatten() {
+                rows.push(format!(
+                    "{} · {}",
+                    t(Key::SamplerRemoveSample),
+                    label(usize::try_from(item.as_u64()?).ok()?)
+                ));
+            }
+            Some(rows.join("\n"))
+        }
         "checkpoints" => {
             let op = &command["operation"];
             let reference = |key: &str| op[key].as_str().map(str::to_owned);
@@ -769,6 +864,41 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn sample_cards_identify_each_zone_and_warn_on_removal() {
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+
+        let id = session
+            .add_instrument_track("Sampler", "auris.synth.chiptune")
+            .unwrap();
+        let cmd = json!({"action":"edit_sample_map","track":id.0,"edits":[{"zone":0,"root_note":60,"low_key":36,"high_key":72,"low_velocity":0.25,"high_velocity":0.9,"tune":0.5,"gain_db":-4,"one_shot":false,"choke_group":3},{"zone":1,"auto_keys":true,"detect_pitch":true}],"remove":[2]});
+        let card = edit_details(&session, &cmd, auris_i18n::Language::English).unwrap();
+        for text in [
+            "Sampler",
+            "#0",
+            "C4 (60)",
+            "C2 (36)",
+            "C5 (72)",
+            "0.25",
+            "0.9",
+            "+0.5 st",
+            "-4 dB",
+            "☐",
+            "Choke 3",
+            "#1",
+            "Detect pitch",
+            "#2",
+        ] {
+            assert!(card.contains(text), "{card}");
+        }
+        let op = Operation::parse("edit_project", &json!({"command":cmd})).unwrap();
+        assert!(matches!(
+            approval_summary(&op, &cmd),
+            Some(Key::AgentApprovalReplaces)
+        ));
     }
 
     #[test]

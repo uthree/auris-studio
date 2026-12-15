@@ -553,6 +553,10 @@ impl Approval {
                     format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
                 )
             }
+            Command::EditSampleMap { .. } => (
+                "editing sample zones",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::SetInstrumentParams { .. } => (
                 "changing instrument controls",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,

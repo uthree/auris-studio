@@ -5277,6 +5277,85 @@ mod tests {
     }
 
     #[test]
+    fn mobile_agent_sample_edits_are_atomic_undoable_and_saved_with_the_recordings() {
+        use serde_json::{Value, json};
+        let root = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let rate = editor.session.project().sample_rate;
+        editor
+            .place_recordings(
+                track,
+                vec![
+                    sample_file(&staging, rate, "First_C3.wav"),
+                    sample_file(&staging, rate, "Second_C5.wav"),
+                ],
+                false,
+            )
+            .unwrap();
+        assert!(crate::agent_modes::available(
+            "edit_sample_map",
+            false,
+            false
+        ));
+        assert!(
+            auris_toolbox::live_agent::definitions()
+                .iter()
+                .any(|d| d.name == "edit_sample_map")
+        );
+        let invoke = |editor: &mut Editor, name: &str, args| {
+            let command = auris_toolbox::live_agent::command(name, &args)?.unwrap();
+            editor
+                .agent_command(command, None)
+                .map(|reply| serde_json::from_str::<Value>(&reply).unwrap())
+        };
+        let inspect = |editor: &mut Editor| {
+            invoke(editor, "inspect_instrument", json!({"track":track.0})).unwrap()
+        };
+        assert_eq!(
+            inspect(&mut editor)["sample_map"].as_array().unwrap().len(),
+            2
+        );
+        let original = editor.session.track_sample_zones(track);
+        for invalid in [
+            json!({"zone":1,"low_velocity":1.2}),
+            json!({"zone":2,"root_note":60}),
+        ] {
+            let args =
+                json!({"track":track.0,"edits":[{"zone":0,"gain_db":-6},invalid],"remove":[0]});
+            assert!(invoke(&mut editor, "edit_sample_map", args).is_err());
+            assert_eq!(editor.session.track_sample_zones(track), original);
+        }
+        let args = json!({"track":track.0,"edits":[{"zone":1,"root_note":64,"low_velocity":0.5,"low_key":36,"high_key":96,"gain_db":-6,"one_shot":true,"choke_group":2}],"remove":[0]});
+        editor.begin_agent_request("Remap recordings");
+        let report = invoke(&mut editor, "edit_sample_map", args).unwrap();
+        editor.end_agent_request();
+        let map = inspect(&mut editor)["sample_map"].clone();
+        assert_eq!(report["zones"], map);
+        assert_eq!(map.as_array().unwrap().len(), 1);
+        for (field, expected) in [
+            ("root_note", json!(64)),
+            ("low_velocity", json!(0.5)),
+            ("one_shot", json!(true)),
+            ("choke_group", json!(2)),
+        ] {
+            assert_eq!(map[0][field], expected);
+        }
+        assert_eq!(map[0]["gain_db"].as_f64(), Some(-6.0));
+        assert_eq!(map[0]["keys"]["low"], 36);
+        assert_eq!(map[0]["keys"]["high"], 96);
+        editor.undo();
+        assert_eq!(editor.session.track_sample_zones(track), original);
+        editor.redo();
+        editor.save().unwrap();
+        drop(editor);
+        drop(staging);
+        let mut reopened = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(inspect(&mut reopened)["sample_map"], map);
+    }
+
+    #[test]
     fn sampler_import_preserves_the_clip_collects_files_and_undoes_a_replacement() {
         use auris_session::prelude::{SAMPLER_ID, VelocityRange};
         let root = tempfile::tempdir().unwrap();
