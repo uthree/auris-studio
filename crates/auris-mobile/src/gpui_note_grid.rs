@@ -1444,10 +1444,10 @@ impl PianoRoll {
                         } else if !drag.moved() {
                             match drag.action {
                                 DragAction::Move(note) | DragAction::Resize(note) => {
-                                    view.audition_pitch(note.pitch, AUDITION_VELOCITY, cx);
+                                    view.audition_roll_note(note, AUDITION_VELOCITY, cx);
                                 }
                                 DragAction::Velocity(note) => {
-                                    view.audition_pitch(note.pitch, note.velocity, cx);
+                                    view.audition_roll_note(note, note.velocity, cx);
                                 }
                                 _ => {}
                             }

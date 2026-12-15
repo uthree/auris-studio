@@ -195,7 +195,8 @@ pub use rhythm::{RhythmGrid, RhythmRow};
 pub use singer::{
     MIN_PHONEME_SECONDS, PREVIEW_NOTE_SECONDS, SingPlan, SingerFramesExportJob,
     SingerFramesExportResult, SingerLandingJob, SingerLandingResult, SingerTakeState,
-    SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, take_fingerprint,
+    SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, SungPreviewJob,
+    take_fingerprint,
 };
 pub use song_sources::PartSource;
 pub use song_timeline::{

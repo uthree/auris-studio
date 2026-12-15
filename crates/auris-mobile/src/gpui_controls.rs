@@ -316,6 +316,9 @@ impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.grid.cancel_paste();
         if self.panel != panel {
+            if self.panel == Panel::Roll {
+                self.release_audition();
+            }
             #[cfg(target_os = "android")]
             {
                 self.pins = Default::default();

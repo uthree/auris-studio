@@ -1795,6 +1795,24 @@ impl Session {
         SingerScore { notes }
     }
 
+    /// Capture one note for background synthesis. The returned worker owns the score
+    /// and takes the model lock only when invoked off the UI thread.
+    pub fn prepare_sung_preview(
+        &self,
+        track: TrackId,
+        pitch: u8,
+        phonemes: &[String],
+        seed: u64,
+    ) -> Result<SungPreviewJob, SessionError> {
+        let frames = self.preview_note_frames(track, pitch, phonemes)?;
+        let score = self.preview_note_score(&frames, pitch);
+        Ok(SungPreviewJob {
+            frames,
+            score,
+            seed,
+        })
+    }
+
     /// Turns a preview render into the buffer the engine plays.
     ///
     /// The model sings at its own rate and the engine renders at the device's; the resample
@@ -2254,6 +2272,31 @@ impl SingerVoiceLoadResult {
     /// Resolves a saved speaker name against the already-loaded model metadata.
     pub fn speaker_id(&self, speaker: Option<&str>) -> Result<u32, SessionError> {
         speaker_id(&self.loaded.info, speaker)
+    }
+}
+
+/// A detached single-note audition. Rendering does not commit a take or change the song.
+pub struct SungPreviewJob {
+    frames: SingerFrames,
+    score: SingerScore,
+    seed: u64,
+}
+
+impl SungPreviewJob {
+    /// Run on a worker thread and return mono samples at the voice model's native rate.
+    pub fn run(
+        self,
+        model: Arc<Mutex<VoiceModel>>,
+        speaker: u32,
+    ) -> Result<(Vec<f32>, f64), String> {
+        let mut model = model
+            .lock()
+            .map_err(|_| "Voice model unavailable".to_owned())?;
+        let rate = f64::from(model.info().sample_rate);
+        model
+            .sing_score(&self.frames, &self.score, speaker, self.seed)
+            .map(|samples| (samples, rate))
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -4059,6 +4102,20 @@ mod tests {
         let note = &session.midi_clip(clip).unwrap().notes[0];
         assert!(note.scoop.is_none() && note.fall.is_none() && note.vibrato.is_none());
         assert!(session.set_note_scoop(clip, 9, None).is_err());
+    }
+
+    #[test]
+    fn detached_preview_captures_phonemes_pitch_and_seed_without_editing() {
+        let (session, track, _) = sung(1);
+        let revision = session.revision();
+        let words = ["r".to_owned(), "a".to_owned()];
+        let frames = session.preview_note_frames(track, 69, &words).unwrap();
+        let job = session.prepare_sung_preview(track, 69, &words, 37).unwrap();
+        assert_eq!(session.revision(), revision);
+        drop(session);
+        assert_eq!(job.seed, 37);
+        assert_eq!(job.frames.phonemes, frames.phonemes);
+        assert_eq!(job.frames.f0_hz, frames.f0_hz);
     }
 
     #[test]

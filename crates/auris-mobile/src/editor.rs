@@ -3716,10 +3716,18 @@ impl Editor {
     ))]
     pub(super) fn release_note(&mut self, track: TrackId, pitch: u8) {
         self.session.note_off(track, pitch);
+        if self
+            .session
+            .project()
+            .track(track)
+            .is_some_and(|row| row.kind.is_singer())
+        {
+            self.session.stop_singer_preview(track);
+        }
     }
 
     #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
-    fn start_audio(&mut self) -> Result<()> {
+    pub(super) fn start_audio(&mut self) -> Result<()> {
         self.session.set_audio_suspended(false)?;
         if !self.session.audio_status().running {
             self.session.set_audio_suspended(true)?;

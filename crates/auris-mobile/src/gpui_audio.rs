@@ -13,6 +13,10 @@ use crate::gpui_audio_focus::OutputFocus;
 
 use super::{Panel, PianoRoll};
 
+#[cfg(target_os = "android")]
+#[path = "gpui_sung_preview.rs"]
+mod sung_preview;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(33);
 // Android delivers a tap on release. Give it time to sound and leave room for the release and
 // effects before giving back the output. More taps reuse the open stream.
@@ -29,6 +33,8 @@ pub(super) struct AudioState {
     poll: Option<Task<()>>,
     pub(super) playing: bool,
     audition: Option<Audition>,
+    #[cfg(target_os = "android")]
+    sung: sung_preview::Previews,
     reference: Option<auris_session::OutputPreviewStatus>,
     #[cfg(target_os = "android")]
     focus: Option<OutputFocus>,
@@ -172,7 +178,36 @@ impl PianoRoll {
     }
 
     pub(super) fn audition_pitch(&mut self, pitch: u8, velocity: f32, cx: &mut Context<Self>) {
+        self.trigger_pitch(pitch, velocity, None, cx);
+    }
+
+    pub(super) fn audition_roll_note(
+        &mut self,
+        note: crate::editor::RollNote,
+        velocity: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.trigger_pitch(note.pitch, velocity, Some(note), cx);
+    }
+
+    fn trigger_pitch(
+        &mut self,
+        pitch: u8,
+        velocity: f32,
+        note: Option<crate::editor::RollNote>,
+        cx: &mut Context<Self>,
+    ) {
         self.release_audition();
+        #[cfg(target_os = "android")]
+        if self.try_sung_preview(pitch, velocity, note, cx) {
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = note;
+        self.play_instrument_pitch(pitch, velocity, cx);
+    }
+
+    fn play_instrument_pitch(&mut self, pitch: u8, velocity: f32, cx: &mut Context<Self>) {
         match self.start_output(|editor| editor.audition_note(pitch, velocity)) {
             Ok(track) => {
                 self.audio.audition = Some(Audition {
@@ -235,6 +270,12 @@ impl PianoRoll {
     }
 
     pub(super) fn release_audition(&mut self) -> bool {
+        #[cfg(target_os = "android")]
+        self.audio.sung.gate.cancel();
+        self.release_sounding_note()
+    }
+
+    fn release_sounding_note(&mut self) -> bool {
         let note = self
             .audio
             .audition
@@ -416,7 +457,7 @@ impl PianoRoll {
         {
             let now = Instant::now();
             if now >= release_at {
-                repaint |= self.release_audition();
+                repaint |= self.release_sounding_note();
             }
             if now >= release_at + AUDITION_TAIL {
                 self.audio.audition = None;

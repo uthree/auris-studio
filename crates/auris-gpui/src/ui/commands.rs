@@ -2549,29 +2549,18 @@ impl AurisApp {
         model: Arc<std::sync::Mutex<auris_session::VoiceModel>>,
         cx: &mut Context<Self>,
     ) {
-        let frames = match self
-            .session
-            .preview_note_frames(track, key.pitch, &key.phonemes)
-        {
-            Ok(frames) => frames,
-            Err(_) => {
-                self.sung_preview_rendering = false;
-                self.sung_preview_wish = None;
-                return;
-            }
+        let Ok(render) =
+            self.session
+                .prepare_sung_preview(track, key.pitch, &key.phonemes, key.seed)
+        else {
+            self.sung_preview_rendering = false;
+            self.sung_preview_wish = None;
+            return;
         };
-        let score = self.session.preview_note_score(&frames, key.pitch);
-        let seed = key.seed;
         cx.spawn(async move |this, cx| {
             let sung = cx
                 .background_executor()
-                .spawn(async move {
-                    let mut model = model.lock().expect("no thread panics holding a voice");
-                    let rate = f64::from(model.info().sample_rate);
-                    model
-                        .sing_score(&frames, &score, speaker, seed)
-                        .map(|samples| (samples, rate))
-                })
+                .spawn(async move { render.run(model, speaker) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.finish_sung_preview(track, key, generation, sung.map_err(|_| ()));
