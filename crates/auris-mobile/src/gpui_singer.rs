@@ -43,7 +43,7 @@ const CHECKING_SYNTHESIS: u32 = u32::MAX - 1;
 enum Menu {
     #[default]
     Hidden,
-    Voices(Vec<(String, PathBuf)>),
+    Voices(Vec<auris_session::ShelfVoice>),
     Speakers,
     #[cfg(target_os = "android")]
     CoreModels(TrackId, bool),
@@ -254,7 +254,15 @@ impl SingerPanel {
                 .on_click(cx.listener(|view, _, _, cx| view.show_singer_voices(cx))),
         );
         // Keep selection lists independent of the current portrait and render controls.
-        if let Some(voices) = self.voice_buttons(track, cx) {
+        if let Some(voices) = self.voice_buttons(
+            track,
+            session
+                .project()
+                .track(track)
+                .map_or("", |t| t.name.as_str()),
+            info.as_ref(),
+            cx,
+        ) {
             return content.child(voices.flex_shrink_0());
         }
         let content = content.children(
@@ -471,7 +479,13 @@ impl SingerPanel {
             .child(frames)
     }
 
-    fn voice_buttons(&self, track: TrackId, cx: &Context<PianoRoll>) -> Option<Div> {
+    fn voice_buttons(
+        &self,
+        track: TrackId,
+        target: &str,
+        current: Option<&auris_session::SingerVoiceInfo>,
+        cx: &Context<PianoRoll>,
+    ) -> Option<Div> {
         let Menu::Voices(voices) = &self.menu else {
             return None;
         };
@@ -480,11 +494,14 @@ impl SingerPanel {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
+                .child(messages::voice_target(ui_language(), target))
                 .children(core_button(track, cx))
-                .children(voices.iter().enumerate().map(|(index, (name, path))| {
-                    let path = path.clone();
+                .children(voices.iter().enumerate().map(|(index, voice)| {
+                    let path = voice.path.clone();
                     let entry = path.clone();
-                    let title = name.clone();
+                    let title = voice.name.clone();
+                    let speaker = voice.style.as_ref().map(|s| s.choice.name.clone());
+                    let selected = singer_labels::voice_selected(voice, current);
                     div()
                         .flex()
                         .flex_wrap()
@@ -495,7 +512,7 @@ impl SingerPanel {
                             self.icons
                                 .get(&auris_session::SingerPortraitSource::for_library_voice(
                                     path.clone(),
-                                    None,
+                                    speaker.clone(),
                                 ))
                                 .and_then(|result| result.as_ref().ok()?.as_ref())
                                 .map(|image| {
@@ -505,12 +522,13 @@ impl SingerPanel {
                                 }),
                         )
                         .child(
-                            button(("singer-voice-choice", index), name.clone())
+                            button(("singer-voice-choice", index), voice.name.clone())
+                                .when(selected, |row| row.bg(gpui::rgb(0x246562)))
                                 .min_h(px(44.))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.run_singer_action(
                                         track,
-                                        Action::Choose(path.clone(), None),
+                                        Action::Choose(path.clone(), speaker.clone()),
                                         cx,
                                     );
                                 })),
@@ -694,8 +712,11 @@ impl PianoRoll {
             && self.singer.icons.pending.is_none()
             && let Some(source) = voices
                 .iter()
-                .map(|(_, path)| {
-                    auris_session::SingerPortraitSource::for_library_voice(path.clone(), None)
+                .map(|voice| {
+                    auris_session::SingerPortraitSource::for_library_voice(
+                        voice.path.clone(),
+                        voice.style.as_ref().map(|s| s.choice.name.clone()),
+                    )
                 })
                 .filter(|source| source.backend() == Some(BackendKind::Voicevox))
                 .take(256)
@@ -840,12 +861,22 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn voice_choices(&self) -> Vec<(String, PathBuf)> {
-        let shelf = self.project_library().ok().map(|p| p.voices_directory());
-        self.editor.as_ref().map_or_else(
-            |_| Vec::new(),
-            |editor| editor.available_voices(shelf.as_deref()),
-        )
+    fn voice_choices(&self) -> Vec<auris_session::ShelfVoice> {
+        let Ok(editor) = &self.editor else {
+            return Vec::new();
+        };
+        let mut rows: Vec<_> = editor
+            .session()
+            .project_voice_banks()
+            .into_iter()
+            .map(|(name, path)| auris_session::ShelfVoice::voice(name, path))
+            .collect();
+        if let Ok(library) = self.project_library() {
+            let installed = installed_voices_in(&[library.voices_directory()]);
+            // Only saved styles here. Live discovery stays behind the Engine action.
+            rows.extend(auris_session::library::voice_shelf(&installed, |_| None));
+        }
+        rows
     }
 
     fn show_singer_speakers(&mut self, track: TrackId, cx: &mut Context<Self>) {

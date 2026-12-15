@@ -80,3 +80,18 @@ mod tests {
         assert!(!supports_hop(manifest.variant, 512));
     }
 }
+
+pub(crate) fn voice_selected(
+    voice: &auris_session::ShelfVoice,
+    current: Option<&auris_session::SingerVoiceInfo>,
+) -> bool {
+    current.is_some_and(|info| voice.is_selected(&info.path, info.speaker.as_deref()))
+}
+
+pub(crate) fn style_selected(
+    choice: &auris_session::VoicevoxSpeakerChoice,
+    connection: &auris_session::VoicevoxConnection,
+) -> bool {
+    choice.query_style_id == connection.query_style_id
+        && choice.decode_style_id == connection.decode_style_id
+}

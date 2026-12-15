@@ -201,12 +201,7 @@ impl AurisApp {
             .map(|track| track.name.as_str())
             .unwrap_or("");
         let mut menu = ContextMenu::new(at, messages::voice_target(self.language(), name));
-        let current = self
-            .session
-            .singer_voice_info(track)
-            .ok()
-            .flatten()
-            .map(|info| (info.path, info.speaker));
+        let current = self.session.singer_voice_info(track).ok().flatten();
         let project_voices = self
             .session
             .project_voice_banks()
@@ -217,9 +212,7 @@ impl AurisApp {
                 style: None,
             });
         for voice in project_voices.chain(self.voice_list()) {
-            let selected = current
-                .as_ref()
-                .is_some_and(|(path, speaker)| voice.is_selected(path, speaker.as_deref()));
+            let selected = labels::voice_selected(&voice, current.as_ref());
             menu = menu.toggle(
                 voice.name.clone(),
                 MenuCommand::SingerVoice { track, voice },
@@ -395,8 +388,7 @@ impl AurisApp {
                 let mut menu = ContextMenu::new(at, title);
                 let snapshot = Arc::new(connection.clone());
                 for choice in catalog.speaker_choices(&connection) {
-                    let checked = choice.query_style_id == connection.query_style_id
-                        && choice.decode_style_id == connection.decode_style_id;
+                    let checked = labels::style_selected(&choice, &connection);
                     menu = menu.toggle(
                         choice.name.clone(),
                         MenuCommand::VoicevoxSpeaker {

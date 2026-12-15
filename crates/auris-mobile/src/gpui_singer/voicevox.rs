@@ -315,6 +315,10 @@ impl Styles {
                             .flex_shrink_0()
                             .child(
                                 button(("voicevox-track-style", index), choice.name.clone())
+                                    .when(
+                                        super::singer_labels::style_selected(choice, &connection),
+                                        |row| row.bg(crate::gpui::rgb(0x246562)),
+                                    )
                                     .flex_shrink_0()
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.singer.menu = Menu::Hidden;
