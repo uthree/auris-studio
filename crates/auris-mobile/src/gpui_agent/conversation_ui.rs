@@ -209,7 +209,7 @@ impl PianoRoll {
                             let history = &mut view.agent.history;
                             history.browser = !history.browser && history.preview.is_none();
                             history.preview = None;
-                            view.agent.history.confirm_delete = false;
+                            view.agent.history.close_menu();
                             cx.notify();
                         }))
                     }))
@@ -236,7 +236,7 @@ impl PianoRoll {
                             )
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.agent.history.browser = false;
-                                view.agent.history.confirm_delete = false;
+                                view.agent.history.close_menu();
                                 view.agent_operation(Operation::New, cx);
                             }))
                         }),
@@ -287,11 +287,13 @@ impl PianoRoll {
             .iter()
             .filter(|row| search.matches(row))
             .collect::<Vec<_>>();
-        let actions = history.active.as_ref().map(|active| {
-            let archive = !active.info.archived;
+        let actions = history.menu_target().map(|target| {
+            let archive = !target.archived;
+            let archive_id = target.id.clone();
+            let delete_id = target.id.clone();
             let delete_title = Key::AgentDeleteConversationTitle
                 .get(ui_language())
-                .replace("{name}", &conversation_title(&active.info));
+                .replace("{name}", &conversation_title(target));
             let actions = div()
                 .flex()
                 .flex_wrap()
@@ -315,7 +317,8 @@ impl PianoRoll {
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.history.archived = archive;
-                        view.agent_operation(Operation::Archive(archive), cx);
+                        view.agent.history.close_menu();
+                        view.agent_operation(Operation::Archive(archive_id.clone(), archive), cx);
                     })),
                 )
                 .child(
@@ -341,22 +344,29 @@ impl PianoRoll {
                             .gap(px(6.))
                             .child(
                                 button("agent-confirm-delete", Key::MenuDelete.get(ui_language()))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.agent.history.confirm_delete = false;
-                                        view.agent.history.archived = false;
-                                        view.agent_operation(Operation::Delete, cx);
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.agent.history.close_menu();
+                                        view.agent_operation(
+                                            Operation::Delete(delete_id.clone()),
+                                            cx,
+                                        );
                                     })),
                             )
                             .child(
                                 button("agent-cancel-delete", Key::Cancel.get(ui_language()))
                                     .on_click(cx.listener(|view, _, _, cx| {
-                                        view.agent.history.confirm_delete = false;
+                                        view.agent.history.close_menu();
                                         cx.notify();
                                     })),
                             ),
                     )
             } else {
-                actions
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().truncate().child(conversation_title(target)))
+                    .child(actions)
             }
         });
         div()
@@ -387,7 +397,7 @@ impl PianoRoll {
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.agent.history.archived = archived;
-                            view.agent.history.confirm_delete = false;
+                            view.agent.history.close_menu();
                             cx.notify();
                         }))
                     })),
@@ -422,28 +432,69 @@ impl PianoRoll {
                             .active
                             .as_ref()
                             .is_some_and(|current| current.info.id == row.id);
-                        button(
-                            crate::gpui::SharedString::from(format!("agent-conversation-{id}")),
+                        let lang = ui_language();
+                        let menu_id = id.clone();
+                        let selected = history.menu_id.as_ref() == Some(&id);
+                        let subtitle = super::agent_transcript::conversation_subtitle(
+                            &row.preview,
+                            active,
+                            self.agent.busy,
+                            self.agent.pending.is_some(),
+                            lang,
+                        );
+                        let content = super::agent_transcript::conversation_row(
                             conversation_title(row),
-                        )
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .h_auto()
-                        .min_h(px(44.))
-                        .py(px(6.))
-                        .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
-                        .children((!row.preview.is_empty()).then(|| {
-                            div()
-                                .w_full()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .child(row.preview.clone())
-                        }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.show_agent_conversation(id.clone(), cx);
-                        }))
+                            crate::gpui_roll::history_ui::relative_time(row.updated_at, lang),
+                            subtitle,
+                            None,
+                            rgb(0xe0e8f5).into(),
+                            rgb(if active { 0xc9f1ea } else { 0xb1bfd3 }).into(),
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id(crate::gpui::SharedString::from(format!(
+                                        "agent-conversation-{id}"
+                                    )))
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .min_h(px(48.))
+                                    .rounded(px(12.))
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
+                                    .child(content)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.show_agent_conversation(id.clone(), cx)
+                                    })),
+                            )
+                            .children(self.agent.can_switch_conversation().then(|| {
+                                button(
+                                    crate::gpui::SharedString::from(format!(
+                                        "agent-menu-{menu_id}"
+                                    )),
+                                    if selected { "×" } else { "⋯" },
+                                )
+                                .min_w(px(44.))
+                                .min_h(px(44.))
+                                .justify_center()
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.agent.history.close_menu();
+                                        if !selected {
+                                            view.agent.history.menu_id = Some(menu_id.clone());
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            }))
                     })),
             )
             .children(

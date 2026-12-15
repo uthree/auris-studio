@@ -46,6 +46,92 @@ impl ConversationFilter {
     }
 }
 
+#[cfg(target_os = "android")]
+use crate::gpui;
+use gpui::{AnyElement, Div, Hsla, div, prelude::*};
+
+/// A running turn takes precedence over the saved preview.
+pub(super) fn conversation_subtitle(
+    preview: &str,
+    active: bool,
+    busy: bool,
+    pending: bool,
+    lang: auris_i18n::Language,
+) -> String {
+    if active {
+        return if pending {
+            Key::AgentAwaitingApproval
+        } else if busy {
+            Key::AgentWorking
+        } else {
+            Key::AgentCurrentConversation
+        }
+        .get(lang)
+        .into();
+    }
+    if preview.trim().is_empty() {
+        return " ".into();
+    }
+    preview.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Keep the timestamp visible even when the title or last message is very long.
+pub(super) fn conversation_row(
+    title: String,
+    time: String,
+    subtitle: String,
+    indicator: Option<AnyElement>,
+    text: Hsla,
+    muted: Hsla,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(text)
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(time),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .min_w_0()
+                .children(indicator)
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(subtitle),
+                ),
+        )
+}
+
 /// Identify each half of the audio comparison in either agent panel.
 pub(super) fn audition_label(label: &str) -> Option<Key> {
     match label {
@@ -315,6 +401,24 @@ pub(super) fn selection_text(
 mod tests {
     use super::*;
     use auris_session::conversations::{ConversationMessage, ConversationTranscript};
+
+    #[test]
+    fn conversation_activity_is_scoped_to_the_active_row() {
+        let lang = auris_i18n::Language::Japanese;
+        let subtitle = |active, busy, pending| {
+            conversation_subtitle("hello\n  music", active, busy, pending, lang)
+        };
+        assert_eq!(subtitle(false, true, true), "hello music");
+        assert_eq!(
+            subtitle(true, true, true),
+            Key::AgentAwaitingApproval.get(lang)
+        );
+        assert_eq!(subtitle(true, true, false), Key::AgentWorking.get(lang));
+        assert_eq!(
+            subtitle(true, false, false),
+            Key::AgentCurrentConversation.get(lang)
+        );
+    }
 
     #[test]
     fn search_matches_the_displayed_title_in_the_selected_history_tab() {

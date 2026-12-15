@@ -1380,10 +1380,8 @@ impl AgentPanel {
             Input::Rename => (
                 Key::AgentRenameConversation.get(ui_language()),
                 self.history
-                    .active
-                    .as_ref()
+                    .menu_target()
                     .ok_or("Choose a conversation first")?
-                    .info
                     .title
                     .as_str(),
             ),
@@ -1444,6 +1442,7 @@ impl AgentPanel {
             return Ok(());
         }
         if matches!(input, Input::Search) {
+            self.history.close_menu();
             self.history.search = value.to_owned();
             return Ok(());
         }
@@ -1472,7 +1471,16 @@ impl AgentPanel {
             });
         }
         if matches!(input, Input::Rename) {
-            return self.history.request(Operation::Rename(value.to_owned()));
+            let target = self
+                .history
+                .menu_target()
+                .ok_or("Choose a conversation first")?
+                .id
+                .clone();
+            self.history.close_menu();
+            return self
+                .history
+                .request(Operation::Rename(target, value.to_owned()));
         }
 
         let mut settings = self.settings.clone();
@@ -2616,7 +2624,7 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         self.agent.history.browser = false;
-        self.agent.history.confirm_delete = false;
+        self.agent.history.close_menu();
         let location = self
             .editor
             .as_ref()
@@ -2639,7 +2647,7 @@ impl PianoRoll {
     fn show_agent_conversation(&mut self, id: String, cx: &mut Context<Self>) {
         self.close_agent_file_preview();
         self.agent.history.browser = false;
-        self.agent.history.confirm_delete = false;
+        self.agent.history.close_menu();
         if self
             .agent
             .history
@@ -2723,7 +2731,7 @@ impl PianoRoll {
         }
         if matches!(
             &operation,
-            Operation::New | Operation::Open(_) | Operation::Archive(_) | Operation::Delete
+            Operation::New | Operation::Open(_) | Operation::Archive(..) | Operation::Delete(_)
         ) {
             self.close_agent_file_preview();
         }

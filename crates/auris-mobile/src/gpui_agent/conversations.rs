@@ -61,9 +61,9 @@ pub(super) enum Operation {
     ),
     New,
     Open(String),
-    Rename(String),
-    Archive(bool),
-    Delete,
+    Rename(String, String),
+    Archive(String, bool),
+    Delete(String),
     Enqueue(Submission),
     SetQueuedSelection {
         index: usize,
@@ -145,6 +145,7 @@ pub(super) struct History {
     pub(super) browser: bool,
     pub(super) preview: Option<Preview>,
     pub(super) archived: bool,
+    pub(super) menu_id: Option<String>,
     pub(super) confirm_delete: bool,
     pub(super) confirm_reload: bool,
     pub(super) search: String,
@@ -153,6 +154,15 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn close_menu(&mut self) {
+        self.menu_id = None;
+        self.confirm_delete = false;
+    }
+    pub(super) fn menu_target(&self) -> Option<&ConversationInfo> {
+        let id = self.menu_id.as_ref()?;
+        self.rows.iter().find(|row| &row.id == id)
+    }
+
     pub(super) fn store(&self) -> Option<&ConversationStore> {
         self.store.as_ref()
     }
@@ -426,21 +436,36 @@ fn run(
                 update = HistoryUpdate::Opened;
                 store.load(&id)?
             }
-            Operation::Rename(title) => {
-                store.rename(&id, &title)?;
-                store.load(&id)?
+            Operation::Rename(target, title) => {
+                store.rename(&target, &title)?;
+                update = HistoryUpdate::KeepScroll;
+                if target == id {
+                    store.load(&id)?
+                } else {
+                    active
+                }
             }
-            Operation::Archive(archived) => {
-                store.archive(&id, archived)?;
-                store.load(&id)?
+            Operation::Archive(target, archived) => {
+                store.archive(&target, archived)?;
+                update = HistoryUpdate::KeepScroll;
+                if target == id {
+                    store.load(&id)?
+                } else {
+                    active
+                }
             }
-            Operation::Delete => {
-                auris_agent::clear_history_background(store.memory_path(&id)?)
+            Operation::Delete(target) => {
+                auris_agent::clear_history_background(store.memory_path(&target)?)
                     .recv()
                     .map_err(|error| error.to_string())??;
-                store.delete(&id)?;
-                update = HistoryUpdate::Opened;
-                most_recent(&store)?
+                store.delete(&target)?;
+                if target == id {
+                    update = HistoryUpdate::Opened;
+                    most_recent(&store)?
+                } else {
+                    update = HistoryUpdate::KeepScroll;
+                    active
+                }
             }
             Operation::ToggleChoice { message, option } => {
                 let (card, picked, _) = open_choice(&mut active, message)?;

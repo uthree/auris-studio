@@ -993,15 +993,13 @@ impl AurisApp {
                 let title = conversation_title(&info, self.language());
                 let running =
                     active && self.agent_chat.busy && self.agent_chat.controls.pending.is_none();
-                let status = if active && self.agent_chat.controls.pending.is_some() {
-                    self.t(Key::AgentAwaitingApproval)
-                } else if active && self.agent_chat.busy {
-                    self.t(Key::AgentWorking)
-                } else if active {
-                    self.t(Key::AgentCurrentConversation)
-                } else {
-                    ""
-                };
+                let subtitle = crate::ui::agent_transcript::conversation_subtitle(
+                    &info.preview,
+                    active,
+                    self.agent_chat.busy,
+                    self.agent_chat.controls.pending.is_some(),
+                    self.language(),
+                );
                 list = list.child(
                     div()
                         .id(gpui::SharedString::from(format!(
@@ -1038,69 +1036,19 @@ impl AurisApp {
                             .overflow_hidden()
                             .tooltip(crate::ui::tooltip::text_tip(title.clone()))
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_sm()
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(theme.text)
-                                                    .truncate()
-                                                    .child(title),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_xs()
-                                                    .text_color(theme.text_muted)
-                                                    .child(relative_time(
-                                                        info.updated_at,
-                                                        self.language(),
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .min_w_0()
-                                            .when(running, |row| {
-                                                row.child(activity_indicator(
-                                                    "conversation-activity",
-                                                    theme.accent_text,
-                                                ))
-                                            })
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .text_xs()
-                                                    .text_color(theme.text_muted)
-                                                    .truncate()
-                                                    .child(if !status.is_empty() {
-                                                        status.to_owned()
-                                                    } else if info.preview.is_empty() {
-                                                        " ".into()
-                                                    } else {
-                                                        info.preview
-                                                            .split_whitespace()
-                                                            .collect::<Vec<_>>()
-                                                            .join(" ")
-                                                    }),
-                                            ),
-                                    ),
+                                crate::ui::agent_transcript::conversation_row(
+                                    title,
+                                    relative_time(info.updated_at, self.language()),
+                                    subtitle,
+                                    running.then(|| {
+                                        activity_indicator(
+                                            "conversation-activity",
+                                            theme.accent_text,
+                                        )
+                                    }),
+                                    theme.text,
+                                    theme.text_muted,
+                                ),
                             ),
                         )
                         .child(
