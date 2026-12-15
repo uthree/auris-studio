@@ -3438,6 +3438,21 @@ impl Editor {
         self.session.redo();
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn finish_asset_collection(
+        &mut self,
+        output: auris_session::CollectAssetsResult,
+    ) -> Result<Option<usize>> {
+        let Some(result) = self.session.continue_collect_assets(output) else {
+            return Ok(None);
+        };
+        // A partial failure may still have moved some references into the project.
+        if !matches!(result, Ok(0)) {
+            self.save()?;
+        }
+        Ok(Some(result?))
+    }
+
     pub(super) fn save(&mut self) -> Result<()> {
         // A recovered score has a proposed name but no save path until the user chooses one.
         if self.session.path().is_some() && self.session.is_dirty() {
@@ -6114,6 +6129,50 @@ mod tests {
         drop(staging);
         let mut reopened = Editor::open(root.path(), SessionOptions::headless()).unwrap();
         assert_eq!(inspect(&mut reopened)["sample_map"], map);
+    }
+
+    #[test]
+    fn asset_collection_survives_library_removal_and_rejects_stale_results() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let sf = staging.path().join("Tiny.sf2");
+        std::fs::write(&sf, super::test_soundfont::bytes()).unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let font = editor.session.import_soundfont(&sf).unwrap();
+        let preset = auris_session::prelude::PresetRef {
+            font,
+            bank: 0,
+            patch: 0,
+        };
+        editor.set_soundfont_preset(preset).unwrap();
+        editor.save().unwrap();
+        let copy = |ed: &Editor, cancel| {
+            ed.session
+                .begin_collect_assets()
+                .unwrap()
+                .run(&std::sync::atomic::AtomicBool::new(cancel), |_| {})
+        };
+        assert!(copy(&editor, true).is_none());
+        let stale = copy(&editor, false).unwrap();
+        editor.toggle(1, 62).unwrap();
+        assert_eq!(editor.finish_asset_collection(stale).unwrap(), None);
+        assert!(!editor.session.project().soundfonts[&font].path.is_inside());
+        let result = copy(&editor, false).unwrap();
+        assert_eq!(editor.finish_asset_collection(result).unwrap(), Some(1));
+        let result = copy(&editor, false).unwrap();
+        assert_eq!(editor.finish_asset_collection(result).unwrap(), Some(0));
+        drop(editor);
+        drop(staging);
+        let reopened = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        assert!(reopened.missing_assets().is_empty());
+        assert_eq!(reopened.selected_preset(), Some(preset));
+        assert!(reopened.session.soundfont_is_loaded(font));
+        assert!(
+            reopened.session.project().soundfonts[&font]
+                .path
+                .is_inside()
+        );
     }
 
     #[test]

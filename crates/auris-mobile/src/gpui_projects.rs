@@ -354,6 +354,21 @@ impl PianoRoll {
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.open_project_file(cx))),
                         )
+                        .when(open.is_some_and(|editor| !editor.needs_save_as()), |row| {
+                            row.child(
+                                button(
+                                    "project-collect-assets",
+                                    Key::MenuCollectAssetsItem.get(ui_language()),
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.report_project_operation(cx, |view, cx| {
+                                            view.start_collect_assets(cx)
+                                        });
+                                    },
+                                )),
+                            )
+                        })
                         .children(
                             open.map(|_| {
                                 [
@@ -714,6 +729,43 @@ impl PianoRoll {
                     })),
                 ),
         )
+    }
+
+    fn start_collect_assets(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        self.agent.can_leave_project()?;
+        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        let job = editor.session().begin_collect_assets()?;
+        let progress = super::export_progress::ExportProgress::new(Key::CmdCollectAssets);
+        self.document_transfer = Some(Key::CmdCollectAssets.get(ui_language()));
+        self.track_export(progress.clone(), cx);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let result = executor.spawn(async move { progress.collect(job) }).await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                view.export_progress = None;
+                view.report_project_operation(cx, |view, _| {
+                    use auris_i18n::messages;
+                    let lang = ui_language();
+                    let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                    let message = match result {
+                        None => Key::BackgroundCommandCancelled.get(lang).to_owned(),
+                        Some(output) => match editor.finish_asset_collection(output)? {
+                            None => Key::BackgroundCommandChanged.get(lang).to_owned(),
+                            Some(0) if !editor.missing_assets().is_empty() => {
+                                Key::MissingAudioTitle.get(lang).to_owned()
+                            }
+                            Some(0) => messages::assets_already_collected(lang).to_string(),
+                            Some(count) => messages::assets_collected(lang, count).to_string(),
+                        },
+                    };
+                    view.message = Some(message.into());
+                    Ok(())
+                });
+            });
+        })
+        .detach();
+        Ok(())
     }
 
     fn start_input_song(&mut self, entry: ProjectEntry, cx: &mut Context<Self>) -> Result<()> {

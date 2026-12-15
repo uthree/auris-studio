@@ -5,7 +5,8 @@
 //! SoundFont the source plays is a library, so it is adopted the way every library font is and
 //! the placed track names this document's id for it. A recording a source clip or sampler plays
 //! belongs to that song, so it is decoded and becomes one of this song's own sources, copied into
-//! the project folder exactly as an import would be.
+//! the project folder. Private recordings are also copied to an unsaved score's workspace
+//! because the source song can be detached and moved before the first Save As.
 //!
 //! The placement is tried on a copy of the document first, with the recordings already added to
 //! it, and only a placement that succeeded becomes the document — one undo step, with nothing
@@ -324,7 +325,10 @@ impl Session {
                 continue;
             }
             self.record_source_size(placed, &path);
-            if has_folder && let Err(error) = self.collect_source(placed, &path) {
+            let private = project.audio_sources[&id].path.is_inside();
+            if (has_folder || private)
+                && let Err(error) = self.collect_source(placed, &path)
+            {
                 log::warn!("could not collect {}: {error}", path.display());
             }
             self.install_source(placed, Arc::new(buffer));
@@ -580,6 +584,12 @@ mod tests {
 
     #[test]
     fn a_recording_and_a_soundfont_part_arrive_playing_this_songs_own_copies() {
+        for saved in [true, false] {
+            check_asset_portability(saved);
+        }
+    }
+
+    fn check_asset_portability(saved: bool) {
         use crate::session::fixtures::Scratch;
         let scratch = Scratch::new("place-assets");
         let font_file = scratch.soundfont("Piano.sf2");
@@ -610,7 +620,9 @@ mod tests {
         std::fs::remove_file(scratch.join("Hit.wav")).unwrap();
 
         let mut session = Session::new(SessionOptions::headless()).unwrap();
-        session.save_as(&scratch.join("Medley.auris")).unwrap();
+        if saved {
+            session.save_as(&scratch.join("Medley.auris")).unwrap();
+        }
         session.add_input_project(2, "Source", &source).unwrap();
         let revision = session.agent_document_revision().unwrap();
         let report = call(
@@ -653,6 +665,35 @@ mod tests {
             recording
                 .path
                 .resolve(session.project_folder())
+                .unwrap()
+                .is_file()
+        );
+        assert!(!session.project().soundfonts[&preset.font].path.is_inside());
+        session.detach_input_project(2);
+        drop(song);
+        std::fs::rename(source.parent().unwrap(), scratch.join("MovedSource")).unwrap();
+        if !saved {
+            session.save_as(&scratch.join("Medley.auris")).unwrap();
+        }
+        let job = session.begin_collect_assets().unwrap();
+        let result = job
+            .run(&std::sync::atomic::AtomicBool::new(false), |_| {})
+            .unwrap();
+        assert_eq!(session.continue_collect_assets(result).unwrap().unwrap(), 1);
+        session.save_in_place().unwrap();
+        std::fs::rename(&font_file, scratch.join("Moved.sf2")).unwrap();
+        let mut reopened = Session::new(SessionOptions::headless()).unwrap();
+        assert!(reopened.open(session.path().unwrap()).unwrap().is_empty());
+        assert!(reopened.soundfont_is_loaded(preset.font));
+        assert!(reopened.project().soundfonts[&preset.font].path.is_inside());
+        let track = reopened.project().track(placed("Hit")).unwrap();
+        let source = track.kind.as_audio().unwrap().clips[0].source;
+        let recording = &reopened.project().audio_sources[&source];
+        assert!(recording.path.is_inside());
+        assert!(
+            recording
+                .path
+                .resolve(reopened.project_folder())
                 .unwrap()
                 .is_file()
         );

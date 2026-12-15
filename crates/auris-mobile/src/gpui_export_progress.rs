@@ -31,14 +31,25 @@ impl ExportProgress {
         })
     }
 
+    pub(super) fn collect(
+        &self,
+        job: auris_session::CollectAssetsJob,
+    ) -> Option<auris_session::CollectAssetsResult> {
+        let result = job.run(&self.cancelled, |fraction| self.report(fraction));
+        self.finished.store(true, Ordering::Relaxed);
+        result
+    }
+
+    fn report(&self, fraction: f32) {
+        self.percent
+            .store((fraction * 100.0).round() as u32, Ordering::Relaxed);
+    }
+
     pub(super) fn render<T>(
         &self,
         write: impl FnOnce(&mut RenderProgress<'_>) -> Result<T, SessionError>,
     ) -> Result<T, String> {
-        let mut report = |fraction: f32| {
-            self.percent
-                .store((fraction * 100.0).round() as u32, Ordering::Relaxed);
-        };
+        let mut report = |fraction: f32| self.report(fraction);
         let result =
             write(&mut RenderProgress::reporting(&mut report).cancelled_by(&self.cancelled));
         self.finished.store(true, Ordering::Relaxed);
