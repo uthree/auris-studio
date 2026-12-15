@@ -56,10 +56,33 @@ pub(super) fn category_key(kind: ContextKind) -> Key {
 }
 
 pub(super) fn usage_logs(private_paths: &[String]) -> String {
-    let logs = crate::logbook::book()
-        .entries()
-        .iter()
-        .rev()
+    usage_excerpt(&crate::logbook::book().entries(), private_paths)
+}
+
+fn usage_excerpt(entries: &[crate::logbook::Entry], private_paths: &[String]) -> String {
+    // A long stream of completion telemetry can bury a failed call. Put up to
+    // ten recent tool warnings first, then fill the same review budget with
+    // the newest remaining entries. Never repeat a promoted line.
+    let mut priority = Vec::new();
+    let mut recent = Vec::new();
+    for entry in entries.iter().rev() {
+        if priority.len() < 10
+            && entry.level == log::Level::Warn
+            && matches!(
+                entry.target.as_str(),
+                "auris_agent::host" | "auris_agent::worker" | "auris_session::production_record"
+            )
+            && (entry.message.starts_with("Tool input rejected: ")
+                || entry.message.starts_with("Agent tool failed: "))
+        {
+            priority.push(entry);
+        } else if recent.len() < 100 {
+            recent.push(entry);
+        }
+    }
+    let logs = priority
+        .into_iter()
+        .chain(recent)
         .take(100)
         .map(|e| {
             format!(
@@ -112,6 +135,45 @@ mod tests {
             Some(draft.markdown())
         );
         assert!(super::approved_body(&draft, &mut confirmation).is_none());
+    }
+
+    #[test]
+    fn issue_logs_retain_tool_warnings_through_streaming_without_duplication() {
+        use log::Level;
+        let book = crate::logbook::Logbook::new();
+        for i in 0..12 {
+            book.push(
+                Level::Warn,
+                "auris_agent::worker",
+                format!("Agent tool failed: test-{i} /private/song"),
+            );
+        }
+        book.push(
+            Level::Warn,
+            "auris_agent::host",
+            "Tool input rejected: missing field".into(),
+        );
+        for i in 0..130 {
+            book.push(Level::Info, "rig", format!("stream-{i}"));
+        }
+        book.push(
+            Level::Warn,
+            "auris_session::production_record",
+            "Tool input rejected: operation.entry.basis must not be blank".into(),
+        );
+        let text = super::usage_excerpt(&book.entries(), &["/private".into()]);
+        assert_eq!(text.lines().count(), 100);
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .contains("operation.entry.basis")
+        );
+        assert_eq!(text.matches("operation.entry.basis").count(), 1);
+        assert!(text.lines().nth(1).unwrap().contains("missing field"));
+        assert_eq!(text.matches("Agent tool failed:").count(), 8);
+        assert!(text.lines().nth(10).unwrap().ends_with("stream-129"));
+        assert!(!text.contains("/private"));
     }
 
     #[test]
