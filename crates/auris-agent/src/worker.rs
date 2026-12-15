@@ -839,8 +839,71 @@ impl Worker {
 
     /// Poll one event; the desktop applies live edits on its own session thread.
     pub fn try_recv(&self) -> Result<serde_json::Value, mpsc::TryRecvError> {
-        self.events.try_recv()
+        let event = self.events.try_recv()?;
+        if let Some((tool, category)) = tool_failure_summary(&event) {
+            log::warn!("Agent tool failed: {tool} ({category})");
+        }
+        Ok(event)
     }
+}
+
+// A relay can supply arbitrary tool names and output, including conversation text.
+// Only report names from the local catalog and fixed diagnostic categories.
+fn tool_failure_summary(event: &serde_json::Value) -> Option<(&str, &'static str)> {
+    if event["event"] != "result" || event["ok"] != false {
+        return None;
+    }
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        crate::host::ToolHost::catalog_for(true)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
+    });
+    let tool = event["tool"]
+        .as_str()
+        .filter(|name| names.contains(*name))
+        .unwrap_or("unknown");
+    let mut detail: String = event["text"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    detail.make_ascii_lowercase();
+    let category = [
+        (
+            "permission",
+            &["denied", "not permitted", "forbidden", "permission"][..],
+        ),
+        ("cancelled", &["cancelled", "canceled"]),
+        (
+            "stale project",
+            &["stale", "revision mismatch", "project changed"],
+        ),
+        ("timeout", &["timeout", "timed out"]),
+        (
+            "invalid input",
+            &[
+                "invalid argument",
+                "arguments must",
+                "missing field",
+                "invalid type",
+                "unknown field",
+            ],
+        ),
+        ("limit", &["tool call limit", "failure limit"]),
+    ]
+    .into_iter()
+    .find_map(|(category, markers)| {
+        markers
+            .iter()
+            .any(|m| detail.contains(m))
+            .then_some(category)
+    })
+    .unwrap_or("other");
+    Some((tool, category))
 }
 
 impl Drop for Worker {
@@ -997,6 +1060,25 @@ pub fn list_models_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_failure_summary_excludes_private_data_and_successes() {
+        use serde_json::json;
+        let mut event = json!({"event":"result","ok":false,"tool":"inspect_project",
+            "text":"The user denied this operation. private lyrics", "args":"secret"});
+        assert_eq!(
+            tool_failure_summary(&event),
+            Some(("inspect_project", "permission"))
+        );
+        event["tool"] = json!("private tool name");
+        event["text"] = json!("private lyrics");
+        assert_eq!(tool_failure_summary(&event), Some(("unknown", "other")));
+        event["ok"] = json!(true);
+        assert_eq!(tool_failure_summary(&event), None);
+        event["ok"] = json!(false);
+        event["event"] = json!("call");
+        assert_eq!(tool_failure_summary(&event), None);
+    }
 
     #[test]
     fn a_reset_succeeds_while_another_thread_reads_the_generation() {

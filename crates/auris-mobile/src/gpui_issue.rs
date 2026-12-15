@@ -5,6 +5,7 @@ use auris_i18n::Key;
 use auris_session::issue_report::{ContextKind, Draft};
 use gpui_mobile::android::jni as mobile_jni;
 use jni::{jni_sig, jni_str, objects::JValue};
+use std::sync::Arc;
 
 const CRASH: ContextKind = ContextKind::CrashReport;
 
@@ -221,6 +222,75 @@ impl PianoRoll {
         .detach();
     }
 
+    fn save_reviewed_log(&mut self, cx: &mut Context<Self>) {
+        let Some(report) = &mut self.issue else {
+            return;
+        };
+        let Some(kind) = report.reviewing else { return };
+        let name = match kind {
+            ContextKind::UsageLogs => "auris-session.txt",
+            ContextKind::CrashReport => "auris-crash.txt",
+            _ => return,
+        };
+        let Some(text) = report.excerpts[kind.index()].as_ref() else {
+            return;
+        };
+        if report.pending.is_some() || text.trim().is_empty() {
+            return;
+        }
+        let text = text.clone();
+        let token = Arc::new(());
+        report.pending = Some(token.clone());
+        report.status = None;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let result: crate::editor::Result<_> = async {
+                let staging = executor
+                    .spawn(async move {
+                        let dir = tempfile::tempdir()?;
+                        std::fs::write(dir.path().join(name), text)?;
+                        Ok::<_, std::io::Error>(dir)
+                    })
+                    .await?;
+                let reply = crate::gpui_document_picker::export_file(
+                    &staging.path().join(name),
+                    name,
+                    "text/plain",
+                )?;
+                super::media::picked_file(&executor, reply).await
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                let Some(report) = &mut view.issue else {
+                    return;
+                };
+                if !report
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &token))
+                {
+                    return;
+                }
+                report.pending = None;
+                report.status = match result {
+                    Ok(Some(label)) => Some(format!(
+                        "{} · {}",
+                        Key::MobileLogSaved.get(ui_language()),
+                        label.display()
+                    )),
+                    Ok(None) => None,
+                    Err(error) => Some(auris_session::issue_report::redact(
+                        &error.to_string(),
+                        &report.paths,
+                    )),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn edit_issue(&mut self, key: Key, cx: &mut Context<Self>) {
         let Some(report) = &self.issue else {
             return;
@@ -370,7 +440,7 @@ impl Report {
             body = body.child(lines(t(Key::IssuePrivacy)));
             if self.pending.is_some() {
                 body = body.child(lines(t(Key::IssueLoading)));
-            } else if self.status.is_none() {
+            } else if self.status.is_none() || !excerpt.is_empty() {
                 if excerpt.is_empty() {
                     body = body.child(lines(t(Key::IssueNoContext)));
                 }
@@ -390,8 +460,18 @@ impl Report {
                     )
                     .child(lines(excerpt));
             }
+            if matches!(kind, ContextKind::UsageLogs | ContextKind::CrashReport)
+                && self.pending.is_none()
+                && !excerpt.trim().is_empty()
+            {
+                actions = actions.child(
+                    button("issue-save-log", t(Key::MobileSaveLog))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(|v, _, _, cx| v.save_reviewed_log(cx))),
+                );
+            }
             let included = self.draft.includes(kind);
-            if included || !excerpt.trim().is_empty() {
+            if self.pending.is_none() && (included || !excerpt.trim().is_empty()) {
                 actions = actions.child(
                     button(
                         "issue-consent",
