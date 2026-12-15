@@ -1441,7 +1441,7 @@ impl PianoRoll {
                 px(5.),
                 rgb(0xb7c7dd).into(),
                 |field, row| {
-                    let (copy_id, key, text) = field.content(candidate);
+                    let (copy_id, _, text) = field.content(candidate);
                     let thread = doc.thread_id.clone();
                     let copied = state
                         .copied
@@ -1458,39 +1458,39 @@ impl PianoRoll {
                         })
                         .child(value.clone());
                     row.flex_shrink_0().child(content).child(
-                        button(
-                            (copy_id, id as usize),
-                            t(if copied { Key::CopiedToClipboard } else { key }),
-                        )
-                        .block()
-                        .text_sm()
-                        .min_h(px(44.))
-                        .h_auto()
-                        .py_2()
-                        .w(px(112.))
-                        .flex_shrink_0()
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            match crate::gpui_android::copy_private_text(&value) {
-                                Ok(()) => {
-                                    let timer = cx.spawn(async move |view, cx| {
-                                        cx.background_executor()
-                                            .timer(Duration::from_millis(1600))
-                                            .await;
-                                        let _ = view.update(cx, |view, cx| {
-                                            if let Some((_, _, _, task)) =
-                                                view.workshop.copied.take()
-                                            {
-                                                task.detach();
-                                            }
-                                            cx.notify();
+                        button((copy_id, id as usize), "")
+                            .size(px(44.))
+                            .justify_center()
+                            .child(
+                                crate::gpui::svg()
+                                    .data(copy_icon(copied))
+                                    .size(px(20.))
+                                    .text_color(rgb(if copied { 0x80ebbe } else { 0xffffff })),
+                            )
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                match crate::gpui_android::copy_private_text(&value) {
+                                    Ok(()) => {
+                                        let timer = cx.spawn(async move |view, cx| {
+                                            cx.background_executor()
+                                                .timer(Duration::from_millis(1600))
+                                                .await;
+                                            let _ = view.update(cx, |view, cx| {
+                                                if let Some((_, _, _, task)) =
+                                                    view.workshop.copied.take()
+                                                {
+                                                    task.detach();
+                                                }
+                                                cx.notify();
+                                            });
                                         });
-                                    });
-                                    view.workshop.copied = Some((thread.clone(), id, field, timer));
+                                        view.workshop.copied =
+                                            Some((thread.clone(), id, field, timer));
+                                    }
+                                    Err(error) => view.workshop.error = Some(error),
                                 }
-                                Err(error) => view.workshop.error = Some(error),
-                            }
-                            cx.notify();
-                        })),
+                                cx.notify();
+                            })),
                     )
                 },
             ));
@@ -2272,5 +2272,13 @@ impl PianoRoll {
             panel = panel.child(attachment_row(reference, remove));
         }
         Some(panel)
+    }
+}
+
+fn copy_icon(copied: bool) -> &'static [u8] {
+    if copied {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    } else {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#
     }
 }

@@ -62,6 +62,7 @@ MobileZipConnectionHelp = "VOICEVOX connection files contain the Engine URL. Lea
 MobileZipConnectionOff = "☐ Include connection files"
 MobileZipConnectionOn = "☑ Include connection files"
 MobileZipContinue = "Continue to ZIP export"
+MobileAgentToolMode = "Tool permissions apply to future chats too. Bypass runs tools without asking from the first message. Deny rules still apply."
 MobileAgentRulesHelp = "Tap an operation to cycle Default, Allow and Deny. Allow skips confirmation for that operation. Wildcards only toggle denial. Deny always wins, including in Bypass. Read-only and Plan prohibit edits."
 MobileModelSearch = "Search models"
 MobileModelManual = "Enter model name"

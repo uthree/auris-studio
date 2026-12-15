@@ -2726,6 +2726,38 @@ impl PianoRoll {
                         })),
                 );
         }
+        let mode_buttons = || {
+            div()
+                .flex()
+                .flex_wrap()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .children(
+                    agent_approval::MODES
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, mode)| {
+                            button(
+                                ("agent-mode-option", index),
+                                agent_approval::mode_key(mode).get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .when(mode == settings.policy.mode, |b| b.bg(rgb(0x26635f)))
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if !view.agent.busy && view.agent.can_manage_queue() {
+                                        let mut settings = view.agent.settings.clone();
+                                        settings.policy.mode = mode;
+                                        view.agent.status =
+                                            view.agent.save_connection(settings).err();
+                                        view.agent.choosing_mode = false;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        }),
+                )
+        };
         if self.agent.showing_rules && !self.agent.busy {
             let mut rows = div()
                 .id("agent-rules")
@@ -2735,6 +2767,12 @@ impl PianoRoll {
                 .min_h_0()
                 .overflow_y_scroll()
                 .gap(px(6.))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(Key::MobileAgentToolMode.get(ui_language())),
+                )
+                .child(mode_buttons())
                 .child(
                     div()
                         .text_sm()
@@ -3231,31 +3269,7 @@ impl PianoRoll {
                     },
                 )
             }))
-            .children((self.agent.choosing_mode && !self.agent.busy).then(|| {
-                div().flex().flex_wrap().gap(px(6.)).children(
-                    agent_approval::MODES
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, mode)| {
-                            button(
-                                ("agent-mode-option", index),
-                                agent_approval::mode_key(mode).get(ui_language()),
-                            )
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if !view.agent.busy && view.agent.can_manage_queue() {
-                                        let mut settings = view.agent.settings.clone();
-                                        settings.policy.mode = mode;
-                                        view.agent.status =
-                                            view.agent.save_connection(settings).err();
-                                        view.agent.choosing_mode = false;
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                        }),
-                )
-            }))
+            .children((self.agent.choosing_mode && !self.agent.busy).then(|| mode_buttons()))
             .children(self.agent.choosing_provider.then(|| {
                 div().flex().flex_wrap().gap(px(6.)).children(
                     [Provider::Ollama, Provider::Relay]

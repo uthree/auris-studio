@@ -62,6 +62,7 @@ MobileZipConnectionHelp = "VOICEVOX接続ファイルにはEngineのURLが含ま
 MobileZipConnectionOff = "☐ 接続ファイルを含める"
 MobileZipConnectionOn = "☑ 接続ファイルを含める"
 MobileZipContinue = "ZIPの書き出しに進む"
+MobileAgentToolMode = "ツールの許可モード（次の会話にも適用）：「バイパス」は最初から確認なしで実行します。禁止ルールは常に優先されます。"
 MobileAgentRulesHelp = "各操作のボタンで標準、許可、禁止を切り替えます。許可するとその操作の確認を省略します。* の付く一括ルールは標準と禁止のみです。バイパス中も禁止が優先され、読み取り専用とプランでは編集できません。"
 MobileModelSearch = "モデルを検索"
 MobileModelManual = "モデル名を手入力"
