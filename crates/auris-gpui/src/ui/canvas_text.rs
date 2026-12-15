@@ -57,3 +57,24 @@ pub fn label(
     let _ = line.paint(origin, font_size * LINE_HEIGHT, window, cx);
     width
 }
+
+/// How wide a line of text would be, without painting it.
+///
+/// What a badge needs: the pill behind the text has to be sized before either is drawn, and a
+/// width guessed from the character count is a pill that fits the digits in one language and clips
+/// them in the next.
+pub fn measure_label(
+    window: &Window,
+    text: impl Into<gpui::SharedString>,
+    font_size: Pixels,
+) -> Pixels {
+    let text = single_line_text(text.into());
+    if text.is_empty() {
+        return px(0.0);
+    }
+    let run = window.text_style().to_run(text.len());
+    window
+        .text_system()
+        .shape_line(text, font_size, &[run], None)
+        .width
+}

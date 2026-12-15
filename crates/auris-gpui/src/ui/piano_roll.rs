@@ -1542,11 +1542,6 @@ impl AurisApp {
         let clip = self.session.midi_clip(clip)?;
         let note = clip.notes.get(index)?;
         let start = clip.start + note.start;
-        let (bar, beat, tick) = self.project().signatures.bar_beat_at(start);
-        let signature = self.project().signatures.signature_at(start);
-        let per_bar = signature.ticks_per_bar().raw().max(1);
-        let per_beat = signature.ticks_per_beat().raw().max(1);
-        let length = note.length.raw();
         // Where the note sounds, which in a tuning is not what its key would say.
         let pitch = crate::ui::key_face::sounding_name(&self.roll_tuning(), note.pitch);
         let title = if copying {
@@ -1558,16 +1553,13 @@ impl AurisApp {
             start,
             length: note.length,
             pitch: note.pitch,
-            lines: [
+            lines: super::roll_note::edit_lines(
+                self.language(),
                 title,
-                messages::note_drag_position(self.language(), bar, beat, tick),
-                messages::note_drag_length(
-                    self.language(),
-                    length / per_bar,
-                    length % per_bar / per_beat,
-                    length % per_beat,
-                ),
-            ],
+                &self.project().signatures,
+                start,
+                note.length,
+            ),
         })
     }
 
@@ -2268,33 +2260,8 @@ fn paint_performance_overlay(
 /// number does not shuffle sideways — as the value crosses 9 and 99.
 const VELOCITY_TAG_WIDTH: f32 = 30.0;
 
-/// Fits the readout beside a note, including notes dragged beyond the visible canvas.
-fn note_tag_bounds(
-    canvas: Bounds<Pixels>,
-    note: Bounds<Pixels>,
-    wanted: gpui::Size<Pixels>,
-    gap: Pixels,
-) -> Bounds<Pixels> {
-    let width = wanted.width.min(canvas.size.width).max(px(0.0));
-    let height = wanted.height.min(canvas.size.height).max(px(0.0));
-    let x = if note.right() + gap + width <= canvas.right() {
-        note.right() + gap
-    } else {
-        note.left() - gap - width
-    };
-    let y = if note.top() - gap - height >= canvas.top() {
-        note.top() - gap - height
-    } else {
-        note.bottom() + gap
-    };
-    Bounds {
-        origin: point(
-            x.clamp(canvas.left(), canvas.right() - width),
-            y.clamp(canvas.top(), canvas.bottom() - height),
-        ),
-        size: size(width, height),
-    }
-}
+#[cfg(test)]
+use super::roll_note::note_tag_bounds;
 
 /// Paints a non-interactive readout, measured in the current font and kept inside the roll.
 fn paint_note_edit_tag(
@@ -2306,15 +2273,6 @@ fn paint_note_edit_tag(
     pitch_view: &PitchView,
     theme: &Theme,
 ) {
-    let font_size = window.rem_size() * 0.75;
-    let padding = font_size / 2.0;
-    let line_height = font_size * paint::LINE_HEIGHT;
-    let width = tag
-        .lines
-        .iter()
-        .map(|line| paint::measure_label(window, line.clone(), font_size))
-        .fold(px(0.0), |a, b| a.max(b))
-        + padding * 2.0;
     let note = Bounds {
         origin: point(
             canvas.left() + view.tick_to_x(tag.start),
@@ -2325,35 +2283,20 @@ fn paint_note_edit_tag(
             px(pitch_view.row_height),
         ),
     };
-    let bounds = note_tag_bounds(
+    super::roll_note::paint_readout(
+        window,
+        cx,
         canvas,
         note,
-        size(width, line_height * 3.0 + padding * 2.0),
-        padding,
+        &tag.lines,
+        super::roll_note::ReadoutStyle {
+            background: theme.surface_raised,
+            border: theme.text_muted,
+            text: theme.text,
+            radius: Metrics::RADIUS_XS,
+            clearance: px(0.),
+        },
     );
-    paint::rounded_rect(window, bounds, Metrics::RADIUS_XS, theme.surface_raised);
-    paint::rounded_outline(
-        window,
-        bounds,
-        Metrics::RADIUS_XS,
-        px(1.0),
-        theme.text_muted,
-    );
-    paint::clipped(window, bounds, |window| {
-        for (row, line) in tag.lines.iter().enumerate() {
-            paint::label(
-                window,
-                cx,
-                point(
-                    bounds.left() + padding,
-                    bounds.top() + padding + line_height * row as f32,
-                ),
-                line.clone(),
-                font_size,
-                theme.text,
-            );
-        }
-    });
 }
 
 /// Draws the number a velocity drag has reached, beside the note it has hold of.

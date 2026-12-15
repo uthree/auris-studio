@@ -114,26 +114,7 @@ pub use super::graph_paint::{area_under, polyline, unit_of};
 pub(crate) use super::canvas_text::single_line_text;
 pub use super::canvas_text::{LINE_HEIGHT, label};
 
-/// How wide a line of text would be, without painting it.
-///
-/// What a badge needs: the pill behind the text has to be sized before either is drawn, and a
-/// width guessed from the character count is a pill that fits the digits in one language and clips
-/// them in the next.
-pub fn measure_label(
-    window: &Window,
-    text: impl Into<gpui::SharedString>,
-    font_size: Pixels,
-) -> Pixels {
-    let text = single_line_text(text.into());
-    if text.is_empty() {
-        return px(0.0);
-    }
-    let run = window.text_style().to_run(text.len());
-    window
-        .text_system()
-        .shape_line(text, font_size, &[run], None)
-        .width
-}
+pub use super::canvas_text::measure_label;
 
 /// Paints a single line of text *ending* at `right`, returning its width.
 ///

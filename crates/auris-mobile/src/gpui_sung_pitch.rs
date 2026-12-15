@@ -236,6 +236,7 @@ impl Boundary {
     pub(super) fn paint(
         self,
         window: &mut Window,
+        cx: &mut crate::gpui::App,
         grid: Grid<'_>,
         geometry: &Overlay,
         note: RollNote,
@@ -255,6 +256,14 @@ impl Boundary {
             },
             rgb(0xffce78),
         ));
+        super::super::roll_note::paint_readout(
+            window,
+            cx,
+            grid.area,
+            bounds,
+            &[format!("{:.0} ms", duration * 1000.)],
+            super::readout_style(),
+        );
     }
 
     pub(super) fn commit(self, editor: &mut Editor, note: RollNote, tick: Ticks) -> Result<()> {

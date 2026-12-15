@@ -1089,6 +1089,12 @@ impl PianoRoll {
         let track = editor.track();
         let keys = (!drum).then(|| editor.harmony().keys.clone());
 
+        let tag_meter = signatures.clone();
+        let tag_names = drag.filter(|drag| drag.moved()).map(|_| {
+            rows.iter()
+                .map(|row| (row.pitch, row.label.clone()))
+                .collect::<Vec<_>>()
+        });
         let keyboard = div()
             .w(key_width)
             .flex_shrink_0()
@@ -1213,6 +1219,7 @@ impl PianoRoll {
                                 );
                             }
                         }
+                        let mut readout = None;
                         for &note in notes.iter() {
                             if stroke.as_ref().is_some_and(|s| s.erased.contains(&note)) {
                                 continue;
@@ -1230,6 +1237,11 @@ impl PianoRoll {
                                     .filter(|(origin, _)| *origin == note)
                                     .map_or(note, |(_, edit)| edit.preview(note, clip_length))
                             };
+                            if let Some((origin, edit)) = preview
+                                && origin == note
+                            {
+                                readout = Some((drawn, edit));
+                            }
                             if drawn.start < clip_length {
                                 let mut visible = drawn;
                                 visible.length = visible.length.min(clip_length - visible.start);
@@ -1315,11 +1327,49 @@ impl PianoRoll {
                                 && let DragAction::Phoneme(note, boundary) = drag.action
                                 && drag.moved()
                             {
-                                boundary.paint(window, grid, geometry, note, drag.current.x);
+                                boundary.paint(window, cx, grid, geometry, note, drag.current.x);
                             }
                         }
                         if let Some(overlay) = &overlay {
                             overlay.paint(window, grid, handle_drag.as_ref());
+                        }
+                        if let Some((note, edit)) = readout
+                            && let Some(mut bounds) = grid.note_bounds(note)
+                            && let Some((_, name)) = tag_names.as_ref().and_then(|names| {
+                                names.iter().find(|(pitch, _)| *pitch == note.pitch)
+                            })
+                        {
+                            if drum {
+                                bounds.size.width = px(HIT_WIDTH);
+                            }
+                            let count = if translation.is_some() {
+                                drawn_selection.len()
+                            } else {
+                                1
+                            };
+                            let lines = match edit {
+                                RollEdit::Velocity(value) => vec![value.to_string()],
+                                _ => super::roll_note::edit_lines(
+                                    ui_language(),
+                                    auris_i18n::messages::note_drag_title(
+                                        ui_language(),
+                                        name,
+                                        count,
+                                    ),
+                                    &tag_meter,
+                                    clip_start + note.start,
+                                    note.length,
+                                )
+                                .into(),
+                            };
+                            super::roll_note::paint_readout(
+                                window,
+                                cx,
+                                grid.area,
+                                bounds,
+                                &lines,
+                                readout_style(),
+                            );
                         }
                         if let Some(drag) =
                             drag.filter(|drag| matches!(drag.action, DragAction::Band))
@@ -3126,6 +3176,16 @@ fn paint_grid(
         playhead.filter(|position| (start..start + grid.length).contains(position))
     {
         line(position, 2., 0xffbe63);
+    }
+}
+
+fn readout_style() -> super::roll_note::ReadoutStyle {
+    super::roll_note::ReadoutStyle {
+        background: rgb(0x252e40).into(),
+        border: rgb(0x75859c).into(),
+        text: rgb(0xe0e8f5).into(),
+        radius: px(6.),
+        clearance: px(18.),
     }
 }
 

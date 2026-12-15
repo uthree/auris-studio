@@ -226,3 +226,114 @@ pub(super) fn paint_lyric(
     }
     labelled
 }
+
+/// Values shown after snapping, measured in the meter at the song position.
+pub(super) fn edit_lines(
+    language: auris_i18n::Language,
+    title: String,
+    signatures: &auris_session::prelude::SignatureMap,
+    start: auris_session::prelude::Ticks,
+    duration: auris_session::prelude::Ticks,
+) -> [String; 3] {
+    use auris_i18n::messages;
+    let (bar, beat, tick) = signatures.bar_beat_at(start);
+    let signature = signatures.signature_at(start);
+    let per_bar = signature.ticks_per_bar().raw().max(1);
+    let per_beat = signature.ticks_per_beat().raw().max(1);
+    let length = duration.raw();
+    [
+        title,
+        messages::note_drag_position(language, bar, beat, tick),
+        messages::note_drag_length(
+            language,
+            length / per_bar,
+            length % per_bar / per_beat,
+            length % per_beat,
+        ),
+    ]
+}
+
+/// Fits the readout beside a note, including notes dragged beyond the visible canvas.
+pub(super) fn note_tag_bounds(
+    canvas: Bounds<Pixels>,
+    note: Bounds<Pixels>,
+    wanted: gpui::Size<Pixels>,
+    gap: Pixels,
+) -> Bounds<Pixels> {
+    let width = wanted.width.min(canvas.size.width).max(px(0.0));
+    let height = wanted.height.min(canvas.size.height).max(px(0.0));
+    let x = if note.right() + gap + width <= canvas.right() {
+        note.right() + gap
+    } else {
+        note.left() - gap - width
+    };
+    let y = if note.top() - gap - height >= canvas.top() {
+        note.top() - gap - height
+    } else {
+        note.bottom() + gap
+    };
+    Bounds {
+        origin: point(
+            x.clamp(canvas.left(), canvas.right() - width),
+            y.clamp(canvas.top(), canvas.bottom() - height),
+        ),
+        size: size(width, height),
+    }
+}
+
+pub(super) struct ReadoutStyle {
+    pub(super) background: Hsla,
+    pub(super) border: Hsla,
+    pub(super) text: Hsla,
+    pub(super) radius: Pixels,
+    pub(super) clearance: Pixels,
+}
+
+/// Keep the readout inside the grid without taking pointer events.
+pub(super) fn paint_readout(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    canvas: Bounds<Pixels>,
+    note: Bounds<Pixels>,
+    lines: &[String],
+    style: ReadoutStyle,
+) {
+    let font_size = window.rem_size() * 0.75;
+    let padding = font_size / 2.0;
+    let line_height = font_size * super::canvas_text::LINE_HEIGHT;
+    let width = lines
+        .iter()
+        .map(|line| super::canvas_text::measure_label(window, line.clone(), font_size))
+        .fold(px(0.0), |a, b| a.max(b))
+        + padding * 2.0;
+    let bounds = note_tag_bounds(
+        canvas,
+        note,
+        size(width, line_height * lines.len() as f32 + padding * 2.0),
+        padding + style.clearance,
+    );
+    if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+        return;
+    }
+    window.paint_quad(
+        fill(bounds, style.background)
+            .corner_radii(Corners::all(style.radius))
+            .border_widths(gpui::Edges::all(px(1.)))
+            .border_color(style.border),
+    );
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        for (row, line) in lines.iter().enumerate() {
+            super::canvas_text::label(
+                window,
+                cx,
+                point(
+                    bounds.left() + padding,
+                    bounds.top() + padding + line_height * row as f32,
+                ),
+                line.clone(),
+                font_size,
+                style.text,
+            );
+        }
+    });
+}
