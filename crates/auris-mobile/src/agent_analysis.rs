@@ -124,7 +124,9 @@ impl Job {
     pub(crate) fn begin(editor: &mut Editor, command: Command) -> Result<Self, String> {
         if matches!(
             command,
-            Command::SearchInstruments { .. } | Command::InstrumentDiagnostics { .. }
+            Command::SearchInstruments { .. }
+                | Command::SearchInstrumentsBatch { .. }
+                | Command::InstrumentDiagnostics { .. }
         ) {
             return Ok(Self::Library(Box::new((
                 editor.session.portable_sound_library_job(),
@@ -158,6 +160,9 @@ impl Job {
                 match command {
                     Command::SearchInstruments { request, refresh } => {
                         library.run_cancellable(request, refresh, cancel)
+                    }
+                    Command::SearchInstrumentsBatch { requests, refresh } => {
+                        library.run_batch(requests, refresh, Some(cancel))
                     }
                     Command::InstrumentDiagnostics { offset, limit } => {
                         library.diagnostics(offset, limit)
@@ -940,6 +945,38 @@ mod tests {
         let edited = editor.session.project().clone();
         assert!(stale.finish(&mut editor, None, &running).is_err());
         assert_eq!(editor.session.project(), &edited);
+    }
+
+    #[test]
+    fn portable_batches_keep_order_and_handles_and_honour_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let before = editor.session.project().clone();
+        let run = |editor: &mut Editor, requests: Value, cancel: bool| {
+            let command = auris_toolbox::live_agent::command(
+                "search_instruments_batch",
+                &json!({"requests":requests,"refresh":true}),
+            )
+            .unwrap()
+            .unwrap();
+            let flag = AtomicBool::new(cancel);
+            Job::begin_with_shelf(editor, command, None)?
+                .run(&flag)?
+                .finish(editor, None, &flag)
+        };
+        let requests = json!([{"name":"auris.synth.sfx","source":"builtin","limit":1},{"name":"definitely_missing_987654"}]);
+        assert!(run(&mut editor, requests.clone(), true).is_err());
+        assert!(run(&mut editor, json!([]), false).is_err());
+        assert!(run(&mut editor, json!(vec![json!({}); 9]), false).is_err());
+        let Reply::Text(text) = run(&mut editor, requests, false).unwrap() else {
+            panic!()
+        };
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(reply["count"], 2);
+        let id = reply["results"][0]["sounds"][0]["id"].as_str().unwrap();
+        assert!(editor.session.portable_sound_label(id).is_ok());
+        assert_eq!(reply["results"][1]["sounds"], json!([]));
+        assert_eq!(&before, editor.session.project());
     }
 
     #[test]

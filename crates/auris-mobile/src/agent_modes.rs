@@ -54,6 +54,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "compose_cue",
     "lint_project",
     "modulation_spectrum",
+    "mix_balance",
     "inspect_audio",
     "audio_assets",
     "sound_design",
@@ -80,6 +81,8 @@ pub(crate) const TOOLS: &[&str] = &[
     "rename_track",
     "remove_track",
     "search_instruments",
+    "search_instruments_batch",
+    "report_status",
     "instrument_diagnostics",
     "set_instrument",
     "add_clip",
@@ -224,6 +227,16 @@ pub(crate) fn command_decision(
 ) -> Decision {
     let mut parts = Vec::new();
     match operation.name.as_str() {
+        "edit_project.search_instruments_batch" => {
+            let search = Operation {
+                name: "search_instruments".into(),
+                mutating: false,
+                confirm: true,
+            };
+            if let denied @ Decision::Deny(_) = policy.decide(&search) {
+                return denied;
+            }
+        }
         "edit_project.setup_tracks" => {
             parts.push("add_track");
             for track in command["tracks"].as_array().into_iter().flatten() {
@@ -311,6 +324,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Page large results with read_report using the returned report_id, report_path and next_offset. Never repeat an edit just to read its result. ",
         "For multi-turn composition, read production_record after inspecting the project. Track the user’s intent, unresolved lyrics and synthesis, and protected lead tracks there. ",
         "Use its enter_phase and set_roles operations for staged composition. Follow current phase locks. Never treat saved notes as permission. ",
+        "For multiple sounds use search_instruments_batch with 1..8 requests. For longer tasks, report_status may describe the current step in one short line in the user's language alongside work. ",
         "Use search_instruments for built-ins, factory sounds and loaded SoundFonts. Copy the exact returned id to set_instrument. Retry indexing without refresh. Use instrument_diagnostics for search errors. ",
         "Use list_voices to discover installed voices and set_singer_voice only with a returned path. Follow next_speaker_offset with speaker_offset on the same list_voices page to find the requested VOICEVOX style before selection. After selecting a voice, check speakers with inspect_singer. ",
         "Use sing when asked to render a take, then verify with inspect_singer. Remote VOICEVOX requires manual confirmation in the Sound panel. ",
@@ -331,7 +345,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "For files use workspace to list this project's files. On Android use only workspace-relative paths, also for every sample, timeline audio and analysis manifest. Never use absolute paths or URLs. Render and export to new names. Use verify_render for a WAV. ",
         "On Android audio_assets supports search by filename in the project workspace only (omit root or use a workspace-relative folder, use recursive=true for nested folders). Use the returned path with import_audio. For project clips use inspect or process. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No external folders or downloads. ",
         "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
-        "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
+        "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use mix_balance for per-track balance and spectral masking over short ranges or to compare two sections. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
         "The host enforces the selected permission mode. Reply in the user's language.",
     );
     format!("{base}\n\n{platform} {}", instruction(mode))
@@ -587,6 +601,40 @@ mod tests {
             editor.session().agent_document_revision().unwrap(),
             composed
         );
+    }
+
+    #[test]
+    fn status_is_read_only_and_instrument_batches_cannot_bypass_search_denials() {
+        let mut policy = Policy {
+            mode: Mode::ReadOnly,
+            ..Default::default()
+        };
+        for cmd in [
+            json!({"action":"report_status","status":"Writing melody"}),
+            json!({"action":"search_instruments_batch","requests":[{"name":"bass"}]}),
+        ] {
+            let name = cmd["action"].as_str().unwrap();
+            assert!(available(name, false, false));
+            let op = Operation::parse("edit_project", &json!({"command":cmd})).unwrap();
+            assert!(grants_edit(&op) && !op.mutating);
+            let search = name == "search_instruments_batch";
+            assert_eq!(
+                command_decision(&policy, &op, search, &cmd),
+                if search {
+                    Decision::Ask
+                } else {
+                    Decision::Allow
+                }
+            );
+            if search {
+                policy.mode = Mode::Bypass;
+                policy.set_rule("search_instruments", Some(false)).unwrap();
+                assert!(matches!(
+                    command_decision(&policy, &op, true, &cmd),
+                    Decision::Deny(_)
+                ));
+            }
+        }
     }
 
     #[test]

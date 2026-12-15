@@ -2926,6 +2926,7 @@ impl Editor {
                 | auris_session::live_agent::Command::SoundDesign { .. }
                 | auris_session::live_agent::Command::NormalizeMix { .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
+                | auris_session::live_agent::Command::MixBalance { .. }
                 | auris_session::live_agent::Command::ModulationSpectrum { .. }
         ) {
             return Err("Unsupported Android worker operation".into());
@@ -2976,11 +2977,15 @@ impl Editor {
         let measurement = matches!(
             &result,
             auris_session::live_agent::AgentResult::Modulation(_)
+                | auris_session::live_agent::AgentResult::MixBalance(_)
                 | auris_session::live_agent::AgentResult::SoundDesign(_)
         );
-        if let auris_session::live_agent::AgentResult::Modulation(report) = &result
-            && report.revision != self.session.revision()
-        {
+        let measured_revision = match &result {
+            auris_session::live_agent::AgentResult::Modulation(report) => Some(report.revision),
+            auris_session::live_agent::AgentResult::MixBalance(report) => Some(report.revision),
+            _ => None,
+        };
+        if measured_revision.is_some_and(|revision| revision != self.session.revision()) {
             return Err("The project changed during modulation analysis. Measure it again.".into());
         }
         let auris_session::live_agent::AgentStep::Done(reply) = self
@@ -6258,6 +6263,55 @@ mod tests {
         );
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn agent_mix_balance_reports_foreground_and_rejects_stale_audio() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let track = editor.track().0;
+        let before = editor.session.project().clone();
+        let command = || {
+            auris_toolbox::live_agent::command(
+                "mix_balance",
+                &json!({"start_bar":1,"bars":1,"foreground_tracks":[track]}),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert!(crate::agent_modes::available("mix_balance", false, false));
+        assert!(!command().is_mutating() && command().needs_worker());
+        let flag = AtomicBool::new(false);
+        assert!(
+            editor
+                .begin_agent_job(command())
+                .unwrap()
+                .run(&AtomicBool::new(true))
+                .is_err()
+        );
+        let result = editor
+            .begin_agent_job(command())
+            .unwrap()
+            .run(&flag)
+            .unwrap();
+        let text = editor.finish_agent_job(result, None, &flag).unwrap();
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["mix"]["start_bar"], 1);
+        assert!(report["mix"]["rms_dbfs"].is_number(), "{report}");
+        assert_eq!(report["tracks"][0]["track"], track);
+        assert_eq!(report["tracks"][0]["role"], "foreground");
+        assert_eq!(&before, editor.session.project());
+        let pending = editor.begin_agent_job(command()).unwrap();
+        editor.toggle(1, 64).unwrap();
+        assert!(
+            editor
+                .finish_agent_job(pending.run(&flag).unwrap(), None, &flag)
+                .unwrap_err()
+                .contains("project changed")
+        );
     }
 
     #[test]

@@ -2674,21 +2674,9 @@ impl Session {
                 }
                 Ok(response.to_string())
             }
-            Command::SearchInstrumentsBatch { requests, refresh } => {
-                if !(1..=8).contains(&requests.len()) {
-                    return Err("requests must contain 1..8 search entries".into());
-                }
-                let mut results = Vec::with_capacity(requests.len());
-                for (index, request) in requests.into_iter().enumerate() {
-                    let raw = self
-                        .sound_library_job(plugin_paths)
-                        .run(request, refresh && index == 0)?;
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!(raw));
-                    results.push(parsed);
-                }
-                Ok(serde_json::json!({"results": results, "count": results.len()}).to_string())
-            }
+            Command::SearchInstrumentsBatch { requests, refresh } => self
+                .sound_library_job(plugin_paths)
+                .run_batch(requests, refresh, None),
         }
     }
 

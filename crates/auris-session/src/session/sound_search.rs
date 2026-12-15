@@ -1451,8 +1451,29 @@ impl SoundLibraryJob {
         self.run_inner(request, refresh, Some(cancelled))
     }
 
+    /// Run up to eight searches on this snapshot in request order. Only the first
+    /// search refreshes the catalog so earlier sound handles remain usable.
+    pub fn run_batch(
+        &self,
+        requests: Vec<SoundSearch>,
+        refresh: bool,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<String, String> {
+        if !(1..=8).contains(&requests.len()) {
+            return Err("requests must contain 1..8 search entries".into());
+        }
+        let mut results = Vec::with_capacity(requests.len());
+        for (index, request) in requests.into_iter().enumerate() {
+            let raw = self.run_inner(request, refresh && index == 0, cancelled)?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!(raw));
+            results.push(parsed);
+        }
+        Ok(serde_json::json!({"results":results,"count":results.len()}).to_string())
+    }
+
     fn run_inner(
-        self,
+        &self,
         request: SoundSearch,
         refresh: bool,
         cancelled: Option<&AtomicBool>,
@@ -1526,7 +1547,7 @@ impl SoundLibraryJob {
     /// Ranks measured sounds by map-axis targets, envelope ranges and resemblance to `like`.
     /// With `like` alone the order is pure full-feature distance.
     fn search_acoustic(
-        self,
+        &self,
         catalog: Arc<Catalog>,
         request: &SoundSearch,
     ) -> Result<String, String> {

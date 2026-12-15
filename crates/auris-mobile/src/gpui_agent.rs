@@ -331,6 +331,10 @@ impl Approval {
                 }
                 ("inspecting rendered audio", parts.join(" · "))
             }
+            Command::MixBalance { .. } => (
+                "measuring mix balance",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::ModulationSpectrum {
                 section,
                 instance,
@@ -472,6 +476,11 @@ impl Approval {
             Command::RenameTrack { track, name } => (
                 "renaming a track",
                 format!("{} → “{name}”", track_name(*track)),
+            ),
+            Command::ReportStatus { status } => ("reporting progress", approval_value(status)),
+            Command::SearchInstrumentsBatch { .. } => (
+                "searching instruments",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::SearchInstruments { request, refresh } => (
                 "searching instruments",
@@ -926,7 +935,9 @@ impl Approval {
             workspace_allowed: agent_modes::workspace_allowed(&parsed),
             needs_confirmation: !matches!(
                 parsed,
-                Command::OfferChoices { .. } | Command::SuggestIssueReport { .. }
+                Command::OfferChoices { .. }
+                    | Command::SuggestIssueReport { .. }
+                    | Command::ReportStatus { .. }
             ),
             details: false,
         })
@@ -2225,6 +2236,18 @@ impl AgentPanel {
     fn reply_tool(&mut self, args: &Value, result: Result<String, String>) -> Result<(), String> {
         let ok = result.is_ok();
         let detail = result.unwrap_or_else(|error| error);
+        if ok
+            && args["action"] == "report_status"
+            && let Some(text) = args["status"]
+                .as_str()
+                .and_then(|s| auris_session::live_agent::report_status(s).ok())
+        {
+            self.history
+                .push(ConversationContent::Status { text }, String::new());
+            self.follow_reply();
+            self.tool_history.recorded_edit(true);
+            return self.send(json!({"event":"edit_result","ok":true,"text":detail}));
+        }
         let line = detail
             .lines()
             .next()
@@ -2447,6 +2470,7 @@ impl AgentPanel {
                                         Command::InspectAudio { .. }
                                             | Command::Listen { .. }
                                             | Command::SearchInstruments { .. }
+                                            | Command::SearchInstrumentsBatch { .. }
                                             | Command::InstrumentDiagnostics { .. }
                                     ) =>
                             {

@@ -699,6 +699,63 @@ pub(crate) fn edit_details(
     match command["action"].as_str()? {
         "setup_tracks" | "set_harmony" | "generate_phrases" | "edit_clips"
         | "write_lyrics_batch" => batch_details(session, command, language),
+        "mix_balance" => {
+            let mut lines = vec![t(Key::ProblemsMix).to_owned()];
+            if let Some(section) = command["section"].as_str() {
+                lines.push(format!(
+                    "{} #{}",
+                    vocal_excerpt(section),
+                    command["instance"].as_u64().unwrap_or(1)
+                ));
+            } else if let Some(bar) = command["start_bar"].as_u64() {
+                lines.push(format!(
+                    "{} · {}",
+                    t(Key::HistoryBar).replace("{bar}", &bar.to_string()),
+                    t(Key::AgentCueBars).replace("{count}", &command["bars"].as_u64()?.to_string())
+                ));
+            } else {
+                lines.push(t(Key::VisualizerAuto).to_owned());
+            }
+            if let Some(other) = command["compare_section"].as_str() {
+                lines.push(format!("↔ {}", vocal_excerpt(other)));
+            }
+            for track in command["foreground_tracks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let id = track.as_u64()?;
+                let name = session
+                    .project()
+                    .track(auris_session::prelude::TrackId(id))
+                    .map(|tr| vocal_excerpt(&tr.name))
+                    .unwrap_or_default();
+                lines.push(format!("{} #{id} · {name}", t(Key::Track)));
+            }
+            Some(lines.join("\n"))
+        }
+        "search_instruments_batch" => {
+            let requests = command["requests"].as_array()?;
+            if !(1..=8).contains(&requests.len()) {
+                return None;
+            }
+            let mut lines = Vec::new();
+            for (index, request) in requests.iter().enumerate() {
+                let name = request["name"].as_str().unwrap_or_default();
+                let limit = request["limit"].as_u64().unwrap_or(10);
+                let mut line = format!("{}. {} · {limit}", index + 1, vocal_excerpt(name));
+                for field in ["like", "source", "library"] {
+                    if let Some(value) = request[field].as_str() {
+                        line.push_str(&format!(" · {}", vocal_excerpt(value)));
+                    }
+                }
+                if index == 0 && command["refresh"] == true {
+                    line.push_str(&format!(" · {}", t(Key::AgentModelsFetch)));
+                }
+                lines.push(line);
+            }
+            Some(lines.join("\n"))
+        }
         "workspace" => Some(command["folder"].as_str().unwrap_or_default().to_owned()),
         "import_transcription" => {
             let draft = &command["draft"];
@@ -1412,6 +1469,19 @@ mod tests {
         let session =
             auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
         let card = |cmd| edit_details(&session, &cmd, auris_i18n::Language::English).unwrap();
+        let searches = card(
+            json!({"action":"search_instruments_batch","refresh":true,"requests":[{"name":"bass","limit":4},{"name":"piano","source":"builtin"}]}),
+        );
+        assert_eq!(searches.lines().count(), 2);
+        assert!(searches.lines().next().unwrap().contains("bass"));
+        assert!(searches.lines().last().unwrap().contains("builtin"));
+        assert_eq!(searches.matches("Refresh").count(), 1);
+        let balance = card(
+            json!({"action":"mix_balance","section":"Chorus","instance":2,"compare_section":"Verse","foreground_tracks":[9]}),
+        );
+        for text in ["Chorus", "#2", "Verse", "#9"] {
+            assert!(balance.contains(text), "{balance}");
+        }
         let lyrics = card(
             json!({"action":"write_lyrics_batch","writes":[{"clip":3,"text":"Moon","reading":"moon"},{"clip":7,"text":"Sun","reading":"sun"}]}),
         );
