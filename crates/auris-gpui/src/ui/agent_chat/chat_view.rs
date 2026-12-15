@@ -302,6 +302,12 @@ impl AurisApp {
                     (line.clone(), ToolState::Failed)
                 };
                 let title = super::agent_transcript::tool_title(name, args);
+                let (title, summary) = if *ok && !line.is_empty() {
+                    super::super::agent_approval::score_tool_row(&title, args, language)
+                        .unwrap_or((title, summary))
+                } else {
+                    (title, summary)
+                };
                 let details =
                     super::agent_transcript::tool_details(args, detail, *ok, line, language);
                 let icon = crate::ui::icons::tool_icon(name).atelier_name();

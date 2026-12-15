@@ -690,6 +690,206 @@ fn batch_details(
     Some(lines.join("\n"))
 }
 
+/// Keep generated paths and source JSON in the expanded details of successful tool rows.
+pub(super) fn score_tool_row(
+    title: &str,
+    args: &str,
+    language: auris_i18n::Language,
+) -> Option<(String, String)> {
+    if !matches!(
+        title,
+        "edit_project.preview" | "edit_project.source_material"
+    ) {
+        return None;
+    }
+    let args = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    let cmd = if args["action"].is_string() {
+        &args
+    } else {
+        &args["command"]
+    };
+    if title == "edit_project.preview" {
+        let range = &cmd["range"];
+        return Some((
+            Key::HistoryListen.get(language).into(),
+            approval_bars(
+                range["start_bar"].as_u64()?,
+                range["bars"].as_u64()?,
+                language,
+            )?,
+        ));
+    }
+    let op = &cmd["operation"];
+    let key = match op["kind"].as_str()? {
+        "list" => Key::AgentSourceList,
+        "pin" => Key::AgentSourcePinned,
+        "outline" => Key::AgentSourceOutline,
+        "fit" => Key::AgentSourceFit,
+        "place" => Key::AgentSourcePlace,
+        "restore" => Key::AgentSourceRestore,
+        _ => return None,
+    };
+    let mut label = Key::ScoreSource.get(language).to_owned();
+    if let Some(id) = op["source"].as_u64() {
+        label.push_str(&format!(" #{id}"));
+    }
+    Some((label, key.get(language).into()))
+}
+
+fn approval_bars(first: u64, count: u64, language: auris_i18n::Language) -> Option<String> {
+    if first == 0 {
+        return None;
+    }
+    let last = first.checked_add(count.checked_sub(1)?)?;
+    Some(if last == first {
+        Key::HistoryBar
+            .get(language)
+            .replace("{bar}", &first.to_string())
+    } else {
+        Key::HistoryBars
+            .get(language)
+            .replace("{first}", &first.to_string())
+            .replace("{last}", &last.to_string())
+    })
+}
+
+fn source_details(
+    operation: auris_session::source_material::Operation,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    use auris_session::source_material::{Keep, Operation};
+    let t = |key: Key| key.get(language);
+    let span = |section: Option<String>,
+                instance: Option<usize>,
+                start: Option<u32>,
+                bars: Option<u32>| {
+        if let Some(section) = section {
+            Some(format!(
+                "{} #{}",
+                vocal_excerpt(&section),
+                instance.unwrap_or(1).max(1)
+            ))
+        } else {
+            approval_bars(start?.into(), bars?.into(), language)
+        }
+    };
+    let source_label = |id: u64| format!("{} #{id}", t(Key::ScoreSource));
+    let mut lines = Vec::new();
+    match operation {
+        Operation::List => lines.push(t(Key::AgentSourceList).to_owned()),
+        Operation::Pin { .. } => lines.push(t(Key::AgentSourcePin).to_owned()),
+        Operation::Outline { source } => lines.push(format!(
+            "{} · {}",
+            t(Key::AgentSourceOutline),
+            source_label(source)
+        )),
+        Operation::Restore { source, clips, .. } => {
+            lines.push(format!(
+                "{} · {}",
+                t(Key::AgentSourceRestore),
+                source_label(source)
+            ));
+            for pair in clips {
+                lines.push(format!(
+                    "{} #{} → #{}",
+                    t(Key::InspectorClip),
+                    pair.clip,
+                    pair.into.unwrap_or(pair.clip)
+                ));
+            }
+        }
+        Operation::Fit {
+            source,
+            section,
+            instance,
+            start_bar,
+            bars,
+            under,
+            under_section,
+            under_instance,
+            under_start_bar,
+            under_bars,
+        } => {
+            lines.push(t(Key::AgentSourceFit).to_owned());
+            lines.push(format!(
+                "{} · {}",
+                source_label(source),
+                span(section, instance, start_bar, bars)?
+            ));
+            let backing = under
+                .map(source_label)
+                .unwrap_or_else(|| t(Key::AgentSourceCurrent).to_owned());
+            lines.push(format!(
+                "{backing} · {}",
+                span(under_section, under_instance, under_start_bar, under_bars)?
+            ));
+        }
+        Operation::Place {
+            source,
+            section,
+            instance,
+            start_bar,
+            bars,
+            tracks,
+            at_bar,
+            transpose,
+            into,
+            keep,
+            ..
+        } => {
+            lines.push(format!(
+                "{} · {}",
+                t(Key::AgentSourcePlace),
+                source_label(source)
+            ));
+            let dest = at_bar
+                .map(|bar| t(Key::HistoryBar).replace("{bar}", &bar.to_string()))
+                .unwrap_or_else(|| t(Key::AgentSourceEnd).to_owned());
+            lines.push(format!(
+                "{} → {dest}",
+                span(section, instance, start_bar, bars)?
+            ));
+            if let Some(ids) = tracks {
+                lines.push(format!(
+                    "{} {}",
+                    t(Key::HistoryTracks),
+                    ids.iter()
+                        .map(|id| format!("#{id}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            } else {
+                lines.push(t(Key::AgentSourceAll).to_owned());
+            }
+            for pair in into {
+                lines.push(format!(
+                    "{} #{} → #{}",
+                    t(Key::Track),
+                    pair.track,
+                    pair.into
+                ));
+            }
+            if transpose != 0 {
+                lines.push(format!(
+                    "{} {transpose:+} · {}",
+                    t(Key::LayerTranspose),
+                    t(Key::AgentSourceSkipAudio)
+                ));
+            }
+            for map in keep {
+                let key = match map {
+                    Keep::Timing => Key::VideoMeterSection,
+                    Keep::Harmony => Key::AgentSourceHarmony,
+                    Keep::Sections => Key::HistorySections,
+                    Keep::Lyrics => Key::HistoryLyrics,
+                };
+                lines.push(format!("{} · {}", t(Key::AgentSourceKeep), t(key)));
+            }
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 /// Show all affected targets without changing the command submitted for approval.
 pub(crate) fn edit_details(
     session: &auris_session::Session,
@@ -702,51 +902,17 @@ pub(crate) fn edit_details(
         | "write_lyrics_batch" => batch_details(session, command, language),
         "preview" => {
             let range = &command["range"];
-            Some(format!(
-                "{} · {}",
-                t(Key::HistoryListen),
-                format_args!(
-                    "{} / {}",
-                    t(Key::HistoryBar).replace("{bar}", &range["start_bar"].as_u64()?.to_string()),
-                    t(Key::AgentCueBars).replace("{count}", &range["bars"].as_u64()?.to_string())
-                )
-            ))
+            let span = approval_bars(
+                range["start_bar"].as_u64()?,
+                range["bars"].as_u64()?,
+                language,
+            )?;
+            Some(format!("{} · {span}", t(Key::HistoryListen)))
         }
-        "source_material" => {
-            let op = &command["operation"];
-            let mut lines = vec![format!("source_material · {}", op["kind"].as_str()?)];
-            if let Some(id) = op["source"].as_u64() {
-                lines.push(format!("{} #{id}", t(Key::ScoreSource)));
-            }
-            if let Some(clips) = op["clips"].as_array() {
-                for pair in clips {
-                    let id = pair["clip"].as_u64()?;
-                    let target = pair["into"].as_u64().unwrap_or(id);
-                    lines.push(format!("{} #{id} → #{target}", t(Key::InspectorClip)));
-                }
-            }
-            for key in [
-                "section",
-                "instance",
-                "start_bar",
-                "bars",
-                "tracks",
-                "at_bar",
-                "transpose",
-                "into",
-                "keep",
-                "under",
-                "under_section",
-                "under_instance",
-                "under_start_bar",
-                "under_bars",
-            ] {
-                if !op[key].is_null() {
-                    lines.push(format!("{key} {}", vocal_excerpt(&op[key].to_string())));
-                }
-            }
-            Some(lines.join("\n"))
-        }
+        "source_material" => source_details(
+            serde_json::from_value(command["operation"].clone()).ok()?,
+            language,
+        ),
         "mix_balance" => {
             let mut lines = vec![t(Key::ProblemsMix).to_owned()];
             if let Some(section) = command["section"].as_str() {
@@ -1510,6 +1676,57 @@ mod tests {
         let command = json!({"action":"audio_assets","operation":{"kind":"search","root":"Drums","recursive":true,"query":"kick"}});
         let text = edit_details(&session, &command, auris_i18n::Language::English).unwrap();
         assert_eq!(text, "Drums · Include subfolders · “kick”");
+    }
+
+    #[test]
+    fn source_cards_show_ranges_destinations_and_replacement_scope() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let card = |cmd| edit_details(&session, &cmd, auris_i18n::Language::Japanese).unwrap();
+        let ja = auris_i18n::Language::Japanese;
+        let (_, range) = super::score_tool_row(
+            "edit_project.preview",
+            r#"{"command":{"action":"preview","range":{"start_bar":3,"bars":2}}}"#,
+            ja,
+        )
+        .unwrap();
+        assert_eq!(range, "3–4小節");
+        assert!(
+            super::score_tool_row(
+                "edit_project.source_material",
+                r#"{"action":"source_material","operation":{"kind":"unknown"}}"#,
+                ja
+            )
+            .is_none()
+        );
+        let preview = |bars| card(json!({"action":"preview","range":{"start_bar":3,"bars":bars}}));
+        assert!(preview(1).contains("3小節"));
+        assert!(preview(4).contains("3–6小節"));
+        let source = |op| card(json!({"action":"source_material","operation":op}));
+        let place = source(
+            json!({"kind":"place","source":2,"section":"Verse","instance":3,"at_bar":7,"tracks":[12,15],"into":[{"track":12,"into":8}],"keep":["timing","lyrics"],"transpose":-2,"expected_revision":"secret"}),
+        );
+        for part in [
+            "\"Verse\" #3",
+            "7小節",
+            "#12 → #8",
+            "#15",
+            "-2",
+            "録音",
+            "歌詞",
+            "テンポ",
+        ] {
+            assert!(place.contains(part), "{place}");
+        }
+        assert!(!place.contains("secret"));
+        let fit = source(
+            json!({"kind":"fit","source":1,"start_bar":2,"bars":3,"under_section":"Chorus"}),
+        );
+        assert!(fit.contains("2–4小節") && fit.contains("\"Chorus\" #1") && fit.contains("現在"));
+        let restore = source(
+            json!({"kind":"restore","source":1,"clips":[{"clip":3},{"clip":4,"into":9}],"expected_revision":"secret"}),
+        );
+        assert!(restore.contains("#3 → #3") && restore.contains("#4 → #9"));
     }
 
     #[test]

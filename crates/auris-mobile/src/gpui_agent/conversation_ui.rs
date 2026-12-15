@@ -710,7 +710,16 @@ impl PianoRoll {
                 let text = if failure.is_some() {
                     format!("× {title}")
                 } else {
-                    format!("{} {title} · {line}", tool_mark(*ok, line))
+                    let row = if *ok && !line.is_empty() {
+                        super::agent_approval::score_tool_row(&title, args, ui_language())
+                    } else {
+                        None
+                    };
+                    let (label, summary) = row
+                        .as_ref()
+                        .map(|(name, body)| (name, body))
+                        .unwrap_or((&title, line));
+                    format!("{} {label} · {summary}", tool_mark(*ok, line))
                 };
                 let body = if expanded.contains(&id) {
                     tool_details(args, detail, *ok, line, ui_language())
