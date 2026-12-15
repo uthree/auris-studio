@@ -181,11 +181,8 @@ impl AurisApp {
                 AurisApp::opens_menu(cx, |this, at| {
                     let x = at.x - this.timeline_origin().x;
                     let tick = this.timeline.x_to_tick(x).max_zero();
-                    let placed = if this.project().lyrics.text_at(tick).is_some() {
-                        tick
-                    } else {
-                        this.snap(tick).max_zero()
-                    };
+                    let placed =
+                        crate::ui::caption_ui::target(this.project(), tick, |t| this.snap(t));
                     this.lyrics_menu(at, placed)
                 }),
             )
@@ -200,11 +197,7 @@ impl AurisApp {
         let x = event.position.x - self.timeline_origin().x;
         let tick = self.timeline.x_to_tick(x).max_zero();
         if event.click_count >= 2 {
-            let at = if self.project().lyrics.text_at(tick).is_some() {
-                tick
-            } else {
-                self.snap(tick).max_zero()
-            };
+            let at = crate::ui::caption_ui::target(self.project(), tick, |t| self.snap(t));
             self.prompt_for_lyric_line(at);
             return;
         }

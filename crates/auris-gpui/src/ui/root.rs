@@ -1856,9 +1856,11 @@ impl AurisApp {
             }
             Drag::LyricLine { at, grab_offset } => {
                 let x = event.position.x - self.timeline_origin().x;
-                let wanted = self
-                    .snap_unless_held(self.timeline.x_to_tick(x) - grab_offset, event.modifiers)
-                    .max_zero();
+                let wanted = crate::ui::caption_ui::destination(
+                    self.timeline.x_to_tick(x),
+                    grab_offset,
+                    |t| self.snap_unless_held(t, event.modifiers),
+                );
                 if wanted != at
                     && self.session.move_lyric_line(at, wanted)
                     && let Some(Drag::LyricLine { at, .. }) = &mut self.drag

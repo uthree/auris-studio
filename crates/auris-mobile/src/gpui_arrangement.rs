@@ -32,6 +32,9 @@ use super::{
     spectrogram_ui::paint_texture,
 };
 #[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/caption_ui.rs"]
+mod caption_ui;
+#[cfg(target_os = "android")]
 #[path = "gpui_structure.rs"]
 mod structure;
 
@@ -368,33 +371,51 @@ impl PianoRoll {
                     .bg(rgb(0xffcf80)),
             );
         let lane = pointer_input(lane, cx, move |view, area, phase, pos, cx| {
-            let tick = range
-                .snapped_tick(area, pos.x)
+            let Ok(editor) = &view.editor else { return };
+            let raw = range.tick(area, pos.x).min(range.end - Ticks(1));
+            let snap = |t: Ticks| t.snap_nearest(range.grid);
+            let mut tick = caption_ui::target(editor.project(), raw, snap)
                 .max(range.start)
                 .min(range.end - Ticks(1));
             match phase {
-                Pointer::Start => view.arrangement.caption_drag = Some((tick, pos.x, revision)),
-                Pointer::Move => {}
+                Pointer::Start => view.arrangement.caption_drag = Some((raw, pos.x, revision)),
                 Pointer::Cancel => {
                     view.arrangement.caption_drag = None;
                     return;
                 }
-                Pointer::End => {
-                    let Some((from, x, rev)) = view.arrangement.caption_drag.take() else {
+                Pointer::Move | Pointer::End => {
+                    let ending = matches!(phase, Pointer::End);
+                    let Some((pressed, x, rev)) = view.arrangement.caption_drag else {
                         return;
                     };
-                    if (pos.x - x).abs() >= px(5.) && from != tick {
-                        view.edit(
-                            |editor| {
-                                if editor.session().revision() == rev
-                                    && editor.project().lyrics.text_at(from).is_some()
-                                {
+                    if ending {
+                        view.arrangement.caption_drag = None;
+                    }
+                    if editor.session().revision() != rev {
+                        return;
+                    }
+                    let lines = &editor.project().lyrics;
+                    if (pos.x - x).abs() < px(5.) {
+                        // Finger jitter at release should not select the next line.
+                        tick = caption_ui::target(editor.project(), pressed, snap)
+                            .max(range.start)
+                            .min(range.end - Ticks(1));
+                    } else if lines.text_at(pressed).is_some()
+                        && let Some(from) = lines.change_at(pressed)
+                        && from >= range.start
+                    {
+                        tick = caption_ui::destination(raw, pressed - from, snap)
+                            .max(range.start)
+                            .min(range.end - Ticks(1));
+                        if ending && tick != from {
+                            view.edit(
+                                |editor| {
                                     editor.singer_session().move_lyric_line(from, tick);
-                                }
-                                Ok(())
-                            },
-                            cx,
-                        );
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                        }
                     }
                 }
             }
@@ -415,6 +436,7 @@ impl PianoRoll {
                     )))
                     .child(lane),
             )
+            .children(current.map(|text| div().w_full().truncate().child(text.to_owned())))
             .child(
                 div()
                     .flex()

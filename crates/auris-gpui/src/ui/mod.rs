@@ -31,6 +31,7 @@ pub(crate) mod audio_process_ui;
 pub mod automation;
 mod automation_geometry;
 mod balance_ui;
+mod caption_ui;
 pub(crate) mod chat_commands;
 mod colour_swatch;
 pub mod commands;
