@@ -2340,6 +2340,17 @@ fn input_projects(document: &Document) -> Vec<serde_json::Value> {
         .collect()
 }
 
+type LibraryOptions = Box<dyn Fn(SessionOptions) -> SessionOptions + Send + Sync>;
+static LIBRARY_OPTIONS: std::sync::OnceLock<LibraryOptions> = std::sync::OnceLock::new();
+
+/// Bind the process's app-private library locations before starting any workshops.
+/// Resolve mutable preferences on each candidate and input capture, including retakes.
+pub fn configure_workshop_libraries(
+    resolve: impl Fn(SessionOptions) -> SessionOptions + Send + Sync + 'static,
+) {
+    LIBRARY_OPTIONS.get_or_init(|| Box::new(resolve));
+}
+
 fn candidate_options(settings: &Settings) -> SessionOptions {
     let installed = !cfg!(test);
     let mut options = SessionOptions::headless()
@@ -2360,6 +2371,9 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
             )
             .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path())
             .with_voice_timbres(auris_session::voice_timbres::VoiceTimbreBook::path());
+    }
+    if let Some(resolve) = LIBRARY_OPTIONS.get() {
+        options = resolve(options);
     }
     options
 }

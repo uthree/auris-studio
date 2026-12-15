@@ -70,13 +70,23 @@ pub(super) struct ProjectLibrary {
 }
 
 impl ProjectLibrary {
+    // Share only library paths. Workshop candidates must keep their own headless
+    // transport, recovery policy and plugin permissions.
+    pub(super) fn library_options(
+        root: &std::path::Path,
+        mut options: SessionOptions,
+    ) -> SessionOptions {
+        options.japanese_dictionary = crate::dictionary::selected(&root.join("UserDictionaries"));
+        options
+            .with_soundfont_library(root.join("soundfonts.json"))
+            .with_performance_presets(root.join("performance-presets.json"))
+            .with_voice_ranges(root.join("voice_ranges.json"))
+            .with_voice_timbres(root.join("voice_timbres.json"))
+    }
+
     pub(super) fn new(root: PathBuf, options: SessionOptions) -> Self {
         #[cfg(target_os = "android")]
         auris_session::voice_setup::set_voicevox_core_directory(root.join("VoicevoxCore"));
-        let mut options = options;
-        if let Some(path) = crate::dictionary::selected(&root.join("UserDictionaries")) {
-            options.japanese_dictionary = Some(path);
-        }
         Self { root, options }
     }
 
@@ -614,6 +624,40 @@ fn project_name(name: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workshop_reloads_the_editor_libraries_without_enabling_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let shelf = root.join("UserDictionaries");
+        let marker = shelf.join("selected");
+        let resolve = || {
+            ProjectLibrary::library_options(
+                root,
+                SessionOptions::headless().with_master_limiter(true),
+            )
+        };
+        assert!(resolve().japanese_dictionary.is_none());
+        for name in ["custom-first", "custom-second"] {
+            fs::create_dir_all(shelf.join(name)).unwrap();
+            fs::write(&marker, name).unwrap();
+            let options = resolve();
+            assert_eq!(options.japanese_dictionary, Some(shelf.join(name)));
+            assert_eq!(
+                options.soundfont_library,
+                Some(root.join("soundfonts.json"))
+            );
+            assert_eq!(
+                options.performance_presets,
+                Some(root.join("performance-presets.json"))
+            );
+            assert_eq!(options.voice_ranges, Some(root.join("voice_ranges.json")));
+            assert_eq!(options.voice_timbres, Some(root.join("voice_timbres.json")));
+            assert!(!options.audio && !options.autosave && options.master_limiter);
+        }
+        fs::write(marker, "").unwrap();
+        assert!(resolve().japanese_dictionary.is_none());
+    }
 
     fn score(editor: &Editor) -> serde_json::Value {
         serde_json::from_slice(&fs::read(editor.document()).unwrap()).unwrap()
