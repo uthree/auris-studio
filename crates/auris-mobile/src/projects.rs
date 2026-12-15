@@ -43,6 +43,22 @@ impl ProjectEntry {
             .unwrap_or("Project")
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn prepare_input(
+        &self,
+    ) -> std::result::Result<auris_session::source_material::PreparedInput, String> {
+        auris_session::source_material::PreparedInput::load(self.name(), &self.document)
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn input_id(&self, editor: &Editor) -> Option<u64> {
+        editor
+            .session()
+            .input_projects()
+            .find_map(|(id, _, folder)| (Some(folder) == self.document.parent()).then_some(id))
+    }
+
     pub(super) fn is_open(&self, editor: &Editor) -> bool {
         self.document == editor.document()
     }
@@ -587,6 +603,68 @@ mod tests {
 
     fn score(editor: &Editor) -> serde_json::Value {
         serde_json::from_slice(&fs::read(editor.document()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reference_songs_are_explicit_read_only_and_revocable() {
+        use serde_json::{Value, json};
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().to_owned(), SessionOptions::headless());
+        let mut song = library.create("First").unwrap();
+        song.toggle(0, 64).unwrap();
+        song.save().unwrap();
+        let before = score(&song);
+        let entry = library
+            .entries(false)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.is_open(&song))
+            .unwrap();
+        let mut active = library.create("Second").unwrap();
+        let command = |op| {
+            auris_toolbox::live_agent::command("source_material", &json!({"operation":op}))
+                .unwrap()
+                .unwrap()
+        };
+        assert!(
+            active
+                .attach_input(
+                    &song.session().agent_document(),
+                    entry.prepare_input().unwrap()
+                )
+                .is_err()
+        );
+        assert!(entry.input_id(&active).is_none());
+        let doc = active.session().agent_document();
+        let id = active
+            .attach_input(&doc, entry.prepare_input().unwrap())
+            .unwrap();
+        assert!(
+            active
+                .attach_input(&doc, entry.prepare_input().unwrap())
+                .is_err()
+        );
+        assert_eq!(entry.input_id(&active), Some(id));
+        let list = active
+            .agent_command(command(json!({"kind":"list"})), None)
+            .unwrap();
+        let list: Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(list["sources"][0]["kind"], "input_project");
+        assert_eq!(list["sources"][0]["title"], "First");
+        let outline = || command(json!({"kind":"outline","source":id}));
+        let details: Value =
+            serde_json::from_str(&active.agent_command(outline(), None).unwrap()).unwrap();
+        assert_eq!(list["sources"][0]["bars"], details["bars"]);
+        assert_eq!(details["bars"], 1);
+        let current = active.session().project().clone();
+        let revision = active.session().agent_document_revision().unwrap();
+        active.agent_command(command(json!({"kind":"place","source":id,"start_bar":1,"bars":1,"expected_revision":revision})),None).unwrap();
+        assert_ne!(active.session().project(), &current);
+        active.detach_input(id);
+        assert!(active.agent_command(outline(), None).is_err());
+        active.undo();
+        assert_eq!(active.session().project(), &current);
+        assert_eq!(score(&song), before);
     }
 
     #[test]

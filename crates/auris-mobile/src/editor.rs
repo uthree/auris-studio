@@ -2897,6 +2897,23 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn attach_input(
+        &mut self,
+        document: &auris_session::session::AgentDocument,
+        input: auris_session::source_material::PreparedInput,
+    ) -> Result<u64> {
+        if !document.matches(&self.session) {
+            return Err("Project changed while loading a reference".into());
+        }
+        Ok(self.session.attach_input_project(input)?)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn detach_input(&mut self, id: u64) {
+        self.session.detach_input_project(id);
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn begin_agent_request(&mut self, text: &str) {
         self.session.begin_agent_request(text);
     }

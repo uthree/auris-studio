@@ -23,6 +23,7 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     selected: Option<String>,
     confirm_delete: bool,
+    confirm_input: Option<String>,
     pub(super) archive: Option<super::project_share::ArchiveReview>,
     pub(super) about: Option<About>,
 }
@@ -508,6 +509,32 @@ impl PianoRoll {
                 )
             },
         );
+        let list = list.when_some(open.filter(|_| !deleted), |list, editor| {
+            list.children(editor.session().input_projects().map(|(id, title, _)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(4.))
+                    .child(format!(
+                        "{} #{id} · {title}",
+                        Key::MobileInputSong.get(ui_language())
+                    ))
+                    .child(
+                        button(
+                            ("detach-song", id as usize),
+                            Key::MobileInputDetach.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Ok(editor) = &mut view.editor {
+                                editor.detach_input(id);
+                                view.message = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+            }))
+        });
         if entries.is_empty() {
             return content.child(list.child(if deleted {
                 auris_i18n::Key::MobileNoDeletedProjects.get(ui_language())
@@ -534,6 +561,7 @@ impl PianoRoll {
             button(format!("project-{id}"), label)
                 .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
                 .on_click(cx.listener(move |view, _, _, cx| {
+                    view.project_browser.confirm_input = None;
                     view.project_browser.selected = Some(selected_id.clone());
                     view.project_browser.confirm_delete = false;
                     view.message = None;
@@ -593,36 +621,81 @@ impl PianoRoll {
                         ),
                 );
         }
+        let attached = self
+            .editor
+            .as_ref()
+            .is_ok_and(|editor| entry.input_id(editor).is_some());
+        let actions = if !open && !attached && !self.agent.busy && self.editor.is_ok() {
+            if self.project_browser.confirm_input.as_deref() == Some(id) {
+                let selected = entry.clone();
+                return row.child(Key::MobileInputWarning.get(ui_language())).child(
+                    actions
+                        .child(
+                            button("input-cancel", Key::Cancel.get(ui_language())).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.project_browser.confirm_input = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("input-confirm", Key::AgentRuleAllow.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.report_project_operation(cx, |view, cx| {
+                                        view.start_input_song(selected.clone(), cx)
+                                    });
+                                })),
+                        ),
+                );
+            }
+            let id = id.to_owned();
+            actions.child(
+                button("input-song", Key::MobileInputAdd.get(ui_language())).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.project_browser.confirm_input = Some(id.clone());
+                        cx.notify();
+                    },
+                )),
+            )
+        } else {
+            actions
+        };
         let open_id = id.to_owned();
         let rename_id = id.to_owned();
         let name = name.to_owned();
+        let actions = actions.child(
+            button(
+                "project-open",
+                auris_i18n::Key::ChooseOpen.get(ui_language()),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.report_project_operation(cx, |view, cx| {
+                    if !open {
+                        view.prepare_project_switch()?;
+                        let library = view.project_library()?;
+                        let editor = library.open(&open_id)?;
+                        library.set_active(&open_id)?;
+                        view.replace_project(Ok(editor));
+                    }
+                    view.close_projects(cx);
+                    view.message = view
+                        .editor
+                        .as_ref()
+                        .ok()
+                        .and_then(Editor::opening_notice)
+                        .map(Into::into);
+                    Ok(())
+                });
+            })),
+        );
+        if attached {
+            // Keep the source folder stable while the agent can request new excerpts.
+            return row
+                .child(actions)
+                .child(Key::MobileInputInUse.get(ui_language()));
+        }
         row.child(
             actions
-                .child(
-                    button(
-                        "project-open",
-                        auris_i18n::Key::ChooseOpen.get(ui_language()),
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.report_project_operation(cx, |view, cx| {
-                            if !open {
-                                view.prepare_project_switch()?;
-                                let library = view.project_library()?;
-                                let editor = library.open(&open_id)?;
-                                library.set_active(&open_id)?;
-                                view.replace_project(Ok(editor));
-                            }
-                            view.close_projects(cx);
-                            view.message = view
-                                .editor
-                                .as_ref()
-                                .ok()
-                                .and_then(Editor::opening_notice)
-                                .map(Into::into);
-                            Ok(())
-                        });
-                    })),
-                )
                 .child(
                     button("project-rename", auris_i18n::Key::Rename.get(ui_language())).on_click(
                         cx.listener(move |view, _, _, cx| {
@@ -641,6 +714,37 @@ impl PianoRoll {
                     })),
                 ),
         )
+    }
+
+    fn start_input_song(&mut self, entry: ProjectEntry, cx: &mut Context<Self>) -> Result<()> {
+        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        if self.agent.busy
+            || self.document_transfer.is_some()
+            || entry.is_open(editor)
+            || self.project_browser.confirm_input.as_deref() != Some(entry.id())
+        {
+            return Err("Cannot attach a reference right now".into());
+        }
+        let document = editor.session().agent_document();
+        self.project_browser.confirm_input = None;
+        self.document_transfer = Some(Key::MobileInputLoading.get(ui_language()));
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let input = executor.spawn(async move { entry.prepare_input() }).await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                view.report_project_operation(cx, |view, _| {
+                    if view.agent.busy {
+                        return Err("An agent request is running".into());
+                    }
+                    let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                    editor.attach_input(&document, input?)?;
+                    Ok(())
+                });
+            });
+        })
+        .detach();
+        Ok(())
     }
 
     pub(super) fn close_projects(&mut self, cx: &mut Context<Self>) {
