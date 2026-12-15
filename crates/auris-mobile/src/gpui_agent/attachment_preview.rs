@@ -34,6 +34,7 @@ pub(super) enum Source {
     Audition(Arc<auris_session::audio_audition::AuditionClip>),
     Spectrum(String),
     Inspection(String),
+    Rendered(super::agent_analysis::RenderedPreview),
     Draft(StagedAttachment),
     Workshop {
         store: auris_session::workshop::Store,
@@ -55,6 +56,7 @@ impl Source {
                 .to_owned(),
             Self::Spectrum(_) => Key::VisualizerSpectrum.get(ui_language()).to_owned(),
             Self::Inspection(_) => Key::VisualizerSpectrogram.get(ui_language()).to_owned(),
+            Self::Rendered(_) => Key::HistoryListen.get(ui_language()).to_owned(),
             Self::Draft(file) => file_name(&file.path),
             Self::Workshop { path, .. } | Self::Archive { path, .. } => file_name(path),
         }
@@ -87,6 +89,11 @@ impl Source {
                     image::Frame::new(pixels),
                 ]))));
             }
+            Self::Rendered(file) => file.checked_path().ok_or_else(|| {
+                Key::AgentAttachmentUnavailable
+                    .get(ui_language())
+                    .replace("{path}", "preview.wav")
+            })?,
             Self::Draft(file) => &file.path,
             Self::Workshop { path, .. } | Self::Archive { path, .. } => path,
         };

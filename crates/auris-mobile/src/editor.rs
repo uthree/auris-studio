@@ -2918,6 +2918,7 @@ impl Editor {
                 | auris_session::live_agent::Command::ImportAudio { .. }
                 | auris_session::live_agent::Command::ImportMidi { .. }
                 | auris_session::live_agent::Command::LoadSample { .. }
+                | auris_session::live_agent::Command::Preview { .. }
                 | auris_session::live_agent::Command::Render { .. }
                 | auris_session::live_agent::Command::ExportMidi { .. }
                 | auris_session::live_agent::Command::ExportTimeline { .. }
@@ -6263,6 +6264,57 @@ mod tests {
         );
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+    }
+
+    #[test]
+    fn agent_preview_and_score_restore() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path(), SessionOptions::headless()).unwrap();
+        editor.toggle(0, 60).unwrap();
+        editor.save().unwrap();
+        let cmd = |name: &str, args: Value| {
+            auris_toolbox::live_agent::command(name, &args)
+                .unwrap()
+                .unwrap()
+        };
+        let flag = AtomicBool::new(false);
+        let job = editor
+            .begin_agent_job(cmd("preview", json!({"range":{"start_bar":1,"bars":1}})))
+            .unwrap();
+        let detail = editor
+            .finish_agent_job(job.run(&flag).unwrap(), None, &flag)
+            .unwrap();
+        let root = editor.session.project_folder().unwrap();
+        let file = agent_analysis::RenderedPreview::from_report(root, &detail).unwrap();
+        assert!(file.checked_path().unwrap().is_file());
+        assert!(
+            agent_analysis::RenderedPreview::from_report(&root.join("other"), &detail).is_none()
+        );
+        let clip = editor.clip().unwrap().id.0;
+        let revision = editor.session.agent_document_revision().unwrap();
+        let pin = cmd(
+            "source_material",
+            json!({"operation":{"kind":"pin","expected_revision":revision}}),
+        );
+        let result = editor.agent_command(pin, None).unwrap();
+        let source = serde_json::from_str::<Value>(&result).unwrap()["source"].clone();
+        editor.toggle(1, 62).unwrap();
+        let restore = |rev| {
+            cmd(
+                "source_material",
+                json!({"operation":{"kind":"restore","source":source,"clips":[{"clip":clip}],"expected_revision":rev}}),
+            )
+        };
+        assert!(editor.agent_command(restore(revision), None).is_err());
+        editor
+            .agent_command(
+                restore(editor.session.agent_document_revision().unwrap()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(editor.clip().unwrap().notes.len(), 1);
     }
 
     #[test]

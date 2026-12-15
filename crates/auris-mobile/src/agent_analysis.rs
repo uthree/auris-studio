@@ -256,6 +256,43 @@ impl Output {
 #[path = "../../auris-session/src/live_agent/vocals/test_engine.rs"]
 mod test_engine;
 
+/// A saved conversation may only replay the current project's own preview files.
+#[derive(Clone)]
+pub(crate) struct RenderedPreview(std::path::PathBuf);
+
+impl RenderedPreview {
+    pub(crate) fn from_report(root: &std::path::Path, detail: &str) -> Option<Self> {
+        let report = serde_json::from_str::<serde_json::Value>(detail).ok()?;
+        let path = std::path::Path::new(report["files"][0]["path"].as_str()?);
+        let folder = root.join(".auris-previews");
+        if path.parent()? != folder {
+            return None;
+        }
+        let name = path.file_name()?.to_str()?;
+        let (pid, index) = name
+            .strip_prefix("preview-")?
+            .strip_suffix(".wav")?
+            .split_once('-')?;
+        if [pid, index]
+            .iter()
+            .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        Some(Self(folder.join(name)))
+    }
+
+    pub(crate) fn checked_path(&self) -> Option<&std::path::Path> {
+        let dir = self.0.parent()?;
+        let file = self.0.symlink_metadata().ok()?;
+        (dir.symlink_metadata().ok()?.is_dir()
+            && file.is_file()
+            && file.len() <= 24_000_000
+            && dir.canonicalize().ok()?.parent()? == dir.parent()?.canonicalize().ok()?)
+        .then_some(&self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

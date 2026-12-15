@@ -63,6 +63,8 @@ pub(crate) const TOOLS: &[&str] = &[
     "import_midi",
     "import_transcription",
     "load_sample",
+    "preview",
+    "source_material",
     "render",
     "export_midi",
     "export_timeline",
@@ -256,6 +258,11 @@ pub(crate) fn command_decision(
                 }
             }
         }
+        "edit_project.source_material" => match command["operation"]["kind"].as_str() {
+            Some("restore") => parts.extend(["edit_notes", "write_lyrics"]),
+            Some("place") => parts.extend(["add_clip", "edit_clip"]),
+            _ => {}
+        },
         "edit_project.set_harmony" => parts.push("edit_harmony"),
         "edit_project.generate_phrases" => parts.push("generate_phrase"),
         "edit_project.edit_clips" => parts.push("edit_clip"),
@@ -345,6 +352,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "For files use workspace to list this project's files. On Android use only workspace-relative paths, also for every sample, timeline audio and analysis manifest. Never use absolute paths or URLs. Render and export to new names. Use verify_render for a WAV. ",
         "On Android audio_assets supports search by filename in the project workspace only (omit root or use a workspace-relative folder, use recursive=true for nested folders). Use the returned path with import_audio. For project clips use inspect or process. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No external folders or downloads. ",
         "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
+        "Use preview with range {start_bar,bars} for user playback up to 120 seconds. Use source_material to pin a score before editing and restore selected clips with a fresh revision. ",
         "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use mix_balance for per-track balance and spectral masking over short ranges or to compare two sections. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
         "The host enforces the selected permission mode. Reply in the user's language.",
     );

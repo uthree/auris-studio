@@ -745,6 +745,33 @@ impl PianoRoll {
                     )
                     .child(copy),
             );
+        let entry = if let ConversationContent::Tool {
+            name,
+            args,
+            detail,
+            ok: true,
+            ..
+        } = &message.content
+            && name == "edit_project"
+            && args.contains("preview")
+            && let Ok(cmd) = serde_json::from_str::<serde_json::Value>(args)
+            && cmd["action"] == "preview"
+            && let Ok(editor) = &self.editor
+            && let Some(folder) = editor.session().project_folder()
+            && let Some(file) = super::agent_analysis::RenderedPreview::from_report(folder, detail)
+        {
+            entry.child(
+                button(
+                    ("agent-rendered-preview", id as usize),
+                    Key::HistoryListen.get(ui_language()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.open_agent_file_preview(Source::Rendered(file.clone()), cx)
+                })),
+            )
+        } else {
+            entry
+        };
         let entry = entry.children(
             self.agent
                 .auditions

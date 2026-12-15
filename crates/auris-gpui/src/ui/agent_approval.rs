@@ -150,6 +150,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         };
     }
     let replaces = match operation.name.as_str() {
+        "edit_project.source_material" => matches!(kind, Some("restore" | "place")),
         "edit_project.edit_sample_map" => command["remove"]
             .as_array()
             .is_some_and(|ids| !ids.is_empty()),
@@ -699,6 +700,53 @@ pub(crate) fn edit_details(
     match command["action"].as_str()? {
         "setup_tracks" | "set_harmony" | "generate_phrases" | "edit_clips"
         | "write_lyrics_batch" => batch_details(session, command, language),
+        "preview" => {
+            let range = &command["range"];
+            Some(format!(
+                "{} · {}",
+                t(Key::HistoryListen),
+                format_args!(
+                    "{} / {}",
+                    t(Key::HistoryBar).replace("{bar}", &range["start_bar"].as_u64()?.to_string()),
+                    t(Key::AgentCueBars).replace("{count}", &range["bars"].as_u64()?.to_string())
+                )
+            ))
+        }
+        "source_material" => {
+            let op = &command["operation"];
+            let mut lines = vec![format!("source_material · {}", op["kind"].as_str()?)];
+            if let Some(id) = op["source"].as_u64() {
+                lines.push(format!("{} #{id}", t(Key::ScoreSource)));
+            }
+            if let Some(clips) = op["clips"].as_array() {
+                for pair in clips {
+                    let id = pair["clip"].as_u64()?;
+                    let target = pair["into"].as_u64().unwrap_or(id);
+                    lines.push(format!("{} #{id} → #{target}", t(Key::InspectorClip)));
+                }
+            }
+            for key in [
+                "section",
+                "instance",
+                "start_bar",
+                "bars",
+                "tracks",
+                "at_bar",
+                "transpose",
+                "into",
+                "keep",
+                "under",
+                "under_section",
+                "under_instance",
+                "under_start_bar",
+                "under_bars",
+            ] {
+                if !op[key].is_null() {
+                    lines.push(format!("{key} {}", vocal_excerpt(&op[key].to_string())));
+                }
+            }
+            Some(lines.join("\n"))
+        }
         "mix_balance" => {
             let mut lines = vec![t(Key::ProblemsMix).to_owned()];
             if let Some(section) = command["section"].as_str() {

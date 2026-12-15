@@ -226,6 +226,14 @@ impl Approval {
                 },
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
+            Command::Preview { .. } => (
+                "rendering a preview",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
+            Command::SourceMaterial { .. } => (
+                "working with source material",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::Checkpoints { .. } => (
                 "a saved version operation",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
