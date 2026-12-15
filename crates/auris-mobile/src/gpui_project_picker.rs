@@ -79,7 +79,9 @@ pub(super) async fn picked_folder(
             Ok(result) => return result,
             Err(mpsc::TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
             Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("The folder picker closed unexpectedly".into());
+                return Err(auris_i18n::Key::MobileFolderPickerClosed
+                    .get(crate::gpui_roll::ui_language())
+                    .into());
             }
         }
     }

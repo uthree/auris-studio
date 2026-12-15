@@ -207,7 +207,9 @@ impl PianoRoll {
                     Ok(result) => break result,
                     Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
                     Err(TryRecvError::Disconnected) => {
-                        break Err("The file picker closed unexpectedly".into());
+                        break Err(auris_i18n::Key::MobileFilePickerClosed
+                            .get(crate::gpui_roll::ui_language())
+                            .into());
                     }
                 }
             };

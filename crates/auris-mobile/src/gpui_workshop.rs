@@ -909,7 +909,11 @@ impl PianoRoll {
             ));
         }
         if let Some(name) = &state.saved {
-            header = header.child(div().w_full().child(format!("Saved · {name}")));
+            header = header.child(
+                div()
+                    .w_full()
+                    .child(format!("{} · {name}", t(Key::MobileSavedLabel))),
+            );
         }
         if let Some(error) = &state.error {
             header = header.child(div().w_full().child(error.clone()));
@@ -1989,7 +1993,10 @@ impl PianoRoll {
                     job.detach();
                 }
                 let result = v.agent.can_leave_project().and_then(|_| {
-                    let snapshot = v.workshop.snapshot.as_ref().ok_or("No song conversation")?;
+                    let snapshot = v.workshop.snapshot.as_ref().ok_or(
+                        auris_i18n::Key::MobileNoSongConversation
+                            .get(crate::gpui_roll::ui_language()),
+                    )?;
                     if !v.workshop.open
                         || v.workshop.pending()
                         || snapshot.planning
@@ -2000,9 +2007,9 @@ impl PianoRoll {
                         || snapshot.document.selected != selected
                         || !source.is_current(snapshot, &thread, id)
                     {
-                        return Err(
-                            "The project or candidate changed while loading. Try again.".into()
-                        );
+                        return Err(auris_i18n::Key::MobileCandidateChanged
+                            .get(crate::gpui_roll::ui_language())
+                            .into());
                     }
                     let library = v.agent.workshop_store()?;
                     let mut conversation = snapshot.document.clone();
@@ -2018,7 +2025,7 @@ impl PianoRoll {
                     } else {
                         v.editor
                             .as_mut()
-                            .map_err(|_| "Open a project first".to_string())?
+                            .map_err(|_| crate::gpui_roll::open_project_first().to_string())?
                             .adopt_workshop(draft)
                             .map_err(|e| e.to_string())?;
                     }
@@ -2068,7 +2075,9 @@ impl PianoRoll {
         let result = match picker.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("File picker closed".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(auris_i18n::Key::MobileFilePickerClosed
+                .get(crate::gpui_roll::ui_language())
+                .into()),
         };
         let Picking {
             thread, directory, ..

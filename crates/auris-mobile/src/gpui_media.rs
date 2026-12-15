@@ -66,7 +66,9 @@ pub(super) async fn picked_file(
             Ok(result) => return Ok(result?),
             Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
             Err(TryRecvError::Disconnected) => {
-                return Err("The file picker closed unexpectedly".into());
+                return Err(auris_i18n::Key::MobileFilePickerClosed
+                    .get(crate::gpui_roll::ui_language())
+                    .into());
             }
         }
     }
@@ -90,7 +92,10 @@ impl PianoRoll {
                             .projects
                             .as_mut()
                             .ok_or("Project storage is unavailable")?;
-                        let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                        let editor = view
+                            .editor
+                            .as_mut()
+                            .map_err(|_| crate::gpui_roll::open_project_first())?;
                         library.import_clap(staging, source, editor)
                     })
                     .map_err(|error| error.to_string())??;
@@ -115,7 +120,10 @@ impl PianoRoll {
         let staging = tempfile::tempdir()?;
         let placement = match kind {
             ImportMedia::Audio | ImportMedia::Pads { .. } | ImportMedia::Sample { .. } => {
-                let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+                let editor = self
+                    .editor
+                    .as_ref()
+                    .map_err(|_| crate::gpui_roll::open_project_first())?;
                 Some((
                     self.playhead.unwrap_or(Ticks::ZERO),
                     editor.project().sample_rate,
@@ -165,7 +173,10 @@ impl PianoRoll {
                         })
                         .await?;
                     view.update(cx, |view, cx| {
-                        let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                        let editor = view
+                            .editor
+                            .as_mut()
+                            .map_err(|_| crate::gpui_roll::open_project_first())?;
                         if !matches!(kind, ImportMedia::Audio) {
                             if editor.document() != document
                                 || editor.session().revision() != revision
@@ -253,7 +264,10 @@ impl PianoRoll {
 
     fn start_midi_export(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let staging = tempfile::tempdir()?;
-        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         let name = editor.document().file_stem().map_or_else(
             || "Project.mid".to_owned(),
             |name| format!("{}.mid", name.to_string_lossy()),
@@ -274,7 +288,7 @@ impl PianoRoll {
                     .update(cx, |view, _| {
                         view.editor
                             .as_ref()
-                            .map_err(|_| "Open a project first")?
+                            .map_err(|_| crate::gpui_roll::open_project_first())?
                             .publish_midi_export(encoded)
                     })
                     .map_err(|error| error.to_string())??;

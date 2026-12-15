@@ -654,7 +654,7 @@ impl PianoRoll {
             Ok(projects) => projects.voices_directory(),
             Err(_) => {
                 self.singer.menu = Menu::Hidden;
-                self.report_singer_error("Open a project first", cx);
+                self.report_singer_error(crate::gpui_roll::open_project_first(), cx);
                 return;
             }
         };

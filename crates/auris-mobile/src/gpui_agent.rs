@@ -1509,7 +1509,10 @@ impl AgentPanel {
                 Key::AgentRenameConversation.get(ui_language()),
                 self.history
                     .menu_target()
-                    .ok_or("Choose a conversation first")?
+                    .ok_or(
+                        auris_i18n::Key::MobileChooseConversation
+                            .get(crate::gpui_roll::ui_language()),
+                    )?
                     .title
                     .as_str(),
             ),
@@ -1602,7 +1605,9 @@ impl AgentPanel {
             let target = self
                 .history
                 .menu_target()
-                .ok_or("Choose a conversation first")?
+                .ok_or(
+                    auris_i18n::Key::MobileChooseConversation.get(crate::gpui_roll::ui_language()),
+                )?
                 .id
                 .clone();
             self.history.close_menu();
@@ -2853,7 +2858,7 @@ impl PianoRoll {
         let location = self
             .editor
             .as_ref()
-            .map_err(|_| "Open a project first".to_owned())
+            .map_err(|_| crate::gpui_roll::open_project_first().to_owned())
             .and_then(|editor| {
                 Location::for_editor(
                     editor,
@@ -2937,7 +2942,7 @@ impl PianoRoll {
         let result = self
             .editor
             .as_ref()
-            .map_err(|_| "Open a project first".to_owned())
+            .map_err(|_| crate::gpui_roll::open_project_first().to_owned())
             .and_then(|editor| {
                 Location::for_editor(
                     editor,

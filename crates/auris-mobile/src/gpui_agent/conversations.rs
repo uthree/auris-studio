@@ -431,7 +431,9 @@ fn run(
         (store, active)
     } else {
         let store = store.ok_or("Open the project's conversations first")?;
-        let mut active = active.ok_or("Choose a conversation first")?;
+        let mut active = active.ok_or(
+            auris_i18n::Key::MobileChooseConversation.get(crate::gpui_roll::ui_language()),
+        )?;
         let id = active.info.id.clone();
         let active = match operation {
             Operation::Initialize(_) | Operation::Workshop(_) => unreachable!(),

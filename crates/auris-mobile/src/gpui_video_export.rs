@@ -161,7 +161,10 @@ impl PianoRoll {
             if dialog.score.notes.is_empty() {
                 return Ok(());
             }
-            let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+            let editor = view
+                .editor
+                .as_mut()
+                .map_err(|_| crate::gpui_roll::open_project_first())?;
             if dialog.silent.is_none() {
                 let silent = editor.silent_tracks();
                 if !silent.is_empty() {

@@ -1,11 +1,17 @@
 use auris_i18n::Language;
 
 #[cfg(target_os = "android")]
-static DEVICE_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+static DEVICE_LANGUAGE: std::sync::RwLock<Option<Language>> = std::sync::RwLock::new(None);
 
 #[cfg(target_os = "android")]
 pub(super) fn initialize_language(tag: &str) {
-    let _ = DEVICE_LANGUAGE.set(Language::from_locale(tag).unwrap_or_default());
+    // A new Activity can reuse the process after a system locale change.
+    let language = Language::from_locale(tag).unwrap_or_default();
+    *DEVICE_LANGUAGE.write().unwrap_or_else(|e| e.into_inner()) = Some(language);
+}
+
+pub(crate) fn open_project_first() -> &'static str {
+    auris_i18n::Key::MobileOpenProjectFirst.get(ui_language())
 }
 
 fn failure_text(error: &(dyn std::error::Error + 'static)) -> String {
@@ -20,7 +26,10 @@ fn failure_text(error: &(dyn std::error::Error + 'static)) -> String {
 pub(crate) fn ui_language() -> Language {
     #[cfg(target_os = "android")]
     {
-        DEVICE_LANGUAGE.get().copied().unwrap_or_default()
+        DEVICE_LANGUAGE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_default()
     }
     #[cfg(not(target_os = "android"))]
     {

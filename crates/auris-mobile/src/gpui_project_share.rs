@@ -152,7 +152,10 @@ impl PianoRoll {
 
     pub(super) fn export_project_archive(&mut self, share: bool, cx: &mut Context<Self>) {
         self.report_project_operation(cx, |view, cx| {
-            let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+            let editor = view
+                .editor
+                .as_mut()
+                .map_err(|_| crate::gpui_roll::open_project_first())?;
             let name = export_name(editor.document(), "auris.zip");
             let copy_dir = tempfile::tempdir()?;
             let job = editor.prepare_project_copy(copy_dir.path())?;
@@ -405,7 +408,9 @@ impl PianoRoll {
                 }
                 .map_err(|error| error.to_string())?
                 .ok_or("Project export was cancelled")?;
-                let folder = saved.document.parent().ok_or("The project has no folder")?;
+                let folder = saved.document.parent().ok_or(
+                    auris_i18n::Key::MobileNoProjectFolder.get(crate::gpui_roll::ui_language()),
+                )?;
                 gpui_file_exchange::pack(folder, output)?;
                 Ok(FileReport::Archive(saved.uncollected.len()))
             },

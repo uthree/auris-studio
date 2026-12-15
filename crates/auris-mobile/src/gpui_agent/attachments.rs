@@ -121,7 +121,7 @@ impl AgentPanel {
             .history
             .active
             .as_ref()
-            .ok_or("Choose a conversation first")?
+            .ok_or(auris_i18n::Key::MobileChooseConversation.get(crate::gpui_roll::ui_language()))?
             .info
             .id
             .clone();
@@ -143,9 +143,9 @@ impl AgentPanel {
         let result = match pick.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err("The file picker closed unexpectedly".into())
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(auris_i18n::Key::MobileFilePickerClosed
+                .get(crate::gpui_roll::ui_language())
+                .into()),
         };
         let pick = self.attachment_picker.take().expect("completed picker");
         let Some(path) = result? else { return Ok(()) };
@@ -197,7 +197,7 @@ impl PianoRoll {
         let path = self
             .editor
             .as_ref()
-            .map_err(|_| "Open a project first".to_owned())?
+            .map_err(|_| crate::gpui_roll::open_project_first().to_owned())?
             .save_agent_clip(directory.path())?;
         self.agent.add_music_attachment(StagedAttachment {
             path,
@@ -231,7 +231,7 @@ impl PianoRoll {
             let editor = self
                 .editor
                 .as_ref()
-                .map_err(|_| "Open a project first".to_owned())?;
+                .map_err(|_| crate::gpui_roll::open_project_first().to_owned())?;
             let location =
                 Location::for_editor(editor, self.agent.path.as_deref().and_then(Path::parent))?;
             self.agent

@@ -1027,7 +1027,9 @@ impl PianoRoll {
     fn choose_dictionary(&mut self, clear: bool, cx: &mut Context<Self>) {
         self.report_project_operation(cx, |view, cx| {
             if view.document_transfer.is_some() || view.singer.busy() || view.agent.busy {
-                return Err("Finish the current request first".into());
+                return Err(auris_i18n::Key::MobileRequestInProgress
+                    .get(crate::gpui_roll::ui_language())
+                    .into());
             }
             let root = view.project_library()?.dictionary_shelf();
             let selection = if clear {
@@ -1063,10 +1065,15 @@ impl PianoRoll {
                         if let Some((custom, loaded)) = result? {
                             view.projects
                                 .as_mut()
-                                .ok_or("Project storage unavailable")?
+                                .ok_or(
+                                    auris_i18n::Key::MobileStorageUnavailable
+                                        .get(crate::gpui_roll::ui_language()),
+                                )?
                                 .dictionary_preference(custom);
-                            let editor =
-                                view.editor.as_mut().map_err(|_| "Open a project first")?;
+                            let editor = view
+                                .editor
+                                .as_mut()
+                                .map_err(|_| crate::gpui_roll::open_project_first())?;
                             editor.singer_session().apply_prepared_dictionary(loaded);
                             view.singer.dictionary_open = false;
                         }
@@ -1237,7 +1244,10 @@ impl PianoRoll {
         action: Action,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_mut()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         if editor.track() != track && !matches!(action, Action::Auto) {
             return Ok(());
         }
@@ -1599,16 +1609,21 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         if self.document_transfer.is_some() || self.singer.work.is_some() {
-            return Err("Voice library is busy".into());
+            return Err(auris_i18n::Key::MobileVoiceLibraryBusy
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         let replace_core = mode == ImportMode::ReplaceCore;
         let shelf = self.project_library()?.voices_directory();
-        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         let document = editor.document().to_owned();
         let project_folder = editor
             .session()
             .project_folder()
-            .ok_or("The project has no folder")?
+            .ok_or(auris_i18n::Key::MobileNoProjectFolder.get(crate::gpui_roll::ui_language()))?
             .to_owned();
         let staging = tempfile::tempdir()?;
         let receiver = crate::gpui_project_picker::request_voice(staging.path())?;
@@ -1657,7 +1672,7 @@ impl PianoRoll {
                     Ok(Ok(false)) => break Ok(None),
                     Ok(Err(error)) => break Err(error),
                     Err(TryRecvError::Disconnected) => {
-                        break Err("The voice folder picker closed".into());
+                        break Err(auris_i18n::Key::MobileFolderPickerClosed.get(crate::gpui_roll::ui_language()).into());
                     }
                     Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(55)).await,
                 }
@@ -1945,11 +1960,15 @@ pub(super) fn lyric_button(
 
 fn install_voice_folder(staging: &Path, shelf: &Path) -> std::result::Result<(), String> {
     if installed_voices_in(&[staging.to_owned()]).is_empty() {
-        return Err("Choose a folder containing dsconfig.yaml or a LeapSinger manifest".into());
+        return Err(auris_i18n::Key::MobileChooseVoiceFolder
+            .get(crate::gpui_roll::ui_language())
+            .into());
     }
     let folder = picked_voice_folder(staging)?;
     fs::create_dir_all(shelf).map_err(|error| error.to_string())?;
-    let name = folder.file_name().ok_or("Invalid voice folder name")?;
+    let name = folder
+        .file_name()
+        .ok_or(auris_i18n::Key::MobileInvalidVoiceFolder.get(crate::gpui_roll::ui_language()))?;
     let mut destination = shelf.join(name);
     let mut suffix = 2;
     while destination
@@ -1966,7 +1985,7 @@ fn picked_voice_folder(staging: &Path) -> std::result::Result<PathBuf, String> {
     let folder = fs::read_dir(staging)
         .map_err(|error| error.to_string())?
         .next()
-        .ok_or("The voice folder is empty")?
+        .ok_or(auris_i18n::Key::MobileEmptyVoiceFolder.get(crate::gpui_roll::ui_language()))?
         .map_err(|error| error.to_string())?;
     Ok(folder.path())
 }

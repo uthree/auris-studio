@@ -72,7 +72,10 @@ impl PianoRoll {
     fn restore_past(&mut self, target: HistoryTarget<'_>) -> Result<String> {
         #[cfg(target_os = "android")]
         self.agent.can_leave_project()?;
-        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_mut()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         let message = match &target {
             HistoryTarget::Version(reference) => {
                 t(Key::HistoryRestored).replace("{version}", reference)
@@ -117,7 +120,10 @@ impl PianoRoll {
         }
     }
     fn hear_version(&mut self, reference: &str) -> Result<String> {
-        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_mut()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         if editor.session().audition() == Some(reference) {
             editor.end_version_audition();
             Ok(t(Key::HistoryHearingSong).into())

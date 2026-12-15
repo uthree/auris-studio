@@ -733,7 +733,10 @@ impl PianoRoll {
 
     fn start_collect_assets(&mut self, cx: &mut Context<Self>) -> Result<()> {
         self.agent.can_leave_project()?;
-        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         let job = editor.session().begin_collect_assets()?;
         let progress = super::export_progress::ExportProgress::new(Key::CmdCollectAssets);
         self.document_transfer = Some(Key::CmdCollectAssets.get(ui_language()));
@@ -747,7 +750,10 @@ impl PianoRoll {
                 view.report_project_operation(cx, |view, _| {
                     use auris_i18n::messages;
                     let lang = ui_language();
-                    let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                    let editor = view
+                        .editor
+                        .as_mut()
+                        .map_err(|_| crate::gpui_roll::open_project_first())?;
                     let message = match result {
                         None => Key::BackgroundCommandCancelled.get(lang).to_owned(),
                         Some(output) => match editor.finish_asset_collection(output)? {
@@ -769,7 +775,10 @@ impl PianoRoll {
     }
 
     fn start_input_song(&mut self, entry: ProjectEntry, cx: &mut Context<Self>) -> Result<()> {
-        let editor = self.editor.as_ref().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         if self.agent.busy
             || self.document_transfer.is_some()
             || entry.is_open(editor)
@@ -789,7 +798,10 @@ impl PianoRoll {
                     if view.agent.busy {
                         return Err("An agent request is running".into());
                     }
-                    let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+                    let editor = view
+                        .editor
+                        .as_mut()
+                        .map_err(|_| crate::gpui_roll::open_project_first())?;
                     editor.attach_input(&document, input?)?;
                     Ok(())
                 });
@@ -815,7 +827,10 @@ impl PianoRoll {
             return;
         }
         self.report_project_operation(cx, |view, _| {
-            let editor = view.editor.as_mut().map_err(|_| "Open a project first")?;
+            let editor = view
+                .editor
+                .as_mut()
+                .map_err(|_| crate::gpui_roll::open_project_first())?;
             editor.save()?;
             view.autosave.reset();
             Ok(())
@@ -864,7 +879,10 @@ impl PianoRoll {
                     .projects
                     .as_ref()
                     .ok_or("Project storage is unavailable")?;
-                let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+                let editor = self
+                    .editor
+                    .as_mut()
+                    .map_err(|_| crate::gpui_roll::open_project_first())?;
                 let missing = library.save_as(editor, name)?;
                 self.autosave.reset();
                 self.disconnect_project_agent();
@@ -915,7 +933,10 @@ impl PianoRoll {
         let staging = tempfile::tempdir()?;
         let import_folder = staging.path().join("Incoming");
         let job = if export {
-            let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+            let editor = self
+                .editor
+                .as_mut()
+                .map_err(|_| crate::gpui_roll::open_project_first())?;
             Some(editor.prepare_project_copy(staging.path())?)
         } else {
             std::fs::create_dir(&import_folder)?;

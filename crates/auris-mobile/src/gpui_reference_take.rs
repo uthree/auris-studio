@@ -76,7 +76,7 @@ impl PianoRoll {
         let source = self
             .editor
             .as_ref()
-            .map_err(|_| "Open a project first")?
+            .map_err(|_| crate::gpui_roll::open_project_first())?
             .session();
         let draft = self.agent.midi.as_ref().ok_or("Missing MIDI reference")?;
         let part = &draft.score.tracks[draft.track];

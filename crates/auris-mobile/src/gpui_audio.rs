@@ -186,7 +186,10 @@ impl PianoRoll {
             self.suspend_interrupted_output()?;
             return Err("Audio focus changed. Start again to resume.".into());
         }
-        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_mut()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         #[cfg(target_os = "android")]
         let focus = self
             .audio

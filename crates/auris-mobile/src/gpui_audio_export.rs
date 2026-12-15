@@ -130,7 +130,10 @@ impl PianoRoll {
             match view.audio_export.prompt.take() {
                 Some(ExportPrompt::Options(request)) => {
                     view.remember_export_preferences(request.settings);
-                    let editor = view.editor.as_ref().map_err(|_| "Open a project first")?;
+                    let editor = view
+                        .editor
+                        .as_ref()
+                        .map_err(|_| crate::gpui_roll::open_project_first())?;
                     let silent = editor.silent_tracks();
                     if silent.is_empty() {
                         view.start_audio_export(request, cx)?;
@@ -163,7 +166,10 @@ impl PianoRoll {
     }
 
     fn start_audio_export(&mut self, request: AudioExport, cx: &mut Context<Self>) -> Result<()> {
-        let editor = self.editor.as_mut().map_err(|_| "Open a project first")?;
+        let editor = self
+            .editor
+            .as_mut()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
         let title = editor
             .document()
             .file_stem()
