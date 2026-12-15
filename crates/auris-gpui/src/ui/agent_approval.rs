@@ -352,6 +352,69 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "history" => {
+            let op = &command["operation"];
+            let kind = op["kind"].as_str()?;
+            let action = match kind {
+                "read" => return Some(t(Key::AgentHistoryRead).into()),
+                "undo" => t(Key::CmdUndo),
+                "redo" => t(Key::CmdRedo),
+                "branch" => {
+                    let id = op["id"].as_u64()?;
+                    let branch = session.undo_branches().into_iter().find(|b| b.id == id)?;
+                    let label = history_ui::branch_label(
+                        branch.steps,
+                        t(history_ui::edit_key(branch.last_edit)),
+                        branch.agent,
+                        language,
+                    );
+                    return Some(format!(
+                        "{} #{id} · {label} · r{}",
+                        t(Key::HistoryRestore),
+                        op["expected_revision"].as_u64()?
+                    ));
+                }
+                _ => return None,
+            };
+            Some(format!(
+                "{action} · {} #{} · r{}",
+                t(Key::HistoryReasonAgent),
+                op["group"].as_u64()?,
+                op["expected_revision"].as_u64()?
+            ))
+        }
+        "compose_cue" => {
+            let cue = &command["cue"];
+            let mut parts = vec![format!("{} · {}", t(Key::AgentCue), cue["kind"].as_str()?)];
+            parts.push(cue["at_bar"].as_u64().map_or_else(
+                || t(Key::AgentCueAfter).to_owned(),
+                |n| t(Key::HistoryBar).replace("{bar}", &n.to_string()),
+            ));
+            if let Some(bars) = cue["bars"].as_u64() {
+                parts.push(t(Key::AgentCueBars).replace("{count}", &bars.to_string()));
+            } else if let Some(seconds) = cue["seconds"].as_f64() {
+                parts.push(format!("{seconds} s"));
+            }
+            for (role, key) in [
+                ("lead", Key::PresetLead),
+                ("chords", Key::HistoryChords),
+                ("bass", Key::PresetBass),
+                ("drums", Key::PresetDrums),
+            ] {
+                if let Some(id) = cue[role].as_u64() {
+                    let track = session
+                        .project()
+                        .track(auris_session::prelude::TrackId(id))?;
+                    parts.push(format!("{} · {} (#{id})", t(key), track.name));
+                }
+            }
+            parts.push(format!(
+                "{} · {}",
+                t(Key::PartSeed),
+                cue["seed"].as_u64().unwrap_or_default()
+            ));
+            Some(parts.join("\n"))
+        }
         "set_instrument_params" => {
             let edits = command["edits"].as_array()?;
             if !(1..=256).contains(&edits.len()) {
@@ -677,6 +740,26 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn history_and_cue_cards_show_the_target_before_approval() {
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let id = session
+            .add_instrument_track("Fanfare", "auris.synth.chiptune")
+            .unwrap();
+        let card = |cmd| edit_details(&session, &cmd, auris_i18n::Language::English).unwrap();
+        let cue = card(
+            json!({"action":"compose_cue","cue":{"kind":"victory","lead":id.0,"bars":4,"at_bar":7,"seed":91}}),
+        );
+        for text in ["victory", "Fanfare", "4 bars", "bar 7", "91"] {
+            assert!(cue.contains(text), "{cue}");
+        }
+        let undo = card(
+            json!({"action":"history","operation":{"kind":"undo","group":3,"expected_revision":19}}),
+        );
+        assert!(undo.contains("Undo") && undo.contains("#3") && undo.contains("r19"));
     }
 
     #[test]

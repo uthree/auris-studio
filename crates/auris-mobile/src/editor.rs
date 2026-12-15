@@ -2848,8 +2848,21 @@ impl Editor {
         {
             self.session.portable_sound_label(instrument)?;
         }
+        let reversing = matches!(&command, auris_session::live_agent::Command::History { .. })
+            && command.is_mutating();
+        if reversing {
+            if self.session.is_recording() {
+                return Err("Stop recording before restoring history".into());
+            }
+            #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            self.end_version_audition();
+        }
         let removing_selection = matches!(&command,auris_session::live_agent::Command::RemoveTrack{track} if TrackId(*track)==self.track());
         let reply = self.session.agent_command_locked(command, lock, &[])?;
+        if reversing {
+            self.selected = self.track();
+            self.selected_clip = None;
+        }
         if removing_selection {
             self.select_first_remaining_track();
         }

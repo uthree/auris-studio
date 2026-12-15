@@ -47,6 +47,8 @@ pub(crate) const TOOLS: &[&str] = &[
     "inspect_project",
     "production_record",
     "execution_trace",
+    "history",
+    "compose_cue",
     "lint_project",
     "modulation_spectrum",
     "inspect_audio",
@@ -164,6 +166,8 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Read edit_timeline before tempo or meter changes. Use edit_clip with stable clip IDs and absolute ticks. ",
         "Read edit_clip_curve or edit_glissando first and supply its latest expected_revision when writing. ",
         "Curve points use clip-local ticks, glissando paths use song bars and beats. ",
+        "For undo or redo, read history first and use its available_group and numeric revision. Never reconstruct the old notes. ",
+        "Use compose_cue for short game cues on existing tracks. Specify at_bar only when the user wants a particular position. ",
         "Use normalize_mix to finish the mix after the last fader or sound change. Omit target_lufs unless the user specifies it. Report measured values and any shortfall. ",
         "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
         "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
@@ -267,6 +271,56 @@ mod tests {
         assert!(text.contains("Remote VOICEVOX requires manual confirmation"));
         assert!(text.ends_with(instruction(Mode::ReadOnly)));
         assert!(!text.ends_with(instruction(Mode::Bypass)));
+    }
+
+    #[test]
+    fn cue_and_history_round_trip_one_request_and_reject_stale_reversals() {
+        use auris_toolbox::live_agent::{command, definitions};
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = crate::editor::Editor::open(
+            root.path(),
+            auris_session::prelude::SessionOptions::headless(),
+        )
+        .unwrap();
+        for name in ["history", "compose_cue"] {
+            assert!(available(name, false, false));
+            assert!(definitions().iter().any(|d| d.name == name));
+        }
+        let run = |editor: &mut crate::editor::Editor, name: &str, args| {
+            let cmd = command(name, &args).unwrap().unwrap();
+            editor
+                .agent_command(cmd, None)
+                .map(|reply| serde_json::from_str::<serde_json::Value>(&reply).unwrap())
+        };
+        let id = editor.track().0;
+        let before = editor.session().agent_document_revision().unwrap();
+        editor.begin_agent_request("Write a victory cue");
+        let cue = run(
+            &mut editor,
+            "compose_cue",
+            json!({"cue":{"kind":"victory","lead":id,"seed":42}}),
+        )
+        .unwrap();
+        editor.end_agent_request();
+        assert_eq!(cue["bars"], 4);
+        assert_eq!(cue["clips"].as_array().unwrap().len(), 1);
+        let composed = editor.session().agent_document_revision().unwrap();
+        assert_ne!(before, composed);
+        let read = json!({"operation":{"kind":"read"}});
+        let report = run(&mut editor, "history", read).unwrap();
+        let group = report["undo"]["available_group"].as_u64().unwrap();
+        let reverse = |kind: &str, revision: &serde_json::Value| json!({"operation":{"kind":kind,"group":group,"expected_revision":revision}});
+        editor.begin_agent_request("Undo the cue");
+        let undone = run(&mut editor, "history", reverse("undo", &report["revision"])).unwrap();
+        editor.end_agent_request();
+        assert_eq!(editor.session().agent_document_revision().unwrap(), before);
+        assert!(run(&mut editor, "history", reverse("redo", &report["revision"])).is_err());
+        assert_eq!(editor.session().agent_document_revision().unwrap(), before);
+        run(&mut editor, "history", reverse("redo", &undone["revision"])).unwrap();
+        assert_eq!(
+            editor.session().agent_document_revision().unwrap(),
+            composed
+        );
     }
 
     #[test]

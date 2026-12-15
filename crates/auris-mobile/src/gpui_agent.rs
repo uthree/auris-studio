@@ -188,6 +188,14 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::History { .. } | Command::ComposeCue { .. } => (
+                if matches!(parsed, Command::History { .. }) {
+                    "a history operation"
+                } else {
+                    "composing a cue"
+                },
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::ExecutionTrace { operation } => {
                 use auris_session::execution_trace::TraceOperation;
                 let label = match operation {
