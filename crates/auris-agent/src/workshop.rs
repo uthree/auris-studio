@@ -2131,6 +2131,17 @@ struct AttemptError {
 }
 
 impl AttemptError {
+    fn from_event(event: &serde_json::Value) -> Self {
+        let message = event["message"].as_str().unwrap_or("Candidate failed");
+        // Older workers omit the retry hint. Preserve their recovery behavior,
+        // including the independent limit on automatic tool calls.
+        if event["retryable"] == false || crate::tool_calls::limit_from_error(message).is_some() {
+            Self::permanent(message)
+        } else {
+            message.into()
+        }
+    }
+
     fn permanent(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -3167,17 +3178,7 @@ fn compose_guided(
                         let _ = save_checkpoint(&mut session, &folder);
                         let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
                     }
-                    let message = event["message"]
-                        .as_str()
-                        .unwrap_or("Candidate failed")
-                        .to_owned();
-                    // Repeating a deliberately exhausted allowance automatically would multiply
-                    // the user's chosen limit. Explicit recovery starts a fresh allowance.
-                    return Err(if crate::tool_calls::limit_from_error(&message).is_some() {
-                        AttemptError::permanent(message)
-                    } else {
-                        message.into()
-                    });
+                    return Err(AttemptError::from_event(&event));
                 }
                 "ended" => {
                     if checkpoint_dirty {
@@ -5379,6 +5380,29 @@ mod tests {
             .agent_source_material(auris_session::source_material::Operation::List)
             .unwrap();
         assert!(listed.contains("\"in_current\":false"), "{listed}");
+    }
+
+    #[test]
+    fn provider_rejections_do_not_restart_the_composer() {
+        let (sender, receiver) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let mut attempts = 0;
+        let event = json!({"event":"error", "message":"Rejected", "retryable":false});
+        let result = recover_candidate::<()>(
+            &assignment(),
+            &cancel,
+            &sender,
+            |_, _| panic!("unexpected backoff"),
+            |_| {
+                attempts += 1;
+                Err(AttemptError::from_event(&event))
+            },
+        );
+        assert_eq!(result.unwrap_err(), "Rejected");
+        assert_eq!(attempts, 1);
+        assert!(receiver.try_recv().is_err());
+        assert!(AttemptError::from_event(&json!({"message":"disconnected"})).retryable);
+        assert!(AttemptError::from_event(&json!({"message":"outage","retryable":true})).retryable);
     }
 
     fn assignment() -> Candidate {

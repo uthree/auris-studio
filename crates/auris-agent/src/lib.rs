@@ -1360,6 +1360,21 @@ impl<'a> From<&'a Options> for TurnLimits<'a> {
     }
 }
 
+#[derive(Debug)]
+struct TurnFailure {
+    message: String,
+    retryable: bool,
+}
+
+impl From<String> for TurnFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retryable: true,
+        }
+    }
+}
+
 /// Runs one prompt and returns the transcript for the next conversation turn.
 async fn converse_with_bridge(
     agent: &Agent,
@@ -1367,7 +1382,7 @@ async fn converse_with_bridge(
     mut history: Vec<Message>,
     limits: TurnLimits<'_>,
     bridge: Option<Bridge>,
-) -> Result<(String, Vec<Message>, rig::completion::Usage, u64), String> {
+) -> Result<(String, Vec<Message>, rig::completion::Usage, u64), TurnFailure> {
     let mut guard = runtime::Guard::new(agent, limits.context_tokens, limits.output_tokens).await?;
     guard.failure_limit = limits.tool_failures;
     let _visual_turn = worker::VisualTurn::new(bridge.clone());
@@ -1397,20 +1412,17 @@ async fn converse_with_bridge(
     let mut reasoning_delta_seen = false;
     let mut context_tokens = 0;
     loop {
+        // Preserve the provider's retry decision across the inactivity timeout.
         let item = runtime::await_active(
-            async {
-                stream.next().await.transpose().map_err(|error| {
-                    if let Some(token) = limits.chatgpt_token {
-                        chatgpt::prompt_error(error, token)
-                    } else {
-                        error.to_string()
-                    }
-                })
-            },
+            async { Ok::<_, String>(stream.next().await) },
             activity.clone(),
         )
         .await?
-        .ok_or_else(|| "model stream ended without a final response".to_string())?;
+        .ok_or_else(|| "model stream ended without a final response".to_string())?
+        .map_err(|error| match limits.chatgpt_token {
+            Some(token) => chatgpt::turn_failure(error, token),
+            None => TurnFailure::from(error.to_string()),
+        })?;
         *activity.lock().unwrap() = (std::time::Instant::now(), 0);
         match item {
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
@@ -1641,7 +1653,7 @@ async fn json_conversation(
                     "output_tokens": usage.output_tokens,
                 }));
             }
-            Err(message) => {
+            Err(TurnFailure { message, retryable }) => {
                 // Rig may wrap a limit diagnostic before the outer cancellation branch
                 // is polled. Preserve the shared diagnostic and do not start another turn.
                 if let Some(error) = bridge.tool_limit_error() {
@@ -1656,7 +1668,7 @@ async fn json_conversation(
                         serde_json::json!({"event":"notice","message":format!("Conversation history was not saved: {error}")}),
                     );
                 }
-                bridge.emit(serde_json::json!({ "event": "error", "message": message }));
+                bridge.emit(serde_json::json!({ "event": "error", "message": message, "retryable": retryable }));
             }
         }
     }
@@ -1686,6 +1698,7 @@ async fn converse(
         None,
     )
     .await
+    .map_err(|error| error.message)
 }
 
 #[cfg(test)]
@@ -2489,7 +2502,8 @@ mod tests {
                 None,
             )
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .message;
             assert!(error.contains("8192-token output limit"), "{error}");
             assert!(error.contains("incomplete"), "{error}");
             assert_eq!(seen.lock().unwrap().len(), 1);
@@ -2613,7 +2627,7 @@ mod tests {
                 assert_eq!(answer.unwrap().0, "Recovered");
                 assert_eq!(seen.lock().unwrap().len(), failures + 2);
             } else {
-                assert!(answer.unwrap_err().contains("failed 2 times"));
+                assert!(answer.unwrap_err().message.contains("failed 2 times"));
                 assert_eq!(seen.lock().unwrap().len(), 3);
             }
         }

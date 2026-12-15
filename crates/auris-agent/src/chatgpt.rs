@@ -257,7 +257,11 @@ pub(super) async fn complete_text(
     Err("The ChatGPT stream ended before the response completed.".into())
 }
 
-pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
+fn prompt_error(error: PromptError, token: &str) -> String {
+    turn_failure(error, token).message
+}
+
+pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
     // Stream hooks can relay only the structured report, without the HTTP body.
     let report = match &error {
         PromptError::Report(report) => Some(report),
@@ -291,7 +295,39 @@ pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
     };
     // The handset support log may be shared. Keep all free-form provider data out.
     log::warn!("ChatGPT generation failed (stage={stage}, http={status:?})");
+    // Do not multiply a rejected request across Workshop recovery attempts.
+    // Some streamed errors carry a code but no HTTP failure status.
+    let retryable = !matches!(status, Some(400..=499) if !matches!(status, Some(408 | 409 | 425 | 429)))
+        && !matches!(
+            code,
+            Some(
+                "subscription_sharing_usage_limit_exceeded"
+                    | "subscription_sharing_user_not_eligible"
+                    | "subscription_sharing_unsupported_capability"
+                    | "subscription_sharing_invalid_user"
+                    | "subscription_sharing_route_not_supported"
+                    | "chatpass_v2_scope_not_authorized"
+                    | "chatpass_v2_invalid_authorization_context"
+                    | "context_length_exceeded"
+                    | "invalid_function_parameters"
+            )
+        )
+        && !matches!(stage, "request" | "url" | "cancelled");
     let message = match (code, status, &error) {
+        (Some("subscription_sharing_route_not_supported"), _, _) => {
+            "The ChatGPT plan does not support this request route."
+        }
+        (
+            Some("chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context"),
+            _,
+            _,
+        ) => {
+            "This ChatGPT authorization does not grant the requested operation. Check the app registration and grant."
+        }
+        (Some("context_length_exceeded"), _, _) => {
+            "The conversation exceeds this model's context. Compact it or start a new conversation."
+        }
+        (Some("invalid_function_parameters"), _, _) => "ChatGPT rejected an Auris tool schema.",
         (Some("subscription_sharing_usage_limit_exceeded"), _, _) => {
             "This ChatGPT plan usage limit has been reached. Check Usage in ChatGPT settings."
         }
@@ -330,7 +366,10 @@ pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
             "The ChatGPT stream ended before the response completed."
         }
         (_, _, PromptError::MaxTurns { max_turns, .. }) => {
-            return format!("The ChatGPT request reached the {max_turns}-turn limit.");
+            return TurnFailure {
+                message: format!("The ChatGPT request reached the {max_turns}-turn limit."),
+                retryable: false,
+            };
         }
         (_, Some(400 | 422), _) => "ChatGPT rejected the request format.",
         (_, Some(404), _) => "ChatGPT could not find the requested model or endpoint.",
@@ -370,7 +409,10 @@ pub(super) fn prompt_error(error: PromptError, token: &str) -> String {
             diagnostic.push_str(&format!(" {label} {value}."));
         }
     }
-    diagnostic
+    TurnFailure {
+        message: diagnostic,
+        retryable,
+    }
 }
 
 #[cfg(test)]
@@ -591,6 +633,79 @@ mod tests {
                     .is_some_and(|tools| !tools.is_empty())
             );
             assert!(request.body.get("max_output_tokens").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn http_rejection_identifies_the_unsupported_field_without_echoing_messages() {
+        let response = Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-request-id", "req_mock")
+            .body(
+                json!({"error":{
+                    "message":format!("private prompt {TOKEN}"),
+                    "type":"invalid_request_error",
+                    "code":"subscription_sharing_unsupported_capability",
+                    "param":"tools[0].tools[3].parameters"
+                }})
+                .to_string(),
+            )
+            .unwrap();
+        let (base, captured) = mock(vec![response]).await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = armed(
+            builder_at(&options, &base).unwrap(),
+            None,
+            "Guide",
+            false,
+            false,
+        );
+        let failure = converse_with_bridge(
+            &agent,
+            Message::user("Inspect."),
+            Vec::new(),
+            (&options).into(),
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(!failure.retryable);
+        let message = failure.message;
+        assert!(!message.contains(TOKEN) && !message.contains("private prompt"));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+        for part in [
+            "HTTP 400",
+            "subscription_sharing_unsupported_capability",
+            "tools[0].tools[3].parameters",
+            "req_mock",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+
+    #[test]
+    fn plan_limits_and_transient_outages_have_different_recovery_policies() {
+        use rig_core::error::{ErrorKind, ErrorReport};
+        for (code, status, expected) in [
+            ("subscription_sharing_usage_limit_exceeded", None, false),
+            (
+                "subscription_sharing_usage_limit_exceeded",
+                Some(429),
+                false,
+            ),
+            ("subscription_sharing_user_not_eligible", Some(403), false),
+            ("chatpass_v2_scope_not_authorized", None, false),
+            ("invalid_function_parameters", None, false),
+            ("rate_limit_exceeded", Some(429), true),
+            ("subscription_sharing_usage_unavailable", Some(503), true),
+        ] {
+            let mut report = ErrorReport::new(ErrorKind::Http, TOKEN).with_code(code);
+            report.http_status = status;
+            let failure = turn_failure(PromptError::Report(report), TOKEN);
+            assert_eq!(failure.retryable, expected, "{code}");
+            assert!(!failure.message.contains(TOKEN));
         }
     }
 

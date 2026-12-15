@@ -312,6 +312,18 @@ the listening tool are unavailable on this route. For a first test, open a
 disposable sketch, enable manual approvals, ask for one note and verify both
 denial and Undo before using an existing song.
 
+If model selection succeeds but generation fails, check the failed turn for
+the stage, HTTP status and any code, parameter or request ID. The support
+log records the stage and HTTP status only. When reporting a failure, omit
+the prompt, provider response body, credentials and browser callback URL.
+
+Workshop stops automatic candidate recovery for rejected requests such as
+unsupported tools, invalid grants and exhausted plan allowances. A temporary
+outage or an ordinary rate limit can still use bounded recovery. Check
+[ChatGPT usage](https://chatgpt.com/settings/usage) for a plan limit.
+For unsupported capabilities, note the rejected parameter before retrying.
+See [OpenAI's recovery guidance](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery).
+
 On the Android 14 x86-64 emulator, a local Ollama-compatible fixture asked
 to inspect the project, read its notes, and insert a note. The sketch stayed
 unchanged after denial. After approval, the note was saved and then removed
