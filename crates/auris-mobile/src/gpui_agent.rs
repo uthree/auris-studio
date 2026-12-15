@@ -144,6 +144,21 @@ struct Approval {
 impl Approval {
     fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
         let tool = event["tool"].as_str()?;
+        if tool == auris_toolbox::internet_search::NAME {
+            let command = event["args"].clone();
+            let (operation, summary) = agent_modes::search_permission(&command)?;
+            return Some(Self {
+                operation,
+                workspace_allowed: true,
+                needs_confirmation: true,
+                id: event["id"].as_u64()?,
+                label: "searching the internet",
+                summary,
+                command,
+                document: editor.session().agent_document(),
+                details: false,
+            });
+        }
         if agent_modes::reference(tool) {
             let command = event["args"].clone();
             command.as_object()?;
@@ -2005,13 +2020,12 @@ impl AgentPanel {
             .record_permission_outcome(approval.id, "allowed");
         // Only edit_project sends a follow-up edit event. A production record
         // update must never grant permission to execute a document command.
-        self.approved = (approval.operation.name != "production_record"
-            && !agent_modes::reference(&approval.operation.name))
-        .then_some(agent_modes::EditGrant {
-            command: approval.command,
-            document: approval.document,
-            operation: approval.operation,
-        });
+        self.approved =
+            agent_modes::grants_edit(&approval.operation).then_some(agent_modes::EditGrant {
+                command: approval.command,
+                document: approval.document,
+                operation: approval.operation,
+            });
         Ok(())
     }
 

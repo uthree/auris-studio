@@ -44,6 +44,7 @@ pub(crate) fn reference(name: &str) -> bool {
 }
 
 pub(crate) const TOOLS: &[&str] = &[
+    auris_toolbox::internet_search::NAME,
     "inspect_project",
     "production_record",
     "execution_trace",
@@ -153,6 +154,26 @@ pub(crate) fn workspace_allowed(command: &auris_session::live_agent::Command) ->
     }
 }
 
+/// A host-only request cannot authorize a follow-up document edit.
+pub(crate) fn grants_edit(operation: &Operation) -> bool {
+    operation.name.starts_with("edit_project.")
+        || matches!(
+            operation.name.as_str(),
+            "search_instruments" | "instrument_diagnostics"
+        )
+}
+
+/// Show exactly the query sent by the shared search transport.
+pub(crate) fn search_permission(args: &serde_json::Value) -> Option<(Operation, String)> {
+    use auris_toolbox::internet_search::{Args, NAME};
+    let request: Args = serde_json::from_value(args.clone()).ok()?;
+    let query = request.query.trim();
+    if query.is_empty() || query.chars().count() > 400 || query.split_whitespace().count() > 50 {
+        return None;
+    }
+    Some((Operation::parse(NAME, args).ok()?, query.to_owned()))
+}
+
 pub(crate) fn trace_start(operation: &Operation) -> bool {
     operation.name == "edit_project.execution_trace" && operation.confirm
 }
@@ -160,8 +181,12 @@ pub(crate) fn trace_start(operation: &Operation) -> bool {
 /// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
 /// Denials, including read-only restrictions, always take precedence.
 pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
-    // Starting collection requires direct consent, even under broad grants.
-    if trace_start(operation) {
+    // Existing broad device grants predate external search. Only a search-specific
+    // grant can opt out of inspecting the outgoing query.
+    if trace_start(operation)
+        || (operation.name == auris_toolbox::internet_search::NAME
+            && !policy.allow.contains(&operation.name))
+    {
         return match policy.decide(operation) {
             denied @ Decision::Deny(_) => denied,
             _ => Decision::Ask,
@@ -509,6 +534,29 @@ mod tests {
     }
 
     #[test]
+    fn external_query_needs_its_own_grant_and_never_authorizes_edits() {
+        let (op, text) = search_permission(&json!({"query":"  音楽 theory  "})).unwrap();
+        assert_eq!(text, "音楽 theory");
+        assert!(!grants_edit(&op));
+        for tool in ["search_instruments", "instrument_diagnostics"] {
+            assert!(grants_edit(&Operation::parse(tool, &json!({})).unwrap()));
+        }
+        assert!(search_permission(&json!({"query":"  "})).is_none());
+        assert!(search_permission(&json!({"query":"x".repeat(401)})).is_none());
+        assert!(search_permission(&json!({"query":"x ".repeat(51)})).is_none());
+        assert!(search_permission(&json!({"query":"test","url":"hidden"})).is_none());
+        let mut policy = Policy::default();
+        assert_eq!(decision(&policy, &op, true), Decision::Ask);
+        policy.mode = Mode::Bypass;
+        policy.allow.push("*".into());
+        assert_eq!(decision(&policy, &op, true), Decision::Ask);
+        policy.allow.push(op.name.clone());
+        assert_eq!(decision(&policy, &op, true), Decision::Allow);
+        policy.deny.push(op.name.clone());
+        assert!(matches!(decision(&policy, &op, true), Decision::Deny(_)));
+    }
+
+    #[test]
     fn trace_start_requires_consent_even_under_bypass_and_respects_denials() {
         let op = Operation::parse(
             "edit_project",
@@ -528,6 +576,11 @@ mod tests {
     fn android_references_obey_policy_and_the_actual_catalog() {
         use auris_toolbox::{live_agent, runtime};
         let mut catalog = live_agent::definitions();
+        catalog.push(live_agent::Definition {
+            name: auris_toolbox::internet_search::NAME.into(),
+            description: auris_toolbox::internet_search::DESCRIPTION.into(),
+            parameters: auris_toolbox::parameter_schema::<auris_toolbox::internet_search::Args>(),
+        });
         catalog.retain(|tool| available(&tool.name, false, false));
         let call =
             |name: &str, args| runtime::call_live_reference_in(name, args, &catalog).unwrap();
@@ -549,7 +602,8 @@ mod tests {
         let result = call("capabilities", json!({})).unwrap();
         let view: serde_json::Value = serde_json::from_str(&result).unwrap();
         let names = view["tools"].as_array().unwrap();
-        for name in ["listen", "lyric_accent", "script_tools", "search_internet"] {
+        assert!(names.contains(&json!("search_internet")));
+        for name in ["listen", "lyric_accent", "script_tools"] {
             assert!(!names.contains(&json!(name)));
             assert!(call("tool_help", json!({"name":name})).is_err());
         }
