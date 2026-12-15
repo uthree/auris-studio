@@ -3077,20 +3077,18 @@ impl PianoRoll {
                         })),
                     )
                     .child(
-                        button(
-                            "agent-permissions",
-                            Key::AgentPermissions.get(ui_language()),
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if !view.agent.busy && view.agent.can_manage_queue() {
-                                view.agent.choosing_mode = false;
-                                view.agent.choosing_provider = false;
-                                view.agent.choosing_effort = false;
-                                view.agent.expanded_tool_limit = None;
-                                view.agent.showing_rules = true;
-                                cx.notify();
-                            }
-                        })),
+                        button("agent-permissions", Key::Settings.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                if !view.agent.busy && view.agent.can_manage_queue() {
+                                    view.agent.choosing_mode = false;
+                                    view.agent.choosing_provider = false;
+                                    view.agent.choosing_effort = false;
+                                    view.agent.expanded_tool_limit = None;
+                                    view.agent.showing_rules = true;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
                     )
                     .child(
                         button(
