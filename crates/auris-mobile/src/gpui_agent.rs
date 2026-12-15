@@ -3595,6 +3595,26 @@ impl PianoRoll {
                     .as_ref()
                     .and_then(|active| self.copy_conversation_button(active, false, cx)),
             )
+            .children(
+                (!self.agent.busy
+                    && !history.pending()
+                    && history.active.as_ref().is_some_and(|active| {
+                        active.transcript.messages.is_empty()
+                            && !active.transcript.interrupted
+                            && !active.info.archived
+                    }))
+                .then(|| {
+                    agent_transcript::conversation_intro(
+                        Key::AgentPlaceholder.get(ui_language()).into(),
+                        Key::AgentIntro.get(ui_language()).into(),
+                        div().flex_shrink_0().gap(px(8.)).p(px(12.)),
+                        div()
+                            .text_lg()
+                            .font_weight(crate::gpui::FontWeight::SEMIBOLD),
+                        div().text_sm().text_color(rgb(0xa8b5c9)),
+                    )
+                }),
+            )
             .children(history.active.iter().flat_map(|active| {
                 let messages = &active.transcript.messages;
                 let start = self.agent.transcript_window.start(messages.len());

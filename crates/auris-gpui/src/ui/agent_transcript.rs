@@ -50,6 +50,21 @@ impl ConversationFilter {
 use crate::gpui;
 use gpui::{AnyElement, Div, Hsla, div, prelude::*};
 
+/// Present an empty chat without adding a message to the conversation.
+pub(super) fn conversation_intro(
+    title: gpui::SharedString,
+    description: gpui::SharedString,
+    container: Div,
+    heading: Div,
+    body: Div,
+) -> Div {
+    container
+        .flex()
+        .flex_col()
+        .child(heading.child(title))
+        .child(body.child(description))
+}
+
 pub(super) const ACTIVE_MENU_ID: &str = "agent-active-conversation-menu";
 pub(super) const ACTIVE_MENU_LABEL: &str = "⋯";
 

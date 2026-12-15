@@ -16,24 +16,20 @@ pub(crate) fn conversation_intro(
     description: impl Into<SharedString>,
     theme: &Theme,
 ) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(theme.atelier.spacing.md)
-        .py(theme.atelier.spacing.xl)
-        .child(
-            div()
-                .text_size(theme.atelier.typography.size_xl)
-                .font_weight(theme.atelier.typography.heading_weight)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .text_size(theme.atelier.typography.size_md)
-                .text_color(theme.text_muted)
-                .child(description.into()),
-        )
-        .into_any_element()
+    super::agent_transcript::conversation_intro(
+        title.into(),
+        description.into(),
+        div()
+            .gap(theme.atelier.spacing.md)
+            .py(theme.atelier.spacing.xl),
+        div()
+            .text_size(theme.atelier.typography.size_xl)
+            .font_weight(theme.atelier.typography.heading_weight),
+        div()
+            .text_size(theme.atelier.typography.size_md)
+            .text_color(theme.text_muted),
+    )
+    .into_any_element()
 }
 
 /// Read-only text that preserves the source exactly while supporting native selection and copy.
