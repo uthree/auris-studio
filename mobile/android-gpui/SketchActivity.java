@@ -996,8 +996,11 @@ public final class SketchActivity extends NativeActivity {
             int padding = Math.round(20 * getResources().getDisplayMetrics().density);
             content.setPadding(padding, 0, padding, 0);
             content.addView(input);
+            // Keep a validation explanation in the scrollable message area.
+            int detail = title.indexOf('\n');
             textDialog = new AlertDialog.Builder(this)
-                .setTitle(title)
+                .setTitle(detail < 0 ? title : title.substring(0, detail))
+                .setMessage(detail < 0 ? null : title.substring(detail + 1))
                 .setView(content)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (d, which) -> {

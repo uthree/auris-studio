@@ -3443,16 +3443,43 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn singer_prompt_matches(
+        &self,
+        document: &Path,
+        revision: u64,
+        notes: &[RollNote],
+    ) -> bool {
+        if self.document() != document || self.session.revision() != revision || notes.is_empty() {
+            return false;
+        }
+        let Some(clip) = self.clip() else {
+            return false;
+        };
+        notes.iter().all(|note| {
+            note.clip == clip.id
+                && clip.notes.get(note.index).is_some_and(|current| {
+                    (
+                        current.start,
+                        current.length,
+                        current.pitch,
+                        current.velocity,
+                    ) == (note.start, note.length, note.pitch, note.velocity)
+                })
+        })
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn write_singer_reading(
         &mut self,
         clip: ClipId,
         indices: &[usize],
         written: &str,
         reading: &str,
-    ) -> Result<()> {
-        self.session
-            .write_captioned_lyrics(clip, indices, written, Some(reading))?;
-        Ok(())
+    ) -> Result<usize> {
+        let (filled, _) =
+            self.session
+                .write_captioned_lyrics(clip, indices, written, Some(reading))?;
+        Ok(filled)
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -6582,6 +6609,14 @@ mod tests {
                     .collect(),
             )
             .unwrap();
+        editor.select_clip(clip).unwrap();
+        let document = editor.document().to_owned();
+        let revision = editor.session.revision();
+        let notes = editor.roll_notes().collect::<Vec<_>>();
+        assert!(editor.singer_prompt_matches(&document, revision, &notes));
+        let mut stale = notes.clone();
+        stale[1].pitch += 1;
+        assert!(!editor.singer_prompt_matches(&document, revision, &stale));
         let before = editor.session.project().clone();
         let written = "月の夜";
         let reading = "つきのよ";
@@ -6591,9 +6626,14 @@ mod tests {
                 .is_err()
         );
         assert_eq!(editor.session.project(), &before);
-        editor
-            .write_singer_reading(clip, &[3, 2, 1, 0], written, reading)
-            .unwrap();
+        assert!(editor.singer_prompt_matches(&document, revision, &notes));
+        assert_eq!(
+            editor
+                .write_singer_reading(clip, &[3, 2, 1, 0], written, reading)
+                .unwrap(),
+            4
+        );
+        assert!(!editor.singer_prompt_matches(&document, revision, &notes));
         let project = editor.session.project();
         assert_eq!(project.lyrics.text_at(Ticks::ZERO), Some(written));
         assert_eq!(

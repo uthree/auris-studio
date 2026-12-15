@@ -147,6 +147,20 @@ impl PianoRoll {
     }
 }
 
+enum LyricField {
+    Note,
+    Phonemes,
+    Line,
+    Reading(String),
+}
+
+struct LyricPrompt {
+    notes: Vec<RollNote>,
+    document: PathBuf,
+    revision: u64,
+    field: LyricField,
+}
+
 struct Work {
     track: TrackId,
     automatic: bool,
@@ -1592,128 +1606,152 @@ impl PianoRoll {
     }
 
     fn write_singer_reading(&mut self, notes: &[RollNote], cx: &mut Context<Self>) {
-        let (Ok(editor), Some(first)) = (&self.editor, notes.first()) else {
-            return;
-        };
-        let clip = first.clip;
-        let indices: Vec<_> = notes
-            .iter()
-            .filter(|note| note.clip == clip)
-            .map(|note| note.index)
-            .collect();
+        let Ok(editor) = &self.editor else { return };
         let document = editor.document().to_owned();
         let revision = editor.session().revision();
+        let notes = notes.to_vec();
         self.request_text(
             Key::MobileWrittenLyrics.get(ui_language()),
             "",
             move |view, text, cx| {
-                if text.trim().is_empty() {
-                    return;
+                if !text.trim().is_empty() {
+                    view.lyric_prompt(
+                        LyricPrompt {
+                            notes,
+                            document,
+                            revision,
+                            field: LyricField::Reading(text.to_owned()),
+                        },
+                        "",
+                        None,
+                        cx,
+                    );
                 }
-                let written = text.to_owned();
-                view.request_editor_text(
-                    Key::MobileKanaReading.get(ui_language()),
-                    "",
-                    move |editor, reading| {
-                        if editor.document() != document || editor.session().revision() != revision
-                        {
-                            return Err(Key::MobileLyricsChanged.get(ui_language()).into());
-                        }
-                        editor.write_singer_reading(clip, &indices, &written, reading)
-                    },
-                    cx,
-                );
             },
             cx,
         );
     }
 
-    fn edit_singer_lyrics(&mut self, notes: Vec<RollNote>, phonemes: bool, cx: &mut Context<Self>) {
-        let Ok(editor) = &self.editor else { return };
-        let Some(first) = notes.first().copied() else {
+    fn edit_singer_lyrics(
+        &mut self,
+        notes: Vec<RollNote>,
+        field: LyricField,
+        cx: &mut Context<Self>,
+    ) {
+        let (Ok(editor), Some(first)) = (&self.editor, notes.first()) else {
             return;
         };
-        let Some((_, clip)) = editor.project().midi_clip(first.clip) else {
+        let Some(note) = editor
+            .project()
+            .midi_clip(first.clip)
+            .and_then(|(_, clip)| clip.notes.get(first.index))
+        else {
             return;
         };
-        let single = notes.len() == 1;
-        let initial = if single {
-            clip.notes
-                .get(first.index)
-                .map_or_else(String::new, |note| {
-                    if phonemes {
-                        note.phonemes.join(" ")
-                    } else {
-                        note.lyric.clone()
-                    }
-                })
-        } else {
-            String::new()
+        let initial = match field {
+            LyricField::Note => note.lyric.clone(),
+            LyricField::Phonemes => note.phonemes.join(" "),
+            _ => String::new(),
         };
-        let document = editor.document().to_owned();
-        let revision = editor.session().revision();
-        if single && !phonemes {
-            self.request_text(
-                Key::MenuEditLyric.get(ui_language()),
-                &initial,
-                move |view, text, cx| {
-                    let mut next = None;
-                    view.edit(
-                        |editor| {
-                            if editor.document() != document
-                                || editor.session().revision() != revision
-                                || editor.roll_notes().nth(first.index) != Some(first)
-                            {
-                                return Err(Key::MobileLyricsChanged.get(ui_language()).into());
-                            }
-                            let session = editor.singer_session();
-                            session.set_note_lyric(first.clip, first.index, text)?;
-                            next = session.next_sung_note(first.clip, first.index);
-                            Ok(())
-                        },
-                        cx,
-                    );
-                    let (Some(index), Ok(editor)) = (next, &view.editor) else {
-                        return;
-                    };
-                    let Some(note) = editor.roll_notes().nth(index) else {
-                        return;
-                    };
-                    view.grid.reveal_notes(
-                        editor,
-                        &std::collections::BTreeSet::from([index]),
-                        index,
-                    );
-                    view.edit_singer_lyrics(vec![note], false, cx);
-                },
-                cx,
-            );
-            return;
+        let prompt = LyricPrompt {
+            notes,
+            document: editor.document().to_owned(),
+            revision: editor.session().revision(),
+            field,
+        };
+        self.lyric_prompt(prompt, &initial, None, cx);
+    }
+
+    fn lyric_prompt(
+        &mut self,
+        prompt: LyricPrompt,
+        initial: &str,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = match prompt.field {
+            LyricField::Note => Key::MenuEditLyric,
+            LyricField::Line => Key::MenuWriteLyrics,
+            LyricField::Phonemes => Key::MenuEditPhonemes,
+            LyricField::Reading(_) => Key::MobileKanaReading,
+        };
+        let mut title = key.get(ui_language()).to_owned();
+        if let Some(reason) = error {
+            title.push('\n');
+            title.push_str(&reason);
         }
-        let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
-        let title = if phonemes {
-            Key::MenuEditPhonemes
-        } else {
-            Key::MenuWriteLyrics
-        };
-        self.request_editor_text(
-            title.get(ui_language()),
-            &initial,
-            move |editor, text| {
-                if editor.document() != document || editor.session().revision() != revision {
-                    return Err(Key::MobileLyricsChanged.get(ui_language()).into());
+        self.request_text(
+            &title,
+            initial,
+            move |view, text, cx| {
+                let Ok(editor) = &mut view.editor else { return };
+                if !editor.singer_prompt_matches(&prompt.document, prompt.revision, &prompt.notes) {
+                    view.message = Some(Key::MobileLyricsChanged.get(ui_language()).into());
+                    cx.notify();
+                    return;
                 }
-                let session = editor.singer_session();
-                if phonemes {
-                    session.set_note_phonemes(
-                        first.clip,
-                        first.index,
-                        text.split_whitespace().map(str::to_owned).collect(),
-                    )?;
-                } else {
-                    session.write_lyrics(first.clip, &indices, text)?;
+                let first = prompt.notes[0];
+                let indices: Vec<_> = prompt.notes.iter().map(|n| n.index).collect();
+                let result: Result<Option<usize>> = (|| {
+                    match &prompt.field {
+                        LyricField::Note => {
+                            editor
+                                .singer_session()
+                                .set_note_lyric(first.clip, first.index, text)?
+                        }
+                        LyricField::Phonemes => editor.singer_session().set_note_phonemes(
+                            first.clip,
+                            first.index,
+                            text.split_whitespace().map(str::to_owned).collect(),
+                        )?,
+                        LyricField::Line => {
+                            return Ok(Some(
+                                editor
+                                    .singer_session()
+                                    .write_lyrics(first.clip, &indices, text)?,
+                            ));
+                        }
+                        LyricField::Reading(written) => {
+                            return editor
+                                .write_singer_reading(first.clip, &indices, written, text)
+                                .map(Some);
+                        }
+                    }
+                    Ok(None)
+                })();
+                match result {
+                    Err(error) => {
+                        let reason = super::failure_text(error.as_ref());
+                        view.message = Some(reason.clone().into());
+                        if editor.singer_prompt_matches(
+                            &prompt.document,
+                            prompt.revision,
+                            &prompt.notes,
+                        ) {
+                            view.lyric_prompt(prompt, text, Some(reason), cx);
+                        }
+                    }
+                    Ok(filled) => {
+                        view.message = filled
+                            .map(|count| messages::lyrics_written(ui_language(), count).into());
+                        if matches!(prompt.field, LyricField::Note)
+                            && let Some(index) =
+                                editor.session().next_sung_note(first.clip, first.index)
+                        {
+                            let Some(note) = editor.roll_notes().nth(index) else {
+                                cx.notify();
+                                return;
+                            };
+                            view.grid.reveal_notes(
+                                editor,
+                                &std::collections::BTreeSet::from([index]),
+                                index,
+                            );
+                            view.edit_singer_lyrics(vec![note], LyricField::Note, cx);
+                        }
+                    }
                 }
-                Ok(())
+                cx.notify();
             },
             cx,
         );
@@ -1746,21 +1784,23 @@ pub(super) fn lyric_button(
     });
     let reading_notes = notes.to_vec();
     let notes = notes.to_vec();
-    let key = if notes.len() == 1 {
-        Key::MenuEditLyric
-    } else {
-        Key::MenuWriteLyrics
-    };
     Some(
         div()
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .child(button("singer-lyrics", key.get(ui_language())).on_click(
-                cx.listener(move |view, _, _, cx| {
-                    view.edit_singer_lyrics(notes.clone(), false, cx)
-                }),
-            ))
+            .children(phoneme_note.filter(|_| single).map(|note| {
+                button("singer-lyric", Key::MenuEditLyric.get(ui_language())).on_click(cx.listener(
+                    move |view, _, _, cx| view.edit_singer_lyrics(vec![note], LyricField::Note, cx),
+                ))
+            }))
+            .child(
+                button("singer-lyrics", Key::MenuWriteLyrics.get(ui_language())).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.edit_singer_lyrics(notes.clone(), LyricField::Line, cx)
+                    }),
+                ),
+            )
             .child(
                 button(
                     "singer-explicit-reading",
@@ -1790,7 +1830,7 @@ pub(super) fn lyric_button(
             .children(phoneme_note.filter(|_| manual_phonemes).map(|note| {
                 button("singer-phonemes", Key::MenuEditPhonemes.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
-                        view.edit_singer_lyrics(vec![note], true, cx)
+                        view.edit_singer_lyrics(vec![note], LyricField::Phonemes, cx)
                     }),
                 )
             }))
