@@ -1528,20 +1528,17 @@ impl PianoRoll {
                 let key = (doc.thread_id.clone(), id);
                 let opened = state.expanded_tools.contains(&key);
                 let (total, label) = tool_summary(candidate, t);
-                let marker = if opened { "▾" } else { "▸" };
                 card = card.child(
-                    div()
-                        .id(("song-tools-toggle", id as usize))
-                        .flex_none()
-                        .bg(rgb(0x354760))
-                        .rounded_full()
-                        .p(px(9.))
+                    super::disclosure_button(("song-tools-toggle", id as usize), label, opened)
                         .when(total.failed > 0, |d| d.text_color(rgb(0xffafa2)))
-                        .child(format!("{marker} {label}"))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             let expanded = &mut v.workshop.expanded_tools;
                             if !expanded.remove(&key) {
                                 expanded.insert(key.clone());
+                                if total.failed > 0 {
+                                    v.workshop
+                                        .send(Ok(Command::ToolFailures(key.0.clone(), id)));
+                                }
                             }
                             cx.notify();
                         })),
@@ -1550,6 +1547,8 @@ impl PianoRoll {
                     let template = t(Key::WorkshopToolCounts);
                     card = card.child(
                         tool_details(
+                            s,
+                            t(Key::WorkshopLastFailure),
                             candidate,
                             px(5.),
                             tool_counts(template, &total),

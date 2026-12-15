@@ -147,6 +147,8 @@ pub enum Command {
     ViaRelay(RelayCommand),
     /// Create an independent song conversation. Work in the one being left carries on.
     NewThread,
+    /// Read local failure details for a candidate in this conversation.
+    ToolFailures(String, u64),
     /// Open a conversation by its host-assigned identity. Work in the one being left carries on.
     OpenThread(String),
     /// Rename an exact conversation.
@@ -216,6 +218,8 @@ pub struct Snapshot {
     /// The composer's own latest account of what it is doing, from its report_status calls.
     /// Shown only while its stage is the composer's; see [`Snapshot::status_line`].
     pub status: BTreeMap<u64, String>,
+    /// Latest failed result per candidate and tool. Local UI only, never model context.
+    pub tool_failures: BTreeMap<u64, BTreeMap<String, Arc<str>>>,
     /// The director is responding.
     pub planning: bool,
     /// Preference evidence the user may inspect or clear.
@@ -295,6 +299,7 @@ impl Workshop {
                         progress: BTreeMap::new(),
                         running_since: BTreeMap::new(),
                         status: BTreeMap::new(),
+                        tool_failures: BTreeMap::new(),
                         planning: false,
                         preferences: Preferences::default(),
                         error: Some(error),
@@ -641,7 +646,7 @@ fn numbered_choices(reply: &str) -> Option<(String, auris_session::choices::Choi
 }
 
 enum JobEvent {
-    Tool(u64, String, Option<bool>),
+    Tool(u64, String, Option<Result<(), String>>),
     /// Input and output tokens one model turn reported.
     Tokens(u64, u64, u64),
     Progress(u64, String),
@@ -691,7 +696,11 @@ fn observe_tool_event(
         let _ = sender.send(JobEvent::Tool(
             candidate,
             name.into(),
-            Some(event["ok"] == true),
+            Some(if event["ok"] == true {
+                Ok(())
+            } else {
+                Err(composer_log::failure_text(event))
+            }),
         ));
     }
 }
@@ -831,6 +840,7 @@ impl Owner {
                 progress: BTreeMap::new(),
                 running_since: BTreeMap::new(),
                 status: BTreeMap::new(),
+                tool_failures: BTreeMap::new(),
                 planning: false,
                 preferences,
                 error,
@@ -881,6 +891,7 @@ impl Owner {
             progress: self.snapshot.progress.clone(),
             running_since: self.snapshot.running_since.clone(),
             status: self.snapshot.status.clone(),
+            tool_failures: self.snapshot.tool_failures.clone(),
             planning: self.planner.is_some(),
             preferences: self.snapshot.preferences.clone(),
             error: self.snapshot.error.clone(),
@@ -894,8 +905,9 @@ impl Owner {
             match commands.recv_timeout(Duration::from_millis(25)) {
                 Ok(command) => {
                     self.handled += 1;
+                    let save = !matches!(command, Command::ToolFailures(..));
                     self.command(command);
-                    self.publish(true);
+                    self.publish(save);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1032,11 +1044,18 @@ impl Owner {
                             .flat_map(|r| &mut r.candidates)
                             .find(|c| c.id == id)
                         {
-                            let usage = candidate.tools.entry(name).or_default();
+                            let usage = candidate.tools.entry(name.clone()).or_default();
                             match result {
                                 None => usage.total += 1,
-                                Some(true) => usage.succeeded += 1,
-                                Some(false) => usage.failed += 1,
+                                Some(Ok(())) => usage.succeeded += 1,
+                                Some(Err(reason)) => {
+                                    usage.failed += 1;
+                                    self.snapshot
+                                        .tool_failures
+                                        .entry(id)
+                                        .or_default()
+                                        .insert(name, reason.into());
+                                }
                             }
                         }
                         self.publish(true);
@@ -1332,6 +1351,37 @@ impl Owner {
             command => command,
         };
         match command {
+            Command::ToolFailures(thread, id) => {
+                if thread != self.thread_id() {
+                    return;
+                }
+                let Some(candidate) = self
+                    .snapshot
+                    .document
+                    .rounds
+                    .iter()
+                    .flat_map(|r| &r.candidates)
+                    .find(|c| c.id == id)
+                else {
+                    return;
+                };
+                let current = self.snapshot.tool_failures.entry(id).or_default();
+                if candidate
+                    .tools
+                    .iter()
+                    .any(|(name, usage)| usage.failed > 0 && !current.contains_key(name))
+                {
+                    for (name, reason) in composer_log::failures(&self.store.candidate_path(id)) {
+                        if candidate
+                            .tools
+                            .get(&name)
+                            .is_some_and(|usage| usage.failed > 0)
+                        {
+                            current.entry(name).or_insert(reason);
+                        }
+                    }
+                }
+            }
             Command::NewThread => {
                 if let Err(error) = self.change_thread(None) {
                     self.snapshot.error = Some(error);
@@ -2146,9 +2196,10 @@ pub fn compose_trial(
                 match event {
                     JobEvent::Progress(_, stage) => progress(format!("stage {stage}")),
                     JobEvent::Status(_, status) => progress(format!("status {status}")),
-                    JobEvent::Tool(_, name, Some(ok)) => {
-                        progress(format!("tool {name} {}", if ok { "ok" } else { "FAILED" }))
-                    }
+                    JobEvent::Tool(_, name, Some(ok)) => progress(format!(
+                        "tool {name} {}",
+                        if ok.is_ok() { "ok" } else { "FAILED" }
+                    )),
                     JobEvent::Recovering(_, count, error) => {
                         progress(format!("recovering ({count}): {error}"))
                     }
@@ -3141,6 +3192,47 @@ mod tests {
         assert!((90.0..95.0).contains(&production.seconds), "{production:?}");
     }
     #[test]
+    fn workshop_tool_failures_are_local_and_scoped_to_the_open_thread() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().into());
+        let (sender, _events) = mpsc::channel();
+        let mut owner = Owner::new(store.clone(), Settings::default(), sender);
+        owner.snapshot.document.rounds.push(Round {
+            after_message: 0,
+            candidates: vec![assignment()],
+        });
+        owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        let mut log = composer_log::Log::open(&store.candidate_path(1));
+        let mut calls = BTreeMap::new();
+        for event in [
+            serde_json::json!({"event":"call","call_id":"a","tool":"production_record"}),
+            serde_json::json!({"event":"result","call_id":"a","tool":"production_record","ok":false,"text":"missing basis"}),
+        ] {
+            log.observe(&event);
+            observe_tool_event(1, &event, &mut calls, &owner.job_sender);
+        }
+        owner.tick();
+        assert_eq!(
+            &*owner.snapshot.tool_failures[&1]["production_record"],
+            "missing basis"
+        );
+        assert!(
+            !serde_json::to_string(&owner.snapshot.document)
+                .unwrap()
+                .contains("missing basis")
+        );
+        owner.snapshot.tool_failures.clear();
+        owner.command(Command::ToolFailures("other".into(), 1));
+        assert!(owner.snapshot.tool_failures.is_empty());
+        owner.command(Command::ToolFailures(owner.thread_id().to_owned(), 1));
+        assert_eq!(
+            &*owner.snapshot.tool_failures[&1]["production_record"],
+            "missing basis"
+        );
+    }
+
+    #[test]
     fn a_conversation_at_work_keeps_working_while_another_is_open() {
         use super::*;
         let directory = tempfile::tempdir().unwrap();
@@ -3405,7 +3497,7 @@ mod tests {
         let observed: Vec<_> = receiver
             .try_iter()
             .map(|event| match event {
-                JobEvent::Tool(id, name, result) => (id, name, result),
+                JobEvent::Tool(id, name, result) => (id, name, result.map(|r| r.is_ok())),
                 _ => panic!("Expected a tool observation"),
             })
             .collect();
@@ -4755,7 +4847,7 @@ mod tests {
         let completed: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                JobEvent::Tool(_, name, Some(ok)) => Some((name.as_str(), *ok)),
+                JobEvent::Tool(_, name, Some(ok)) => Some((name.as_str(), ok.is_ok())),
                 _ => None,
             })
             .collect();
@@ -4797,6 +4889,7 @@ mod tests {
             progress: BTreeMap::new(),
             running_since: BTreeMap::new(),
             status: BTreeMap::new(),
+            tool_failures: BTreeMap::new(),
             planning: false,
             preferences: Preferences::default(),
             error: None,

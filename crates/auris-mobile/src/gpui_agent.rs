@@ -3192,17 +3192,11 @@ impl PianoRoll {
             ] {
                 let expanded = self.agent.expanded_tool_limit == Some(field);
                 rows = rows.child(
-                    button(
+                    crate::gpui_roll::disclosure_button(
                         id,
-                        format!(
-                            "{} {} · {current}",
-                            if expanded { "▾" } else { "▸" },
-                            field.get(ui_language())
-                        ),
+                        format!("{} · {current}", field.get(ui_language())),
+                        expanded,
                     )
-                    .min_h(px(44.))
-                    .h_auto()
-                    .flex_shrink_0()
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.expanded_tool_limit = (!expanded).then_some(field);
                         cx.notify();

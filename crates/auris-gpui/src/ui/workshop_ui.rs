@@ -268,6 +268,8 @@ pub(super) fn tool_summary<'a>(
 }
 
 pub(super) fn tool_details<E: IntoElement>(
+    snapshot: &Snapshot,
+    failure_label: &'static str,
     candidate: &Candidate,
     gap: gpui::Pixels,
     summary: impl IntoElement,
@@ -278,7 +280,26 @@ pub(super) fn tool_details<E: IntoElement>(
         .flex_col()
         .gap(gap)
         .child(summary)
-        .children(candidate.tools.iter().map(|(name, usage)| row(name, usage)))
+        .children(candidate.tools.iter().map(|(name, usage)| {
+            let reason = snapshot
+                .tool_failures
+                .get(&candidate.id)
+                .and_then(|tools| tools.get(name))
+                .filter(|reason| usage.failed > 0 && !reason.is_empty());
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .flex_shrink_0()
+                .gap(gap)
+                .child(row(name, usage))
+                .children(reason.map(|text| {
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .child(format!("{failure_label} · {text}"))
+                }))
+        }))
 }
 
 pub(super) enum CandidateBadge {

@@ -1816,6 +1816,7 @@ impl AurisApp {
         }
         if !candidate.tools.is_empty() {
             let opened = s.expanded_tools.contains(&id);
+            let thread = snapshot.document.thread_id.clone();
             let (total, label) = tool_summary(candidate, |key| self.t(key));
             let mut tools = div()
                 .flex()
@@ -1833,6 +1834,9 @@ impl AurisApp {
                                 && !workshop.expanded_tools.remove(&id)
                             {
                                 workshop.expanded_tools.insert(id);
+                                if total.failed > 0 {
+                                    workshop.send(Command::ToolFailures(thread.clone(), id));
+                                }
                             }
                             cx.notify();
                         }),
@@ -1841,6 +1845,8 @@ impl AurisApp {
                 );
             if opened {
                 let details = tool_details(
+                    snapshot,
+                    self.t(Key::WorkshopLastFailure),
                     candidate,
                     spacing.xs,
                     Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
@@ -2574,6 +2580,7 @@ mod tests {
                 progress: Default::default(),
                 running_since: Default::default(),
                 status: Default::default(),
+                tool_failures: Default::default(),
                 planning: false,
                 preferences: Default::default(),
                 error: None,
@@ -2607,6 +2614,7 @@ mod tests {
             progress: Default::default(),
             running_since: Default::default(),
             status: Default::default(),
+            tool_failures: Default::default(),
             planning,
             preferences: Default::default(),
             error: None,
@@ -3446,6 +3454,7 @@ mod tests {
         crate::harness::paint(&app, cx);
         assert!(cx.debug_bounds("song-tools-body-0").is_some());
         assert!(cx.debug_bounds("song-tools-body-1").is_none());
+        let counts_height = cx.debug_bounds("song-tools-body-0").unwrap().size.height;
         app.update(cx, |this, _| {
             let snapshot = this
                 .song_workshop
@@ -3455,6 +3464,11 @@ mod tests {
                 .as_mut()
                 .unwrap();
             snapshot.progress.clear();
+            snapshot
+                .tool_failures
+                .entry(0)
+                .or_default()
+                .insert("edit_notes".into(), "missing revision".into());
             snapshot.document.rounds[0].candidates[0]
                 .tools
                 .get_mut("edit_notes")
@@ -3464,6 +3478,7 @@ mod tests {
         crate::harness::paint(&app, cx);
         assert!(cx.debug_bounds("song-candidate-tools-0").is_some());
         assert!(cx.debug_bounds("song-tools-body-0").is_some());
+        assert!(cx.debug_bounds("song-tools-body-0").unwrap().size.height > counts_height);
         let expanded_height = cx
             .debug_bounds("song-candidate-tools-0")
             .unwrap()

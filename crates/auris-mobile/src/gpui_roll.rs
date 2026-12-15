@@ -1205,6 +1205,31 @@ fn drum_page_controls(track: TrackId, page: usize, pages: usize, cx: &Context<Pi
         }))
 }
 
+// Use vector chevrons even on phones whose text font lacks the disclosure glyphs.
+pub(super) fn disclosure_button(
+    id: impl Into<ElementId>,
+    label: String,
+    expanded: bool,
+) -> Stateful<Div> {
+    let icon: &'static [u8] = if expanded {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 6l5 5 5-5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    } else {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    };
+    button(id, "")
+        .min_h(px(44.))
+        .h_auto()
+        .flex_shrink_0()
+        .child(
+            crate::gpui::svg()
+                .data(icon)
+                .size(px(18.))
+                .text_color(rgb(0xe9edf5))
+                .flex_shrink_0(),
+        )
+        .child(div().ml(px(5.)).min_w_0().child(label))
+}
+
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
