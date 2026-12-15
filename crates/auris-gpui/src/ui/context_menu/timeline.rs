@@ -393,15 +393,9 @@ impl AurisApp {
         let tuning = &self.project().tuning;
         let root = self.project().harmony.key_at(Ticks::ZERO).tonic;
         let mut menu = ContextMenu::new(anchor, self.t(Key::TuningTitle));
-        for preset in tuning_presets(root) {
-            let checked = preset
-                .tuning()
-                .is_ok_and(|named| same_scale(&named, tuning));
-            menu = menu.toggle(
-                preset_name(preset, self.language()),
-                MenuCommand::SetTuningPreset(preset),
-                checked,
-            );
+        for (preset, label, checked) in crate::ui::tuning_ui::choices(root, tuning, self.language())
+        {
+            menu = menu.toggle(label, MenuCommand::SetTuningPreset(preset), checked);
         }
         menu.separator()
             .item(
@@ -422,12 +416,7 @@ impl AurisApp {
     /// means what a musician tuning to 442 expects.
     pub(crate) fn prompt_for_tuning_reference(&mut self) {
         let tuning = &self.project().tuning;
-        let key = tuning.reference_key();
-        let title = messages::tuning_reference_title(
-            self.language(),
-            crate::ui::key_face::sounding_name(&Tuning::standard(), key),
-        );
-        let current = format!("{:.2}", tuning.reference_hz());
+        let (title, current) = crate::ui::tuning_ui::reference_prompt(tuning, self.language());
         self.open_prompt(Prompt::new(title, PromptTarget::TuningReference, current));
     }
 
@@ -441,58 +430,8 @@ impl AurisApp {
     }
 }
 
-/// The tunings the menu offers, the twelve-note ones with a root built on `root`.
-pub(crate) fn tuning_presets(root: PitchClass) -> Vec<TuningPreset> {
-    let mut presets = vec![TuningPreset::Standard];
-    presets.extend([19, 22, 24, 31, 53].map(TuningPreset::Edo));
-    presets.extend([
-        TuningPreset::Just(root),
-        TuningPreset::Meantone(root),
-        TuningPreset::Pythagorean(root),
-        TuningPreset::Werckmeister,
-        TuningPreset::BohlenPierce,
-    ]);
-    presets
-}
-
-/// `true` when `a` and `b` are the same scale on the same root, whatever pitch each is pinned
-/// to — so choosing A = 442 leaves the standard tuning ticked in the menu.
-pub(crate) fn same_scale(a: &Tuning, b: &Tuning) -> bool {
-    a.degrees() == b.degrees() && a.root_key() == b.root_key()
-}
-
-/// What a preset is called, in `language`.
-pub(crate) fn preset_name(preset: TuningPreset, language: Language) -> String {
-    match preset {
-        TuningPreset::Standard => Key::TuningStandardName.get(language).to_string(),
-        TuningPreset::Edo(steps) => messages::tuning_edo(language, steps),
-        TuningPreset::Just(root) => messages::tuning_just(language, root.sharp_name()),
-        TuningPreset::Meantone(root) => messages::tuning_meantone(language, root.sharp_name()),
-        TuningPreset::Pythagorean(root) => {
-            messages::tuning_pythagorean(language, root.sharp_name())
-        }
-        TuningPreset::Werckmeister => Key::TuningWerckmeister.get(language).to_string(),
-        TuningPreset::BohlenPierce => Key::TuningBohlenPierce.get(language).to_string(),
-    }
-}
-
-/// What the document's tuning is called, in `language`: a preset's own name when it is one —
-/// whatever pitch it is pinned to — and otherwise the name it came with, from a Scala file.
-pub(crate) fn tuning_name(tuning: &Tuning, language: Language) -> String {
-    let roots = (0..12).map(PitchClass::new);
-    let candidates = roots.flat_map(tuning_presets);
-    for preset in candidates {
-        if preset
-            .tuning()
-            .is_ok_and(|named| same_scale(&named, tuning))
-        {
-            return preset_name(preset, language);
-        }
-    }
-    tuning.name().to_string()
-}
-
 pub(super) use crate::ui::progression_ui::progression_target;
+pub(crate) use crate::ui::tuning_ui::tuning_name;
 
 /// What the harmony lane's menu acts on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

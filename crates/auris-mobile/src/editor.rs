@@ -1193,6 +1193,37 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn untuned_track_count(&mut self) -> usize {
+        self.session.tracks_playing_untuned().len()
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn choose_tuning(
+        &mut self,
+        preset: auris_session::prelude::TuningPreset,
+    ) -> Result<()> {
+        self.session.set_tuning_preset(preset)?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn tune_reference(&mut self, hz: f64) -> Result<()> {
+        self.session
+            .set_tuning_reference(self.session.tuning().reference_key(), hz)?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn import_tuning(&mut self, path: &Path, keyboard: bool) -> Result<()> {
+        if keyboard {
+            self.session.apply_keyboard_map(path)?;
+        } else {
+            self.session.import_scala(path, None)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn apply_progression(
         &mut self,
         name: Option<&str>,

@@ -187,6 +187,10 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "gpui_tuning.rs"]
+mod tuning;
+#[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
+mod tuning_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_workshop.rs"]
 mod workshop;

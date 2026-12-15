@@ -97,7 +97,13 @@ pub(super) fn harmony_controls(
             button("harmony-back", t(TextKey::MenuArrangement))
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx))),
         )
-        .child(history_controls(cx));
+        .child(history_controls(cx))
+        .child(
+            button("tuning", t(TextKey::TuningTitle)).on_click(cx.listener(|view, _, _, cx| {
+                view.arrangement.tuning_open = true;
+                cx.notify();
+            })),
+        );
     let key_actions = div()
         .flex()
         .items_center()

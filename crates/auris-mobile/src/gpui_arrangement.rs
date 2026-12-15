@@ -50,6 +50,7 @@ pub(super) const RECORD_COLOR: u32 = 0xa53345;
 
 #[derive(Default)]
 pub(super) struct ArrangementState {
+    pub(super) tuning_open: bool,
     pub(super) progression_at: Option<Ticks>,
     page: u32,
     overview: bool,

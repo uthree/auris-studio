@@ -315,6 +315,7 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
 impl PianoRoll {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.arrangement.progression_at = None;
+        self.arrangement.tuning_open = false;
         self.grid.cancel_paste();
         if self.panel != panel {
             if matches!(
@@ -804,6 +805,9 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             Panel::Agent | Panel::Analysis => content,
             Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
+            Panel::Harmony if self.arrangement.tuning_open => {
+                content.child(super::tuning::controls(editor, cx))
+            }
             Panel::Harmony => content.child(super::harmony::harmony_controls(
                 editor,
                 self.arrangement.progression_at,

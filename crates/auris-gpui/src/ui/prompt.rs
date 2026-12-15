@@ -1285,8 +1285,8 @@ impl AurisApp {
             },
             // The session refuses what is not a positive, finite frequency; anything that is not
             // a number at all is turned away here, with the notation's own wording.
-            PromptTarget::TuningReference => match text.trim().parse::<f64>() {
-                Ok(hz) if hz.is_finite() && hz > 0.0 => {
+            PromptTarget::TuningReference => match crate::ui::tuning_ui::frequency(&text) {
+                Some(hz) => {
                     let key = self.project().tuning.reference_key();
                     let result = self.session.set_tuning_reference(key, hz);
                     if result.is_ok() {

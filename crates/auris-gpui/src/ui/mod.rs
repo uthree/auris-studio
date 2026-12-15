@@ -116,6 +116,7 @@ mod sfx_designer;
 mod sfx_designer_ui;
 mod technique_choices;
 mod track_edits;
+mod tuning_ui;
 pub(crate) mod voice_policy;
 pub(crate) mod voicevox_form;
 mod workshop_ui;
