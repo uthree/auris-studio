@@ -49,6 +49,39 @@ pub enum Clipboard {
 }
 
 impl Clipboard {
+    /// Copy notes relative to the first onset. An empty selection leaves the clipboard unchanged.
+    pub fn copy_selection(&mut self, notes: &[Note], indices: &[usize]) -> usize {
+        let mut chosen: Vec<Note> = indices
+            .iter()
+            .filter_map(|index| notes.get(*index).cloned())
+            .collect();
+        let Some(first) = chosen.iter().map(|note| note.start).min() else {
+            return 0;
+        };
+        for note in &mut chosen {
+            note.start -= first;
+        }
+        let count = chosen.len();
+        *self = Clipboard::Notes(chosen);
+        count
+    }
+
+    /// Position the copied notes in a project clip or a detached conversational score.
+    pub fn notes_at(&self, at: Ticks) -> Vec<Note> {
+        let Clipboard::Notes(notes) = self else {
+            return Vec::new();
+        };
+        let at = at.max_zero();
+        notes
+            .iter()
+            .cloned()
+            .map(|mut n| {
+                n.start += at;
+                n
+            })
+            .collect()
+    }
+
     /// `true` when there is nothing to paste.
     pub fn is_empty(&self) -> bool {
         match self {
@@ -115,19 +148,7 @@ impl Session {
         let Some((_, midi)) = self.project.midi_clip(clip) else {
             return 0;
         };
-        let mut chosen: Vec<Note> = indices
-            .iter()
-            .filter_map(|index| midi.notes.get(*index).cloned())
-            .collect();
-        let Some(first) = chosen.iter().map(|note| note.start).min() else {
-            return 0;
-        };
-        for note in &mut chosen {
-            note.start -= first;
-        }
-        let count = chosen.len();
-        self.clipboard = Clipboard::Notes(chosen);
-        count
+        self.clipboard.copy_selection(&midi.notes, indices)
     }
 
     /// Copies notes and then removes them.
@@ -153,15 +174,10 @@ impl Session {
         if self.project.midi_clip(clip).is_none() {
             return Err(SessionError::UnknownClip(clip.0));
         }
-        let Clipboard::Notes(notes) = &self.clipboard else {
-            return Ok(Vec::new());
-        };
+        let notes = self.clipboard.notes_at(at);
         if notes.is_empty() {
             return Ok(Vec::new());
         }
-        let notes = notes.clone();
-        let at = at.max_zero();
-
         let grid = self.project.grid;
         let mut candidate = self
             .project
@@ -169,12 +185,7 @@ impl Session {
             .map(|(_, target)| target.clone())
             .ok_or(SessionError::UnknownClip(clip.0))?;
         let base = candidate.notes.len();
-        for note in notes {
-            candidate.notes.push(Note {
-                start: at + note.start,
-                ..note
-            });
-        }
+        candidate.notes.extend(notes);
         candidate.fit_length_to_notes(grid);
         candidate.looped_note_instances()?;
         let pasted = (base..candidate.notes.len()).collect();

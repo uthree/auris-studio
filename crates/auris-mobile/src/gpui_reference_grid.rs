@@ -100,6 +100,8 @@ impl PianoRoll {
         let drawn = notes.clone();
         let count = d.notes().len();
         let selected = d.selected;
+        let group = d.group.clone();
+        let group_notes = d.group_notes();
         let drag = d.drag;
         let beats = musical_beats(&d.score.signatures, start, start + length);
         let ruler = beat_ruler(
@@ -130,10 +132,50 @@ impl PianoRoll {
                             pitches: &pitches,
                         };
                         paint_grid(window, grid, &dark, &beats, Ticks::ZERO, None);
-                        let pending = drag.and_then(|g| preview(g, grid, count));
+                        if let Some(g) = drag
+                            && matches!(g.action, DragAction::Band)
+                            && g.moved()
+                        {
+                            let tint = Hsla {
+                                a: 0.24,
+                                ..rgb(0x52c9bc).into()
+                            };
+                            window.paint_quad(fill(band_bounds(g.origin, g.current), tint));
+                        }
+                        let movement =
+                            drag.and_then(|g| g.note_edit(grid))
+                                .and_then(|(note, edit)| {
+                                    if let RollEdit::Move { delta, pitch } = edit
+                                        && group.contains(&note.index)
+                                    {
+                                        Some(roll_translation(
+                                            &group_notes,
+                                            Ticks(TICKS_PER_QUARTER * 1_000_000),
+                                            delta,
+                                            i32::from(pitch) - i32::from(note.pitch),
+                                        ))
+                                    } else {
+                                        None
+                                    }
+                                });
+                        let pending = drag
+                            .filter(|_| movement.is_none())
+                            .and_then(|g| preview(g, grid, count));
                         for &note in drawn.iter() {
                             if pending.is_none_or(|p| p.index != note.index) {
-                                paint_note(window, grid, note, Some(note.index) == selected, false);
+                                let mut note = note;
+                                let member = group.contains(&note.index);
+                                if member && let Some((shift, pitch)) = movement {
+                                    note.start += shift;
+                                    note.pitch = (i32::from(note.pitch) + pitch) as u8;
+                                }
+                                paint_note(
+                                    window,
+                                    grid,
+                                    note,
+                                    member || Some(note.index) == selected,
+                                    false,
+                                );
                             }
                         }
                         if let Some(note) = pending {
@@ -168,7 +210,23 @@ impl PianoRoll {
                                 .is_some_and(|bounds| bounds.contains(&position))
                         })
                         .copied();
-                    d.selected = held.map(|n| n.index);
+                    if d.pasting || d.selecting {
+                        d.drag = Some(NoteDrag {
+                            origin: position,
+                            current: position,
+                            action: if d.pasting {
+                                DragAction::Paste
+                            } else {
+                                DragAction::Band
+                            },
+                            scroll_origin: start,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    if !held.is_some_and(|n| d.group.contains(&n.index)) {
+                        d.select(held.map(|n| n.index));
+                    }
                     if held.is_none() && d.velocity {
                         d.drag = None;
                         cx.notify();
@@ -197,7 +255,35 @@ impl PianoRoll {
                 Pointer::End => {
                     if let Some(mut g) = d.drag.take() {
                         g.current = position;
-                        if let Some(note) = preview(g, grid, count) {
+                        if matches!(g.action, DragAction::Paste) {
+                            if !g.moved() {
+                                let tick = grid
+                                    .cell_start(position.x, Ticks(TICKS_PER_QUARTER * 1_000_000));
+                                view.agent.status = d.paste(tick).err();
+                            }
+                        } else if matches!(g.action, DragAction::Band) {
+                            if g.moved() {
+                                let band = grid.notes_in_band(&notes, false, g.origin, g.current);
+                                d.select(band.iter().map(|n| n.index));
+                            } else if let Some(n) = notes.iter().rev().find(|n| {
+                                grid.note_bounds(**n).is_some_and(|b| b.contains(&position))
+                            }) {
+                                let mut indices = d.indices();
+                                if indices.contains(&n.index) {
+                                    indices.retain(|i| *i != n.index);
+                                } else {
+                                    indices.push(n.index);
+                                }
+                                d.select(indices);
+                            } else {
+                                d.select([]);
+                            }
+                        } else if let Some((note, RollEdit::Move { delta, pitch })) =
+                            g.note_edit(grid)
+                            && d.group.contains(&note.index)
+                        {
+                            d.transform(delta, i32::from(pitch) - i32::from(note.pitch), 0);
+                        } else if let Some(note) = preview(g, grid, count) {
                             d.commit_note(note);
                         }
                     }
@@ -302,6 +388,8 @@ impl PianoRoll {
                                 if let Some(d) = &mut view.agent.midi {
                                     d.drag = None;
                                     d.velocity = !d.velocity;
+                                    d.selecting = false;
+                                    d.pasting = false;
                                 }
                                 cx.notify();
                             })),

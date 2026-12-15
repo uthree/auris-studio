@@ -1,15 +1,21 @@
 //! Touch editing state for a detached conversational score.
+use crate::editor::{RollNote, roll_translation};
+use auris_session::Clipboard;
 use auris_session::{
     midi_reference::{MAX_REFERENCE_NOTES, MidiReference},
     prelude::{Note, Ticks},
 };
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 pub(super) const STEP: i64 = Ticks::QUARTER.0 / 4;
 pub(super) const PAGE: i64 = STEP * 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
+    SelectAll,
+    Copy,
+    Cut,
+    TogglePaste,
     Page(i64),
     Zoom(bool),
     Octave(i16),
@@ -22,6 +28,9 @@ pub(super) enum Action {
 }
 
 enum Change {
+    Removed(Vec<(usize, Note)>),
+    Inserted(usize),
+    Transformed(Vec<RollNote>),
     Note(usize, Option<Note>, bool),
     Take(Vec<Note>, Option<usize>, i64, u8),
 }
@@ -31,6 +40,11 @@ pub(super) struct Draft {
     pub conversation: String,
     pub track: usize,
     pub selected: Option<usize>,
+    pub group: BTreeSet<usize>,
+    pub clipboard: Clipboard,
+    pub pasting: bool,
+    #[cfg(target_os = "android")]
+    pub selecting: bool,
     pub low: u8,
     pub start: i64,
     pub span: i64,
@@ -54,6 +68,11 @@ impl Draft {
             replacing,
             track: 0,
             selected: None,
+            group: Default::default(),
+            clipboard: Clipboard::default(),
+            pasting: false,
+            #[cfg(target_os = "android")]
+            selecting: false,
             low: 60,
             start: 0,
             span: PAGE,
@@ -72,6 +91,7 @@ impl Draft {
         draft
     }
     fn first(&mut self) {
+        self.group.clear();
         self.selected = self
             .notes()
             .iter()
@@ -122,6 +142,7 @@ impl Draft {
         {
             self.undo.drain(..=i);
         }
+        self.group.clear();
         self.push(Change::Take(old, self.selected, self.start, self.low));
         self.selected = self.notes().iter().position(|n| n.start.0 >= self.start);
         self.focus();
@@ -173,6 +194,7 @@ impl Draft {
         note.length = edit.length;
         note.pitch = edit.pitch;
         note.velocity = edit.velocity;
+        self.group.clear();
         self.selected = Some(i);
         if self.notes().get(i) == Some(&note) {
             return;
@@ -185,16 +207,115 @@ impl Draft {
             notes[i] = note;
         }
     }
+    pub fn select(&mut self, indices: impl IntoIterator<Item = usize>) {
+        let count = self.notes().len();
+        self.group = indices.into_iter().filter(|&i| i < count).collect();
+        self.selected = self.group.first().copied();
+        if self.group.len() < 2 {
+            self.group.clear();
+        }
+    }
+    pub fn indices(&self) -> Vec<usize> {
+        if self.group.is_empty() {
+            self.selected.into_iter().collect()
+        } else {
+            self.group.iter().copied().collect()
+        }
+    }
+    pub fn paste(&mut self, at: Ticks) -> Result<(), String> {
+        self.pasting = false;
+        if self.clipboard.is_empty() {
+            return Ok(());
+        }
+        let base = self.notes().len();
+        self.score.tracks[self.track]
+            .notes
+            .extend(self.clipboard.notes_at(at));
+        if let Err(e) = self.score.encode() {
+            self.score.tracks[self.track].notes.truncate(base);
+            return Err(e);
+        }
+        self.push(Change::Inserted(base));
+        self.select(base..self.notes().len());
+        Ok(())
+    }
+    pub fn group_notes(&self) -> Vec<RollNote> {
+        self.group
+            .iter()
+            .map(|&index| {
+                let n = &self.notes()[index];
+                RollNote {
+                    clip: auris_session::prelude::ClipId(0),
+                    index,
+                    start: n.start,
+                    length: n.length,
+                    pitch: n.pitch,
+                    velocity: n.velocity,
+                }
+            })
+            .collect()
+    }
+    pub fn transform(&mut self, delta: Ticks, pitch: i32, length: i64) {
+        let old = self.group_notes();
+        let end = Ticks::QUARTER.0 * 1_000_000;
+        let (delta, pitch) = roll_translation(&old, Ticks(end), delta, pitch);
+        if delta == Ticks::ZERO && pitch == 0 && length == 0 {
+            return;
+        }
+        for n in &old {
+            let note = &mut self.score.tracks[self.track].notes[n.index];
+            note.start += delta;
+            note.pitch = (i32::from(note.pitch) + pitch) as u8;
+            note.length.0 = (note.length.0 + length).clamp(1, end - note.start.0);
+        }
+        self.push(Change::Transformed(old));
+    }
     pub fn apply(&mut self, action: Action) {
         #[cfg(target_os = "android")]
         {
             self.drag = None;
         }
         use Action::*;
+        if !matches!(
+            action,
+            TogglePaste | Page(_) | Octave(_) | Part(_) | Zoom(_)
+        ) {
+            self.pasting = false;
+        }
         match action {
+            SelectAll => self.select(0..self.notes().len()),
+            TogglePaste => self.pasting = !self.pasting && !self.clipboard.is_empty(),
+            Copy | Cut => {
+                let indices = self.indices();
+                if self
+                    .clipboard
+                    .copy_selection(&self.score.tracks[self.track].notes, &indices)
+                    > 0
+                    && matches!(action, Cut)
+                {
+                    self.apply(Delete);
+                }
+            }
+            Delete if !self.group.is_empty() => {
+                let mut removed = Vec::new();
+                let mut i = 0;
+                self.score.tracks[self.track].notes.retain(|n| {
+                    let delete = self.group.contains(&i);
+                    if delete {
+                        removed.push((i, n.clone()));
+                    }
+                    i += 1;
+                    !delete
+                });
+                self.push(Change::Removed(removed));
+                self.select([]);
+            }
+            Pitch(d) if !self.group.is_empty() => self.transform(Ticks::ZERO, d.into(), 0),
+            Move(d) if !self.group.is_empty() => self.transform(Ticks(d * self.step), 0, 0),
+            Length(d) if !self.group.is_empty() => self.transform(Ticks::ZERO, 0, d * self.step),
             Page(d) => {
                 self.viewport(self.start + d * self.span, self.span);
-                self.selected = None;
+                self.select([]);
             }
             Zoom(closer) => {
                 let anchor = self
@@ -209,7 +330,7 @@ impl Draft {
             }
             Octave(d) => {
                 self.low = (self.low as i16 + d * 12).clamp(0, 116) as u8;
-                self.selected = None;
+                self.select([]);
             }
             Part(d) => {
                 self.track = self
@@ -221,8 +342,37 @@ impl Draft {
             Undo => {
                 if let Some((track, change)) = self.undo.pop() {
                     self.track = track;
+                    self.group.clear();
                     let notes = &mut self.score.tracks[track].notes;
                     let (i, prior, deleted) = match change {
+                        Change::Inserted(base) => {
+                            notes.truncate(base);
+                            self.selected = None;
+                            return;
+                        }
+                        Change::Removed(removed) => {
+                            let indices = removed.iter().map(|(i, _)| *i).collect::<Vec<_>>();
+                            let mut restored = Vec::with_capacity(notes.len() + removed.len());
+                            let mut remaining = notes.drain(..);
+                            for (i, n) in removed {
+                                restored.extend(remaining.by_ref().take(i - restored.len()));
+                                restored.push(n);
+                            }
+                            restored.extend(remaining);
+                            *notes = restored;
+                            self.select(indices);
+                            return;
+                        }
+                        Change::Transformed(old) => {
+                            for n in &old {
+                                let prior = &mut notes[n.index];
+                                prior.start = n.start;
+                                prior.pitch = n.pitch;
+                                prior.length = n.length;
+                            }
+                            self.select(old.iter().map(|n| n.index));
+                            return;
+                        }
                         Change::Take(old, selected, start, low) => {
                             self.start = start;
                             self.low = low;
@@ -280,6 +430,46 @@ mod tests {
             length: Ticks(d.step),
             velocity: 0.8,
         });
+    }
+    #[test]
+    fn group_clipboard_keeps_lyrics_spacing_and_atomic_undo() {
+        let mut score = MidiReference::new("part".into(), Default::default(), Default::default());
+        score.tracks.push(score.tracks[0].clone());
+        let mut d = Draft::new(score, "chat".into(), None);
+        draw(&mut d, 60, 120);
+        d.lyric("あ");
+        draw(&mut d, 70, 360);
+        draw(&mut d, 67, 600);
+        let before = d.score.clone();
+        d.select([2, 0, 2]);
+        d.apply(Move(-1));
+        d.apply(Pitch(80));
+        d.apply(Length(1));
+        assert_eq!((d.notes()[0].pitch, d.notes()[2].pitch), (120, 127));
+        assert_eq!(d.notes()[2].start, Ticks(480));
+        for _ in 0..3 {
+            d.apply(Undo);
+        }
+        assert_eq!(d.score, before);
+        d.apply(Cut);
+        assert_eq!(d.notes().len(), 1);
+        d.apply(Undo);
+        assert_eq!(d.score, before);
+        d.apply(Copy);
+        d.apply(Part(1));
+        d.apply(TogglePaste);
+        assert!(d.pasting);
+        d.paste(Ticks(960)).unwrap();
+        assert_eq!(d.notes()[0].lyric, "あ");
+        assert_eq!(d.notes()[1].start, Ticks(1440));
+        assert_eq!(d.indices(), vec![0, 1]);
+        d.apply(SelectAll);
+        d.apply(Delete);
+        d.apply(Undo);
+        d.apply(Undo);
+        assert_eq!(d.score, before);
+        assert!(d.paste(Ticks(960_000_000)).is_err());
+        assert_eq!(d.score, before);
     }
     #[test]
     fn viewport_anchors_selection_clamps_pages_and_never_edits_notes() {

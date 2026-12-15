@@ -223,9 +223,52 @@ impl PianoRoll {
                     ))
                     .child(button("page-next", "▶").on_click(act(Page(1)))),
             )
+            .child(
+                row()
+                    .child(
+                        button("melody-select", Key::AgentSelectNotes.get(lang))
+                            .bg(rgb(if d.selecting { 0x26635f } else { 0x354760 }))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(d) = &mut view.agent.midi {
+                                    d.drag = None;
+                                    d.selecting = !d.selecting;
+                                    d.velocity = false;
+                                    d.pasting = false;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(d.selecting, |row| {
+                        row.child(
+                            button("melody-all", Key::MenuSelectAllNotes.get(lang))
+                                .on_click(act(SelectAll)),
+                        )
+                    })
+                    .when(!d.clipboard.is_empty(), |row| {
+                        row.child(
+                            button(
+                                "melody-paste",
+                                if d.pasting {
+                                    Key::MobileCancelPaste
+                                } else {
+                                    Key::MenuPaste
+                                }
+                                .get(lang),
+                            )
+                            .on_click(act(TogglePaste)),
+                        )
+                    })
+                    .children(d.pasting.then(|| Key::MobilePasteHint.get(lang))),
+            )
             .child(grid);
         if let Some(n) = d.current() {
             body = body
+                .child(
+                    row()
+                        .child(button("melody-copy", Key::MenuCopy.get(lang)).on_click(act(Copy)))
+                        .child(button("melody-cut", Key::MenuCut.get(lang)).on_click(act(Cut)))
+                        .children((!d.group.is_empty()).then(|| format!("× {}", d.group.len()))),
+                )
                 .child(format!(
                     "{} · {} {:.2} · {} {:.2} · {}",
                     midi_name(n.pitch.into()),
@@ -253,14 +296,16 @@ impl PianoRoll {
                                 button(("melody-edit", i), key.get(lang)).on_click(act(action))
                             }),
                         )
-                        .child(
-                            button("melody-lyric", Key::AgentMidiLyric.get(lang)).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.stop_reference_audio();
-                                    view.agent_input(Input::MidiLyric, cx)
-                                }),
-                            ),
-                        ),
+                        .when(d.group.is_empty(), |row| {
+                            row.child(
+                                button("melody-lyric", Key::AgentMidiLyric.get(lang)).on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        view.stop_reference_audio();
+                                        view.agent_input(Input::MidiLyric, cx)
+                                    }),
+                                ),
+                            )
+                        }),
                 );
         }
         div()
