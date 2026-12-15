@@ -11,6 +11,7 @@ pub(super) const PAGE: i64 = STEP * 8;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Page(i64),
+    Zoom(bool),
     Octave(i16),
     Part(isize),
     Pitch(i16),
@@ -32,6 +33,11 @@ pub(super) struct Draft {
     pub selected: Option<usize>,
     pub low: u8,
     pub start: i64,
+    pub span: i64,
+    #[cfg(target_os = "android")]
+    pub pan: Option<(f32, i64, u8)>,
+    #[cfg(target_os = "android")]
+    pub pinch: Option<f32>,
     pub step: i64,
     #[cfg(target_os = "android")]
     pub velocity: bool,
@@ -50,6 +56,11 @@ impl Draft {
             selected: None,
             low: 60,
             start: 0,
+            span: PAGE,
+            #[cfg(target_os = "android")]
+            pan: None,
+            #[cfg(target_os = "android")]
+            pinch: None,
             step: STEP,
             #[cfg(target_os = "android")]
             velocity: false,
@@ -73,9 +84,17 @@ impl Draft {
     }
     fn focus(&mut self) {
         if let Some((p, t)) = self.current().map(|n| (n.pitch, n.start.0)) {
-            self.low = (p / 12 * 12).min(116);
-            self.start = t / PAGE * PAGE;
+            if !(self.low..=self.low + 11).contains(&p) {
+                self.low = (p / 12 * 12).min(116);
+            }
+            if !(self.start..self.start + self.span).contains(&t) {
+                self.viewport(t / self.span * self.span, self.span);
+            }
         }
+    }
+    pub fn viewport(&mut self, start: i64, span: i64) {
+        self.span = span.clamp(Ticks::QUARTER.0 / 2, Ticks::QUARTER.0 * 64);
+        self.start = start.clamp(0, Ticks::QUARTER.0 * 1_000_000 - self.span);
     }
     pub fn notes(&self) -> &[Note] {
         &self.score.tracks[self.track].notes
@@ -174,8 +193,19 @@ impl Draft {
         use Action::*;
         match action {
             Page(d) => {
-                self.start = (self.start + d * PAGE).clamp(0, Ticks::QUARTER.0 * 1_000_000 - PAGE);
+                self.viewport(self.start + d * self.span, self.span);
                 self.selected = None;
+            }
+            Zoom(closer) => {
+                let anchor = self
+                    .current()
+                    .map(|n| n.start.0)
+                    .filter(|&at| (self.start..self.start + self.span).contains(&at))
+                    .unwrap_or(self.start);
+                let old = self.span;
+                let left = self.start;
+                self.viewport(self.start, if closer { old / 2 } else { old * 2 });
+                self.viewport(anchor - (anchor - left) * self.span / old, self.span);
             }
             Octave(d) => {
                 self.low = (self.low as i16 + d * 12).clamp(0, 116) as u8;
@@ -250,6 +280,29 @@ mod tests {
             length: Ticks(d.step),
             velocity: 0.8,
         });
+    }
+    #[test]
+    fn viewport_anchors_selection_clamps_pages_and_never_edits_notes() {
+        let mut d = Draft::new(
+            MidiReference::new("part".into(), Default::default(), Default::default()),
+            "chat".into(),
+            None,
+        );
+        draw(&mut d, 60, STEP * 4);
+        let before = d.score.clone();
+        d.apply(Zoom(true));
+        assert_eq!((d.start, d.span), (STEP * 2, STEP * 4));
+        d.apply(Page(1));
+        assert_eq!(d.start, STEP * 6);
+        d.viewport(-1, 1);
+        assert_eq!((d.start, d.span), (0, STEP * 2));
+        d.viewport(i64::MAX, i64::MAX);
+        assert_eq!(d.start + d.span, Ticks::QUARTER.0 * 1_000_000);
+        d.apply(Zoom(false));
+        assert_eq!(d.span, Ticks::QUARTER.0 * 64);
+        assert_eq!(d.score, before);
+        d.apply(Undo);
+        assert!(d.notes().is_empty());
     }
     #[test]
     fn drag_preserves_lyrics_and_unsnapped_timing_and_undo() {

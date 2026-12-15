@@ -219,7 +219,7 @@ impl PianoRoll {
                         "{} {}–{}",
                         Key::AgentMidiBeats.get(lang),
                         d.start / (STEP * 4) + 1,
-                        d.start / (STEP * 4) + 2
+                        (d.start + d.span - 1) / (STEP * 4) + 1
                     ))
                     .child(button("page-next", "▶").on_click(act(Page(1)))),
             )

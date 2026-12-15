@@ -2607,51 +2607,12 @@ impl PianoRoll {
             .as_ref()
             .map_or(Ticks::ZERO, |editor| editor.timeline_end());
         let length = (visible.1 - visible.0).max(Ticks(1));
-        let fraction =
-            |tick: Ticks| ((tick - visible.0).raw() as f32 / length.raw() as f32).clamp(0., 1.);
         let shown = self
             .grid
             .ruler_gesture
             .preview(end_of_song, &signatures)
             .or(region);
-        let ruler = div()
-            .id("loop-ruler")
-            .relative()
-            .flex_1()
-            .h(px(30.))
-            .overflow_hidden()
-            .bg(rgb(0x292e39))
-            .children(beats.iter().map(|beat| {
-                let from = fraction(beat.start);
-                let to = fraction(beat.end);
-                let active = shown.is_some_and(|(a, b)| a < beat.end && b > beat.start);
-                div()
-                    .absolute()
-                    .left(relative(from))
-                    .w(relative(to - from))
-                    .h_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .border_l_1()
-                    .border_color(rgb(0x161922))
-                    .pl(px(4.))
-                    .text_size(px(12.))
-                    .pt(px(6.))
-                    .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
-                    .children((to - from > 0.035).then(|| beat.number.to_string()))
-            }))
-            .children(
-                self.playhead
-                    .filter(|tick| (visible.0..visible.1).contains(tick))
-                    .map(|tick| {
-                        div()
-                            .absolute()
-                            .left(relative(fraction(tick)))
-                            .w(px(2.))
-                            .h_full()
-                            .bg(rgb(0xffbe63))
-                    }),
-            );
+        let ruler = beat_ruler("loop-ruler", visible, &beats, shown, self.playhead);
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
             let tick =
                 (visible.0 + tick_in_bar(area, position.x, length)).min(visible.1 - Ticks(1));
@@ -2685,6 +2646,56 @@ struct Beat {
     number: u32,
 }
 
+fn beat_ruler(
+    id: &'static str,
+    visible: (Ticks, Ticks),
+    beats: &[Beat],
+    shown: Option<(Ticks, Ticks)>,
+    playhead: Option<Ticks>,
+) -> crate::gpui::Stateful<Div> {
+    let length = (visible.1 - visible.0).max(Ticks(1));
+    let fraction =
+        |tick: Ticks| ((tick - visible.0).raw() as f32 / length.raw() as f32).clamp(0., 1.);
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .h(px(30.))
+        .overflow_hidden()
+        .bg(rgb(0x292e39))
+        .children(beats.iter().map(|beat| {
+            let from = fraction(beat.start);
+            let to = fraction(beat.end);
+            let active = shown.is_some_and(|(a, b)| a < beat.end && b > beat.start);
+            div()
+                .absolute()
+                .left(relative(from))
+                .w(relative(to - from))
+                .h_full()
+                .min_w_0()
+                .overflow_hidden()
+                .border_l_1()
+                .border_color(rgb(0x161922))
+                .pl(px(4.))
+                .text_size(px(12.))
+                .pt(px(6.))
+                .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
+                .children((to - from > 0.035).then(|| beat.number.to_string()))
+        }))
+        .children(
+            playhead
+                .filter(|tick| (visible.0..visible.1).contains(tick))
+                .map(|tick| {
+                    div()
+                        .absolute()
+                        .left(relative(fraction(tick)))
+                        .w(px(2.))
+                        .h_full()
+                        .bg(rgb(0xffbe63))
+                }),
+        )
+}
+
 fn beat_at(signatures: &SignatureMap, tick: Ticks) -> (Ticks, Ticks) {
     let start = signatures.bar_floor(tick);
     let length = signatures.signature_at(start).ticks_per_beat();
@@ -2715,39 +2726,52 @@ fn pinch_input(
     clip_bars: (Ticks, Ticks),
     cx: &Context<PianoRoll>,
 ) -> crate::gpui::Stateful<Div> {
-    use crate::gpui::{DispatchPhase, PinchEvent, TouchPhase};
+    use crate::gpui::TouchPhase;
 
+    pinch_surface(surface, cx, move |view, area, event, cx| {
+        match event.phase {
+            TouchPhase::Started if area.contains(&event.position) => {
+                view.grid.pinch_center = Some(event.position.x);
+                view.grid.sung.drag = None;
+                view.grid.drum_stroke = None;
+                view.grid.run_drag = None;
+                view.grid.note_drag = None;
+                view.grid.hold.take();
+            }
+            TouchPhase::Moved => {
+                let Some(previous) = view.grid.pinch_center.replace(event.position.x) else {
+                    view.grid.pinch_center = None;
+                    return;
+                };
+                let mut scaled = view
+                    .grid
+                    .timeline
+                    .as_ref()
+                    .filter(|(id, _)| *id == clip)
+                    .map_or_else(|| timeline.clone(), |(_, timeline)| timeline.clone());
+                scaled.zoom_by((1. + event.delta).max(0.01), previous - area.origin.x);
+                scaled.scroll_by(previous - event.position.x);
+                constrain_timeline(&mut scaled, area.size.width, clip_bars);
+                view.grid.timeline = Some((clip, scaled));
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => view.grid.pinch_center = None,
+            _ => return,
+        }
+        cx.notify();
+    })
+}
+
+#[cfg(target_os = "android")]
+fn pinch_surface(
+    surface: crate::gpui::Stateful<Div>,
+    cx: &Context<PianoRoll>,
+    handle: impl Fn(&mut PianoRoll, Bounds<Pixels>, &crate::gpui::PinchEvent, &mut Context<PianoRoll>)
+    + 'static,
+) -> crate::gpui::Stateful<Div> {
+    use crate::gpui::{DispatchPhase, PinchEvent};
     let gesture = Rc::new(cx.listener(
         move |view, &(area, ref event): &(Bounds<Pixels>, PinchEvent), _, cx| {
-            match event.phase {
-                TouchPhase::Started if area.contains(&event.position) => {
-                    view.grid.pinch_center = Some(event.position.x);
-                    view.grid.sung.drag = None;
-                    view.grid.drum_stroke = None;
-                    view.grid.run_drag = None;
-                    view.grid.note_drag = None;
-                    view.grid.hold.take();
-                }
-                TouchPhase::Moved => {
-                    let Some(previous) = view.grid.pinch_center.replace(event.position.x) else {
-                        view.grid.pinch_center = None;
-                        return;
-                    };
-                    let mut scaled = view
-                        .grid
-                        .timeline
-                        .as_ref()
-                        .filter(|(id, _)| *id == clip)
-                        .map_or_else(|| timeline.clone(), |(_, timeline)| timeline.clone());
-                    scaled.zoom_by((1. + event.delta).max(0.01), previous - area.origin.x);
-                    scaled.scroll_by(previous - event.position.x);
-                    constrain_timeline(&mut scaled, area.size.width, clip_bars);
-                    view.grid.timeline = Some((clip, scaled));
-                }
-                TouchPhase::Ended | TouchPhase::Cancelled => view.grid.pinch_center = None,
-                _ => return,
-            }
-            cx.notify();
+            handle(view, area, event, cx);
         },
     ));
     surface.child(

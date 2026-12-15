@@ -12,10 +12,9 @@ fn preview(drag: NoteDrag, grid: Grid<'_>, index: usize) -> Option<RollNote> {
     }
     let step = (grid.snap)(grid.start).grid;
     let cell = |x| {
-        grid.start
-            + (grid.tick(x) - grid.start)
-                .min(grid.length - Ticks(1))
-                .snap_floor(step)
+        grid.tick(x)
+            .min(grid.start + grid.length - Ticks(1))
+            .snap_floor(step)
     };
     let a = cell(drag.origin.x);
     let b = if drag.moved() {
@@ -34,12 +33,48 @@ fn preview(drag: NoteDrag, grid: Grid<'_>, index: usize) -> Option<RollNote> {
     })
 }
 
+fn reference_pan(
+    surface: crate::gpui::Stateful<Div>,
+    vertical: bool,
+    cx: &Context<PianoRoll>,
+) -> crate::gpui::Stateful<Div> {
+    pointer_input(surface, cx, move |view, area, phase, pos, cx| {
+        let Some(d) = &mut view.agent.midi else {
+            return;
+        };
+        let coordinate = f32::from(if vertical { pos.y } else { pos.x });
+        match phase {
+            Pointer::Start => {
+                d.drag = None;
+                d.pan = Some((coordinate, d.start, d.low));
+            }
+            Pointer::Move | Pointer::End => {
+                let Some((origin, left, low)) = d.pan else {
+                    return;
+                };
+                if vertical {
+                    d.low = (low as i32 + ((coordinate - origin) / 27.).round() as i32)
+                        .clamp(0, 116) as u8;
+                } else {
+                    let delta = (origin - coordinate) / f32::from(area.size.width).max(1.);
+                    d.viewport(left + (delta * d.span as f32).round() as i64, d.span);
+                }
+                if matches!(phase, Pointer::End) {
+                    d.pan = None;
+                }
+            }
+            Pointer::Cancel => d.pan = None,
+        }
+        cx.notify();
+    })
+}
+
 impl PianoRoll {
     pub(crate) fn reference_grid(&self, d: &Draft, cx: &Context<Self>) -> Div {
         let pitches: [u8; 12] = std::array::from_fn(|i| d.low + 11 - i as u8);
         let dark = pitches.map(|p| matches!(p % 12, 1 | 3 | 6 | 8 | 10));
         let start = Ticks(d.start);
-        let length = Ticks(PAGE);
+        let length = Ticks(d.span);
         let snap = NoteSnap {
             grid: Ticks(d.step),
             origin: Ticks::ZERO,
@@ -67,6 +102,14 @@ impl PianoRoll {
         let selected = d.selected;
         let drag = d.drag;
         let beats = musical_beats(&d.score.signatures, start, start + length);
+        let ruler = beat_ruler(
+            "reference-ruler",
+            (start, start + length),
+            &beats,
+            None,
+            None,
+        );
+        let ruler = reference_pan(ruler, false, cx);
         let surface = div()
             .id("reference-roll")
             .flex_1()
@@ -162,7 +205,39 @@ impl PianoRoll {
             }
             cx.notify();
         });
+        let surface = pinch_surface(surface, cx, |view, area, event, cx| {
+            use crate::gpui::TouchPhase;
+            let Some(d) = &mut view.agent.midi else {
+                return;
+            };
+            match event.phase {
+                TouchPhase::Started if area.contains(&event.position) => {
+                    d.drag = None;
+                    d.pan = None;
+                    d.pinch = Some(f32::from(event.position.x));
+                }
+                TouchPhase::Moved => {
+                    let Some(previous) = d.pinch else { return };
+                    d.pinch = Some(f32::from(event.position.x));
+                    let width = area.size.width.max(px(1.));
+                    let mut timeline = TimelineView {
+                        pixels_per_beat: f32::from(width) * TICKS_PER_QUARTER as f32
+                            / d.span as f32,
+                        scroll_ticks: Ticks(d.start),
+                    };
+                    let previous = px(previous);
+                    timeline.zoom_by((1. + event.delta).max(0.01), previous - area.origin.x);
+                    timeline.scroll_by(previous - event.position.x);
+                    d.viewport(timeline.scroll_ticks.0, timeline.width_to_duration(width).0);
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => d.pinch = None,
+                _ => return,
+            }
+            cx.notify();
+        });
         let labels = div()
+            .id("reference-pitches")
+            .relative()
             .flex()
             .flex_col()
             .w(px(42.))
@@ -174,6 +249,7 @@ impl PianoRoll {
                     .text_sm()
                     .child(midi_name(pitch.into()))
             }));
+        let labels = reference_pan(labels, true, cx);
         let divisions: Vec<_> = NOTE_GRIDS
             .iter()
             .filter(|(_, _, step)| step.0 <= TICKS_PER_QUARTER && PAGE % step.0 == 0)
@@ -207,6 +283,18 @@ impl PianoRoll {
                             cx.notify();
                         })),
                     )
+                    .children([(false, "−"), (true, "+")].into_iter().enumerate().map(
+                        |(i, (closer, label))| {
+                            button(("reference-zoom", i), label).on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if let Some(d) = &mut view.agent.midi {
+                                        d.apply(crate::agent_midi::Action::Zoom(closer));
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        },
+                    ))
                     .child(
                         button("reference-velocity", Key::ToolVelocity.get(lang))
                             .bg(rgb(if d.velocity { 0x26635f } else { 0x354760 }))
@@ -218,6 +306,13 @@ impl PianoRoll {
                                 cx.notify();
                             })),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .h(px(30.))
+                    .child(div().w(px(42.)).child("↔"))
+                    .child(ruler),
             )
             .child(div().flex().h(px(324.)).child(labels).child(surface))
     }
