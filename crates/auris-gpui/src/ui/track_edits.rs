@@ -1,6 +1,21 @@
 //! Track operations shared by headers, touch rows and mixer strips.
 use auris_i18n::Key;
-use auris_session::prelude::Track;
+use auris_session::prelude::{ClipId, Project, Track};
+
+/// The editor named by a note clip's own track, independent of the focused track.
+pub(crate) fn clip_editor(project: &Project, clip: ClipId) -> Option<Key> {
+    let (track, _) = project.midi_clip(clip)?;
+    Some(if project.track(track)?.kind.is_drum() {
+        Key::MenuEditInDrumEditor
+    } else {
+        Key::MenuEditInPianoRoll
+    })
+}
+
+/// Keep incompatible selections actionable so the session can explain its refusal.
+pub(crate) fn show_join(project: &Project, clip: ClipId, chosen: usize) -> bool {
+    chosen > 1 && project.midi_clip(clip).is_some()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackEdit {

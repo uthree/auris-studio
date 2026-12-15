@@ -56,11 +56,7 @@ impl AurisApp {
         let can_fade_in = audio.as_ref().is_some_and(|clip| clip.fade_in.is_some());
         let can_fade_out = audio.as_ref().is_some_and(|clip| clip.fade_out.is_some());
         let follows_tempo = audio.as_ref().is_some_and(|clip| clip.follows_tempo);
-        let is_drum = self
-            .project()
-            .midi_clip(clip)
-            .and_then(|(track, _)| self.project().track(track))
-            .is_some_and(|track| track.kind.is_drum());
+        let editor = crate::ui::track_edits::clip_editor(self.project(), clip);
         let has_melody = crate::ui::part_recipe::can_accompany(self.project(), clip);
 
         let menu = ContextMenu::new(anchor, name)
@@ -84,7 +80,11 @@ impl AurisApp {
             // several, or a neighbour on the lane. Whether those pieces agree enough to become
             // one is answered when the row is chosen, so a refusal can say why.
             .item_if(
-                is_midi && !self.clips_to_join(clip).is_empty(),
+                crate::ui::track_edits::show_join(
+                    self.project(),
+                    clip,
+                    self.clips_to_join(clip).len(),
+                ),
                 self.t(Key::MenuJoinClips),
                 MenuCommand::JoinClips(clip),
             )
@@ -178,12 +178,8 @@ impl AurisApp {
                 MenuCommand::ProcessClip(clip),
             )
             .item_if(
-                is_midi,
-                self.t(if is_drum {
-                    Key::MenuEditInDrumEditor
-                } else {
-                    Key::MenuEditInPianoRoll
-                }),
+                editor.is_some(),
+                self.t(editor.unwrap_or(Key::MenuEditInPianoRoll)),
                 MenuCommand::EditClip(clip),
             )
             // Only where there is a melody to read. A clip with no notes in it has no harmony,

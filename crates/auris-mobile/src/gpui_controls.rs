@@ -1084,9 +1084,21 @@ pub(super) fn clip_actions(
             ),
         );
         let apply = if selected.len() > 1 {
-            apply.on_click(
-                cx.listener(move |view, _, _, cx| view.edit(|editor| editor.join_selected(id), cx)),
-            )
+            apply.on_click(cx.listener(move |view, _, _, cx| {
+                let mut joined = None;
+                view.edit(
+                    |editor| {
+                        joined = editor.join_selected(id)?;
+                        Ok(())
+                    },
+                    cx,
+                );
+                if let Some(count) = joined {
+                    #[cfg(target_os = "android")]
+                    view.grid.reset_score();
+                    view.message = Some(messages::joined_clips(ui_language(), count).into());
+                }
+            }))
         } else {
             apply.opacity(0.5)
         };
@@ -1099,7 +1111,11 @@ pub(super) fn clip_actions(
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .when(joining, |bar| bar.child(apply))
+                    .when(
+                        joining
+                            || super::track_edits::show_join(editor.project(), id, selected.len()),
+                        |bar| bar.child(apply),
+                    )
                     .when(!joining, |bar| {
                         bar.child(format!(
                             "{} ({})",
@@ -1300,9 +1316,9 @@ pub(super) fn clip_actions(
             )),
         )
     };
-    let actions = if clip.audio.is_none() {
+    let actions = if let Some(label) = super::track_edits::clip_editor(editor.project(), id) {
         actions.child(
-            button("clip-piano-roll", Panel::Roll.label())
+            button("clip-piano-roll", label.get(ui_language()))
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Roll, cx))),
         )
     } else {

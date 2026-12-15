@@ -1956,13 +1956,13 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn join_selected(&mut self, id: ClipId) -> Result<()> {
+    pub(super) fn join_selected(&mut self, id: ClipId) -> Result<Option<usize>> {
         let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
-            return Ok(());
+            return Ok(None);
         };
         let joined = self.session.join_clips(&ids)?;
-        self.clip_draft = None;
-        self.select_clip(joined)
+        self.select_clip(joined)?;
+        Ok(Some(ids.len()))
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -4308,6 +4308,33 @@ mod tests {
             .apply_clip_selection(second, ClipAction::Delete)
             .unwrap();
         assert_eq!(counts(&editor), before);
+    }
+
+    #[test]
+    fn join_uses_the_existing_multiselection_without_substituting_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.clip().unwrap().id;
+        editor.duplicate_clip(first).unwrap();
+        let middle = editor.clip().unwrap().id;
+        editor.duplicate_clip(middle).unwrap();
+        let last = editor.clip().unwrap().id;
+        let before = editor.session.project().clone();
+        editor.begin_clip_selection(last).unwrap();
+        editor.toggle_clip_target(last, first).unwrap();
+        assert!(!editor.joining_clips());
+        assert_eq!(editor.join_selected(last).unwrap(), Some(2));
+        assert_eq!(editor.selected_clip, Some(first));
+        assert!(editor.session.project().midi_clip(middle).is_some());
+        assert!(editor.session.project().midi_clip(last).is_none());
+        assert!(editor.clip_selection(last).is_none());
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.begin_clip_selection(first).unwrap();
+        editor.toggle_clip_target(first, middle).unwrap();
+        editor.set_clip_muted(middle, true).unwrap();
+        assert_eq!(editor.join_selected(first).unwrap(), None);
+        assert!(editor.session.project().midi_clip(middle).is_some());
     }
 
     #[test]
