@@ -4,10 +4,8 @@ use std::sync::Arc;
 
 use auris_session::voice_timbres::VoiceMap;
 
-use crate::gpui::{
-    Bounds, Context, Corners, Pixels, Point, Rgba, Window, canvas, div, fill, point, prelude::*,
-    px, rgb, size,
-};
+use crate::gpui::{Bounds, Context, Pixels, Point, canvas, div, prelude::*, px, rgb};
+use crate::gpui_roll::timbre_finder::surface::{dot, paint_box, screen, segment, viewport};
 use crate::gpui_roll::{
     PianoRoll,
     pointer_input::{Pointer, pointer_input},
@@ -22,23 +20,11 @@ pub(super) struct Orbit {
     moving: bool,
 }
 
-fn viewport(camera: TimbreView, extent: f32, bounds: Bounds<Pixels>) -> plot::Projection {
-    plot::Projection::new(
-        camera,
-        extent,
-        bounds.size.width.into(),
-        bounds.size.height.into(),
-    )
-}
-
-fn screen(bounds: Bounds<Pixels>, [x, y, _]: [f32; 3]) -> Point<Pixels> {
-    point(bounds.left() + px(x), bounds.top() + px(y))
-}
-
 /// Draws the voice map and handles tap-to-audition and drag-to-rotate gestures.
 pub(super) fn render(
     map: &Arc<VoiceMap>,
     selected: Option<usize>,
+    highlights: Vec<usize>,
     camera: TimbreView,
     cx: &Context<PianoRoll>,
 ) -> impl IntoElement {
@@ -84,16 +70,34 @@ pub(super) fn render(
                     markers.sort_by(|a, b| b.1[2].total_cmp(&a.1[2]));
                     for (index, xyz) in markers {
                         let is_selected = selected == Some(index);
+                        let matched = highlights.contains(&index);
                         dot(
                             screen(bounds, xyz),
-                            px(if is_selected { 5.5 } else { 3.5 }),
+                            px(if is_selected {
+                                5.5
+                            } else if matched {
+                                4.5
+                            } else {
+                                3.5
+                            }),
                             if is_selected {
                                 rgb(0xf4f6fd)
+                            } else if matched {
+                                rgb(0x52c9bc)
                             } else {
                                 colors[index]
                             },
                             window,
                         );
+                    }
+                    if let Some(at) = selected.and_then(|i| painted.get(i).copied()) {
+                        for axis in 0..3 {
+                            let mut a = at;
+                            let mut b = at;
+                            a[axis] -= extent * 0.035;
+                            b[axis] += extent * 0.035;
+                            segment(&projection, bounds, [a, b], rgb(0xf4f6fd), window);
+                        }
                     }
                 },
             )
@@ -161,54 +165,4 @@ fn pick(
         })
         .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
         .map(|(index, _, _)| index)
-}
-
-fn dot(at: Point<Pixels>, radius: Pixels, color: Rgba, window: &mut Window) {
-    window.paint_quad(
-        fill(
-            Bounds::new(at - point(radius, radius), size(radius * 2., radius * 2.)),
-            color,
-        )
-        .corner_radii(Corners::all(radius)),
-    );
-}
-
-fn segment(
-    camera: &plot::Projection,
-    bounds: Bounds<Pixels>,
-    points: [[f32; 3]; 2],
-    color: Rgba,
-    window: &mut Window,
-) {
-    let mut path = crate::gpui::PathBuilder::stroke(px(1.));
-    path.move_to(screen(bounds, camera.project(points[0])));
-    path.line_to(screen(bounds, camera.project(points[1])));
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
-
-fn paint_box(camera: &plot::Projection, bounds: Bounds<Pixels>, extent: f32, window: &mut Window) {
-    let corners = camera.corners();
-    for (index, corner) in corners.iter().copied().enumerate() {
-        for axis in 0..3 {
-            let other = index | (1 << axis);
-            if index != other {
-                segment(
-                    camera,
-                    bounds,
-                    [corner, corners[other]],
-                    rgb(0x66748a),
-                    window,
-                );
-            }
-        }
-    }
-    for axis in 0..3 {
-        let mut a = [0.; 3];
-        let mut b = a;
-        a[axis] = -extent;
-        b[axis] = extent;
-        segment(camera, bounds, [a, b], rgb(0x374151), window);
-    }
 }

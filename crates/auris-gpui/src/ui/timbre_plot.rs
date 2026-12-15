@@ -8,6 +8,14 @@ pub(crate) struct TimbreView {
     pub preset: Option<usize>,
 }
 
+/// Labels follow the same order as the projection angles on both platforms.
+pub(crate) const VIEW_LABELS: [auris_i18n::Key; 4] = [
+    auris_i18n::Key::TimbreMapView3d,
+    auris_i18n::Key::TimbreMapViewTop,
+    auris_i18n::Key::TimbreMapViewFront,
+    auris_i18n::Key::TimbreMapViewSide,
+];
+
 /// View angles in the order of the controls: 3-D, top, front, side.
 const VIEWS: [(f32, f32); 4] = [(-37.5, 30.), (0., 90.), (0., 0.), (90., 0.)];
 

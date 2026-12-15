@@ -13,7 +13,7 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use std::sync::Arc;
 #[path = "timbre_plot.rs"]
 pub(crate) mod plot;
-use plot::{TimbreView, plot_data};
+use plot::{TimbreView, VIEW_LABELS, plot_data};
 #[path = "timbre_envelope.rs"]
 mod envelope;
 pub(crate) use envelope::EnvelopeFilter;
@@ -1098,13 +1098,7 @@ impl AurisApp {
                 let camera = &self.timbre_map.camera;
                 let views = SegmentedControl::new(
                     "timbre-views",
-                    [
-                        Key::TimbreMapView3d,
-                        Key::TimbreMapViewTop,
-                        Key::TimbreMapViewFront,
-                        Key::TimbreMapViewSide,
-                    ]
-                    .map(|key| Segment::label(self.t(key))),
+                    VIEW_LABELS.map(|key| Segment::label(self.t(key))),
                     camera.preset.unwrap_or(usize::MAX),
                 )
                 .size(ControlSize::Small)

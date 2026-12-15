@@ -24,7 +24,7 @@ pub(super) mod plot;
 #[path = "../../auris-gpui/src/ui/timbre_search.rs"]
 mod search;
 #[path = "gpui_timbre_plot.rs"]
-mod surface;
+pub(super) mod surface;
 
 use envelope::{EnvelopeFilter, Stage};
 pub(super) use metadata::TimbreCategories;

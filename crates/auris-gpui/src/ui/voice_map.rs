@@ -23,7 +23,7 @@ use gpui::{
     AnyElement, App, Context, IntoElement, SharedString, WeakEntity, Window, div, prelude::*,
 };
 
-use super::timbre_map::plot::{TimbreView, plot_data};
+use super::timbre_map::plot::{TimbreView, VIEW_LABELS, plot_data};
 
 use super::voice_finder::{
     self, KeyboardControls, RangeControls, RangeFits, VoiceFinderAction, VoiceFinderButton,
@@ -461,11 +461,9 @@ impl AurisApp {
             plot = plot.scatter(points, Some(theme.categorical(summary.id)));
             pick_sources.push(members);
         }
-        if ranked {
-            for (i, _) in rows.iter().take(5) {
-                plot = plot.scatter(vec![positions[*i]], Some(theme.colors.accent));
-                pick_sources.push(vec![*i]);
-            }
+        for i in voice_finder::highlighted_voices(rows, ranked) {
+            plot = plot.scatter(vec![positions[i]], Some(theme.colors.accent));
+            pick_sources.push(vec![i]);
         }
         if let Some(index) = self.voice_map.selected.filter(|i| *i < positions.len()) {
             for axis in 0..3 {
@@ -528,13 +526,7 @@ impl AurisApp {
         }
         let views = SegmentedControl::new(
             "voice-views",
-            [
-                Key::TimbreMapView3d,
-                Key::TimbreMapViewTop,
-                Key::TimbreMapViewFront,
-                Key::TimbreMapViewSide,
-            ]
-            .map(|key| Segment::label(self.t(key))),
+            VIEW_LABELS.map(|key| Segment::label(self.t(key))),
             self.voice_map.camera.preset.unwrap_or(usize::MAX),
         )
         .size(ControlSize::Small)

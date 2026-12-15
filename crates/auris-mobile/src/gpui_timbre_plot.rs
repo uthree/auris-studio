@@ -16,7 +16,11 @@ pub(super) struct Orbit {
     moving: bool,
 }
 
-fn viewport(camera: plot::TimbreView, extent: f32, bounds: Bounds<Pixels>) -> plot::Projection {
+pub(in crate::gpui_roll) fn viewport(
+    camera: plot::TimbreView,
+    extent: f32,
+    bounds: Bounds<Pixels>,
+) -> plot::Projection {
     plot::Projection::new(
         camera,
         extent,
@@ -25,8 +29,30 @@ fn viewport(camera: plot::TimbreView, extent: f32, bounds: Bounds<Pixels>) -> pl
     )
 }
 
-fn screen(bounds: Bounds<Pixels>, [x, y, _]: [f32; 3]) -> Point<Pixels> {
+pub(in crate::gpui_roll) fn screen(bounds: Bounds<Pixels>, [x, y, _]: [f32; 3]) -> Point<Pixels> {
     point(bounds.left() + px(x), bounds.top() + px(y))
+}
+
+pub(in crate::gpui_roll) fn view_buttons(
+    id: &'static str,
+    camera: plot::TimbreView,
+    cx: &Context<PianoRoll>,
+    select: fn(&mut PianoRoll, usize),
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .flex_shrink_0()
+        .gap(px(6.))
+        .children(plot::VIEW_LABELS.into_iter().enumerate().map(|(i, key)| {
+            button((id, i), t(key))
+                .min_h(px(44.))
+                .when(camera.preset == Some(i), |tab| tab.bg(rgb(0x26635f)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    select(view, i);
+                    cx.notify();
+                }))
+        }))
 }
 
 impl PianoRoll {
@@ -100,26 +126,15 @@ impl PianoRoll {
         let surface = pointer_input(surface, cx, move |host, bounds, phase, position, cx| {
             host.timbre_orbit(bounds, phase, position, &positions, extent, cx);
         });
-        let preset = state.camera.preset;
-        let modes = [
-            Key::TimbreMapView3d,
-            Key::TimbreMapViewTop,
-            Key::TimbreMapViewFront,
-            Key::TimbreMapViewSide,
-        ];
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(div().flex().flex_wrap().gap(px(6.)).children(
-                modes.into_iter().enumerate().map(|(i, key)| {
-                    button(("timbre-orbit-view", i), t(key))
-                        .when(preset == Some(i), |tab| tab.bg(rgb(0x26635f)))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.timbre_finder.camera.set_view(i);
-                            cx.notify();
-                        }))
-                }),
+            .child(view_buttons(
+                "timbre-orbit-view",
+                state.camera,
+                cx,
+                |view, i| view.timbre_finder.camera.set_view(i),
             ))
             .child(surface)
             .child(
@@ -215,7 +230,12 @@ fn pick(
         .map(|(i, _, _)| i)
 }
 
-fn dot(at: Point<Pixels>, radius: Pixels, color: Rgba, window: &mut Window) {
+pub(in crate::gpui_roll) fn dot(
+    at: Point<Pixels>,
+    radius: Pixels,
+    color: Rgba,
+    window: &mut Window,
+) {
     window.paint_quad(
         fill(
             Bounds::new(at - point(radius, radius), size(radius * 2., radius * 2.)),
@@ -225,7 +245,7 @@ fn dot(at: Point<Pixels>, radius: Pixels, color: Rgba, window: &mut Window) {
     );
 }
 
-fn segment(
+pub(in crate::gpui_roll) fn segment(
     camera: &plot::Projection,
     bounds: Bounds<Pixels>,
     points: [[f32; 3]; 2],
@@ -237,7 +257,12 @@ fn segment(
     }
 }
 
-fn paint_box(camera: &plot::Projection, bounds: Bounds<Pixels>, extent: f32, window: &mut Window) {
+pub(in crate::gpui_roll) fn paint_box(
+    camera: &plot::Projection,
+    bounds: Bounds<Pixels>,
+    extent: f32,
+    window: &mut Window,
+) {
     let corners = camera.corners();
     for fixed in 0..3 {
         let mut axis = [0.; 3];

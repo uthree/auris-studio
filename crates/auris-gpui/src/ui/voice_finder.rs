@@ -11,6 +11,16 @@ use auris_session::voice_timbres::{
 };
 use gpui::{AnyElement, IntoElement, Pixels, SharedString, div, prelude::*};
 
+/// Highlight the best five matches only when a timbre or range filter ranks the list.
+pub(crate) fn highlighted_voices(
+    rows: &[(usize, Option<f64>)],
+    ranked: bool,
+) -> impl Iterator<Item = usize> + '_ {
+    rows.iter()
+        .take(if ranked { 5 } else { 0 })
+        .map(|row| row.0)
+}
+
 /// The three axes, in the map's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VoiceAxis {
@@ -716,4 +726,23 @@ pub(crate) fn render_rows(
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::highlighted_voices;
+
+    #[test]
+    fn highlights_follow_the_filtered_order_and_skip_unranked_lists() {
+        let rows = [7, 3, 12, 4, 0, 1].map(|index| (index, None));
+        assert!(highlighted_voices(&rows, false).next().is_none());
+        assert_eq!(
+            highlighted_voices(&rows, true).collect::<Vec<_>>(),
+            [7, 3, 12, 4, 0]
+        );
+        assert_eq!(
+            highlighted_voices(&rows[..2], true).collect::<Vec<_>>(),
+            [7, 3]
+        );
+    }
 }
