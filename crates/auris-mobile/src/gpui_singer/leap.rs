@@ -19,7 +19,7 @@ pub(super) struct Form {
     models: Vec<PathBuf>,
     dictionaries: Vec<PathBuf>,
     choosing: Option<Field>,
-    pending: Option<Key>,
+    pub(super) pending: Option<Key>,
     status: Option<String>,
 }
 
@@ -109,7 +109,7 @@ impl Form {
             .child(Key::VoiceSetupLeapSingerNote.get(lang))
             .child(
                 button("leap-close", Key::Cancel.get(lang)).on_click(cx.listener(|v, _, _, cx| {
-                    v.singer.menu = Menu::Hidden;
+                    v.singer.menu = Menu::Voices(v.voice_choices());
                     cx.notify();
                 })),
             )

@@ -8,7 +8,7 @@ pub(super) struct Form {
     staging: Arc<tempfile::TempDir>,
     shelf: PathBuf,
     fields: Fields<String>,
-    saving: bool,
+    pub(super) saving: bool,
     error: Option<String>,
 }
 
@@ -54,7 +54,7 @@ impl Form {
             .child(
                 button("diff-close", Key::Cancel.get(lang)).on_click(cx.listener(
                     |view, _, _, cx| {
-                        view.singer.menu = Menu::Hidden;
+                        view.singer.menu = Menu::Voices(view.voice_choices());
                         cx.notify();
                     },
                 )),

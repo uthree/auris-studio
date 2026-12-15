@@ -50,11 +50,12 @@ impl Policy {
         .detach();
     }
 
+    pub(crate) fn visible_style(&self, url: &str) -> Option<&VoicevoxStyle> {
+        self.request.as_deref().filter(|_| self.source == url)
+    }
+
     pub(crate) fn render(&self, url: &str, lang: Language) -> Option<Div> {
-        let style = self.request.as_ref()?;
-        if self.source != url {
-            return None;
-        }
+        let style = self.visible_style(url)?;
         let local = url.trim().trim_end_matches('/') == "voicevox://local";
         let text = match &self.text {
             Some(Err(())) if local => Key::VoiceCorePolicyUnavailable.get(lang),

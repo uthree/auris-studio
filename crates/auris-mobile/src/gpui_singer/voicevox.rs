@@ -98,7 +98,10 @@ impl StyleSlot {
     }
 }
 
+use super::Surface;
+
 pub(super) struct Setup {
+    parent: Menu,
     pub(super) track: TrackId,
     identity: Arc<()>,
     draft: Draft,
@@ -111,6 +114,38 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    pub(super) fn surface(&self) -> Surface {
+        if self.pending == Some(Key::VoiceSetupRegisteringVoice) {
+            return Surface::Saving;
+        }
+        if self.pending.is_none() {
+            if let Some(style) = self.policy.visible_style(&self.draft.url) {
+                return Surface::Policy(style.id);
+            }
+            if let Some(slot) = self.menu {
+                return match slot {
+                    StyleSlot::Melody => Surface::Melody,
+                    StyleSlot::Singing => Surface::Singing,
+                };
+            }
+            if self.advanced {
+                return Surface::Advanced;
+            }
+        }
+        Surface::Setup
+    }
+
+    pub(super) fn dismiss(&mut self, surface: Surface) -> Option<Menu> {
+        match surface {
+            Surface::Policy(_) => self.policy = Default::default(),
+            Surface::Melody | Surface::Singing => self.menu = None,
+            Surface::Advanced => self.advanced = false,
+            Surface::Setup => return Some(std::mem::take(&mut self.parent)),
+            _ => {}
+        }
+        None
+    }
+
     pub(super) fn render(&self, cx: &Context<PianoRoll>) -> Div {
         let track = self.track;
         let field = |id: &'static str, field: Field| {
@@ -278,11 +313,17 @@ pub(super) struct Styles {
     pub(super) track: TrackId,
     connection: Arc<VoicevoxConnection>,
     identity: Arc<()>,
-    policy: Policy,
+    pub(super) policy: Policy,
     choices: Option<Vec<(VoicevoxSpeakerChoice, VoicevoxStyle)>>,
 }
 
 impl Styles {
+    pub(super) fn surface(&self) -> Surface {
+        self.policy
+            .visible_style(&self.connection.url)
+            .map_or(Surface::Styles, |style| Surface::Policy(style.id))
+    }
+
     pub(super) fn render(&self, cx: &Context<PianoRoll>) -> Div {
         let track = self.track;
         let pane = div()
@@ -355,7 +396,12 @@ impl Styles {
 fn close(cx: &Context<PianoRoll>) -> impl IntoElement {
     button("voicevox-close", Key::Close.get(ui_language())).on_click(cx.listener(
         |view, _, _, cx| {
-            view.singer.menu = Menu::Hidden;
+            view.singer.menu = match &mut view.singer.menu {
+                Menu::Voicevox(form) if form.surface() == Surface::Saving => return,
+                Menu::Voicevox(form) => std::mem::take(&mut form.parent),
+                Menu::VoicevoxStyles(_) => Menu::Speakers,
+                _ => Menu::Hidden,
+            };
             view.message = None;
             cx.notify();
         },
@@ -409,7 +455,12 @@ impl PianoRoll {
                 decode_style_id: connection.decode_style_id,
             })
             .unwrap_or_default();
+        let parent = match std::mem::take(&mut self.singer.menu) {
+            menu @ (Menu::Voices(_) | Menu::CoreModels(_, false)) => menu,
+            _ => Menu::Hidden,
+        };
         self.singer.menu = Menu::Voicevox(Box::new(Setup {
+            parent,
             track,
             identity: Arc::new(()),
             draft: draft.into(),

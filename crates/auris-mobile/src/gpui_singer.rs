@@ -55,6 +55,98 @@ enum Menu {
     Portrait(auris_session::SingerPortraitSource, Box<VoicevoxConnection>),
 }
 
+// Keep distinct gesture tokens for nested surfaces, including the two
+// confirmation steps. A delayed Back must not close their parent as well.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct BackTarget(TrackId, Surface);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Voices,
+    Speakers,
+    Portrait,
+    Confirm,
+    Core,
+    DeleteCore,
+    Diff,
+    Leap,
+    Setup,
+    Melody,
+    Singing,
+    Advanced,
+    Styles,
+    Policy(u32),
+    Saving,
+}
+
+impl PianoRoll {
+    pub(super) fn singer_back_target(&self) -> Option<BackTarget> {
+        let editor = self.editor.as_ref().ok()?;
+        if !editor.is_singer() || self.singer.work.is_some() {
+            return None;
+        }
+        let track = editor.track();
+        let surface = match &self.singer.menu {
+            Menu::Voices(_) => Surface::Voices,
+            Menu::Speakers => Surface::Speakers,
+            Menu::Portrait(..) => Surface::Portrait,
+            Menu::VoicevoxConfirm(id, _) if *id == track => Surface::Confirm,
+            Menu::CoreModels(id, confirm) if *id == track => {
+                if *confirm {
+                    Surface::DeleteCore
+                } else {
+                    Surface::Core
+                }
+            }
+            Menu::Diff(form) if form.track == track => {
+                if form.saving {
+                    Surface::Saving
+                } else {
+                    Surface::Diff
+                }
+            }
+            Menu::Leap(form) if form.track == track => {
+                if form.pending.is_some() {
+                    Surface::Saving
+                } else {
+                    Surface::Leap
+                }
+            }
+            Menu::Voicevox(form) if form.track == track => form.surface(),
+            Menu::VoicevoxStyles(styles) if styles.track == track => styles.surface(),
+            _ => return None,
+        };
+        Some(BackTarget(track, surface))
+    }
+
+    pub(super) fn dismiss_singer(&mut self, BackTarget(track, surface): BackTarget) {
+        self.singer.menu = match surface {
+            Surface::Saving => return,
+            Surface::DeleteCore => Menu::CoreModels(track, false),
+            Surface::Core | Surface::Diff | Surface::Leap => Menu::Voices(self.voice_choices()),
+            Surface::Styles => Menu::Speakers,
+            Surface::Policy(_)
+            | Surface::Melody
+            | Surface::Singing
+            | Surface::Advanced
+            | Surface::Setup => match &mut self.singer.menu {
+                Menu::Voicevox(form) => match form.dismiss(surface) {
+                    Some(parent) => parent,
+                    None => return,
+                },
+                Menu::VoicevoxStyles(styles) => {
+                    styles.policy = Default::default();
+                    return;
+                }
+                _ => return,
+            },
+            Surface::Voices | Surface::Speakers | Surface::Portrait | Surface::Confirm => {
+                Menu::Hidden
+            }
+        };
+    }
+}
+
 struct Work {
     track: TrackId,
     automatic: bool,
@@ -671,7 +763,9 @@ fn core_controls(track: TrackId, confirm: bool, cx: &Context<PianoRoll>) -> Div 
     };
     panel.child(
         button("core-cancel", Key::Cancel.get(lang)).on_click(cx.listener(|view, _, _, cx| {
-            view.singer.menu = Menu::Voices(view.voice_choices());
+            if let Some(target) = view.singer_back_target() {
+                view.dismiss_singer(target);
+            }
             cx.notify();
         })),
     )
