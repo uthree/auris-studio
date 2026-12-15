@@ -58,6 +58,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "workspace",
     "import_audio",
     "import_midi",
+    "import_transcription",
     "load_sample",
     "render",
     "export_midi",
@@ -216,6 +217,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Use normalize_mix to finish the mix after the last fader or sound change. Omit target_lufs unless the user specifies it. Report measured values and any shortfall. ",
         "For mixing use mixer_graph read first, copy stable node IDs and use set_strip for gain_db, pan, mute or solo. ",
         "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
+        "For external note drafts use import_transcription with inline transcription or multitrack only. File path access is unavailable. Preview first and apply only on request with the matching revision and preview_digest. Never claim to have transcribed audio from an imported draft. ",
         "For files use workspace to list this project's files. On Android use only workspace-relative paths, also for every sample, timeline audio and analysis manifest. Never use absolute paths or URLs. Render and export to new names. Use verify_render for a WAV. ",
         "On Android audio_assets supports search by filename in the project workspace only (omit root or use a workspace-relative folder, use recursive=true for nested folders). Use the returned path with import_audio. For project clips use inspect or process. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No external folders or downloads. ",
         "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
@@ -319,6 +321,112 @@ mod tests {
         assert!(text.contains("Remote VOICEVOX requires manual confirmation"));
         assert!(text.ends_with(instruction(Mode::ReadOnly)));
         assert!(!text.ends_with(instruction(Mode::Bypass)));
+    }
+
+    #[test]
+    fn inline_transcription_preview_permissions_apply_and_undo() {
+        use auris_toolbox::live_agent::{definitions, transcription_import};
+        assert!(available(transcription_import::NAME, false, false));
+        assert!(
+            definitions()
+                .iter()
+                .any(|d| d.name == transcription_import::NAME)
+        );
+        assert!(!available("cli_file_read", true, true));
+        assert!(!reference("cli_file_read"));
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = crate::editor::Editor::open(
+            root.path(),
+            auris_session::prelude::SessionOptions::headless(),
+        )
+        .unwrap();
+        let before = editor.session().project().clone();
+        let command = |preview: bool| {
+            let args: transcription_import::Args = serde_json::from_value(json!({
+                "transcription":{"source":{"method":"external"},"seconds":1.0,
+                    "notes":[{"pitch":60,"start":0.0,"end":1.0,"strength":0.7}]},
+                "preview":preview, "name":"Keys", "at_tick":3840
+            }))
+            .unwrap();
+            args.command(&auris_session::AnalysisControl::default())
+                .unwrap()
+        };
+        let policy = Policy {
+            mode: Mode::ReadOnly,
+            ..Default::default()
+        };
+        for preview in [true, false] {
+            let op =
+                Operation::parse("edit_project", &json!({"command":command(preview)})).unwrap();
+            assert_eq!(op.mutating, !preview);
+            assert_eq!(
+                matches!(decision(&policy, &op, true), Decision::Deny(_)),
+                !preview
+            );
+        }
+        let report = editor.agent_command(command(true), None).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["notes"], 1);
+        assert_eq!(report["at_tick"], 3840);
+        assert_eq!(editor.session().project(), &before);
+        editor.begin_agent_request("Import the piano draft");
+        editor.agent_command(command(false), None).unwrap();
+        editor.end_agent_request();
+        let track = editor
+            .session()
+            .project()
+            .tracks
+            .last()
+            .unwrap()
+            .kind
+            .as_instrument()
+            .unwrap();
+        assert_eq!(track.clips[0].notes.len(), 1);
+        editor.undo();
+        assert_eq!(editor.session().project(), &before);
+    }
+
+    #[test]
+    fn multitrack_transcription_requires_the_previewed_draft() {
+        use auris_toolbox::live_agent::transcription_import::Args;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = crate::editor::Editor::open(
+            root.path(),
+            auris_session::prelude::SessionOptions::headless(),
+        )
+        .unwrap();
+        let before = editor.session().project().clone();
+        let mut args = json!({"multitrack":{"schema_version":1,
+            "source":{"audio_sha256":"a".repeat(64),"start_seconds":0.0,"end_seconds":2.0},
+            "recognizer":{"name":"external"},
+            "tracks":[{"name":"Lead","drums":false,"notes":[{"pitch":60,"start":0.0,"end":1.0,"strength":0.7}]},
+                      {"name":"Bass","drums":false,"notes":[{"pitch":36,"start":0.0,"end":1.0,"strength":0.6}]}]},
+            "name":"Draft","preview":true});
+        let command = |args: &serde_json::Value| {
+            serde_json::from_value::<Args>(args.clone())
+                .unwrap()
+                .command(&auris_session::AnalysisControl::default())
+                .unwrap()
+        };
+        let preview: serde_json::Value =
+            serde_json::from_str(&editor.agent_command(command(&args), None).unwrap()).unwrap();
+        assert_eq!(preview["parts"].as_array().unwrap().len(), 2);
+        args["preview"] = json!(false);
+        args["expected_revision"] = preview["revision"].clone();
+        args["preview_digest"] = preview["preview_digest"].clone();
+        let mut changed = args.clone();
+        changed["multitrack"]["tracks"][1]["notes"][0]["pitch"] = json!(38);
+        assert!(editor.agent_command(command(&changed), None).is_err());
+        assert_eq!(editor.session().project(), &before);
+        editor.begin_agent_request("Import two parts");
+        editor.agent_command(command(&args), None).unwrap();
+        editor.end_agent_request();
+        assert_eq!(
+            editor.session().project().tracks.len(),
+            before.tracks.len() + 2
+        );
+        editor.undo();
+        assert_eq!(editor.session().project(), &before);
     }
 
     #[test]

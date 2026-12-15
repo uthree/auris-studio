@@ -176,6 +176,10 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.read_notes" => Some(Key::AgentApprovalReadNotes),
         "edit_project.workspace" => Some(Key::AgentWorkspaceList),
         "edit_project.import_audio" => Some(Key::AgentWorkspaceAudio),
+        "edit_project.import_transcription" if command["preview"] == true => {
+            Some(Key::AgentTranscriptionPreview)
+        }
+        "edit_project.import_transcription" => Some(Key::AgentTranscriptionApply),
         "edit_project.import_midi" => Some(Key::AgentWorkspaceMidi),
         "edit_project.load_sample" if command["append"] == true => Some(Key::AgentWorkspaceAppend),
         "edit_project.load_sample" => Some(Key::AgentWorkspaceReplace),
@@ -538,6 +542,39 @@ pub(crate) fn edit_details(
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
         "workspace" => Some(command["folder"].as_str().unwrap_or_default().to_owned()),
+        "import_transcription" => {
+            let draft = &command["draft"];
+            let data = &draft["transcription"];
+            let count = |part: &serde_json::Value| {
+                Some(format!(
+                    "{} {}",
+                    t(Key::AgentTranscriptionNotes),
+                    part["notes"].as_array()?.len()
+                ))
+            };
+            let mut text = format!(
+                "{} · tick {}",
+                command["name"].as_str()?,
+                command["at_tick"].as_i64()?
+            );
+            if data["performance"]["timeline_policy"] == "replace_destination" {
+                text.push('\n');
+                text.push_str(t(Key::AgentTranscriptionMaps));
+            }
+            match draft["kind"].as_str()? {
+                "piano" => text.push_str(&format!(" · {}", count(data)?)),
+                "multitrack" => {
+                    for part in data["tracks"].as_array()? {
+                        text.push_str(&format!("\n{} · {}", part["name"].as_str()?, count(part)?));
+                        if let Some(sound) = part["sound_id"].as_str() {
+                            text.push_str(&format!(" · {sound}"));
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            Some(text)
+        }
         "import_audio" | "import_midi" => {
             let path = command["path"].as_str()?;
             let mut text = format!("{path} · tick {}", command["at_tick"].as_i64()?);
@@ -1136,6 +1173,39 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn transcription_cards_distinguish_preview_and_apply_and_list_parts() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        for preview in [false, true] {
+            let command = json!({"action":"import_transcription","name":"Song","at_tick":960,"preview":preview,
+                "draft":{"kind":"piano","transcription":{"source":{"method":"external"},"seconds":1.0,
+                "notes":[{"pitch":60,"start":0.0,"end":1.0,"strength":0.7}]}}});
+            let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+            assert_eq!(
+                approval_summary(&op, &command),
+                Some(if preview {
+                    Key::AgentTranscriptionPreview
+                } else {
+                    Key::AgentTranscriptionApply
+                })
+            );
+            let mut command = command;
+            let details = |cmd: &serde_json::Value| {
+                edit_details(&session, cmd, auris_i18n::Language::English).unwrap()
+            };
+            assert_eq!(details(&command), "Song · tick 960 · Notes 1");
+            command["draft"] = json!({"kind":"multitrack","transcription":{"tracks":[{"name":"Lead","notes":[{},{}]},{"name":"Bass","sound_id":"sound-1","notes":[{}]}]}});
+            assert_eq!(
+                details(&command),
+                "Song · tick 960\nLead · Notes 2\nBass · Notes 1 · sound-1"
+            );
+            command["draft"]["transcription"]["performance"] =
+                json!({"timeline_policy":"replace_destination"});
+            assert!(details(&command).contains("tempo and meter"));
+        }
     }
 
     #[test]

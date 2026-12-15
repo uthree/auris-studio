@@ -191,6 +191,14 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::ImportTranscription { preview, .. } => (
+                if *preview {
+                    "previewing a transcription"
+                } else {
+                    "importing a transcription"
+                },
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::Checkpoints { .. } => (
                 "a saved version operation",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,

@@ -2986,6 +2986,24 @@ impl Editor {
         {
             self.session.portable_sound_label(instrument)?;
         }
+        if let auris_session::live_agent::Command::ImportTranscription {
+            draft,
+            preview: false,
+            ..
+        } = &command
+            && let auris_session::TranscriptionDraft::Multitrack { transcription } = draft.as_ref()
+        {
+            // Apply the same portable library boundary as an explicit instrument change.
+            for sound in transcription
+                .tracks
+                .iter()
+                .filter_map(|part| part.sound_id.as_deref())
+            {
+                if !self.session.registry().has_instrument(sound) {
+                    self.session.portable_sound_label(sound)?;
+                }
+            }
+        }
         let reversing = matches!(&command, auris_session::live_agent::Command::History { .. })
             && command.is_mutating();
         if reversing {

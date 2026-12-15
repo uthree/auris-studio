@@ -589,6 +589,20 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
         .map(|bridge| bridge.withheld().to_vec())
         .unwrap_or_default();
     for mut definition in host::ToolHost::definitions_for(hearing && bridge.is_some(), &withheld) {
+        if definition.name == toolbox::live_agent::transcription_import::NAME {
+            // The versioned performance schema includes every controller, map and
+            // lyric shape. Keep the full validation contract in tool_help.
+            let fields = definition.parameters["properties"]
+                .as_object_mut()
+                .expect("draft fields");
+            for field in ["transcription", "multitrack"] {
+                fields.insert(field.into(), serde_json::json!({"type":"object"}));
+            }
+            if cfg!(target_os = "android") {
+                fields.remove("path");
+            }
+            definition.description = "Preview then import an external piano transcription or multitrack draft. Read tool_help for draft fields. Multitrack apply requires expected_revision and preview_digest from preview.".into();
+        }
         let operation_help = match definition.name.as_str() {
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
@@ -2853,6 +2867,25 @@ mod tests {
                 .iter()
                 .find(|tool| tool.name == expected.name)
                 .unwrap();
+            if expected.name == toolbox::live_agent::transcription_import::NAME {
+                let fields = &tool.parameters["properties"];
+                assert_eq!(fields["multitrack"]["type"], "object");
+                assert_eq!(fields["transcription"]["type"], "object");
+                assert_eq!(fields.get("path").is_none(), cfg!(target_os = "android"));
+                assert!(tool.description.contains("tool_help"));
+                for key in [
+                    "preview",
+                    "preview_digest",
+                    "expected_revision",
+                    "name",
+                    "at_tick",
+                ] {
+                    assert_eq!(fields[key], expected.parameters["properties"][key]);
+                }
+                assert!(expected.parameters.to_string().contains("timeline_policy"));
+                assert!(tool.parameters.to_string().len() < expected.parameters.to_string().len());
+                continue;
+            }
             let operation_names = match expected.name.as_str() {
                 "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
                 toolbox::script_tools::NAME => Some(&["list", "inspect", "register", "run"][..]),
