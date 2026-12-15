@@ -1193,6 +1193,22 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn apply_progression(
+        &mut self,
+        name: Option<&str>,
+        from: Ticks,
+        bars: usize,
+        to: Ticks,
+    ) -> Result<()> {
+        if let Some(name) = name {
+            self.session.stamp_named_progression(name, from, bars)?;
+        } else {
+            self.session.clear_harmony(from, to);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn remove_harmony_key(&mut self, at: Ticks) -> Result<()> {
         self.session.remove_key(at);
         Ok(())

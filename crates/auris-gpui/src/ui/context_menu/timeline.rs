@@ -369,7 +369,7 @@ impl AurisApp {
                     from,
                     // Counted off the ruler, so clearing "four bars from here" clears the four
                     // the ruler shows even where one of them is in a different meter.
-                    to: signatures.bar_start(signatures.bar_of(from) + bars.max(1) as u32),
+                    to: crate::ui::progression_ui::clear_end(from, bars, signatures),
                 },
             )
             // The tuning is here because it is the same kind of fact as the key: the pitch
@@ -434,18 +434,8 @@ impl AurisApp {
     /// Every progression the composer knows by name, aimed at one position.
     pub(crate) fn progression_picker_menu(&self, anchor: Point<Pixels>, at: Ticks) -> ContextMenu {
         let mut menu = ContextMenu::new(anchor, self.t(Key::MenuWriteProgression));
-        for entry in progression_catalog() {
-            menu = menu.item(
-                // What it is called, not what the parser calls it and not what it is *for*. The
-                // slug — `axis-minor`, `doo-wop` — is the vocabulary of a specification file, and
-                // the description is a whole sentence; a menu of sixteen sentences is one nobody
-                // can scan.
-                auris_i18n::audio::theory_name(entry.name, self.language()),
-                MenuCommand::StampProgression {
-                    name: entry.name,
-                    at,
-                },
-            );
+        for (name, label) in crate::ui::progression_ui::progression_choices(self.language()) {
+            menu = menu.item(label, MenuCommand::StampProgression { name, at });
         }
         menu
     }
@@ -502,29 +492,7 @@ pub(crate) fn tuning_name(tuning: &Tuning, language: Language) -> String {
     tuning.name().to_string()
 }
 
-/// Where a progression goes, and across how many bars.
-///
-/// The cycle region when there is one, because "set the cycle over the chorus, then act on it" is
-/// how the rest of the application already works, and it saves inventing a how-many-bars field
-/// that nothing else would use. Otherwise it starts where the pointer was, and zero bars means
-/// the chart's own length — which is what [`Session::stamp_named_progression`] reads it as.
-pub(super) fn progression_target(
-    loop_region: Option<(Ticks, Ticks)>,
-    tick: Ticks,
-    signatures: &SignatureMap,
-) -> (Ticks, usize) {
-    match loop_region {
-        Some((start, end)) if end > start => {
-            // Counted off the ruler rather than divided out of a length, so a cycle spanning a
-            // meter change reports the bars a person would count across it.
-            let bars = signatures.bar_of(end) - signatures.bar_of(start.max_zero());
-            // A cycle shorter than a bar still means one bar: the user asked for *there*, and
-            // writing nothing would look like the command had failed.
-            (start.max_zero(), bars.max(1) as usize)
-        }
-        _ => (tick, 0),
-    }
-}
+pub(super) use crate::ui::progression_ui::progression_target;
 
 /// What the harmony lane's menu acts on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

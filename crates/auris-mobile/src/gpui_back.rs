@@ -25,6 +25,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_commitBack(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Progression,
     Take,
     Issue,
     Crash,
@@ -187,7 +188,8 @@ impl PianoRoll {
                     .audio_clip_back
                     .unwrap_or(Panel::Arrangement),
             ),
-            Panel::Automation => Action::Panel(Panel::Arrangement),
+            Panel::Harmony if self.arrangement.progression_at.is_some() => Action::Progression,
+            Panel::Automation | Panel::Harmony => Action::Panel(Panel::Arrangement),
             _ => Action::Panel(Panel::Roll),
         })
     }
@@ -223,6 +225,7 @@ impl PianoRoll {
             Action::CurveMenu => self.curve_lane.menu = false,
             Action::Events => self.event_list.open = false,
             Action::Curve => self.curve_lane = Default::default(),
+            Action::Progression => self.arrangement.progression_at = None,
             Action::Panel(panel) => return self.show_panel(panel, cx),
         }
         cx.notify();

@@ -185,6 +185,8 @@ mod preview_timeline;
 mod problems;
 #[path = "../../auris-gpui/src/ui/problems_ui.rs"]
 pub(crate) mod problems_ui;
+#[path = "../../auris-gpui/src/ui/progression_ui.rs"]
+mod progression_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_workshop.rs"]
 mod workshop;

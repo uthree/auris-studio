@@ -24,9 +24,70 @@ enum HarmonyKind {
     Progression,
 }
 
-pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn harmony_controls(
+    editor: &Editor,
+    progression_at: Option<Ticks>,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let harmony = editor.harmony();
     let signatures = editor.signatures();
+    use super::progression_ui::{clear_end, progression_choices, progression_target};
+    if let Some(at) = progression_at {
+        let (from, bars) = progression_target(
+            editor.loop_region(),
+            editor.session().snap_harmony(at),
+            signatures,
+        );
+        let to = clear_end(from, bars, signatures);
+        let start = format_position(from, signatures);
+        let range = format!("{} – {}", start, format_position(to, signatures));
+        let target = if bars == 0 { start } else { range.clone() };
+        let mut choices = div().flex().flex_wrap().gap(px(6.));
+        for (index, (name, label)) in progression_choices(ui_language()).enumerate() {
+            choices = choices.child(button(("progression", index), label).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.arrangement.progression_at = None;
+                    view.edit(
+                        |editor| editor.apply_progression(Some(name), from, bars, to),
+                        cx,
+                    );
+                },
+            )));
+        }
+        let mut picker = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                button("close-progressions", t(TextKey::WorkshopBack)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.arrangement.progression_at = None;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(format!("{} · {}", t(TextKey::MenuWriteProgression), target))
+            .child(choices);
+        if harmony.chord_at(from).is_some()
+            || harmony
+                .chords
+                .points()
+                .iter()
+                .any(|point| point.tick >= from && point.tick < to)
+        {
+            picker = picker.child(
+                button(
+                    "clear-progressions",
+                    format!("{} · {}", t(TextKey::MenuClearHarmony), range),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.arrangement.progression_at = None;
+                    view.edit(|editor| editor.apply_progression(None, from, bars, to), cx);
+                })),
+            );
+        }
+        return picker;
+    }
     let chords = harmony.chords.points();
     let actions = div()
         .flex()
@@ -56,6 +117,32 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
         HarmonyKind::Key,
         cx,
     ));
+    let chord_actions = chord_actions.child(
+        button("progression-picker", t(TextKey::MenuWriteProgression)).on_click(cx.listener(
+            |view, _, _, cx| {
+                let Ok(editor) = &view.editor else {
+                    return;
+                };
+                let at = view
+                    .playhead
+                    .unwrap_or_else(|| editor.signatures().bar_start(view.arrangement.first_bar()));
+                #[cfg(target_os = "android")]
+                if progression_target(editor.loop_region(), at, editor.signatures()).1 == 0 {
+                    view.request_harmony_position(
+                        at,
+                        |view, at, cx| {
+                            view.arrangement.progression_at = Some(at);
+                            cx.notify();
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                view.arrangement.progression_at = Some(at);
+                cx.notify();
+            },
+        )),
+    );
     #[cfg(target_os = "android")]
     let chord_actions = chord_actions.child(
         div()
@@ -70,7 +157,7 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
             ))
             .child(add_button(
                 "add-progression",
-                t(TextKey::MenuWriteProgression).to_owned(),
+                t(TextKey::MobileTypeProgression).to_owned(),
                 HarmonyKind::Progression,
                 cx,
             )),
