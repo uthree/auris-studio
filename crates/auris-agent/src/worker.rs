@@ -872,6 +872,30 @@ fn tool_failure_summary(event: &serde_json::Value) -> Option<(&str, &'static str
         .take(512)
         .collect();
     detail.make_ascii_lowercase();
+    // Relays can return a summary without a local parsing event. Only emit
+    // fixed labels, never a substring of a provider's message.
+    if tool == crate::toolbox::live_agent::production_record::NAME {
+        for (marker, category) in [
+            ("call inspect_project before", "inspect_project required"),
+            ("register the foreground first", "set_roles required"),
+            ("production record has 64 entries", "record full"),
+            ("operation.entry.key", "invalid input: entry.key"),
+            ("operation.entry.basis", "invalid input: entry.basis"),
+            ("operation.entry.text", "invalid input: entry.text"),
+            ("operation.entry.source", "invalid input: entry.source"),
+            ("operation.entry.category", "invalid input: entry.category"),
+            ("operation.entry.clips", "invalid input: entry.clips"),
+            ("operation.entry is required", "missing entry"),
+            ("operation.kind must be", "invalid operation kind"),
+            ("arguments.operation is required", "missing operation"),
+            ("set_roles:", "invalid roles"),
+            ("enter_phase:", "invalid phase request"),
+        ] {
+            if detail.contains(marker) {
+                return Some((tool, category));
+            }
+        }
+    }
     let category = [
         (
             "permission",
@@ -1060,6 +1084,39 @@ pub fn list_models_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_failure_summary_reports_only_known_production_fields() {
+        for (reason, category) in [
+            (
+                "Invalid arguments for production_record: arguments.operation.entry.basis is required",
+                "invalid input: entry.basis",
+            ),
+            (
+                "put: operation.entry.text exceeds 2048 UTF-8 bytes",
+                "invalid input: entry.text",
+            ),
+            (
+                "Invalid arguments for production_record: arguments.operation.entry.secret is required",
+                "invalid input",
+            ),
+            (
+                "enter_phase: Register the foreground first",
+                "set_roles required",
+            ),
+            (
+                "Call inspect_project before reading or updating production_record",
+                "inspect_project required",
+            ),
+        ] {
+            let event = serde_json::json!({"event":"result","ok":false,"tool":"production_record",
+                "text":format!("{reason} private lyric"),"args":{"secret":"private"}});
+            assert_eq!(
+                tool_failure_summary(&event),
+                Some(("production_record", category))
+            );
+        }
+    }
 
     #[test]
     fn tool_failure_summary_excludes_private_data_and_successes() {
